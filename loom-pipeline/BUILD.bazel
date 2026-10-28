@@ -1,0 +1,4 @@
+load(":bytecode.bzl", "bytecode_catalogs")
+load(":catalog_sources.bzl", "CATALOG_BUILDS")
+
+bytecode_catalogs(name = "bytecode_catalogs", catalogs = CATALOG_BUILDS)

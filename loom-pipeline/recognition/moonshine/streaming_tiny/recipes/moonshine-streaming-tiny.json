@@ -1,0 +1,45 @@
+{
+  "format": 3,
+  "id": "moonshine-streaming-tiny",
+  "name": "Moonshine Streaming Tiny",
+  "files": {
+    "weights": {
+      "path": "model.safetensors",
+      "source": {
+        "kind": "huggingface",
+        "repo_id": "moonshine-ai/moonshine-streaming-tiny",
+        "revision": "f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a",
+        "filename": "model.safetensors"
+      }
+    },
+    "tokenizer": {
+      "path": "tokenizer.json",
+      "source": {
+        "kind": "huggingface",
+        "repo_id": "moonshine-ai/moonshine-streaming-tiny",
+        "revision": "f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a",
+        "filename": "tokenizer.json"
+      }
+    },
+    "configuration": {
+      "path": "config.json",
+      "source": {
+        "kind": "huggingface",
+        "repo_id": "moonshine-ai/moonshine-streaming-tiny",
+        "revision": "f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a",
+        "filename": "config.json"
+      }
+    },
+    "rotary": {
+      "path": "rotary.safetensors",
+      "source": {
+        "kind": "generated"
+      }
+    }
+  },
+  "configuration": {
+    "pending_requests": 4,
+    "options": {}
+  },
+  "executable": "recognition/moonshine/streaming_tiny/executable.json"
+}

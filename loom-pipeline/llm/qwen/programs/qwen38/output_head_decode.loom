@@ -1,0 +1,103 @@
+// Qwen greedy output head for tied and untied architecture catalogs.
+//
+// The final RMSNorm and native Q6_K vocabulary projection stay inside the
+// command program. Greedy selection consumes device-local logits and exposes
+// only selected token IDs at the issue boundary.
+
+// Model geometry is supplied by the selected architecture catalog.
+config.decl @qwen.model.tie_word_embeddings : index
+config.decl @qwen.model.argmax_partial_row_bytes : index
+
+config.decl @qwen.model.hidden_q8_row_bytes : index
+config.decl @qwen.model.hidden_size : index
+config.decl @qwen.model.logits_row_bytes : index
+config.decl @qwen.model.output_weight_bytes : index
+config.decl @qwen.model.rms_epsilon : f32
+config.decl @qwen.model.vocabulary_size : index
+
+kernel.decl @ggml_quantize_q8_1_x4_f32(%token_count: index, %input_size: index) launch(%token_count: index, %input_size: index, %input: buffer, %output: buffer)
+kernel.decl @ggml_linear_q6k_q8_1_x4(%token_count: index, %input_size: index, %output_size: index) launch(%token_count: index, %input_size: index, %output_size: index, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @ggml_linear_q6k_q8_1_x4_m4(%token_count: index, %input_size: index, %output_size: index) launch(%token_count: index, %input_size: index, %output_size: index, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen38_rmsnorm_f32_decode() launch(%epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen38_rmsnorm_f32_prefill(%token_count: index) launch(%token_count: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen38_rmsnorm_f32_prefill_last() launch(%control: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen38_greedy_argmax_partial_rows_f32(%token_count: index, %output_size: index) launch(%token_count: index, %output_size: index, %logits: buffer, %partial_logits: buffer, %partial_token_ids: buffer)
+kernel.decl @qwen38_greedy_argmax_reduce_rows_f32(%token_count: index, %output_size: index) launch(%token_count: index, %output_size: index, %partial_logits: buffer, %partial_token_ids: buffer, %token_ids: buffer)
+
+template.decl @llm.output.project_greedy(%token_count: index, %normalized_origin: offset, %output_origin: offset, %shape_hidden_size: index, %shape_vocabulary_size: index, %shape_argmax_partial_row_bytes: index, %shape_hidden_q8_row_bytes: index, %shape_logits_row_bytes: index, %shape_output_weight_bytes: index, %use_grouped_projection: i1, %use_mmvq_compat: i1, %output_weight: view<[%shape_output_weight_bytes]xi8>, %normalized: buffer, %token_id: buffer)
+
+// Projects normalized hidden rows and publishes their deterministic greedy
+// tokens. Complete cohorts share packing and argmax, while each contraction
+// retains vocabulary weights across a measured group of activation rows.
+command.program.def public @qwen38_output_projection_greedy(%token_count: index, %normalized_origin: offset, %output_origin: offset) launch(%parameters: buffer, %normalized: buffer, %token_id: buffer) where [range(%token_count, 1, 64)] {
+  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_vocabulary_size = config.get @qwen.model.vocabulary_size : index
+  %shape_argmax_partial_row_bytes = config.get @qwen.model.argmax_partial_row_bytes : index
+  %shape_hidden_q8_row_bytes = config.get @qwen.model.hidden_q8_row_bytes : index
+  %shape_logits_row_bytes = config.get @qwen.model.logits_row_bytes : index
+  %shape_output_weight_bytes = config.get @qwen.model.output_weight_bytes : index
+  %tie_word_embeddings = config.get @qwen.model.tie_word_embeddings : index
+  %tied_value = index.constant 1 : index
+  %tied = index.cmp eq, %tie_word_embeddings, %tied_value : index
+  %output_weight = scf.if %tied -> (view<[%shape_output_weight_bytes]xi8>) {
+    %embedding_weight = command.parameter %parameters, "token_embd.weight" : view<[%shape_output_weight_bytes]xi8>
+    scf.yield %embedding_weight : view<[%shape_output_weight_bytes]xi8>
+  } else {
+    %untied_weight = command.parameter %parameters, "output.weight" : view<[%shape_output_weight_bytes]xi8>
+    scf.yield %untied_weight : view<[%shape_output_weight_bytes]xi8>
+  }
+  %grouped = scalar.constant true : i1
+  %mmvq_compat = scalar.constant false : i1
+  template.apply<@llm.output.project_greedy>(%token_count, %normalized_origin, %output_origin, %shape_hidden_size, %shape_vocabulary_size, %shape_argmax_partial_row_bytes, %shape_hidden_q8_row_bytes, %shape_logits_row_bytes, %shape_output_weight_bytes, %grouped, %mmvq_compat, %output_weight, %normalized, %token_id) : (index, offset, offset, index, index, index, index, index, index, i1, i1, view<[%shape_output_weight_bytes]xi8>, buffer, buffer)
+  command.return
+}
+
+// Normalizes the one-row decode residual before the shared projection.
+command.program.def @qwen38_output_head(%residual_offset: offset) launch(%parameters: buffer, %residual: buffer, %normalized: buffer, %token_id: buffer) {
+  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %norm_weight = command.parameter %parameters, "output_norm.weight" : view<[%shape_hidden_size]xf32>
+  %residual_row = buffer.view %residual[%residual_offset] : buffer -> view<[%shape_hidden_size]xf32>
+  kernel.launch @qwen38_rmsnorm_f32_decode(%epsilon, %residual_row, %norm_weight, %normalized) : (f32, view<[%shape_hidden_size]xf32>, view<[%shape_hidden_size]xf32>, buffer)
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  command.program.launch @qwen38_output_projection_greedy[%one, %origin, %origin](%parameters, %normalized, %token_id) : [index, offset, offset](buffer, buffer, buffer)
+  command.return
+}
+
+// Publishes the normalized hidden row alongside the greedy token. Both output
+// bindings are issue-time resources and may change on every execution.
+command.program.def public @qwen38_output_head_greedy_with_hidden(%residual_offset: offset) launch(%parameters: buffer, %residual: buffer, %normalized: buffer, %token_id: buffer) {
+  command.program.launch @qwen38_output_head[%residual_offset](%parameters, %residual, %normalized, %token_id) : [offset](buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// Selects the final active prefill row from device control before using the
+// same normalized-hidden and vocabulary projection path as decode.
+command.program.def public @qwen38_output_head_prefill_greedy_with_hidden() launch(%parameters: buffer, %residual: buffer, %control: buffer, %normalized: buffer, %token_id: buffer) {
+  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %norm_weight = command.parameter %parameters, "output_norm.weight" : view<[%shape_hidden_size]xf32>
+  kernel.launch @qwen38_rmsnorm_f32_prefill_last(%control, %epsilon, %residual, %norm_weight, %normalized) : (buffer, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  command.program.launch @qwen38_output_projection_greedy[%one, %origin, %origin](%parameters, %normalized, %token_id) : [index, offset, offset](buffer, buffer, buffer)
+  command.return
+}
+
+// Normalizes and projects the complete depth-four verification span. One
+// projection workgroup retains each vocabulary row while evaluating all four
+// activations, so the immutable Q6_K output weight is decoded only once.
+// Vocabulary logits remain transient; only token IDs and normalized hidden
+// rows are visible outside the command program.
+command.program.def public @qwen38_output_head_rows_greedy_depth4() launch(%parameters: buffer, %residual: buffer, %normalized: buffer, %token_ids: buffer) {
+  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %token_count = index.constant 4 : index
+  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %norm_weight = command.parameter %parameters, "output_norm.weight" : view<[%shape_hidden_size]xf32>
+
+  kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%token_count, %epsilon, %residual, %norm_weight, %normalized) : [index](index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
+  %origin = index.constant 0 : offset
+  command.program.launch @qwen38_output_projection_greedy[%token_count, %origin, %origin](%parameters, %normalized, %token_ids) : [index, offset, offset](buffer, buffer, buffer)
+  command.return
+}
