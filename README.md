@@ -5,3 +5,4 @@ Native GGUF inspection and conversion using the HRX compiler/runtime pinned in
 
 - [Converter](tools/loomify-gguf/README.md)
 - [Native library](lib/docs/README.md)
+- [LoomCXX](loomcxx-pipeline/README.md)
