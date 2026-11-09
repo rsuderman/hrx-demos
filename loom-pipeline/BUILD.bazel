@@ -6,8 +6,6 @@ exports_files(
         "llm/qwen/kernels/qwen38/layer_decode.loom",
         "llm/qwen/kernels/qwen38/layer_prefill.loom",
         "llm/llama/llama_3b/bindings.loom",
-        "llm/motifs/ggml/linear_qk_common.loom",
-        "llm/qwen/kernels/qwen38/decode_control.loom",
     ],
     visibility = ["//visibility:public"],
 )
