@@ -1,2 +1,5 @@
 # Mechanical formatting of maintained Python, C++ and Bazel sources.
 006cc8cdb176af637797b08a2ebb00f3e3c7086e
+
+# Canonical Loom formatting with the pinned printer.
+7154dd530be157bbf4c2d21eb4824354d3ab1d8e
