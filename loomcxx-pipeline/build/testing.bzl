@@ -10,7 +10,7 @@ def loom_gpu_test(name, srcs, deps, configs):
         name = name,
         srcs = srcs,
         deps = deps,
-        configs = configs,
+        config = configs,
         benchmark_smoke = False,
         execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     )
