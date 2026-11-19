@@ -6,7 +6,7 @@
 #include "lib/loomify/testing/configuration_fixture.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/token_policy.h"
-#include "lib/loomify/template_probe_runner.h"
+#include "lib/jinja/native/template_runner.h"
 #include "lib/text/testing/selected_policy.h"
 #include "gtest/gtest.h"
 #include "loomc/compile.h"
@@ -138,7 +138,7 @@ protected:
                                "lib/text/qwen35/templates/7f0e5290.jinja",
                                "lib/text/qwen35/templates/c3cf9e34.jinja"};
     std::string error;
-    jinja::TextFormatBindings globals;
+    hrx::text::analysis::TextFormatBindings globals;
     if (revision == 0)
       globals.strings["bos_token"] = "<|begin_of_text|>";
     ASSERT_TRUE(testing::BuildSelectedText(
@@ -220,7 +220,7 @@ protected:
   void RequireGlobalData(const std::string &missing,
                          const std::string &expected) {
     auto product = [&](const std::string &configuration) {
-      jinja::GeneratedInputRenderer generated;
+      jinja::GeneratedTemplate generated;
       generated.entrypoint = "test.required_globals";
       for (const auto &path : products_)
         generated.helper_requirements.push_back(
@@ -256,7 +256,7 @@ func.def public @test.required_globals(%unused: buffer) -> (buffer) {
       EXPECT_FALSE(error.empty());
     }
   }
-  jinja::GeneratedInputRenderer generated_;
+  jinja::GeneratedTemplate generated_;
   std::vector<std::string> products_;
   std::vector<const char *> roots_;
   std::string numerical_, marker_, identity_, gemma_source_,

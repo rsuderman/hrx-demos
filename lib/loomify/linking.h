@@ -15,8 +15,10 @@ bool LinkNumericalProducts(loomc_context_t *, loomc_workspace_t *,
                            const std::string &configuration,
                            const ArchitectureFiles &, const PlatformFiles &,
                            loomc_module_t **out, std::string *error);
-// Private native operation; only the selected products are read. Returns one
-// owning strict LINK result. On failure leaves *out unchanged.
+// Loomify composition policy over the shared strict LINK operation. Numerical
+// normalization, when requested, precedes concrete-root validation. Only the
+// selected products are read. Returns one owning result; failure preserves
+// *out.
 bool LinkConfiguredProducts(loomc_context_t *, loomc_workspace_t *,
                             const std::string &configuration,
                             const std::vector<std::string> &product_paths,

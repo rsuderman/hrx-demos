@@ -275,9 +275,9 @@ Numerical architecture does not select prompt formatting.
 | Piece | Owner | Available behavior and boundary |
 |---|---|---|
 | Byte, string and JSON operations | [strings.loom](../text/common/strings.loom), [json.loom](../text/common/json.loom), [jinja.loom](../text/common/jinja.loom) | Shared byte comparison/assembly, selected trimming, JSON lookup/quoting and compiler value operations. Preserve whitespace according to the source template. JSON helpers do not promise Python-compatible floating-point spelling. |
-| GGUF input compilation | [Compiler](../loomify/text/jinja/compiler.h), [package composition](../loomify/chat_policy.cc) | Compile actual selected source, including supported literal/structural changes. Unsupported language features fail with source diagnostics before publication. Reasoning metadata is qualified from the actual source, without fixture fallback. Generated text belongs to control, independently of weight preparation. |
-| Generated request and input preparation | [Request emitter](../loomify/text/jinja/request_emitter.h), [environment](../text/generated_input/environment.loom), [request](../text/generated_input/request.loom), [preparation](../text/generated_input/prepare.loom) | Adapt admitted native requests from the analyzed source, preserve omitted options, and evaluate the whole prompt at chat begin. Fresh USER uses the same evaluator; continued USER uses the source-qualified continuation renderer or its precise unavailable diagnostic. Shared member/set/project operations remain neutral. |
-| Generated response and host controls | [Format analysis](../loomify/text/jinja/format_analysis.h), [output emitter](../loomify/text/jinja/output_emitter.h), [output helpers](../text/output/BUILD.bazel), [host](../text/generated_input/host.loom) | Source-derived content/reasoning/tool parsing, startup state, completion replay and finite reasoning metadata. Plain, JSON-call and tagged-call formats reuse shared mechanics. Supported sources include all nine maintained templates; supported mutations compile through the same path. No handwritten per-template protocol products or fingerprint selection. |
+| GGUF input compilation | [Compiler](../jinja/compiler.h), [package composition](../loomify/chat_policy.cc) | Compile actual selected source, including supported literal/structural changes. Unsupported language features fail with source diagnostics before publication. Reasoning metadata is qualified from the actual source, without fixture fallback. Generated text belongs to control, independently of weight preparation. |
+| Generated request and input preparation | [Request emitter](../text/serve/request_emitter.h), [environment](../text/generated_input/environment.loom), [request](../text/generated_input/request.loom), [preparation](../text/generated_input/prepare.loom) | Adapt admitted native requests from the analyzed source, preserve omitted options, and evaluate the whole prompt at chat begin. Fresh USER uses the same evaluator; continued USER uses the source-qualified continuation renderer or its precise unavailable diagnostic. Shared member/set/project operations remain neutral. |
+| Generated response and host controls | [Format analysis](../text/analysis/format_analysis.h), [output emitter](../text/serve/output_emitter.h), [output helpers](../text/output/BUILD.bazel), [host](../text/generated_input/host.loom) | Source-derived content/reasoning/tool parsing, startup state, completion replay and finite reasoning metadata. Plain, JSON-call and tagged-call formats reuse shared mechanics. Supported sources include all nine maintained templates; supported mutations compile through the same path. No handwritten per-template protocol products or fingerprint selection. |
 | GGUF source selection and control preparation | [Selection](../loomify/chat_policy.h), [implementation](../loomify/chat_policy.cc) | Select owned scalar/named GGUF source with explicit duplicate/default diagnostics, then `PrepareGeneratedText` compiles and validates actual source-derived controls. Numerical architecture does not select text behavior. |
 | GGUF token facts and native association | [Metadata](../../tools/model/text_metadata.h), [binding](../loomify/token_policy.cc) | Validate consumed role IDs, actual BOS/terminal pieces, atomic markers and the matching native tokenizer JSON. EOS and canonical terminal remain distinct; numerical publication is checked independently. Gemma rejects encoded IDs outside its source vocabulary. This is not full tokenizer reconstruction or universal ordinary-vocabulary parity. |
 | Identity and greedy request policy | [Identity](../text/common/identity.loom), [greedy](../serving/greedy.loom), [request checks](../serving/request_check.loom) | Shared model-name data, no image support, and existing greedy option validation. Model heads use argmax; no new sampling/RNG is implied. |
@@ -288,7 +288,7 @@ The [shared output scanner](../text/output/stream.loom) treats a neutral prefix
 with an optional reasoning opener as content when the opener is absent. Explicit
 or already-open reasoning keeps its own state. Split openers remain buffered;
 an incomplete opener at finalization becomes literal content. The
-[output tests](../loomify/testing/output_emitter_test.cc) cover direct scanning and
+[output tests](../text/serve/testing/output_emitter_test.cc) cover direct scanning and
 public SOURCE/bytecode content, reasoning and exact checkpoint behavior.
 The [public native checker driver](../text/testing/check_reference.py) checks actual
 published controls in SOURCE and bytecode against independent prompt/full-token-ID
@@ -306,7 +306,7 @@ RAW/USER or persistent checkpoint/session tests. Focused source preparation test
 and actual model lifecycle checks own those distinct boundaries. No private SDK
 visibility exception or copied native module is part of this testing contract.
 Actual-source XML and Hermes parser ledgers live in
-[generated output tests](../loomify/testing/output_emitter_test.cc).
+[generated output tests](../text/serve/testing/output_emitter_test.cc).
 The [independent pinned reference runner](../text/testing/reference.py)
 requires explicit local adapter, cases, immutable template/tokenizer and output
 paths; original-GGUF template input uses the explicit `--source-override` flag.
@@ -621,12 +621,20 @@ applicable when a checkpoint changes dimensions.
 
 ### Jinja input compiler proof
 
-The standalone [chat-template compiler](../loomify/text/jinja/compiler.h) parses
+The standalone [chat-template compiler](../jinja/compiler.h) parses
 supported source into a transient AST and emits ordinary Loom control flow.
 Its generated `jinja.evaluate(environment)` accepts an explicit JSON object;
 missing names remain distinct from null. [Shared value helpers](../text/common/jinja.loom)
 operate on strings, JSON values and sequences rather than interpreting templates.
-The compiler has no template-revision lookup or model-family dependency.
+The compiler has no template-revision lookup or model-family dependency. Its
+value-owned AST, diagnostics and nonmoving original-source owner live in
+`lib/jinja`; [small syntax tools](../jinja/ast_tools.h) share complete read-only
+traversal, builders and location-insensitive expression comparison. Lexical,
+capture and effect analyses retain their distinct policies. Format/adaptation
+selection shape and startup-mode policy belong to
+[chat analysis](../text/analysis/selector.h), above the compiler's existing
+two-integer result lowering. Optional [native execution](../jinja/native/template_runner.h)
+does not enter the compiler or pure-analysis dependency closure.
 `ReadTemplateStringDefault` reuses the same parser for a bounded, unshadowed
 external option's consistent literal default/d declaration. It preserves rendering
 semantics and reports unsupported or ambiguous facts without inventing a value.
@@ -708,9 +716,9 @@ format. Empty generation prefixes remain valid; emitting partial frames retain
 strict native terminal checks. Source split/index transforms are preserved in
 both resolved values and macro-expansion provenance, including typed list
 intermediates, so completion replay follows the original template. The focused
-[format-analysis](../loomify/text/jinja/testing/format_analysis_test.cc),
+[format-analysis](../text/analysis/testing/format_analysis_test.cc),
 [token-policy](../loomify/testing/token_policy_test.cc) and
-[completion](../loomify/testing/output_emitter_test.cc) tests exercise these seams.
+[completion](../text/serve/testing/output_emitter_test.cc) tests exercise these seams.
 
 Ornith 1.0 and 1.5 9B Q4_K_M ordinary CHAT packages reuse the existing qwen35
 configuration/model sequence and generated text controls from their original
@@ -722,15 +730,15 @@ checkpoints and full-model numerical fidelity remain outside this envelope. Use
 [the local smoke command](../../build_tools/loomify-smoke.py) with explicit external
 GGUF/tokenizer paths to repeat a bounded run without another model-specific tool.
 
-The [native proof consumer](../loomify/text/jinja/testing/consumer.BUILD.bazel)
+The [native proof consumer](../jinja/testing/consumer.BUILD.bazel)
 executes generated SOURCE and bytecode against the independent
 [Jinja reference](../text/testing/reference.py) and
-[cases](../loomify/text/jinja/testing/cases.json). Complete-template coverage includes
+[cases](../jinja/testing/cases.json). Complete-template coverage includes
 Llama, plain ChatML, Qwen2.5, Qwen3, Qwen3.5, Gemma, Spark and LFM3, together with focused
-[arithmetic/item](../loomify/text/jinja/testing/c1_cases.json) and
-[namespace/string](../loomify/text/jinja/testing/c2_cases.json) witnesses, plus
-[macro/traversal](../loomify/text/jinja/testing/c3_cases.json) and
-[full-template mutation](../loomify/text/jinja/testing/c3_profile_mutations.json)
+[arithmetic/item](../jinja/testing/c1_cases.json) and
+[namespace/string](../jinja/testing/c2_cases.json) witnesses, plus
+[macro/traversal](../jinja/testing/c3_cases.json) and
+[full-template mutation](../jinja/testing/c3_profile_mutations.json)
 cases. Deferred float comparisons preserve numeric value, signed zero and exact
 surrounding bytes; the independent reference also checks native token IDs against
 HF tokenization of the actual output. Original Jinja bytes and IDs remain distinct.
@@ -745,7 +753,7 @@ Historical content projection and continued USER rendering preserve forward
 transformed value rather than inheriting facts from the original content.
 Replacement of generated assistant content and inferred inverse codecs remain
 unsupported.
-Focused [list/string/consumer cases](../loomify/text/jinja/testing/c4_cases.json) cover
+Focused [list/string/consumer cases](../jinja/testing/c4_cases.json) cover
 ownership, macro-local state, generation scope, replacement and reject consumers.
 LFM3's richer tool inputs are
 compiler-language witnesses; they do not enable richer serving request behavior.
@@ -773,18 +781,25 @@ Completion retains the executed history prefix and serializes the new turn;
 the next full Jinja prompt and existing native prefix checks decide reuse.
 Actual generated-package and live Serve qualification remain acceptance gates.
 
-[Template analysis](../loomify/template_analysis.h) constructs owned selectors,
+[Serve preparation](../text/serve/template_analysis.h) consumes pure format
+analysis and constructs owned compiled selectors,
 source-derived reasoning metadata and the real continued-USER product. Templates
 without an external effort option need no native discovery execution. Effort
 metadata uses the existing ordered input construction only until its first active
 source-valid context, then checks the finite source domain; an invalid first active
 context fails rather than searching for a replacement. USER unavailability remains
 a precise optional diagnostic and does not disable structured chat.
-The [test-only qualifier](../loomify/testing/template_qualification.h) retains
+The [test-only qualifier](../text/serve/testing/template_qualification.h) retains
 independent full-assistant recipes, projection/selector counterexamples, startup
 and tool-capture checks, and route/shape coverage. Ordinary export does not invoke
 that suite or require synthetic coverage. Context construction, normalization and
 pattern lowering are shared implementations rather than copied test algorithms.
+The [staged facade](../text/serve/text_control.h) preserves the package sequence:
+compile consumed bindings, prepare token globals in Loomify, analyze/discover,
+finalize token suffix policy in Loomify, then emit/combine Serve controls with
+the same live original-source owner. [Native LINK](../loom/native_linking.h)
+and concrete-root checking are shared separately; numerical normalization stays
+between those operations in Loomify.
 
 Arbitrary Jinja compilation, tokenizer reconstruction from GGUF alone, media,
 sampling and general reasoning/tool support are not implied. A reusable operation

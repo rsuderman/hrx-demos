@@ -3,7 +3,7 @@
 // Pure generated input/metadata hooks. Actual host acceptance uses the public
 // pinned text_request_check process in check_reference.py, not a private
 // ChatVM.
-#include "lib/loomify/template_probe_runner.h"
+#include "lib/jinja/native/template_runner.h"
 #include "iree/base/internal/json.h"
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
 #include "iree/tokenizer/tokenizer.h"
@@ -164,7 +164,7 @@ TEST_P(GeneratedPackageFactsTest, InputModesCapacityAndSourceMetadata) {
         View(json), iree_allocator_system(), &raw)));
     std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> tokenizer(
         raw, iree_tokenizer_free);
-    jinja::GeneratedInputRenderer input{
+    jinja::GeneratedTemplate input{
         source + kInputWrapper, "test.prepared_input", {}};
     std::unique_ptr<jinja::PreparedTemplate> prepared;
     std::string error;
@@ -209,7 +209,7 @@ TEST_P(GeneratedPackageFactsTest, InputModesCapacityAndSourceMetadata) {
             << error;
         EXPECT_EQ(actual, Bytes(ids));
       }
-    jinja::GeneratedInputRenderer metadata{
+    jinja::GeneratedTemplate metadata{
         source + kMetadataWrapper, "test.metadata", {}};
     ASSERT_TRUE(jinja::PreparedTemplate::Prepare(
         metadata, root, Env("TEST_TMPDIR"), GetParam(), &prepared, &error))

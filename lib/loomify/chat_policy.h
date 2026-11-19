@@ -8,10 +8,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
-namespace hrx::loomify_gguf {
-namespace jinja {
+namespace hrx::text::serve {
 struct TemplateAnalysisOptions;
 }
+namespace hrx::loomify_gguf {
 struct ChatTemplateSelection {
   std::string source_key;
   std::optional<std::string> template_name;
@@ -41,7 +41,7 @@ bool PrepareGeneratedText(
     const ChatTemplateSelection &, FILE *gguf, const model::TextMetadata &,
     const std::optional<PublicationTokenFacts> &,
     std::string_view tokenizer_json,
-    const jinja::TemplateAnalysisOptions &analysis_options,
+    const hrx::text::serve::TemplateAnalysisOptions &analysis_options,
     PreparedTextControl *out, std::string *error);
 
 // Source selection is independent of control compilation and numerical

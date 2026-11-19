@@ -53,15 +53,8 @@ cc_binary(
 
 exports_files(
     [
-        "completion_test.cc",
         "emit_tensor_facts.cc",
         "reflect_parameters.cc",
-        "input_environment_test.cc",
-        "output_emitter_test.cc",
-        "template_analysis_test.cc",
-        "template_qualification.cc",
-        "template_qualification.h",
-        "template_probe_runner_test.cc",
         "gemma3_configuration_test.cc",
         "configuration_test.cc",
         "numerical_builder_test.cc",
@@ -250,9 +243,9 @@ cc_test(
     deps = [
         "//lib/loomify:architecture_selection",
         "//lib/loomify:chat_policy",
-        "//lib/loomify:template_analysis",
-        "//lib/loomify:template_probe_runner",
-        "//lib/loomify/text/jinja:compiler",
+        "//lib/text/serve:template_analysis",
+        "//lib/jinja/native:template_runner",
+        "//lib/jinja:compiler",
         "//lib/loomify:token_policy",
         "//tools/model:text_metadata",
         "@hrx_system//runtime/src/iree/base",

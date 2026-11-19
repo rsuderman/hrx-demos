@@ -1,0 +1,45 @@
+load("@hrx_system//build_tools/bazel:cc.bzl", "iree_cc_library")
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+
+package(default_visibility = ["//visibility:public"])
+
+iree_cc_library(
+    name = "template_runner",
+    srcs = ["template_runner.cc"],
+    hdrs = ["template_runner.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [
+        "//lib/loom:native_linking",
+        "//lib/jinja:compiler",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/vm",
+        "@hrx_system//loom/src/loom/runtime/program",
+        "@hrx_system//loom/src/loom/runtime/program:input",
+        "@hrx_system//loom/src/loom/runtime/program:json",
+        "@hrx_system//runtime/src/iree/base",
+        "@hrx_system//runtime/src/iree/vm",
+    ],
+)
+
+cc_test(
+    name = "template_runner_test",
+    srcs = ["testing/template_runner_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/text/common:jinja.loom",
+        "//lib/text/common:unicode_case_data.loom",
+        "//lib/text/common:unicode_case.loom",
+        "//lib/text/common:unicode_collections.loom",
+        "//lib/text/common:json.loom",
+        "//lib/text/common:strings.loom",
+    ],
+    linkstatic = True,
+    deps = [
+        ":template_runner",
+        "//lib/jinja:compiler",
+        "@googletest//:gtest_main",
+    ],
+)

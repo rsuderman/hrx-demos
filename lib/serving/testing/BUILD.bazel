@@ -68,7 +68,7 @@ cc_test(
         "//lib/loomify:configuration_fixture",
         "//lib/loomify:token_policy",
         "//lib/loomify:native_linking",
-        "//lib/loomify:template_probe_runner",
+        "//lib/jinja/native:template_runner",
         "//lib/text/testing:selected_policy",
         "@hrx_system//loom/binding/c:loomc",
         "@hrx_system//loom/binding/c/target/vm",

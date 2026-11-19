@@ -4,7 +4,7 @@
 #include "lib/loomify/linking.h"
 #include "lib/loomify/chat_policy.h"
 #include "lib/loomify/token_policy.h"
-#include "lib/loomify/template_analysis.h"
+#include "lib/text/serve/template_analysis.h"
 #include "lib/serving/library_resources.h"
 #include <cstdio>
 #include <cstdint>
@@ -207,7 +207,7 @@ bool ConfigurePackageData(
                 "cannot resolve text preparation scratch: " + ec.message());
   // Each CPU preparation owns its unique scratch children and destroys them
   // before returning. Inspection never uses or creates the publication path.
-  const jinja::TemplateAnalysisOptions analysis_options{
+  const hrx::text::serve::TemplateAnalysisOptions analysis_options{
       build.library_root, scratch_parent.string(), false};
   PreparedTextControl text;
   if (!PrepareGeneratedText(selected, input.get(), text_metadata,

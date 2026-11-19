@@ -67,10 +67,10 @@ iree_cc_library(
     ],
     deps = [
         "//lib/loomify:native_linking",
-        "//lib/loomify:template_analysis",
+        "//lib/text/serve:template_analysis",
         "//lib/loomify:token_policy",
-        "//lib/loomify/text/jinja:compiler",
-        "//lib/loomify/text/jinja:request_emitter",
-        "//lib/loomify/text/jinja:output_emitter",
+        "//lib/jinja:compiler",
+        "//lib/text/serve:request_emitter",
+        "//lib/text/serve:output_emitter",
     ],
 )

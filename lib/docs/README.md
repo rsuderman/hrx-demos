@@ -11,7 +11,12 @@ owns model sequencing, temporary storage and preparation records.
 - [Examples](examples.md): actual Loomcxx imports and the independent F32 embedding example.
 
 `lib/architectures/{llama,qwen35,gemma3}` contains maintained model, preparation and
-execution programs. `lib/loomify/text/jinja` generates source-derived text controls;
+execution programs. `lib/jinja` owns the reusable parser, AST tools and compiler;
+`lib/text/analysis` owns pure source-derived chat descriptions and selectors, and
+`lib/text/serve` owns fixed-hook generation, optional native discovery and staged
+text-control composition. `lib/jinja/native` provides optional template execution
+over the strict native-link primitives in `lib/loom`. Loomify keeps GGUF/token
+preparation and package policy above these libraries;
 `lib/text/generated_input` and `lib/text/output` own their neutral runtime helpers.
 `lib/text/common` owns shared text helpers and `lib/serving` owns the shared greedy
 request policy. Complete Qwen attention/GDN layers retain their internal FFNs.

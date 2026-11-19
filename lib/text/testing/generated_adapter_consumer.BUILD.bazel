@@ -14,7 +14,7 @@ cc_test(
     copts = ["-std=c++17"],
     linkstatic = True,
     deps = [
-        "//lib/loomify:template_probe_runner",
+        "//lib/jinja/native:template_runner",
         "@hrx_system//runtime/src/iree/base",
         "@hrx_system//runtime/src/iree/base/internal:json",
         "@hrx_system//runtime/src/iree/tokenizer:tokenizer",

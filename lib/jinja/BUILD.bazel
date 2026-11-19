@@ -1,0 +1,69 @@
+load("@hrx_system//build_tools/bazel:cc.bzl", "iree_cc_library")
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+
+package(default_visibility = ["//visibility:public"])
+
+iree_cc_library(
+    name = "ast",
+    srcs = [],
+    hdrs = ["ast.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [],
+)
+
+iree_cc_library(
+    name = "diagnostic",
+    srcs = ["diagnostic.cc"],
+    hdrs = ["diagnostic.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [],
+)
+
+iree_cc_library(
+    name = "ast_tools",
+    srcs = ["ast_tools.cc"],
+    hdrs = ["ast_tools.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [":ast"],
+)
+
+iree_cc_library(
+    name = "parser",
+    srcs = ["parser.cc"],
+    hdrs = ["parser.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [
+        ":ast",
+        ":diagnostic",
+    ],
+)
+
+iree_cc_library(
+    name = "source",
+    srcs = ["source_template.cc"],
+    hdrs = ["source_template.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [
+        ":parser",
+        ":ast_tools",
+    ],
+)
+
+iree_cc_library(
+    name = "compiler",
+    srcs = ["compiler.cc"],
+    hdrs = [
+        "compiler.h",
+        "emission.h",
+    ],
+    cxxopts = ["-std=c++17"],
+    deps = [
+        ":ast",
+        ":diagnostic",
+        ":parser",
+        ":source",
+    ],
+)

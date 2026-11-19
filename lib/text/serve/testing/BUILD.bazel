@@ -1,0 +1,166 @@
+load("@hrx_system//build_tools/bazel:cc.bzl", "iree_cc_library")
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+
+package(default_visibility = ["//visibility:public"])
+
+cc_test(
+    name = "completion_test",
+    srcs = ["completion_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/text/analysis/testing:format_source_fixtures",
+        "//lib/text/common:jinja.loom",
+        "//lib/text/common:unicode_case_data.loom",
+        "//lib/text/common:unicode_case.loom",
+        "//lib/text/common:unicode_collections.loom",
+        "//lib/text/common:json.loom",
+        "//lib/text/common:strings.loom",
+        "//lib/text/generated_input:environment.loom",
+        "//lib/text/generated_input:host.loom",
+        "//lib/text/generated_input:request.loom",
+        "//lib/text/output:json_calls.loom",
+        "//lib/text/output:schema.loom",
+        "//lib/text/output:stream.loom",
+        "//lib/text/output:tagged_calls.loom",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/text/serve:template_analysis",
+        "//lib/text/serve:discovery_support",
+        "//lib/text/serve:pattern_lowering",
+        "//lib/jinja/native:template_runner",
+        "//lib/loomify:token_policy",
+        "//lib/jinja:compiler",
+        "//lib/text/analysis:selector",
+        "//lib/text/analysis:format_analysis",
+        "//lib/text/serve:output_emitter",
+        "//lib/text/serve:request_emitter",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "output_emitter_test",
+    srcs = ["output_emitter_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/text/analysis/testing:format_source_fixtures",
+        "//lib/serving:greedy.loom",
+        "//lib/serving:request_check.loom",
+        "//lib/text/common:identity.loom",
+        "//lib/text/common:jinja.loom",
+        "//lib/text/common:unicode_case_data.loom",
+        "//lib/text/common:unicode_case.loom",
+        "//lib/text/common:unicode_collections.loom",
+        "//lib/text/common:json.loom",
+        "//lib/text/common:strings.loom",
+        "//lib/text/generated_input:environment.loom",
+        "//lib/text/generated_input:host.loom",
+        "//lib/text/generated_input:prepare.loom",
+        "//lib/text/generated_input:request.loom",
+        "//lib/text/output:json_calls.loom",
+        "//lib/text/output:schema.loom",
+        "//lib/text/output:stream.loom",
+        "//lib/text/output:tagged_calls.loom",
+        "@hrx_system//loom/src/loom/serve/testing:text_request_check",
+    ],
+    env = {
+        "LOOMIFY_TEXT_REQUEST_CHECK": "$(rootpath @hrx_system//loom/src/loom/serve/testing:text_request_check)",
+    },
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:chat_policy",
+        "//lib/loomify:native_linking",
+        "//lib/text/serve:template_analysis",
+        "//lib/text/serve:discovery_support",
+        "//lib/text/serve:pattern_lowering",
+        "//lib/jinja/native:template_runner",
+        "//lib/jinja:compiler",
+        "//lib/text/analysis:selector",
+        "//lib/text/analysis:format_analysis",
+        "//lib/text/serve:output_emitter",
+        "//lib/text/serve:request_emitter",
+        "//tools/model:text_metadata",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/vm",
+        "@hrx_system//runtime/src/iree/base",
+        "@hrx_system//runtime/src/iree/base/internal:json",
+    ],
+)
+
+cc_test(
+    name = "input_environment_test",
+    srcs = ["input_environment_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/text/common:jinja.loom",
+        "//lib/text/common:unicode_case_data.loom",
+        "//lib/text/common:unicode_case.loom",
+        "//lib/text/common:unicode_collections.loom",
+        "//lib/text/common:json.loom",
+        "//lib/text/common:strings.loom",
+        "//lib/text/generated_input:environment.loom",
+        "//lib/text/generated_input:request.loom",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/jinja/native:template_runner",
+        "//lib/jinja:compiler",
+        "//lib/text/analysis:selector",
+        "//lib/text/analysis:format_analysis",
+        "//lib/text/serve:request_emitter",
+        "@googletest//:gtest_main",
+        "@hrx_system//runtime/src/iree/base",
+        "@hrx_system//runtime/src/iree/base/internal:json",
+    ],
+)
+
+cc_test(
+    name = "template_analysis_test",
+    srcs = ["template_analysis_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/text/analysis/testing:format_source_fixtures",
+        "//lib/text/common:jinja.loom",
+        "//lib/text/common:unicode_case_data.loom",
+        "//lib/text/common:unicode_case.loom",
+        "//lib/text/common:unicode_collections.loom",
+        "//lib/text/common:json.loom",
+        "//lib/text/common:strings.loom",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/text/serve:template_analysis",
+        "//lib/text/serve:discovery_support",
+        "//lib/text/serve:pattern_lowering",
+        "//lib/jinja/native:template_runner",
+        "//lib/text/serve/testing:template_qualification",
+        "//lib/jinja:compiler",
+        "//lib/text/analysis:selector",
+        "//lib/text/analysis:format_analysis",
+        "@googletest//:gtest_main",
+    ],
+)
+
+iree_cc_library(
+    name = "template_qualification",
+    testonly = True,
+    srcs = ["template_qualification.cc"],
+    hdrs = ["template_qualification.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [
+        "//lib/text/serve:template_analysis",
+        "//lib/text/serve:discovery_support",
+        "//lib/text/serve:pattern_lowering",
+        "//lib/jinja/native:template_runner",
+        "//lib/jinja:compiler",
+        "//lib/text/analysis:selector",
+        "//lib/text/analysis:format_analysis",
+        "@hrx_system//runtime/src/iree/base",
+        "@hrx_system//runtime/src/iree/base/internal:json",
+    ],
+)

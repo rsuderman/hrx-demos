@@ -3,9 +3,9 @@
 #include "lib/loomify/token_policy.h"
 #include "lib/loomify/chat_policy.h"
 #include "lib/loomify/publication_internal.h"
-#include "lib/loomify/template_analysis.h"
-#include "lib/loomify/text/jinja/format_analysis.h"
-#include "lib/loomify/template_probe_runner.h"
+#include "lib/text/serve/template_analysis.h"
+#include "lib/text/analysis/format_analysis.h"
+#include "lib/jinja/native/template_runner.h"
 #include "tools/model/text_metadata.h"
 #include "gtest/gtest.h"
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
@@ -50,7 +50,7 @@ std::string PreparationSource(bool default_feature = false) {
          "{% if enabled %}{{ '[bright]' }}{% else %}{{ '[assistant]' }}{% endif %}"
          "{% endif %}";
 }
-jinja::TemplateAnalysisOptions PreparationOptions(bool bytecode) {
+hrx::text::serve::TemplateAnalysisOptions PreparationOptions(bool bytecode) {
   const char *runfiles = std::getenv("TEST_SRCDIR");
   const char *workspace = std::getenv("TEST_WORKSPACE");
   const char *scratch = std::getenv("TEST_TMPDIR");
@@ -62,9 +62,9 @@ jinja::TemplateAnalysisOptions PreparationOptions(bool bytecode) {
               .string(),
           scratch ? scratch : "", bytecode};
 }
-jinja::GeneratedInputRenderer
+jinja::GeneratedTemplate
 PreparedChatProduct(const PreparedTextControl &prepared) {
-  jinja::GeneratedInputRenderer product;
+  jinja::GeneratedTemplate product;
   product.entrypoint = "test.prepared_chat";
   product.helper_requirements = prepared.helper_requirements;
   product.source = prepared.source + R"(
@@ -96,10 +96,10 @@ std::string UserPreparationSource(bool needs_history = false) {
          "{{ m.content }}{% endif %}{{ '<|eot_id|>\\n' }}{% endfor %}"
          "{% if add_generation_prompt %}{{ '[assistant]' }}{% endif %}";
 }
-jinja::GeneratedInputRenderer
+jinja::GeneratedTemplate
 PreparedUserProduct(const PreparedTextControl &prepared, bool terminated,
                     bool include_user = true) {
-  jinja::GeneratedInputRenderer product;
+  jinja::GeneratedTemplate product;
   product.entrypoint = "test.prepared_user";
   product.helper_requirements = prepared.helper_requirements;
   product.source = prepared.source + R"(
@@ -130,9 +130,9 @@ std::string EncodedInputSource() {
          "{% else %}{{ '<|header|>' + m.content + '<|eot_id|>' }}{% endif %}"
          "{% endfor %}{% if add_generation_prompt %}{{ '<|header|>' }}{% endif %}";
 }
-jinja::GeneratedInputRenderer
+jinja::GeneratedTemplate
 PreparedEncodedInputProduct(const PreparedTextControl &prepared) {
-  jinja::GeneratedInputRenderer product;
+  jinja::GeneratedTemplate product;
   product.entrypoint = "test.prepared_input";
   product.helper_requirements = prepared.helper_requirements;
   // This wrapper marshals the hook arguments and returns only its live ID
@@ -1210,10 +1210,10 @@ TEST_F(TokenPolicyTest, EmptyAssistantRoutesDoNotWeakenTerminalBinding) {
         (emitting_alternative ? "{% else %}{{ '<partial>bad-terminal' }}"
                               : "") +
         suffix;
-    jinja::TextFormatAnalysis analysis;
+    hrx::text::analysis::TextFormatAnalysis analysis;
     jinja::Diagnostic diagnostic;
-    ASSERT_TRUE(jinja::AnalyzeTextFormat(source, "terminal-choice.jinja", {},
-                                         &analysis, &diagnostic))
+    ASSERT_TRUE(hrx::text::analysis::AnalyzeTextFormat(
+        source, "terminal-choice.jinja", {}, &analysis, &diagnostic))
         << diagnostic.message;
     ASSERT_FALSE(analysis.alternatives.empty());
     std::vector<std::string> frames;

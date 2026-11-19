@@ -1,0 +1,39 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+# Instantiate at an external package path's internal_consumer/BUILD.bazel.
+# This consumer uses the public compiler/JSON/input seams at the fixed pin.
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "jinja_compiler_test",
+    size = "large",
+    testonly = True,
+    srcs = ["//lib/jinja/testing:native_test_sources"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/text/common:strings.loom",
+        "//lib/text/common:json.loom",
+        "//lib/text/common:jinja.loom",
+        "//lib/text/common:unicode_case_data.loom",
+        "//lib/text/common:unicode_case.loom",
+        "//lib/text/common:unicode_collections.loom",
+        "//lib/text/qwen35:templates/c3cf9e34.jinja",
+        "//lib/text/spark:templates/93d6aa90.jinja",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/jinja/native:template_runner",
+        "//lib/jinja:compiler",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/vm",
+        "@hrx_system//loom/src/loom/runtime/program:json",
+        "@hrx_system//loom/src/loom/runtime/program:input",
+        "@hrx_system//loom/src/loom/runtime/program:program",
+        "@hrx_system//runtime/src/iree/base",
+        "@hrx_system//runtime/src/iree/base/internal:json",
+        "@hrx_system//runtime/src/iree/tokenizer:tokenizer",
+        "@hrx_system//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
+        "@hrx_system//runtime/src/iree/vm",
+        "@googletest//:gtest_main",
+    ],
+)

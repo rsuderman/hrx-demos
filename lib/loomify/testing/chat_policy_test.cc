@@ -72,10 +72,10 @@ struct SourceFixture {
 class GeneratedTextSource : public ::testing::TestWithParam<SourceFixture> {};
 TEST_P(GeneratedTextSource, BuildsOwnedGeneratedControlsFromActualSource) {
   const auto &fixture = GetParam();
-  jinja::TextFormatBindings globals;
+  hrx::text::analysis::TextFormatBindings globals;
   globals.strings = {{"bos_token", "SOURCE_BOS_FIXTURE"},
                      {"eos_token", "SOURCE_EOS_FIXTURE"}};
-  jinja::GeneratedInputRenderer generated;
+  jinja::GeneratedTemplate generated;
   std::string error;
   ASSERT_TRUE(testing::BuildSelectedText(fixture.path, globals,
                                          fixture.terminal, &generated, &error))
@@ -129,9 +129,9 @@ TEST(GeneratedTextComponents, UncataloguedSourceOwnsDeterministicProducts) {
       "{{ bos_token }}{% for m in messages %}"
       "{{ '<uncatalogued>' + m.role + ':' + m.content + '<END>' }}{% endfor %}"
       "{% if add_generation_prompt %}{{ '<uncatalogued>assistant:' }}{% endif %}";
-  jinja::TextFormatBindings globals;
+  hrx::text::analysis::TextFormatBindings globals;
   globals.strings["bos_token"] = "EXPLICIT_GLOBAL";
-  jinja::GeneratedInputRenderer first, second;
+  jinja::GeneratedTemplate first, second;
   std::string error;
   ASSERT_TRUE(testing::BuildTextComponents(source, "uncatalogued.jinja",
                                            globals, "<END>", &first, &error))
@@ -147,7 +147,7 @@ TEST(GeneratedTextComponents, UncataloguedSourceOwnsDeterministicProducts) {
   EXPECT_FALSE(first.source.empty());
 }
 TEST(GeneratedTextComponents, UnsupportedSourcePreservesOwnedOutput) {
-  jinja::GeneratedInputRenderer generated;
+  jinja::GeneratedTemplate generated;
   generated.source = "previous source";
   generated.helper_requirements = {"previous helper"};
   std::string error;
