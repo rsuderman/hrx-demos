@@ -90,7 +90,8 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       if (!p.Tensor(t, "expert_router", E, 256, {0}, l.index, 2) ||
           !p.TensorShape(t, "expert_gate", {E, F, 256}, {12}, l.index) ||
           !p.TensorShape(t, "expert_up", {E, F, 256}, {12}, l.index) ||
-          !p.TensorShape(t, "expert_down", {F, E, 256}, {12}, l.index) ||
+          !p.TensorShape(t, "expert_down", {F, E, 256}, {12, 13, 14},
+                         l.index) ||
           !p.Tensor(t, "shared_router", E, 1, {0}, l.index,
                     Role(t, "shared_router") ? Role(t, "shared_router")->rank
                                              : 1) ||

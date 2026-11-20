@@ -65,7 +65,15 @@ class Actual:
             in (
                 (8, 6)
                 if geometry == [2304, 896, 64, 8]
-                else (12, 13, 14, 8, 6) if self.geometry_only else (12, 14)
+                else (
+                    (12, 13, 14, 8, 6)
+                    if self.geometry_only
+                    else (
+                        (12, 13, 14)
+                        if facts["architecture"] == "qwen35moe"
+                        else (12, 14)
+                    )
+                )
             ),
             "unsupported finite-profile down tag",
         )
@@ -75,7 +83,6 @@ class Actual:
         )
         self.g1 = not self.geometry_only and facts["architecture"] == "qwen35moe"
         self.shared_operation = self.g1 or self.geometry_only
-        require(not self.g1 or tag == 12, "G1 cached witness has Q4 down")
         self.hidden, self.experts = (
             (geometry[1], geometry[2])
             if self.geometry_only

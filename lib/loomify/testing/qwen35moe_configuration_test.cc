@@ -127,6 +127,52 @@ TEST(Qwen35Moe, CompleteFactsPreserveHybridOrdinalsAndTrueExpertRanks) {
   EXPECT_EQ(f.source.find("@loomify.config.layer_ffn("), std::string::npos);
   EXPECT_EQ(f.parameters.size(), 733u);
 }
+TEST(Qwen35Moe, MixedExpertDownFormatsPreserveEachLayerBinding) {
+  auto c = Catalog();
+  const std::string suffix = ".ffn_down_exps.weight";
+  for (auto &t : c.tensors) {
+    if (t.name.size() >= suffix.size() &&
+        t.name.compare(t.name.size() - suffix.size(), suffix.size(), suffix) ==
+            0) {
+      const auto end = t.name.find('.', 4);
+      const auto layer = std::stoul(t.name.substr(4, end - 4));
+      t.storage_type = layer == 0 ? 12 : layer < 37 ? 13 : 14;
+    }
+  }
+  uint64_t next = 4096;
+  for (auto &t : c.tensors) {
+    const uint64_t elements = uint64_t(t.normalized_extents[0]) *
+                              uint64_t(t.normalized_extents[1]) *
+                              uint64_t(t.normalized_extents[2]);
+    const uint64_t block_bytes = t.storage_type == 13 ? 176 : 210;
+    if (t.storage_type == 13 || t.storage_type == 14)
+      t.byte_size = elements / 256 * block_bytes;
+    t.absolute_offset = next;
+    next += (t.byte_size + 31) / 32 * 32;
+  }
+  c.file_size = next;
+  model::ModelDescriptor m;
+  ConfigurationFacts f;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &f, &error))
+      << error;
+  ASSERT_EQ(m.layers.size(), 40u);
+  for (const auto &layer : m.layers) {
+    const auto tag = layer.index == 0 ? 12u : layer.index < 37 ? 13u : 14u;
+    const auto down =
+        std::find_if(layer.tensors.begin(), layer.tensors.end(),
+                     [](const auto &t) { return t.role == "expert_down"; });
+    ASSERT_NE(down, layer.tensors.end());
+    EXPECT_EQ(down->tensor.storage_type, tag);
+    EXPECT_EQ(down->tensor.byte_size, uint64_t(512) * 2048 * 256 / 256 *
+                                          (tag == 12   ? 144
+                                           : tag == 13 ? 176
+                                                       : 210));
+  }
+  EXPECT_EQ(f.parameters.size(), 733u);
+}
+
 TEST(Qwen35Moe, RejectsMissingRankExtentAndPerLayerEncodingChanges) {
   for (const char *suffix :
        {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight",
