@@ -712,3 +712,23 @@ cc_test(
     1,
     17,
 ]]
+
+genrule(
+    name = "combine_gptoss_fixtures",
+    testonly = True,
+    srcs = ["fixtures.py"],
+    outs = ["combine_gptoss_checks.loom"],
+    cmd = "python3 $(location fixtures.py) $@ combine_gptoss",
+)
+
+loom_provider_checks(
+    name = "combine_gptoss",
+    checks = [":combine_gptoss_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "combine_gptoss_provider",
+    provider_srcs = [
+        "//lib/kernels/experts:common.loom",
+        "//lib/kernels/routing:weighted_top8.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+)

@@ -523,3 +523,20 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+exports_files(
+    ["gptoss_configuration_test.cc"],
+    visibility = ["//lib/loomify:__pkg__"],
+)
+
+iree_cc_library(
+    name = "gptoss_fixture",
+    testonly = True,
+    hdrs = ["gptoss_fixture.h"],
+    cxxopts = _CXXOPTS,
+    visibility = [
+        "//lib/loomify:__pkg__",
+        "//lib/architectures/gpt-oss:__pkg__",
+    ],
+    deps = ["//tools/model:model_descriptor"],
+)

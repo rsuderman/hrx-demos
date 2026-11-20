@@ -604,7 +604,38 @@ contracts and a direct mutation-sensitive OAI activation witness. Selected
 actual GPT-OSS first/last-layer fullK rows and matching biases exercise experts
 0/1/15/17/31 with predeclared binary-conditioned inputs and unchanged routed
 contraction budgets. This is component coverage; complete GPT-OSS assembly,
-attention/output policy, text and Serve qualification remain separate.
+attention/output numerical execution, text and Serve qualification remain separate.
+
+### GPT-OSS numerical assembly
+
+The [GPT-OSS reader](../../tools/model/architectures/gpt-oss.cc) binds the
+complete GGUF layer roles, including all four attention biases, learned sinks,
+router bias and rank3 MXFP4 experts with rank2 biases. The
+[configuration producer](../loomify/architectures/gpt-oss.cc) checks every
+selected tensor identity, rank, codec, encoded extent and span. Actual geometry
+and YaRN facts drive the shared Qwen3 model loop; two family providers compose
+[attention](../programs/gpt-oss/attention.loom) and
+[FFN](../programs/gpt-oss/ffn.loom) operations without duplicating that loop.
+
+The sequence uses Q5_0 embedding, biased QKV with full-H64 YaRN, alternating
+local128/global sink attention, biased output projection, RMS/biased-logit top4,
+OAI biased experts, ordered weighted combine and final normalization/Q8 head.
+The Q5_0 gather shares the projection word decoder and Q5_1 row traversal while
+preserving multiply-only signed zero. Canonical Q5_0/Q8_0 native admission and
+head scratch sizing retain logical block32 widths and physical packet rounding.
+Source-derived publication maps endoftext/call/return to the existing terminal
+without stopping at the nonterminal Harmony channel end.
+
+[Native fixtures](../loomify/testing/gptoss_configuration_test.cc) and
+[strict assembly tests](../architectures/gpt-oss/testing/materialization_test.cc)
+cover synthetic and supplied actual 459-tensor/24-layer headers, complete
+SOURCE/bytecode numerical roots at capacities1/8/17, and wrong/missing role,
+rank, codec, extent, span and schedule rejection. Independent device fixtures
+cover bias+YaRN, packet-tail Q8 head, Q5_0 gather/guards/signed zero, D2880
+weighted combine and numerical stop publication with existing-profile contrasts.
+This is numerical assembly coverage, **not complete model support**. Actual
+composed model/state fidelity, original-template/full-ID text and bounded Serve
+qualification remain outstanding.
 
 ### Text-only QwenVL decoder profiles
 

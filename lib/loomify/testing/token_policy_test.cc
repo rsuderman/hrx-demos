@@ -945,6 +945,72 @@ TEST_F(TokenPolicyTest, OnlyExplicitNativeMarkersAddAtomicObligations) {
                                    &error));
   EXPECT_NE(error.find("missing required atomic marker"), std::string::npos);
 }
+TEST_F(TokenPolicyTest,
+       HarmonyPublicationResolvesRawVocabularyAndPreservesStops) {
+  for (int invalid = 0; invalid < 5; ++invalid) {
+    std::vector<std::string> tokens{"ordinary", "<|return|>", "<|call|>",
+                                    "<|endoftext|>", "<|end|>"};
+    if (invalid == 1)
+      tokens[2] = "missing-call";
+    if (invalid == 2)
+      tokens.push_back("<|endoftext|>");
+    if (invalid == 3)
+      tokens.push_back("<|return|>");
+    std::string bytes = "GGUF";
+    Number(bytes, 3, 4);
+    Number(bytes, 0, 8);
+    Number(bytes, 3, 8);
+    String(bytes, "general.architecture");
+    Number(bytes, 8, 4);
+    String(bytes, "gpt-oss");
+    String(bytes, "tokenizer.ggml.tokens");
+    Number(bytes, 9, 4);
+    Number(bytes, 8, 4);
+    Number(bytes, tokens.size(), 8);
+    for (auto &piece : tokens)
+      String(bytes, piece);
+    String(bytes, "tokenizer.ggml.eos_token_id");
+    Number(bytes, 4, 4);
+    Number(bytes, 1, 4);
+    bytes.resize((bytes.size() + 31) / 32 * 32, 0);
+    std::unique_ptr<FILE, decltype(&std::fclose)> input(std::tmpfile(),
+                                                        std::fclose);
+    ASSERT_TRUE(input);
+    ASSERT_EQ(std::fwrite(bytes.data(), 1, bytes.size(), input.get()),
+              bytes.size());
+    std::rewind(input.get());
+    model::GgufCatalog c;
+    model::TextMetadata metadata;
+    ASSERT_TRUE(model::ReadGgufCatalog(input.get(), &c, &error)) << error;
+    ASSERT_TRUE(model::ReadTextMetadata(input.get(), c, &metadata, &error))
+        << error;
+    if (invalid == 4)
+      for (auto &role : metadata.tokens)
+        if (role.source_key == "tokenizer.ggml.eos_token_id")
+          role.id = 4;
+    std::optional<PublicationTokenFacts> result = PublicationTokenFacts{};
+    result->configuration_source = "preserved";
+    const bool ok = DerivePublicationTokenFacts(input.get(), "gpt-oss",
+                                                metadata, &result, &error);
+    if (invalid) {
+      EXPECT_FALSE(ok) << invalid;
+      ASSERT_TRUE(result);
+      EXPECT_EQ(result->configuration_source, "preserved");
+      continue;
+    }
+    ASSERT_TRUE(ok) << error;
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->raw_stops.size(), 3u);
+    EXPECT_EQ(result->raw_stops[0].id, 3);
+    EXPECT_EQ(result->raw_stops[1].id, 2);
+    EXPECT_EQ(result->raw_stops[2].id, 1);
+    EXPECT_EQ(result->terminal_index, 2u);
+    EXPECT_EQ(
+        result->configuration_source,
+        "config.def @gpt-oss.publication.end_text_id = 3 : i32\nconfig.def @gpt-oss.publication.end_message_id = 2 : i32\nconfig.def @gpt-oss.publication.end_turn_id = 1 : i32\n");
+  }
+}
+
 TEST_F(TokenPolicyTest, PublicationUsesSourceIdsDespiteMalformedTemplate) {
   Open();
   ASSERT_FALSE(text.template_issues.empty());

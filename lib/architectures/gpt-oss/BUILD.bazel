@@ -1,0 +1,89 @@
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:model_assembly.bzl", "ordinary_products")
+load("//lib/architectures:assemblies.bzl", "assembly")
+
+package(default_visibility = ["//visibility:public"])
+
+ordinary_products(assembly("gpt-oss"))
+
+exports_files(["model.loom"])
+
+cc_test(
+    name = "materialization_test",
+    size = "small",
+    srcs = ["testing/materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":implementation",
+        ":implementation_text",
+        "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation_text",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//lib/loomify/testing:gptoss_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
+cc_test(
+    name = "materialization_real_assets_test",
+    size = "small",
+    srcs = ["testing/materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":implementation",
+        ":implementation_text",
+        "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation_text",
+    ],
+    defines = ["LOOMIFY_GPTOSS_REAL_ASSETS=1"],
+    linkstatic = True,
+    tags = ["manual"],
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//lib/loomify/testing:gptoss_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
+genrule(
+    name = "publication_fixtures",
+    testonly = True,
+    srcs = ["testing/publication_fixtures.py"],
+    outs = ["publication_checks.loom"],
+    cmd = "python3 $(location testing/publication_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "publication",
+    checks = [":publication_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "publication_provider",
+    provider_srcs = [
+        "//lib/programs/gpt-oss:publication.loom",
+        "//lib/kernels/publication:epoch_two_stops.loom",
+        "//lib/kernels/publication:two_stops.loom",
+    ],
+)

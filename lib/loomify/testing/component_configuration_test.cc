@@ -61,6 +61,64 @@ TEST(ComponentConfigurationTest,
   EXPECT_FALSE(CheckCanonicalProjection(unsupported, 256, 1, &result, nullptr));
 }
 
+TEST(ComponentConfigurationTest, Q5AndQ8AdmitCanonicalPacketTailsOnly) {
+  for (auto tag : {6u, 8u})
+    for (auto width : {160u, 224u, 2880u}) {
+      CanonicalProjectionFacts facts{};
+      auto t = Encoded(tag, width, 7);
+      EXPECT_TRUE(CheckCanonicalProjection(t, width, 7, &facts, nullptr));
+      t.byte_size--;
+      EXPECT_FALSE(CheckCanonicalProjection(t, width, 7, &facts, nullptr));
+    }
+  for (auto tag : {6u, 8u}) {
+    CanonicalProjectionFacts facts{};
+    EXPECT_FALSE(
+        CheckCanonicalProjection(Encoded(tag, 64, 7), 64, 7, &facts, nullptr));
+  }
+  for (auto tag : {2u, 3u, 7u, 20u}) {
+    for (auto width : {160u, 224u, 2880u}) {
+      CanonicalProjectionFacts facts{};
+      const auto t = Encoded(tag, width, 7);
+      std::string error;
+      EXPECT_FALSE(CheckCanonicalProjection(t, width, 7, &facts, &error));
+      EXPECT_NE(error.find("geometry"), std::string::npos);
+    }
+  }
+  // These codecs cannot encode this logical width. Require the geometry
+  // admission diagnostic, rather than accidentally testing only byte size.
+  for (auto tag : {12u, 14u, 41u}) {
+    CanonicalProjectionFacts facts{};
+    const auto t = Encoded(tag, 256, 7);
+    std::string error;
+    EXPECT_FALSE(CheckCanonicalProjection(t, 2880, 7, &facts, &error));
+    EXPECT_NE(error.find("geometry"), std::string::npos);
+  }
+}
+
+TEST(ComponentConfigurationTest,
+     PackedCapacityRoundsEveryRowBeforeMultiplication) {
+  Producer p;
+  p.Projection(Encoded(6, 2880, 7), 2880, 7);
+  p.ProjectionCapacities();
+  EXPECT_NE(p.text.str().find(
+                "@ggml.quantize_q8_1_x4.group_capacity = 11776 : index"),
+            std::string::npos);
+}
+
+TEST(ComponentConfigurationTest, Q5ZeroEmbeddingUsesTrueBlock32Extent) {
+  for (auto width : {32u, 2880u, 32768u}) {
+    OrdinaryEmbeddingFacts facts{};
+    auto t = Encoded(6, width, 17);
+    EXPECT_TRUE(CheckOrdinaryEmbedding(t, width, 17, &facts, nullptr));
+    EXPECT_EQ(facts.weight_bytes, 17u * (width / 32u) * 22u);
+    t.byte_size--;
+    EXPECT_FALSE(CheckOrdinaryEmbedding(t, width, 17, &facts, nullptr));
+  }
+  OrdinaryEmbeddingFacts facts{};
+  EXPECT_FALSE(
+      CheckOrdinaryEmbedding(Encoded(6, 32, 1), 33, 1, &facts, nullptr));
+}
+
 TEST(ComponentConfigurationTest, NewProjectionFormatsDoNotAdmitUnusedGathers) {
   for (const auto tag : {11u, 20u, 21u}) {
     const auto tensor = Encoded(tag, 256, 3);

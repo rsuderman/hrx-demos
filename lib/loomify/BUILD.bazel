@@ -107,6 +107,7 @@ iree_cc_library(
         "//lib/architectures/muse-glimmer:__pkg__",
         "//lib/architectures/laguna:__pkg__",
         "//lib/architectures/qwen3moe:__pkg__",
+        "//lib/architectures/gpt-oss:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
         "//lib/architectures/qwen35moe:__pkg__",
         "//lib/architectures/mistral3:__pkg__",
@@ -783,3 +784,41 @@ cc_test(
     ("qwenvl_configuration_test", False),
     ("qwenvl_real_assets_test", True),
 ]]
+
+cc_test(
+    name = "gptoss_configuration_test",
+    size = "small",
+    srcs = ["//lib/loomify/testing:gptoss_configuration_test.cc"],
+    copts = _CXXOPTS,
+    deps = [
+        ":architecture_selection",
+        ":architecture_types",
+        ":configuration",
+        "//lib/loomify/testing:gptoss_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "//tools/model:text_metadata",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "gptoss_configuration_real_assets_test",
+    size = "small",
+    srcs = ["//lib/loomify/testing:gptoss_configuration_test.cc"],
+    copts = _CXXOPTS,
+    defines = ["LOOMIFY_GPTOSS_REAL_ASSETS=1"],
+    tags = ["manual"],
+    deps = [
+        ":architecture_selection",
+        ":architecture_types",
+        ":configuration",
+        "//lib/loomify/testing:gptoss_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "//tools/model:text_metadata",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

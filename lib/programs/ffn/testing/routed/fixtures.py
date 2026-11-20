@@ -1929,12 +1929,12 @@ def main():
         if formats
         else (int(sys.argv[3]),) if len(sys.argv) > 3 else (1, 8, 16, 17)
     )
-    out = Emit()
+    out = Emit(model_width=2880, fanout=4) if stage == "combine_gptoss" else Emit()
     if stage in ("router", "all"):
         emit_router(out)
     if stage in ("pack", "all"):
         emit_pack(out)
-    if stage in ("combine", "all"):
+    if stage in ("combine", "combine_gptoss", "all"):
         emit_combine(out)
     if stage in ("activation", "all"):
         emit_activation(out)
@@ -1976,6 +1976,7 @@ def main():
         "router",
         "pack",
         "combine",
+        "combine_gptoss",
         "activation",
         "indexed",
         "composition",

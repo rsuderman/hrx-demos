@@ -1,19 +1,20 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-// F32 gather uses the same owned affine Q5_1 word codec as projection.
+// Q5_0/Q5_1 gathers share the owned projection word codec and row traversal.
+// Q5_0 remains multiply-only, preserving signed zero; Q5_1 adds its minimum.
 template.decl @ggml.block32.word(%tag: index, %weight: buffer, %row_origin: offset, %block: index, %word: index) -> (vector<4xi8>, f32, f32)
 
 template.decl @llm.token_embedding_q5_1_f32.row(%hidden_size: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
 
-template.def<@llm.token_embedding_q5_1_f32.row> device @llm_token_embedding_q5_1_f32_row(%hidden_size: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer) where [range(%hidden_size, 32, 32768), multiple_of(%hidden_size, 32)] {
+template.decl @llm.embedding.q5_row(%hidden_size: index, %tag: index, %block_bytes: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
+
+template.def<@llm.embedding.q5_row> device @llm_embedding_q5_row(%hidden_size: index, %tag: index, %block_bytes: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer) where [range(%hidden_size, 32, 32768), multiple_of(%hidden_size, 32), range(%tag, 6, 7)] {
   %four = index.constant 4 : index
   %eight = index.constant 8 : index
   %thirty_two = index.constant 32 : index
-  %twenty_four = index.constant 24 : index
   %threads = index.constant 256 : index
-  %tag = index.constant 7 : index
   %blocks = index.div %hidden_size, %thirty_two : index
-  %expected = index.mul %blocks, %twenty_four : index
+  %expected = index.mul %blocks, %block_bytes : index
   // Row stride is fixed by the encoding, not a separate device operand.
   %thread = kernel.workitem.id<x> : index
   %words = index.div %hidden_size, %four : index
@@ -29,10 +30,33 @@ template.def<@llm.token_embedding_q5_1_f32.row> device @llm_token_embedding_q5_1
     %values = vector.sitofp %codes : vector<4xi8> to vector<4xf32>
     %d_vector = vector.splat %d : vector<4xf32>
     %decoded = vector.mulf %values, %d_vector : vector<4xf32>
-    %m_vector = vector.splat %minimum : vector<4xf32>
-    %scaled = vector.addf %decoded, %m_vector : vector<4xf32>
+    %affine_tag = index.constant 7 : index
+    %affine = index.cmp eq, %tag, %affine_tag : index
+    %scaled = scf.if %affine -> (vector<4xf32>) {
+      %m_vector = vector.splat %minimum : vector<4xf32>
+      %value = vector.addf %decoded, %m_vector : vector<4xf32>
+      scf.yield %value : vector<4xf32>
+    } else {
+      scf.yield %decoded : vector<4xf32>
+    }
     %column = index.mul %packet, %four : index
     vector.store %scaled, %out[%column] : vector<4xf32>, view<[%hidden_size]xf32>
   }
+  template.return
+}
+
+template.decl @llm.token_embedding_q5_0_f32.row(%hidden_size: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
+
+template.def<@llm.token_embedding_q5_0_f32.row> device @llm_token_embedding_q5_0_f32_row(%hidden_size: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer) where [range(%hidden_size, 32, 32768), multiple_of(%hidden_size, 32)] {
+  %tag = index.constant 6 : index
+  %bytes = index.constant 22 : index
+  template.apply<@llm.embedding.q5_row>(%hidden_size, %tag, %bytes, %token, %output_origin, %weight, %output) : (index, index, index, i32, offset, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.token_embedding_q5_1_f32.row> device @llm_token_embedding_q5_1_f32_row(%hidden_size: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer) where [range(%hidden_size, 32, 32768), multiple_of(%hidden_size, 32)] {
+  %tag = index.constant 7 : index
+  %bytes = index.constant 24 : index
+  template.apply<@llm.embedding.q5_row>(%hidden_size, %tag, %bytes, %token, %output_origin, %weight, %output) : (index, index, index, i32, offset, buffer, buffer)
   template.return
 }

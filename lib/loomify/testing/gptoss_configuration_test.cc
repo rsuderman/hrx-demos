@@ -1,0 +1,207 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+#include "lib/loomify/configuration.h"
+#include "lib/loomify/publication.h"
+#include "tools/model/text_metadata.h"
+#include "lib/loomify/testing/gptoss_fixture.h"
+#include "gtest/gtest.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <set>
+namespace hrx::loomify_gguf {
+namespace {
+[[maybe_unused]] model::TensorBinding &Binding(model::ModelDescriptor &m,
+                                               const std::string &role) {
+  auto &v = m.layers.back().tensors;
+  auto i =
+      std::find_if(v.begin(), v.end(), [&](auto &b) { return b.role == role; });
+  if (i == v.end())
+    std::abort();
+  return *i;
+}
+void Preserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
+  ASSERT_EQ(c.tensors.size(), f.parameters.size());
+  std::set<std::string> seen;
+  for (const auto &p : f.parameters) {
+    ASSERT_TRUE(seen.insert(p.tensor.name).second);
+    const auto *t = model::FindTensor(c, p.tensor.name);
+    ASSERT_NE(t, nullptr);
+    EXPECT_EQ(t->rank, p.tensor.rank);
+    EXPECT_EQ(t->normalized_extents, p.tensor.normalized_extents);
+    EXPECT_EQ(t->storage_type, p.tensor.storage_type);
+    EXPECT_EQ(t->absolute_offset, p.tensor.absolute_offset);
+    EXPECT_EQ(t->byte_size, p.tensor.byte_size);
+  }
+}
+#ifndef LOOMIFY_GPTOSS_REAL_ASSETS
+TEST(GptOssConfiguration, CompleteLayerRolesAndDerivedFacts) {
+  auto c = testing::gptoss::Catalog(24, 201088);
+  model::ModelDescriptor m;
+  ConfigurationFacts f;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_EQ(m.layers.size(), 24u);
+  ASSERT_EQ(c.tensors.size(), 459u);
+  ASSERT_TRUE(m.routed_experts);
+  EXPECT_EQ(m.routed_experts->experts_per_token, 4u);
+  for (const auto &l : m.layers) {
+    EXPECT_EQ(l.attention_window, l.index % 2 ? 0u : 128u);
+    EXPECT_EQ(l.attention_ordinal, l.index);
+  }
+  EXPECT_FLOAT_EQ(m.rope.yarn_low, 8);
+  EXPECT_FLOAT_EQ(m.rope.yarn_high, 18);
+  EXPECT_FLOAT_EQ(m.rope.yarn_amplitude, 1 + 0.1f * std::log(32.0f));
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture.gguf", {17, 513}, &f, &error))
+      << error;
+  Preserved(c, f);
+  EXPECT_NE(f.source.find("@qwen3.model.output_tag = 8"), std::string::npos);
+  EXPECT_NE(f.source.find("@loomify.config.layer_gptoss_attention"),
+            std::string::npos);
+  EXPECT_EQ(Binding(m, "expert_gate").tensor.byte_size, 141004800u);
+  EXPECT_EQ(Binding(m, "expert_gate_bias").tensor.rank, 2u);
+}
+TEST(GptOssReader, RejectsMissingRolesRanksAndGeometry) {
+  for (const auto *name :
+       {"attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias",
+        "attn_sinks.weight", "ffn_gate_inp.bias", "ffn_gate_exps.bias",
+        "ffn_up_exps.bias", "ffn_down_exps.bias",
+        "post_attention_norm.weight"}) {
+    auto c = testing::gptoss::Catalog();
+    const auto full = std::string("blk.1.") + name;
+    c.tensors.erase(std::remove_if(c.tensors.begin(), c.tensors.end(),
+                                   [&](auto &t) { return t.name == full; }),
+                    c.tensors.end());
+    model::ModelDescriptor m;
+    m.name = "untouched";
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error)) << name;
+    EXPECT_EQ(m.name, "untouched");
+  }
+  for (auto field : std::vector<model::MetadataRecord>{
+           {"gpt-oss.expert_gating_func", 4, uint64_t{1}},
+           {"gpt-oss.expert_weights_norm", 7, true},
+           {"gpt-oss.expert_weights_scale", 6, 2.0},
+           {"gpt-oss.expert_shared_count", 4, uint64_t{1}},
+           {"gpt-oss.attention.sliding_window_pattern", 4, uint64_t{3}}}) {
+    auto c = testing::gptoss::Catalog();
+    c.metadata.push_back(field);
+    model::ModelDescriptor m;
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error)) << field.key;
+  }
+}
+TEST(GptOssConfiguration, RejectsInvalidRoleContractsAndPreservesOutput) {
+  for (const auto *role :
+       {"query_bias", "key_bias", "value_bias", "attention_output_bias",
+        "attention_sink", "expert_router", "expert_router_bias", "expert_gate",
+        "expert_up", "expert_down", "expert_gate_bias", "expert_up_bias",
+        "expert_down_bias"})
+    for (int kind = 0; kind < 7; ++kind) {
+      SCOPED_TRACE(role);
+      SCOPED_TRACE(kind);
+      model::ModelDescriptor m;
+      std::string error;
+      ASSERT_TRUE(
+          model::LoadModelDescriptor(testing::gptoss::Catalog(), &m, &error))
+          << error;
+      auto &t = Binding(m, role).tensor;
+      if (kind == 0)
+        t.rank = t.rank == 1 ? 2 : 1;
+      if (kind == 1)
+        t.storage_type = 1;
+      if (kind == 2)
+        t.normalized_extents[0]--;
+      if (kind == 3)
+        t.byte_size--;
+      if (kind == 4)
+        t.absolute_offset = std::numeric_limits<uint64_t>::max();
+      if (kind == 5)
+        t.name = "wrong.physical.name";
+      if (kind == 6) {
+        auto &v = m.layers.back().tensors;
+        v.erase(std::remove_if(v.begin(), v.end(),
+                               [&](auto &b) { return b.role == role; }),
+                v.end());
+      }
+      ConfigurationFacts f;
+      f.source = "untouched";
+      EXPECT_FALSE(DeriveConfiguration(m, "fixture", {}, &f, &error));
+      EXPECT_EQ(f.source, "untouched");
+      EXPECT_FALSE(error.empty());
+    }
+}
+TEST(GptOssConfiguration, RejectsUnsupportedScheduleAndExpertGeometry) {
+  for (int trial = 0; trial < 8; ++trial) {
+    model::ModelDescriptor m;
+    std::string error;
+    ASSERT_TRUE(
+        model::LoadModelDescriptor(testing::gptoss::Catalog(), &m, &error))
+        << error;
+    switch (trial) {
+    case 0:
+      m.layers.back().attention_window = 128;
+      break;
+    case 1:
+      m.layers.back().query_heads = 32;
+      break;
+    case 2:
+      m.layers.back().rope_enabled = false;
+      break;
+    case 3:
+      m.routed_experts->experts_per_token = 8;
+      break;
+    case 4:
+      m.routed_experts->shared_expert_count = 1;
+      break;
+    case 5:
+      m.rope.scaling_kind = "linear";
+      break;
+    case 6:
+      m.rope.yarn_high = 64;
+      break;
+    case 7:
+      m.layers.back().index = 0;
+      break;
+    }
+    ConfigurationFacts f;
+    EXPECT_FALSE(DeriveConfiguration(m, "fixture", {}, &f, &error)) << trial;
+  }
+}
+#else
+TEST(GptOssConfiguration, ActualCompleteHeader) {
+  const auto *path = std::getenv("HRX_GPTOSS_GGUF");
+  ASSERT_NE(path, nullptr) << "set immutable maintained GGUF";
+  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
+                                                     std::fclose);
+  ASSERT_TRUE(file);
+  model::GgufCatalog c;
+  model::ModelDescriptor m;
+  ConfigurationFacts f;
+  std::string error;
+  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &c, &error)) << error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_EQ(c.tensors.size(), 459u);
+  ASSERT_EQ(m.layers.size(), 24u);
+  ASSERT_TRUE(DeriveConfiguration(m, path, {17, 256}, &f, &error)) << error;
+  Preserved(c, f);
+  model::TextMetadata metadata;
+  std::optional<PublicationTokenFacts> publication;
+  ASSERT_TRUE(model::ReadTextMetadata(file.get(), c, &metadata, &error))
+      << error;
+  ASSERT_TRUE(DerivePublicationTokenFacts(file.get(), m.family, metadata,
+                                          &publication, &error))
+      << error;
+  ASSERT_TRUE(publication);
+  ASSERT_EQ(publication->raw_stops.size(), 3u);
+  EXPECT_EQ(publication->raw_stops[0].id, 199999);
+  EXPECT_EQ(publication->raw_stops[1].id, 200012);
+  EXPECT_EQ(publication->raw_stops[2].id, 200002);
+  EXPECT_EQ(publication->terminal_index, 2u);
+}
+#endif
+} // namespace
+} // namespace hrx::loomify_gguf

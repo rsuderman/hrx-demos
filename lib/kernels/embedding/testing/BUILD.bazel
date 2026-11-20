@@ -196,5 +196,5 @@ loom_checks(
     name = "q5_1_gather",
     checks = [":q5_1_gather_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "f16_gather_provider",
+    provider_name = "contract_provider",
 )

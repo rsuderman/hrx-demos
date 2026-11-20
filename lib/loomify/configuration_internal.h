@@ -100,12 +100,15 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
     break;
   case 2:
   case 3:
-  case 6:
   case 7:
-  case 8:
   case 20:
   case 41:
     block = 128;
+    maximum = 32768;
+    break;
+  case 6:
+  case 8:
+    block = 32;
     maximum = 32768;
     break;
   default:
@@ -117,8 +120,9 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
               tensor.storage_type == 8 || tensor.storage_type == 14
           ? 262208
           : 262144;
-  if (!facts || input < block || input > maximum || input % block || !output ||
-      output > output_limit)
+  if (!facts || input < block ||
+      ((tensor.storage_type == 6 || tensor.storage_type == 8) && input < 128) ||
+      input > maximum || input % block || !output || output > output_limit)
     return Fail(error,
                 "unsupported canonical projection geometry: " + tensor.name);
   if (!CheckEncodedExtent(tensor, input, output, error))
@@ -131,20 +135,22 @@ inline bool CheckOrdinaryEmbedding(const model::TensorRecord &tensor,
                                    OrdinaryEmbeddingFacts *facts,
                                    std::string *error) {
   const uint64_t block =
-      tensor.storage_type == 30                                ? 1
-      : (tensor.storage_type == 7 || tensor.storage_type == 8) ? 32
-      : tensor.storage_type == 41                              ? 128
-                                                               : 256;
+      tensor.storage_type == 30 ? 1
+      : (tensor.storage_type == 6 || tensor.storage_type == 7 ||
+         tensor.storage_type == 8)
+          ? 32
+      : tensor.storage_type == 41 ? 128
+                                  : 256;
   const uint64_t vocabulary_limit = tensor.storage_type == 8 ||
                                             tensor.storage_type == 14 ||
                                             tensor.storage_type == 30
                                         ? 262208
                                         : 262144;
   if (!facts ||
-      (tensor.storage_type != 7 && tensor.storage_type != 8 &&
-       tensor.storage_type != 12 && tensor.storage_type != 13 &&
-       tensor.storage_type != 14 && tensor.storage_type != 30 &&
-       tensor.storage_type != 41) ||
+      (tensor.storage_type != 6 && tensor.storage_type != 7 &&
+       tensor.storage_type != 8 && tensor.storage_type != 12 &&
+       tensor.storage_type != 13 && tensor.storage_type != 14 &&
+       tensor.storage_type != 30 && tensor.storage_type != 41) ||
       (tensor.storage_type == 30 && hidden % 32) ||
       hidden < (tensor.storage_type == 30 ? 32 : block) || hidden > 32768 ||
       hidden % block || !vocabulary || vocabulary > vocabulary_limit)
@@ -198,7 +204,7 @@ struct Producer {
             std::max<uint64_t>(1, projection_widths[entry.first]));
     }
     Index("ggml.quantize_q8_1_x4.group_capacity",
-          std::max<uint64_t>(1, 512 * packed_input_width / 128));
+          std::max<uint64_t>(1, 512 * ((packed_input_width + 127) / 128)));
   }
   void Index(const std::string &name, uint64_t value,
              const char *type = "index") {

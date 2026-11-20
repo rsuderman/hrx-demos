@@ -13,7 +13,7 @@ text = [
     fixture_config(
         tokens=512,
         outputs=1,
-        groups=5,
+        groups=23,
         overrides={
             "q4k": (1, 1),
             "q5_0": (1, 1),
@@ -137,6 +137,32 @@ text.append("""func.def @q1_head.set_row(%token:index,%code:i8,%weight:buffer) {
   func.return
 }
 """)
+text.append("""func.def @q8_tail_head.set_row(%token:index,%code:i8,%weight:buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %blocks = index.constant 90 : index
+  %rowbytes = index.constant 3060 : offset
+  %blockbytes = index.constant 34 : offset
+  %two = index.constant 2 : offset
+  %row = index.scale %token,%rowbytes : index,offset -> offset
+  %scale_value = scalar.constant 0.25 : f16
+  scf.for %block = [%zero to %blocks step %one] {
+    %delta = index.scale %block,%blockbytes : index,offset -> offset
+    %origin = index.add %row,%delta : offset
+    %codes_origin = index.add %origin,%two : offset
+    %scale = buffer.view %weight[%origin] : buffer -> view<1xf16>
+    %codes = buffer.view %weight[%codes_origin] : buffer -> view<32xi8>
+    view.store %scale_value,%scale[0] : f16,view<1xf16>
+    %payload = index.constant 32 : index
+    %tail_block = index.constant 89 : index
+    %tail = index.cmp eq, %block, %tail_block : index
+    %zero_code = scalar.constant 0 : i8
+    %value = scf.select %tail, %code, %zero_code : i8
+    scf.for %lane = [%zero to %payload step %one] { view.store %value,%codes[%lane] : i8,view<32xi8> }
+  }
+  func.return
+}
+""")
 args = "%input:buffer,%count:buffer,%gamma:buffer,%table_a:buffer,%table_b:buffer,%normalized:buffer,%token_a:buffer,%token_b:buffer"
 cases = [(8, v, a, 0, 0) for v, a in ((256, 1), (256, 2), (128256, 1), (128256, 16))]
 cases += [
@@ -167,17 +193,25 @@ cases += [
     (7, 262144, 1, 0, 0, True),
     (7, 257, 2, 3, 16, False),
 ]
-for tag, vocab, active, begin, count_origin, unique_last in cases:
+cases = [(*case, False) for case in cases]
+cases += [(8, 257, 1, 0, 0, False, True), (8, 257, 2, 3, 16, True, True)]
+for tag, vocab, active, begin, count_origin, unique_last, packet_tail in cases:
     name = f"head_tag{tag}_v{vocab}_a{active}"
     if begin or count_origin:
         name += f"_b{begin}_o{count_origin}"
     if unique_last:
         name += "_last_unique"
-    hidden = 640 if tag == 7 else 256
+    hidden = 2880 if packet_tail else 640 if tag == 7 else 256
     count_words = count_origin // 4 + 3
     size, elements = (
         vocab
-        * (480 if tag == 7 else 512 if tag in (1, 30) else 36 if tag == 41 else 272),
+        * (
+            3060
+            if packet_tail
+            else (
+                480 if tag == 7 else 512 if tag in (1, 30) else 36 if tag == 41 else 272
+            )
+        ),
         17 * hidden,
     )
     setter = (
@@ -189,6 +223,9 @@ for tag, vocab, active, begin, count_origin, unique_last in cases:
             else "bf16_head" if tag == 30 else "raw_head" if tag == 1 else "q8_head"
         )
     )
+    if packet_tail:
+        setter = "q8_tail_head"
+        name += "_packet_tail"
     policy = 2 if tag in (1, 30) else 1
     sign = 1 if (begin + active) % 2 else -1
     winner_a, winner_b = (vocab - 2, vocab - 4) if sign > 0 else (41, 53)

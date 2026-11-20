@@ -41,9 +41,28 @@ def emit():
         for h in [64, 128]
         for name, heads, base, active in cases
     ]
-    for name, heads, head_size, base, active in cases:
+    cases = [(*case, False) for case in cases]
+    cases += [
+        (f"yarn_h64_b{base}_a{active}", heads, 64, base, active, True)
+        for heads, base, active in [
+            (64, 0, 3),
+            (8, 31, 2),
+            (2, 4095, 2),
+            (2, 8191, 2),
+            (2, 7, 0),
+            (2, 7, -1),
+            (2, -1, 2),
+            (2, 7, 4),
+        ]
+    ]
+    lines.append(
+        "kernel.decl @llm.decoder.prepare_qk_bias_yarn_h64(%rows: index, %heads: index) launch(%capacity: index, %step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %origin: offset, %epoch: buffer, %input: buffer, %bias: buffer, %output: buffer)"
+    )
+    for name, heads, head_size, base, active, yarn in cases:
+        capacity = 8192 if yarn else 128
+        amplitude = f32(1 + f32(f32(0.1) * f32(math.log(32.0)))) if yarn else 1.0
         half = head_size // 2
-        step = f32(-2 * math.log(1000000.0) / head_size)
+        step = f32(-2 * math.log(150000.0 if yarn else 1000000.0) / head_size)
         width, size = heads * head_size, 3 * heads * head_size
         inputs = [
             (
@@ -57,7 +76,7 @@ def emit():
         expected = [0.0] * size
         for row in range(3):
             if not (
-                0 < active <= 3 and row < active and base >= 0 and base + row < 128
+                0 < active <= 3 and row < active and base >= 0 and base + row < capacity
             ):
                 continue
             for head in range(heads):
@@ -71,12 +90,25 @@ def emit():
                         inputs[row * width + head * head_size + pair + half]
                         + bias[head * head_size + pair + half]
                     )
-                    angle = f32((base + row) * f32(math.exp(f32(pair * step))))
+                    frequency = f32(math.exp(f32(pair * step)))
+                    if yarn:
+                        ramp = min(1.0, max(0.0, f32(f32(pair - 8.0) / 10.0)))
+                        blend = f32(1.0 - f32(ramp * f32(1.0 - 1.0 / 32.0)))
+                        frequency = f32(frequency * blend)
+                    angle = f32((base + row) * frequency)
                     value = (
                         lo * math.cos(angle) - hi * math.sin(angle)
                         if lane < half
                         else lo * math.sin(angle) + hi * math.cos(angle)
                     )
+                    if yarn:
+                        c = f32(f32(math.cos(angle)) * amplitude)
+                        sn = f32(f32(math.sin(angle)) * amplitude)
+                        value = (
+                            f32(f32(lo * c) - f32(hi * sn))
+                            if lane < half
+                            else f32(f32(hi * c) + f32(lo * sn))
+                        )
                     expected[row * width + head * head_size + lane] = f32(value)
         for key, values in [("input", inputs), ("bias", bias), ("expected", expected)]:
             blob = b"".join(struct.pack("<f", v) for v in values).hex()
@@ -91,6 +123,16 @@ def emit():
         first_assert = (
             f"      check.expect.bitwise actual(%first) expected(%first) : tensor<{width}xf32>\n"
             if name == "q0"
+            else ""
+        )
+        launch = (
+            f"kernel.launch @llm.decoder.prepare_qk_bias_yarn_h64[%rows, %heads](%capacity, %step, %factor, %low, %high, %amplitude, %origin, %epoch, %input, %bias, %output) : [index, index](index, f32, f32, f32, f32, f32, offset, buffer, buffer, buffer, buffer)"
+            if yarn
+            else f"kernel.launch @llm.decoder.prepare_qk_bias_h{head_size}[%rows, %heads](%capacity, %step, %origin, %epoch, %input, %bias, %output) : [index, index](index, f32, offset, buffer, buffer, buffer, buffer)"
+        )
+        inactive_assert = (
+            f"      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{width}xf32>"
+            if active != 3
             else ""
         )
         lines.append(
@@ -126,10 +168,14 @@ def emit():
 command.def @{name}.actual() launch(%epoch: buffer, %input: buffer, %bias: buffer, %output: buffer) {{
   %rows = index.constant 3 : index
   %heads = index.constant {heads} : index
-  %capacity = index.constant 128 : index
+  %capacity = index.constant {capacity} : index
   %step = scalar.constant {step!r} : f32
+  %factor = scalar.constant 32.0 : f32
+  %low = scalar.constant 8.0 : f32
+  %high = scalar.constant 18.0 : f32
+  %amplitude = scalar.constant {amplitude!r} : f32
   %origin = index.constant 12 : offset
-  kernel.launch @llm.decoder.prepare_qk_bias_h{head_size}[%rows, %heads](%capacity, %step, %origin, %epoch, %input, %bias, %output) : [index, index](index, f32, offset, buffer, buffer, buffer, buffer)
+  {launch}
   command.return
 }}
 func.def @{name}.expected(%epoch: buffer, %input: buffer, %bias: buffer, %output: buffer) {{
@@ -159,7 +205,7 @@ check.scenario @qkv_bias.{name} {{
 {first_view}    check.generate<@{name}.init>(%epoch, %input, %bias) : (tensor<12xi32>, tensor<{size}xf32>, tensor<{width}xf32>) -> ()
     check.compare<@{name}.actual, @{name}.expected>(%epoch, %input, %bias, %out) : (tensor<12xi32>, tensor<{size}xf32>, tensor<{width}xf32>, tensor<{size}xf32>) -> () {{
       check.expect.approximate actual(%out) expected(%out) atol(0.00001) rtol(0.0001) nan(same) : tensor<{size}xf32>, tensor<{size}xf32>
-{first_assert}      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{width}xf32>
+{first_assert}      {inactive_assert}
       check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<4xf32>
       check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<4xf32>
       check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<12xi32>

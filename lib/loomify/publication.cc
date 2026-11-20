@@ -32,6 +32,10 @@ bool SelectSourceProfile(PublicationLayout layout,
     *profile = {{identity.piece}, 0, 0};
     return true;
   case PublicationLayout::kThreeStops:
+    if (identity.piece == "<|return|>") {
+      *profile = {{"<|endoftext|>", "<|call|>", "<|return|>"}, 2, 2};
+      return true;
+    }
     // A declared single sentence EOS occupies all three existing numerical
     // slots. The kernel ORs these comparisons, so aliases add no stop IDs.
     if (identity.piece == "</s>") {
