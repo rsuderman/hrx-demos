@@ -96,12 +96,16 @@ template.def<@ggml.q6k.f16_fma16> device @ggml_q6k_f16_fma16(%weight: buffer, %r
   %deq0_qh_o = index.add %deq0_block_origin, %deq0_qh_off : offset
   %deq0_sc_o = index.add %deq0_block_origin, %deq0_sc_off : offset
   %deq0_d_o = index.add %deq0_block_origin, %deq0_d_bytes : offset
-  %deq0_ql_v = buffer.view %weight[%deq0_ql_o] : buffer -> view<4xi32>
-  %deq0_qh_v = buffer.view %weight[%deq0_qh_o] : buffer -> view<4xi32>
+  // Adjacent 210-byte Q6 blocks are only two-byte aligned. Keep byte
+  // alignment through loads, including wave-uniform addresses, then bitcast.
+  %deq0_ql_v = buffer.view %weight[%deq0_ql_o] : buffer -> view<16xi8>
+  %deq0_qh_v = buffer.view %weight[%deq0_qh_o] : buffer -> view<16xi8>
   %deq0_sc_v = buffer.view %weight[%deq0_sc_o] : buffer -> view<1xi8>
   %deq0_d_v = buffer.view %weight[%deq0_d_o] : buffer -> view<1xf16>
-  %deq0_ql = vector.load %deq0_ql_v[0] : view<4xi32> -> vector<4xi32>
-  %deq0_qh = vector.load %deq0_qh_v[0] : view<4xi32> -> vector<4xi32>
+  %deq0_ql_bytes = vector.load %deq0_ql_v[0] : view<16xi8> -> vector<16xi8>
+  %deq0_qh_bytes = vector.load %deq0_qh_v[0] : view<16xi8> -> vector<16xi8>
+  %deq0_ql = vector.bitcast %deq0_ql_bytes : vector<16xi8> to vector<4xi32>
+  %deq0_qh = vector.bitcast %deq0_qh_bytes : vector<16xi8> to vector<4xi32>
   %deq0_sc8 = view.load %deq0_sc_v[0] : view<1xi8> -> i8
   %deq0_dh = view.load %deq0_d_v[0] : view<1xf16> -> f16
   %deq0_s1 = index.mul %deq0_jh, %c4 : index

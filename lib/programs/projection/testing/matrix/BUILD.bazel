@@ -502,3 +502,23 @@ exports_files([
     "q5_1_fixtures.py",
     "iq3_s_fixtures.py",
 ])
+
+genrule(
+    name = "q6_byte_alignment_fixtures",
+    testonly = True,
+    srcs = [
+        "q6_byte_alignment_fixtures.py",
+        "wide_q6_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["q6_byte_alignment_checks.loom"],
+    cmd = "python3 $(location q6_byte_alignment_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "q6_byte_alignment",
+    checks = [":q6_byte_alignment_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+)
