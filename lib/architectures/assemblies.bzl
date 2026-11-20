@@ -6,6 +6,25 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 
 ASSEMBLIES = [
     ordinary_assembly(
+        family = "phi3",
+        resource_stem = "Phi3",
+        reader_symbol = "kPhi3Architecture",
+        emitter_symbol = "EmitPhi3",
+        publication = "text_and_turn",
+        context_limit = 4096,
+        required_operations = ["kScaledF16ProjectionV1"],
+        unsupported = "Phi3 requires short-factor ordinary greedy stages",
+        architecture_srcs = [
+            "//lib/architectures/phi3:model.loom",
+            "//lib/programs/phi3:implementation_sources",
+        ],
+        implementation_srcs = [
+            "//lib/kernels/selection:greedy_argmax.loom",
+            "//lib/kernels/epoch:count.loom",
+            "//lib/kernels/publication:two_stops.loom",
+        ],
+    ),
+    ordinary_assembly(
         family = "lfm2",
         resource_stem = "Lfm2",
         reader_symbol = "kLfm2Architecture",

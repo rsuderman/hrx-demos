@@ -21,7 +21,7 @@ def prepare(values):
 
 
 def decode_staged(weight, tag, input_width, output_width):
-    block_bytes = {12: 144, 14: 210}[tag]
+    block_bytes = {12: 144, 13: 176, 14: 210}[tag]
     row_bytes = input_width // 256 * block_bytes
     assert len(weight) == row_bytes * output_width
     decoded = []

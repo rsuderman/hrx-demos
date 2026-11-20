@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
   model::GgufCatalog catalog;
   if (!model::ReadGgufCatalog(input.get(), &catalog, &error) ||
       !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
-      descriptor.family != "qwen3") {
+      (descriptor.family != "qwen3" && descriptor.family != "phi3")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -65,12 +65,17 @@ int main(int argc, char **argv) {
       !Ok(loomc_workspace_create(nullptr, loomc_allocator_system(),
                                  &workspace)))
     return 1;
+  const bool phi = descriptor.family == "phi3";
   std::vector<const char *> roots = {
       "validated.qwen3.layer0", "validated.qwen3.ffn0",
       "validated.qwen3.attention0", "validated.qwen3.qkv0"};
+  if (phi)
+    roots = {"validated.phi3.layer0", "validated.phi3.ffn0",
+             "validated.phi3.attention0"};
   const auto library = std::filesystem::path(argv[1]);
-  auto product =
-      (library / "lib/architectures/qwen3/layer_fixture.loombc").string();
+  auto product = (library / ("lib/architectures/" + descriptor.family +
+                             "/layer_fixture.loombc"))
+                     .string();
   loomc_module_t *module = nullptr;
   if (!LinkConfiguredProducts(
           context, workspace, config.source,
@@ -102,7 +107,8 @@ int main(int argc, char **argv) {
              kvheads = descriptor.layers.front().kv_heads;
   const auto kv = kvheads * head;
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
-  layout << "{\"rows\":17,\"layers\":" << layers << ",\"pool\":" << pool
+  layout << "{\"family\":\"" << descriptor.family
+         << "\",\"rows\":17,\"layers\":" << layers << ",\"pool\":" << pool
          << ",\"cache_base\":" << base
          << ",\"map_origin\":2048,\"cache_bytes\":"
          << base + 4 * layers * pool * kv
@@ -111,17 +117,20 @@ int main(int argc, char **argv) {
          << ",\"ffn\":" << descriptor.layers.front().feed_forward_width
          << ",\"epsilon\":" << std::setprecision(17) << descriptor.rms_epsilon
          << ",\"rope_log_step\":"
-         << float(-2 * std::log(descriptor.rope.base) / head)
+         << float(-2 * std::log(descriptor.rope.base) / descriptor.rope.width)
          << ",\"rope_kind\":\"" << descriptor.rope.scaling_kind << "\""
          << ",\"rope_factor\":" << descriptor.rope.scaling_factor
          << ",\"rope_low\":" << descriptor.rope.yarn_low
          << ",\"rope_high\":" << descriptor.rope.yarn_high
-         << ",\"rope_amplitude\":" << descriptor.rope.yarn_amplitude
+         << ",\"rope_amplitude\":"
+         << (phi ? descriptor.rope.longrope_amplitude
+                 : descriptor.rope.yarn_amplitude)
          << ",\"attention_scale\":" << float(1 / std::sqrt(double(head)))
          << ",\"tensors\":[";
   bool first = true;
   for (const auto &tensor : catalog.tensors) {
-    if (tensor.name.rfind("blk.0.", 0) != 0)
+    if (tensor.name.rfind("blk.0.", 0) != 0 &&
+        tensor.name != "rope_factors_short.weight")
       continue;
     if (!first)
       layout << ",";

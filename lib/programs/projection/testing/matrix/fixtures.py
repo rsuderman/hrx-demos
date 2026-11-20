@@ -29,7 +29,7 @@ def block_bytes(tag, channel, fill):
 
 def stage_weight(block, tag, k):
     # Deliberately scalar wire indexing, independently of production vector loads.
-    if tag == 12:
+    if tag in (12, 13):
         d, minimum = struct.unpack_from("<ee", block)
         scales = block[4:16]
         group = k // 32
@@ -38,7 +38,12 @@ def stage_weight(block, tag, k):
         else:
             scale = (scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4)
             bias = (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4)
-        code = (block[16 + (group // 2) * 32 + k % 32] >> (4 * (group % 2))) & 15
+        code = (
+            block[(48 if tag == 13 else 16) + (group // 2) * 32 + k % 32]
+            >> (4 * (group % 2))
+        ) & 15
+        if tag == 13:
+            code |= ((block[16 + k % 32] >> group) & 1) << 4
         ds, bs = f16(f32(d * scale)), f16(f32(-minimum * bias))
     else:
         half, within = divmod(k, 128)

@@ -63,6 +63,8 @@ exports_files(
         "alternating_qwen_fixture.h",
         "qwen3_configuration_test.cc",
         "qwen3_fixture.h",
+        "phi3_fixture.h",
+        "phi3_configuration_test.cc",
         "qwen3moe_configuration_test.cc",
         "qwen35moe_configuration_test.cc",
         "mistral3_configuration_test.cc",
@@ -318,6 +320,7 @@ cc_binary(
         "//lib/architectures/llama:implementation",
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen3:implementation",
+        "//lib/architectures/phi3:implementation",
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
@@ -392,4 +395,12 @@ cc_test(
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
+)
+
+iree_cc_library(
+    name = "phi3_fixture",
+    testonly = True,
+    hdrs = ["phi3_fixture.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//tools/model:model_descriptor"],
 )

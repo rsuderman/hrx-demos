@@ -96,6 +96,12 @@ def main():
     golden = module("qwen3_independent_goldens", helper / "goldens.py")
     f32, f16 = fixture.f32, fixture.f16
     geometry = json.loads((args.emitted / "layout.json").read_text())
+    phi = geometry.get("family") == "phi3"
+    if phi:
+        phi_oracle = module(
+            "phi_staged_oracle",
+            source / "lib/architectures/phi3/testing/staged_oracle.py",
+        )
     t, e, h = (geometry[k] for k in ("rows", "hidden", "head"))
     qh, kh = geometry["query_heads"], geometry["kv_heads"]
     yarn_profile = None
@@ -162,6 +168,17 @@ def main():
     def matrix(inputs, suffix):
         name = "blk.0." + suffix + ".weight"
         fact = tensors[name]
+        if phi:
+            if name not in decoded:
+                print("decode", name, flush=True)
+                decoded[name] = phi_oracle.decode(
+                    weights[name],
+                    fact["tag"],
+                    fact["input"],
+                    fact["output"],
+                    fixture.stage_weight,
+                )
+            return phi_oracle.matrix(inputs, decoded[name], golden.prepare)
         if fact["tag"] == 41:
             if name not in decoded:
                 wire = weights[name]
@@ -241,7 +258,12 @@ def main():
         normalized = [
             golden.rms(row, gamma("ffn_norm"), geometry["epsilon"]) for row in inputs
         ]
-        gate, up = matrix(normalized, "ffn_gate"), matrix(normalized, "ffn_up")
+        if phi:
+            fused = matrix(normalized, "ffn_up")
+            f = geometry["ffn"]
+            gate, up = [r[:f] for r in fused], [r[f:] for r in fused]
+        else:
+            gate, up = matrix(normalized, "ffn_gate"), matrix(normalized, "ffn_up")
         gated = [
             [f32(f32(golden.silu(x)) * y) for x, y in zip(g, u)]
             for g, u in zip(gate, up)
@@ -263,9 +285,15 @@ def main():
         normalized = [
             golden.rms(row, gamma("attn_norm"), geometry["epsilon"]) for row in inputs
         ]
-        q, k, v = (
-            matrix(normalized, suffix) for suffix in ("attn_q", "attn_k", "attn_v")
-        )
+        if phi:
+            fused = matrix(normalized, "attn_qkv")
+            q = [r[: qh * h] for r in fused]
+            k = [r[qh * h : qh * h + kv] for r in fused]
+            v = [r[qh * h + kv :] for r in fused]
+        else:
+            q, k, v = (
+                matrix(normalized, suffix) for suffix in ("attn_q", "attn_k", "attn_v")
+            )
         rotated_q, rotated_k = [], []
         for rows, heads, suffix, output in [
             (q, qh, "attn_q_norm", rotated_q),
@@ -274,12 +302,35 @@ def main():
             for row, values in enumerate(rows):
                 prepared = []
                 for head in range(heads):
-                    normalized_head = golden.rms(
-                        values[head * h : (head + 1) * h],
-                        gamma(suffix),
-                        geometry["epsilon"],
+                    normalized_head = (
+                        values[head * h : (head + 1) * h]
+                        if phi
+                        else golden.rms(
+                            values[head * h : (head + 1) * h],
+                            gamma(suffix),
+                            geometry["epsilon"],
+                        )
                     )
-                    if yarn_profile is not None:
+                    if phi:
+                        factors = floats(weights["rope_factors_short.weight"])
+                        rotated = list(normalized_head)
+                        for lane in range(48):
+                            frequency = f32(
+                                math.exp(f32(lane * geometry["rope_log_step"]))
+                            )
+                            angle = f32(f32((base + row) * frequency) / factors[lane])
+                            c, sn = f32(math.cos(angle)), f32(math.sin(angle))
+                            x, y = normalized_head[lane], normalized_head[lane + 48]
+                            rotated[lane] = f32(
+                                f32(f32(x * c) - f32(y * sn))
+                                * geometry["rope_amplitude"]
+                            )
+                            rotated[lane + 48] = f32(
+                                f32(f32(y * c) + f32(x * sn))
+                                * geometry["rope_amplitude"]
+                            )
+                        prepared += rotated
+                    elif yarn_profile is not None:
                         prepared += yarn.rotate(
                             normalized_head, base + row, yarn_profile, yarn_facts
                         )[0]
@@ -432,7 +483,11 @@ def main():
             )
         assert (
             len(bindings)
-            == {"ffn0": 4, "attention0": 7, "layer0": 11}[root.rsplit(".", 1)[1]]
+            == (
+                {"ffn0": 3, "attention0": 4, "layer0": 7}
+                if phi
+                else {"ffn0": 4, "attention0": 7, "layer0": 11}
+            )[root.rsplit(".", 1)[1]]
         ), bindings
         banks[key] = fd, size, bindings
         return banks[key]
@@ -448,8 +503,11 @@ def main():
         struct.pack_into("<3i", epoch, 0, 1, 1, 1)
         struct.pack_into("<5i", epoch, 12, n, position, 0, 0, 0)
         epoch = bytes(epoch)
-        root = "validated.qwen3." + (
-            "layer0" if case in ("layer", "poison", "decode") else case + "0"
+        root = (
+            "validated."
+            + ("phi3" if phi else "qwen3")
+            + "."
+            + ("layer0" if case in ("layer", "poison", "decode") else case + "0")
         )
         expected_rows, expected_state = expected_by_case[case]
         expected_flat = [x for row in expected_rows for x in row]

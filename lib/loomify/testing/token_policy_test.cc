@@ -199,7 +199,7 @@ protected:
             bool qwen3 = false, bool qwen2 = false, bool plain = false,
             bool duplicate_stop = false, std::string extra_piece = {},
             bool duplicate_terminal = false, bool missing_end_text = false,
-            bool im_end_eos = false) {
+            bool im_end_eos = false, bool phi3 = false) {
     pieces = {"a",
               "<|begin_of_text|>",
               missing_end_text ? "other_end_text" : "<|end_of_text|>",
@@ -219,6 +219,13 @@ protected:
       pieces = {
           "a",       "<|im_start|>", missing_stop ? "other" : "<|endoftext|>",
           "<think>", "<|im_end|>",   "</think>"};
+    if (phi3)
+      pieces = {"a",
+                "<|user|>",
+                missing_end_text ? "other_end_text" : "<|endoftext|>",
+                "<|assistant|>",
+                missing_stop ? "other" : "<|end|>",
+                "<|tool|>"};
     if (plain)
       pieces = {"a",
                 "<|im_start|>",
@@ -928,6 +935,34 @@ TEST_F(TokenPolicyTest, SourceProfileUsesSlotLayoutRatherThanFamilyName) {
       file.get(), PublicationLayout::kTextAndTurn, "relocated", text, &facts,
       &error));
   EXPECT_EQ(facts->configuration_source, "prior");
+}
+TEST_F(TokenPolicyTest, PhiTurnIdentityUsesRelocatedSlotsAndRejectsBadPieces) {
+  for (int mutation = 0; mutation < 4; ++mutation) {
+    const bool missing_stop = mutation == 2;
+    const bool missing_text = mutation == 1;
+    const bool duplicate_turn = mutation == 3;
+    Open(missing_stop, false, false, {}, false, false, false, false, false, {},
+         duplicate_turn, missing_text, false, true);
+    std::optional<PublicationTokenFacts> facts =
+        PublicationTokenFacts{{{77, "prior"}}, 0, "prior"};
+    const bool ok = internal::DeriveSourcePublication(
+        file.get(), PublicationLayout::kTextAndTurn, "relocated", text, &facts,
+        &error);
+    if (mutation) {
+      EXPECT_FALSE(ok) << mutation;
+      ASSERT_TRUE(facts);
+      EXPECT_EQ(facts->configuration_source, "prior");
+      EXPECT_EQ(facts->raw_stops.front().id, 77);
+    } else {
+      ASSERT_TRUE(ok) << error;
+      ASSERT_TRUE(facts);
+      ASSERT_EQ(facts->raw_stops.size(), 2u);
+      EXPECT_EQ(facts->raw_stops[0].id, 2);
+      EXPECT_EQ(facts->raw_stops[1].id, 4);
+      EXPECT_EQ(facts->raw_stops[1].piece, "<|end|>");
+      EXPECT_EQ(facts->terminal_index, 1u);
+    }
+  }
 }
 TEST_F(TokenPolicyTest, UnknownEosAndDuplicateSourcePiecePreservePriorFacts) {
   Open(false, true, false, "<|unknown_stop|>");

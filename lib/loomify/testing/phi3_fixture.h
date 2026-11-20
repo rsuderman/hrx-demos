@@ -1,0 +1,106 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+#ifndef HRX_SOLUTIONS_LIB_LOOMIFY_TESTING_PHI3_FIXTURE_H_
+#define HRX_SOLUTIONS_LIB_LOOMIFY_TESTING_PHI3_FIXTURE_H_
+#include "tools/model/model_descriptor.h"
+#include <map>
+namespace hrx::loomify_gguf::testing {
+inline model::ModelDescriptor Phi3ModelFacts(size_t layers = 2) {
+  model::ModelDescriptor m;
+  m.family = "phi3";
+  m.name = "Phi3 short-factor fixture";
+  m.embedding_width = 3072;
+  m.vocabulary_size = 200064;
+  m.training_context = 131072;
+  m.key_head_width = m.value_head_width = 128;
+  m.rms_epsilon = 1e-5;
+  m.rope.width = 96;
+  m.rope.base = 10000;
+  m.rope.original_context = 4096;
+  m.rope.scaling_kind = "longrope";
+  m.rope.longrope_amplitude = 1.190238118171692f;
+  m.output_tied_to_embedding = true;
+  uint64_t next = 4096;
+  auto tensor = [&](std::string role, std::string name, uint32_t tag,
+                    uint64_t in, uint64_t out = 1) {
+    model::TensorRecord t;
+    t.name = std::move(name);
+    t.rank = out == 1 ? 1 : 2;
+    t.normalized_extents = {int64_t(in), int64_t(out), 1, 1};
+    t.storage_type = tag;
+    // Independent physical block constants; no producer extent helper.
+    t.byte_size = tag == 0 ? in * out * 4
+                           : in * out / 256 *
+                                 (tag == 12   ? 144
+                                  : tag == 13 ? 176
+                                              : 210);
+    t.absolute_offset = next;
+    next += (t.byte_size + 255) / 256 * 256;
+    return model::TensorBinding{std::move(role), std::move(t)};
+  };
+  m.globals.push_back(
+      tensor("token_embedding", "token_embd.weight", 14, 3072, 200064));
+  m.globals.push_back(tensor("output_norm", "output_norm.weight", 0, 3072));
+  auto output = m.globals.front();
+  output.role = "output";
+  m.globals.push_back(output);
+  m.globals.push_back(
+      tensor("rope_factors_short", "rope_factors_short.weight", 0, 48));
+  m.globals.push_back(
+      tensor("rope_factors_long", "rope_factors_long.weight", 0, 48));
+  for (uint32_t i = 0; i < layers; ++i) {
+    model::LayerDescriptor l;
+    l.index = i;
+    l.attention_ordinal = i;
+    l.feed_forward_width = 8192;
+    l.query_heads = 24;
+    l.kv_heads = 8;
+    l.rope_base = 10000;
+    l.attention_window = 262144;
+    const auto prefix = "blk." + std::to_string(i) + ".";
+    l.tensors = {tensor("input_norm", prefix + "attn_norm.weight", 0, 3072),
+                 tensor("post_norm", prefix + "ffn_norm.weight", 0, 3072),
+                 tensor("qkv", prefix + "attn_qkv.weight", 13, 3072, 5120),
+                 tensor("attention_output", prefix + "attn_output.weight", 12,
+                        3072, 3072),
+                 tensor("gate_up", prefix + "ffn_up.weight", 12, 3072, 16384),
+                 tensor("ffn_down", prefix + "ffn_down.weight", i % 2 ? 12 : 14,
+                        8192, 3072)};
+    m.layers.push_back(std::move(l));
+  }
+  return m;
+}
+inline model::GgufCatalog Phi3Catalog() {
+  const auto m = Phi3ModelFacts();
+  model::GgufCatalog c;
+  c.architecture = m.family;
+  c.name = m.name;
+  auto integer = [&](std::string key, uint64_t value) {
+    c.metadata.push_back({"phi3." + key, 4, value});
+  };
+  integer("block_count", m.layers.size());
+  integer("embedding_length", 3072);
+  integer("vocab_size", 200064);
+  integer("context_length", 131072);
+  integer("feed_forward_length", 8192);
+  integer("attention.head_count", 24);
+  integer("attention.head_count_kv", 8);
+  integer("rope.dimension_count", 96);
+  integer("rope.scaling.original_context_length", 4096);
+  integer("attention.sliding_window", 262144);
+  c.metadata.push_back({"phi3.rope.freq_base", 12, 10000.0});
+  c.metadata.push_back({"phi3.attention.layer_norm_rms_epsilon", 12, 1e-5});
+  c.metadata.push_back(
+      {"phi3.rope.scaling.attn_factor", 12, double(m.rope.longrope_amplitude)});
+  std::map<std::string, model::TensorRecord> unique;
+  for (const auto &binding : m.globals)
+    unique.emplace(binding.tensor.name, binding.tensor);
+  for (const auto &layer : m.layers)
+    for (const auto &binding : layer.tensors)
+      unique.emplace(binding.tensor.name, binding.tensor);
+  for (const auto &[name, tensor] : unique)
+    c.tensors.push_back(tensor);
+  return c;
+}
+} // namespace hrx::loomify_gguf::testing
+#endif

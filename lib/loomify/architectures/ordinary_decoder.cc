@@ -60,7 +60,8 @@ void EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
   p.Index(prefix + "model.head_size", H);
   p.Index(prefix + "model.history_capacity", history);
   p.Real(prefix + "model.rms_epsilon", float(m.rms_epsilon));
-  p.Real(prefix + "model.rope_log_step", float(-2 * std::log(m.rope.base) / H));
+  p.Real(prefix + "model.rope_log_step",
+         float(-2 * std::log(m.rope.base) / m.rope.width));
   // Dense and routed Qwen3 share the same attention command provider. Keep its
   // rotary facts together so an unchanged routed consumer has an explicit plain
   // selection as well; other families retain their own RoPE interfaces.

@@ -56,3 +56,46 @@ kernel.def @llm.projection.active_swiglu(%capacity: index, %output_width: index)
   }
   kernel.return
 }
+
+// Split original projected [rows,2F] gate/up storage into compact F32 rows.
+// Inputs/count are read-only; both disjoint outputs define inactive rows as zero.
+kernel.def @llm.projection.split_gate_up(%capacity0: index, %width0: index) {
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%capacity, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity0: index, %width0: index, %count: buffer, %fused: buffer, %gate: buffer, %up: buffer) {
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 512)] : index
+  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %capacity)] : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %zero = index.constant 0 : offset
+  %zero_index = index.constant 0 : index
+  %two = index.constant 2 : index
+  %fused_width = index.mul %width, %two : index
+  %control = buffer.view %count[%zero] : buffer -> view<3xi32>
+  %n32 = view.load %control[%zero_index] : view<3xi32> -> i32
+  %n = index.cast %n32 : i32 to index
+  %fits = index.cmp ule, %n, %capacity : index
+  %inside = index.cmp ult, %row, %n : index
+  %active = scalar.andi %fits, %inside : i1
+  %g = buffer.view %gate[%zero] : buffer -> view<[%capacity]x[%width]xf32>
+  %u = buffer.view %up[%zero] : buffer -> view<[%capacity]x[%width]xf32>
+  scf.for %column = [%lane to %width step %step] {
+    %gv, %uv = scf.if %active -> (f32, f32) {
+      %input = buffer.view %fused[%zero] : buffer -> view<[%capacity]x[%fused_width]xf32>
+      %up_column = index.add %column, %width : index
+      %gate_value = view.load %input[%row, %column] : view<[%capacity]x[%fused_width]xf32> -> f32
+      %up_value = view.load %input[%row, %up_column] : view<[%capacity]x[%fused_width]xf32> -> f32
+      scf.yield %gate_value, %up_value : f32, f32
+    } else {
+      %value = scalar.constant 0.0 : f32
+      scf.yield %value, %value : f32, f32
+    }
+    view.store %gv, %g[%row, %column] : f32, view<[%capacity]x[%width]xf32>
+    view.store %uv, %u[%row, %column] : f32, view<[%capacity]x[%width]xf32>
+  }
+  kernel.return
+}

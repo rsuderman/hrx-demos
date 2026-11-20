@@ -98,6 +98,7 @@ iree_cc_library(
         "//lib/architectures/llama:__pkg__",
         "//lib/architectures/qwen2:__pkg__",
         "//lib/architectures/qwen3:__pkg__",
+        "//lib/architectures/phi3:__pkg__",
         "//lib/architectures/qwen3moe:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
         "//lib/architectures/qwen35moe:__pkg__",
@@ -619,3 +620,23 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+[cc_test(
+    name = name,
+    size = "small",
+    srcs = ["//lib/loomify/testing:phi3_configuration_test.cc"],
+    copts = _CXXOPTS,
+    defines = ["LOOMIFY_PHI3_REAL_ASSETS=1"] if real else [],
+    tags = ["manual"] if real else [],
+    deps = [
+        ":configuration",
+        "//lib/loomify/testing:phi3_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+) for name, real in [
+    ("phi3_configuration_test", False),
+    ("phi3_real_assets_test", True),
+]]

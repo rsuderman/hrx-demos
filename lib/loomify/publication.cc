@@ -56,6 +56,10 @@ bool SelectSourceProfile(PublicationLayout layout,
     }
     break;
   case PublicationLayout::kTextAndTurn:
+    if (identity.piece == "<|end|>") {
+      *profile = {{"<|endoftext|>", "<|end|>"}, 1, 1};
+      return true;
+    }
     if (identity.piece == "<|im_end|>") {
       *profile = {{"<|endoftext|>", "<|im_end|>"}, 1, 1};
       return true;

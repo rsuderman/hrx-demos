@@ -51,6 +51,8 @@ struct RopeDescriptor {
   float yarn_low = 0;
   float yarn_high = 0;
   float yarn_amplitude = 1;
+  // Stored LongRoPE magnitude; only the rotated head prefix consumes it.
+  float longrope_amplitude = 1;
   std::string scaling_kind = "linear";
   std::array<uint64_t, 4> sections{};
 };

@@ -321,7 +321,10 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
       if (t.name.find("rope_") != std::string::npos) {
         const auto bound = std::find_if(
             m.globals.begin(), m.globals.end(), [&](const auto &b) {
-              return b.role == "rope_frequencies" && b.tensor.name == t.name;
+              return (b.role == "rope_frequencies" ||
+                      b.role == "rope_factors_short" ||
+                      b.role == "rope_factors_long") &&
+                     b.tensor.name == t.name;
             });
         if (bound == m.globals.end())
           l.Fail("unsupported optional RoPE tensor: " + t.name);

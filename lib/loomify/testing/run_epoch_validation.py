@@ -125,7 +125,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
     family = layout["family"]
-    assert family in ("llama", "qwen35", "gemma3", "qwen3")
+    assert family in ("llama", "qwen35", "gemma3", "qwen3", "phi3")
     qwen = family == "qwen35"
     gemma = family == "gemma3"
     context = layout["context"]
@@ -136,7 +136,12 @@ def main():
         assert qwen and tokens_capacity == 128 and context == 512
         assert not args.decode_root or args.decode_root == layout["decode_root"]
     else:
-        assert tokens_capacity == 8 and context == (local_window + 64 if gemma else 64)
+        assert tokens_capacity == 8
+        assert (
+            context in (64, 4096)
+            if family == "phi3"
+            else context == (local_window + 64 if gemma else 64)
+        )
         assert not args.decode_root
     hidden = layout["hidden"]
     facts = {
@@ -336,6 +341,7 @@ def main():
             state,
             selected=True,
             poison_word=0x7FC50001,
+            rejected=False,
         ):
             case = work / name
             case.mkdir(exist_ok=True)
@@ -362,9 +368,7 @@ def main():
             # must avoid invalid IDs outside its descriptor's input span.
             ids = [0 if qwen else -1] * tokens_capacity
             ids[begin : begin + len(tokens)] = tokens
-            input_ids = (
-                struct.pack("<" + "i" * tokens_capacity, *ids) + bytes([71]) * 64
-            )
+            input_ids = struct.pack("<" + "i" * len(ids), *ids) + bytes([71]) * 64
             output_ids = struct.pack("<20i", *(-99 - 7 * i for i in range(20)))
             residual = struct.pack("<f", -31.0) * (residual_bytes // 4 + 64)
             case_root = (
@@ -441,11 +445,14 @@ def main():
                 ), (name, "specialized root touched unconsumed residual suffix")
             assert actual[4][:state_begin] == state[:state_begin]
             assert actual[4][state_bytes:] == state[state_bytes:]
-            assert actual[4] != state, (
-                form,
-                name,
-                "persistent computation must execute",
-            )
+            if rejected:
+                assert actual[4] == state, (form, name, "rejected packet mutated state")
+            else:
+                assert actual[4] != state, (
+                    form,
+                    name,
+                    "persistent computation must execute",
+                )
             permitted = [(state_begin, gdn_end)] if qwen else []
             permitted += [
                 (
@@ -462,7 +469,9 @@ def main():
                     * plane_token_bytes,
                 )
                 for plane in range(plane_count)
-                for logical in range(position, position + len(tokens))
+                for logical in (
+                    range(position, position + len(tokens)) if not rejected else ()
+                )
             ]
             cursor = 0
             for low, high in sorted(permitted):
@@ -483,7 +492,7 @@ def main():
                 and actual[5] == buffers[4]
             )
             out = bytearray(output_ids)
-            if selected:
+            if selected and not rejected:
                 out[slot * 4 : slot * 4 + 4] = actual[6][slot * 4 : slot * 4 + 4]
             assert actual[6] == bytes(out), (
                 form,
@@ -500,21 +509,34 @@ def main():
                 name,
                 "nonfinite active residual",
             )
-            assert any(x != 0.0 for x in values) and active != residual[: len(active)]
+            if rejected:
+                assert actual[1][:residual_bytes] == bytes(residual_bytes), (
+                    form,
+                    name,
+                    "rejected scratch rows",
+                )
+            else:
+                assert (
+                    any(x != 0.0 for x in values) and active != residual[: len(active)]
+                )
             if gemma:
                 active_end = (active_begin + len(tokens)) * hidden * 4
                 assert (
                     actual[1][active_end:residual_bytes]
                     == residual[active_end:residual_bytes]
                 ), (form, name, "inactive residual")
-            if family == "qwen3":
+            if family in ("qwen3", "phi3") and not rejected:
                 # The ordinary gather defines every inactive logical row as zero.
                 active_end = (active_begin + len(tokens)) * hidden * 4
                 assert actual[1][active_end:residual_bytes] == bytes(
                     residual_bytes - active_end
                 )
-            selected_id = actual[6][slot * 4 : slot * 4 + 4] if selected else None
-            if selected:
+            selected_id = (
+                actual[6][slot * 4 : slot * 4 + 4]
+                if selected and not rejected
+                else None
+            )
+            if selected and not rejected:
                 assert 0 <= struct.unpack("<i", selected_id)[0] < vocabulary
             proof = (
                 h.digest(active),
@@ -552,6 +574,7 @@ def main():
                 "root": case_root,
                 "module_sha256": h.digest(module.read_bytes()),
                 "specialized_suffix_preserved": specialized,
+                "packet_rejected": rejected,
                 "active_sha256": proof[0],
                 "full_state_sha256": proof[1],
                 "selected_i32_bytes": proof[2],
@@ -645,6 +668,62 @@ def main():
         assert reset == offset, (form, "reset replay")
         no_output, _ = run("no_output", 2, 7, 11, [100, 200, 300], initial_state, False)
         assert no_output[:2] == offset[:2], (form, "unselected computation/state")
+        if family == "phi3" and context == 4096:
+            fresh_origin, fresh_state = run(
+                "fresh_origin", 0, 0, 0, [100, 200, 300], initial_state
+            )
+            _, boundary_state = run("last_valid", 0, 0, 4095, [100], initial_state)
+            run("rejected_position", 0, 0, 4096, [400], boundary_state, rejected=True)
+            run(
+                "rejected_crossing_chunk",
+                0,
+                7,
+                4095,
+                [400, 500],
+                boundary_state,
+                rejected=True,
+            )
+            run(
+                "rejected_input_span",
+                7,
+                0,
+                0,
+                [400, 500],
+                boundary_state,
+                rejected=True,
+            )
+            run(
+                "rejected_row_count",
+                0,
+                0,
+                0,
+                [400] * (tokens_capacity + 1),
+                boundary_state,
+                rejected=True,
+            )
+            run(
+                "rejected_selected_negative_slot",
+                0,
+                -1,
+                0,
+                [400],
+                boundary_state,
+                rejected=True,
+            )
+            reset_origin, reset_state = run(
+                "reset_after_boundary", 0, 0, 0, [100, 200, 300], boundary_state
+            )
+            assert (
+                reset_origin[0] == fresh_origin[0]
+                and reset_origin[2] == fresh_origin[2]
+            )
+            for plane in range(plane_count):
+                offset = kv_begin + plane * context * plane_token_bytes
+                size = 3 * plane_token_bytes
+                assert (
+                    reset_state[offset : offset + size]
+                    == fresh_state[offset : offset + size]
+                )
         if gemma:
             # Finite, fully defined prior F16 K/V. This is a legal synthetic cache,
             # not a claim that the prefix was produced by a reference tokenizer/model.

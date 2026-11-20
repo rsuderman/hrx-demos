@@ -1,0 +1,169 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+#include "lib/loomify/configuration.h"
+#include "lib/loomify/testing/phi3_fixture.h"
+#include "tools/model/gguf_catalog.h"
+#include "gtest/gtest.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+namespace hrx::loomify_gguf {
+namespace {
+TEST(Phi3Configuration, OriginalFusedRecordsAndShortFactorOnly) {
+  const auto m = testing::Phi3ModelFacts();
+  for (const auto rows : {1u, 17u, 65u}) {
+    ConfigurationFacts f;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(m, "fixture", {rows, 4096}, &f, &error))
+        << error;
+    EXPECT_EQ(f.parameters.size(), 4 + 6 * m.layers.size());
+    size_t short_factors = 0, qkv = 0, gate_up = 0;
+    for (const auto &b : f.parameters) {
+      short_factors += b.role == "rope_factors_short";
+      qkv += b.role == "qkv";
+      gate_up += b.role == "gate_up";
+      EXPECT_NE(b.role, "rope_factors_long");
+      EXPECT_NE(b.role, "ffn_gate");
+      EXPECT_NE(b.role, "query");
+      EXPECT_NE(b.role, "key");
+      EXPECT_NE(b.role, "value");
+      if (b.role == "qkv") {
+        EXPECT_EQ(b.tensor.storage_type, 13u);
+        EXPECT_EQ(b.tensor.normalized_extents[1], 5120);
+        EXPECT_EQ(b.tensor.byte_size, 3072u * 5120u / 256u * 176u);
+      }
+      if (b.role == "gate_up") {
+        EXPECT_EQ(b.tensor.storage_type, 12u);
+        EXPECT_EQ(b.tensor.normalized_extents[1], 16384);
+        EXPECT_EQ(b.tensor.byte_size, 3072u * 16384u / 256u * 144u);
+      }
+    }
+    EXPECT_EQ(short_factors, 1u);
+    EXPECT_EQ(qkv, m.layers.size());
+    EXPECT_EQ(gate_up, m.layers.size());
+    const auto step = f.source.find("@phi3.model.rope_log_step = ");
+    ASSERT_NE(step, std::string::npos);
+    const auto number = f.source.find("= ", step) + 2;
+    EXPECT_NEAR(std::stod(f.source.substr(number)), -0.19188209108283716, 1e-8);
+    EXPECT_NE(f.source.find("@phi3.model.rope_amplitude = 1.190238118e+00"),
+              std::string::npos);
+  }
+}
+TEST(Phi3Configuration, RejectsMalformedFactsAndWiderProfileTransactionally) {
+  for (int mutation = 0; mutation < 12; ++mutation) {
+    auto m = testing::Phi3ModelFacts();
+    ConfigurationSettings s{17, 4096};
+    if (mutation == 0)
+      s.context_capacity = 4097;
+    if (mutation == 1)
+      m.rope.width = 128;
+    if (mutation == 2)
+      m.rope.original_context = 0;
+    if (mutation == 3)
+      m.rope.longrope_amplitude = 0;
+    if (mutation == 4)
+      m.rope.longrope_amplitude = std::numeric_limits<float>::infinity();
+    if (mutation == 5)
+      m.globals[3].tensor.normalized_extents[0] = 47;
+    if (mutation == 6)
+      m.layers[0].tensors[2].tensor.normalized_extents[1] = 3072;
+    if (mutation == 7)
+      m.layers[0].tensors[4].tensor.normalized_extents[1] = 8192;
+    if (mutation == 8)
+      m.layers[0].tensors[2].tensor.byte_size -= 1;
+    if (mutation == 9)
+      m.layers[0].query_heads = 1;
+    if (mutation == 10)
+      m.layers[0].attention_window = 2048;
+    if (mutation == 11)
+      m.output_tied_to_embedding = false;
+    ConfigurationFacts f;
+    f.source = "prior";
+    std::string error;
+    EXPECT_FALSE(DeriveConfiguration(m, "fixture", s, &f, &error)) << mutation;
+    EXPECT_EQ(f.source, "prior");
+    EXPECT_FALSE(error.empty());
+  }
+}
+TEST(Phi3Descriptor, BindsOriginalFusedStorageAndBothSourceFactorVectors) {
+  auto c = testing::Phi3Catalog();
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  EXPECT_EQ(m.family, "phi3");
+  EXPECT_EQ(m.rope.width, 96u);
+  EXPECT_EQ(m.rope.original_context, 4096u);
+  EXPECT_TRUE(m.output_tied_to_embedding);
+  EXPECT_EQ(m.globals.size(), 5u);
+  for (const auto &l : m.layers) {
+    EXPECT_EQ(l.tensors.size(), 6u);
+    EXPECT_EQ(l.query_heads, 24u);
+    EXPECT_EQ(l.kv_heads, 8u);
+  }
+  for (int mutation = 0; mutation < 5; ++mutation) {
+    auto bad = c;
+    if (mutation < 3) {
+      const char *name = mutation == 0   ? "blk.0.attn_qkv.weight"
+                         : mutation == 1 ? "blk.0.ffn_up.weight"
+                                         : "rope_factors_short.weight";
+      auto t = std::find_if(bad.tensors.begin(), bad.tensors.end(),
+                            [&](const auto &t) { return t.name == name; });
+      ASSERT_NE(t, bad.tensors.end());
+      t->normalized_extents[mutation == 2 ? 0 : 1] -= 1;
+    }
+    if (mutation == 3) {
+      auto t = bad.tensors.back();
+      t.name = "rope_unclaimed.weight";
+      bad.tensors.push_back(t);
+    }
+    if (mutation == 4) {
+      auto t = bad.tensors.back();
+      t.name = "blk.0.attn_q_norm.weight";
+      bad.tensors.push_back(t);
+    }
+    model::ModelDescriptor out;
+    out.family = "prior";
+    EXPECT_FALSE(model::LoadModelDescriptor(bad, &out, &error)) << mutation;
+    EXPECT_EQ(out.family, "prior");
+  }
+}
+#ifdef LOOMIFY_PHI3_REAL_ASSETS
+TEST(Phi3RealAssets, EveryOriginalRangeAndBoundedCapacities) {
+  const auto *path = std::getenv("HRX_PHI3_GGUF");
+  ASSERT_NE(path, nullptr);
+  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
+                                                     std::fclose);
+  ASSERT_TRUE(file);
+  std::setvbuf(file.get(), nullptr, _IONBF, 0);
+  model::GgufCatalog c;
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &c, &error)) << error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  EXPECT_EQ(c.tensors.size(), 196u);
+  ASSERT_EQ(m.layers.size(), 32u);
+  EXPECT_EQ(m.embedding_width, 3072u);
+  EXPECT_EQ(m.vocabulary_size, 200064u);
+  EXPECT_FLOAT_EQ(m.rope.longrope_amplitude, 1.190238118171692f);
+  for (const auto rows : {1u, 17u, 65u}) {
+    ConfigurationFacts f;
+    ASSERT_TRUE(DeriveConfiguration(m, path, {rows, 4096}, &f, &error))
+        << error;
+    EXPECT_EQ(f.parameters.size(), 196u);
+    for (const auto &b : f.parameters) {
+      const auto *t = model::FindTensor(c, b.tensor.name);
+      ASSERT_NE(t, nullptr);
+      EXPECT_EQ(b.tensor.normalized_extents, t->normalized_extents);
+      EXPECT_EQ(b.tensor.byte_size, t->byte_size);
+      EXPECT_EQ(b.tensor.absolute_offset, t->absolute_offset);
+      EXPECT_EQ(b.tensor.storage_type, t->storage_type);
+      EXPECT_NE(b.role, "rope_factors_long");
+    }
+  }
+}
+#endif
+} // namespace
+} // namespace hrx::loomify_gguf
