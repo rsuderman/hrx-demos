@@ -1565,6 +1565,38 @@ private:
       if (node.kind == Node::Kind::Macro) {
         auto &refs = definitions_[node.text];
         NodeReferences(node.body, &refs);
+        // Macro assignments own a lexical frame. A private namespace with the
+        // same spelling as a module namespace is not a captured dependency.
+        // Keep scalar locals: macro slicing uses their dependency names.
+        std::set<std::string> locals(node.parameters.begin(),
+                                     node.parameters.end());
+        std::set<std::string> inputs, namespaces;
+        CaptureInputs(node.body, &locals, &inputs);
+        auto constructors = [&](auto &&self,
+                                const std::vector<Node> &body) -> void {
+          for (const auto &statement : body) {
+            if (statement.kind == Node::Kind::Macro)
+              continue;
+            const auto &value = statement.expression;
+            if (statement.kind == Node::Kind::Set &&
+                statement.text.find('.') == std::string::npos &&
+                value.kind == Expr::Kind::Call && !value.args.empty() &&
+                value.args[0].kind == Expr::Kind::Name &&
+                value.args[0].text == "namespace" &&
+                !macros_.count("namespace"))
+              namespaces.insert(statement.text);
+            self(self, statement.body);
+            self(self, statement.otherwise);
+          }
+        };
+        constructors(constructors, node.body);
+        for (const auto &input : inputs)
+          namespaces.erase(input.substr(0, input.find('.')));
+        for (auto it = refs.begin(); it != refs.end();)
+          if (namespaces.count(it->substr(0, it->find('.'))))
+            it = refs.erase(it);
+          else
+            ++it;
         for (const auto &value : node.defaults)
           References(value, &refs);
         for (const auto &parameter : node.parameters) {
@@ -2797,6 +2829,10 @@ private:
     auto gather = [&](auto &&self, const std::vector<Node> &body,
                       const std::vector<Expr> &guards) -> void {
       for (const auto &node : body) {
+        // A declaration does not execute its body in the module frame. Actual
+        // calls, including captured writes, are checked by the effect analysis.
+        if (node.kind == Node::Kind::Macro)
+          continue;
         if (node.kind == Node::Kind::Set) {
           writes[node.text].push_back(&node);
           write_guards[&node] = guards;
@@ -2874,7 +2910,9 @@ private:
             FindSearchWrite(loop.body, loop, reversed, &strict);
             const auto &field_writes = writes[strict.root + "." + strict.index];
             if (strict.index_write && field_writes.size() == 1 &&
-                field_writes[0] == strict.index_write)
+                field_writes[0] == strict.index_write &&
+                !UnsupportedMacroHistoryEffect(strict.root + "." + strict.index,
+                                               strict))
               history_searches_.push_back(std::move(strict));
           }
           continue;

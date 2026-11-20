@@ -180,6 +180,42 @@ TEST_P(CompletionTest, RendersSameSourceForCompletionAndNextTurn) {
       "<user>Hi</turn><assistant>Hello</turn><user>Again</turn><assistant>Hello</turn>");
 }
 
+TEST_P(CompletionTest, MacroPrivateNamespaceKeepsHistoricalOwnership) {
+  const std::string source =
+      "{% macro clean(value) %}"
+      "{% if value is string %}{{ value }}{% else %}"
+      "{% set seek = namespace(parts=[]) %}"
+      "{% for item in value %}{% set seek.parts = seek.parts + [item] %}"
+      "{% endfor %}{{ seek.parts | join('') }}{% endif %}{% endmacro %}"
+      "{% set seek = namespace(pending=true, position=messages|length - 1) %}"
+      "{% for event in messages[::-1] %}"
+      "{% set ordinal = messages|length - 1 - loop.index0 %}"
+      "{% if seek.pending and event.role == 'user' %}"
+      "{% set text = clean(event.content) %}"
+      "{% if text != 'ignore' %}"
+      "{% set seek.pending = false %}{% set seek.position = ordinal %}"
+      "{% endif %}{% endif %}{% endfor %}"
+      "{% if seek.pending %}{{ raise_exception('user required') }}{% endif %}"
+      "{% for m in messages %}"
+      "{% if m.role == 'assistant' %}{{ '<assistant>' + m.content }}"
+      "{% if loop.index0 > seek.position %}{{ '[AFTER]' }}"
+      "{% else %}{{ '[BEFORE]' }}{% endif %}{{ '</turn>' }}"
+      "{% else %}{{ '<user>' + clean(m.content) + '</turn>' }}"
+      "{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  // The historical suffix changes the emitted bytes after the model response,
+  // so the completion is correct but cannot reuse the raw response candidate.
+  Prepare(source, "answer", "", "", 0);
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"question"}]})"),
+            "<user>question</turn><assistant>answer[AFTER]</turn>");
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"user","content":"question"},{"role":"assistant","content":"old"},{"role":"user","content":"again"}]})"),
+      "<user>question</turn><assistant>old[BEFORE]</turn>"
+      "<user>again</turn><assistant>answer[AFTER]</turn>");
+}
+
 TEST_P(CompletionTest, StructuredHistoryKeepsFutureNullLoopErrorLazy) {
   constexpr std::string_view source =
       "{% for m in messages %}{{ '<'+m.role+'>' }}"

@@ -1042,6 +1042,68 @@ TEST(TextFormatAnalysisTest, AppendSensitiveMacroCannotUseLiveHistorySummary) {
   }
 }
 
+TEST(TextFormatAnalysisTest, StrictHistoryRetainsCapturedMacroIndexEffects) {
+  const std::string mutate =
+      "{% macro mutate(value) %}{% set seek.position = value %}{% endmacro %}";
+  for (const auto &effect : std::vector<std::pair<std::string, std::string>>{
+           {"", "mutate(10000)"},
+           {"{% macro outer() %}{{ mutate(10000) }}{% endmacro %}", "outer()"},
+           {"{% macro outer(value=mutate(10000)) %}{% endmacro %}", "outer()"},
+           {"{% macro outer(value) %}{% endmacro %}",
+            "outer(mutate(10000))"}}) {
+    SCOPED_TRACE(effect.second);
+    const auto source =
+        mutate + effect.first +
+        "{% set seek = namespace(position=-1) %}"
+        "{% for event in messages %}"
+        "{% set ignored = " +
+        effect.second +
+        " %}"
+        "{% if event.role == 'user' %}"
+        "{% set seek.position = loop.index0 %}{% endif %}{% endfor %}" +
+        Frame("{{ m.content }}{% if loop.index0 > seek.position %}"
+              "{{ '[AFTER]' }}{% else %}{{ '[BEFORE]' }}{% endif %}");
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "strict-macro-effect.jinja", {},
+                                   &result, &diagnostic));
+    EXPECT_NE(diagnostic.message.find("macro namespace effect"),
+              std::string::npos)
+        << diagnostic.message;
+  }
+}
+
+TEST(TextFormatAnalysisTest, MacroNamespaceInputsRetainPrebindingReads) {
+  for (const std::string body :
+       {"{% set prior = seek.pending %}"
+        "{% set seek = namespace(pending=false) %}{{ prior }}",
+        "{% if value == 'private' %}"
+        "{% set seek = namespace(pending=false) %}{% endif %}"
+        "{{ seek.pending }}",
+        "{% set seek = namespace(pending=seek.pending) %}"
+        "{{ seek.pending }}"}) {
+    SCOPED_TRACE(body);
+    const auto source =
+        "{% macro inspect(value) %}" + body +
+        "{% endmacro %}"
+        "{% set seek = namespace(pending=true, position=messages|length - 1) %}"
+        "{% for event in messages[::-1] %}"
+        "{% set ordinal = messages|length - 1 - loop.index0 %}"
+        "{% if seek.pending and event.role == 'user' and inspect(event.content) %}"
+        "{% set seek.pending = false %}{% set seek.position = ordinal %}"
+        "{% endif %}{% endfor %}" +
+        Frame("{{ m.content }}{% if loop.index0 > seek.position %}"
+              "{{ '[AFTER]' }}{% else %}{{ '[BEFORE]' }}{% endif %}");
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "macro-prebinding.jinja", {},
+                                   &result, &diagnostic));
+    EXPECT_NE(diagnostic.message.find("history guard dependency"),
+              std::string::npos)
+        << diagnostic.message;
+  }
+}
+
 TEST(TextFormatAnalysisTest, SourceDefaultDoesNotOverwriteExplicitFalseOrNull) {
   const auto source =
       "{% if enable_thinking is not defined %}"
