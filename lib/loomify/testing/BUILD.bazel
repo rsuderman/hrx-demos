@@ -82,6 +82,8 @@ exports_files(
     visibility = ["//lib/loomify:__pkg__"],
 )
 
+exports_files(["minicpm3_configuration_test.cc"])
+
 iree_cc_library(
     name = "qwen3moe_fixture",
     testonly = True,
@@ -327,6 +329,7 @@ cc_binary(
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen3:implementation",
         "//lib/architectures/phi3:implementation",
+        "//lib/architectures/minicpm3:implementation",
         "//lib/architectures/mellum:implementation",
         "//lib/architectures/muse-glimmer:implementation",
         "//lib/architectures/laguna:implementation",

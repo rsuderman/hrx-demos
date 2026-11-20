@@ -527,6 +527,50 @@ ordinary SOURCE/bytecode Serve remain unqualified. No shorter prompt, substitute
 tokenizer, media, DFlash, performance or alternate-backend claim follows from
 this numerical checkpoint.
 
+MiniCPM3 uses its [low-rank reader](../../tools/model/architectures/minicpm3.cc),
+[mapper](../loomify/architectures/minicpm3.cc) and authored
+[family sequence](../architectures/minicpm3/model.loom). Its bounded profile is
+E2560/F6400/L62,40 query/KV heads, Q rank768 and KV rank256, vocabulary73448
+and tied Q6_K embedding/head. Q_a RMS768 precedes Q_b; KV_a288 splits into
+latent256 and shared positional32 before latent RMS256/KV_b. Each logical key
+has64 unrotated channels and a final32-channel factored NEOX suffix, while values
+have64 channels. Original short/long factor records remain intact; admitted
+contexts through32768 select short factors with base10000 and amplitude1.
+The two vectors in the selected checkpoint are identical and nonunit.
+
+[Family adapters](../programs/minicpm3/adapters.loom) expand Q/K96 and V64 into
+physical H128 rows with explicit zero tails, reuse ordinary F16 KV publication
+and attention at scale1/sqrt96, then compact each attended64-channel value
+before the original2560-input output projection. This is an expanded cache,
+with5120 F16 elements per K or V token plane, not latent/compressed storage.
+Only KV_a288 explicitly uses existing canonical Q4_K projection at every static
+row capacity because its true columns do not meet the scaled-F16 tile's
+multiple64 contract; other matrices retain shared short-row/scaled-F16 selection.
+Raw embeddings multiply12; both attention/FFN branches multiply1.4/sqrt62
+before residual addition. Final learned RMS multiplies0.1 before tied-head
+activation packing/projection. These scales are not moved through quantization.
+
+[Native tests](../loomify/testing/minicpm3_configuration_test.cc) cover original
+rank-specific roles, all748 unique physical records, tied aliases, separate
+logical/physical extents and transactional rejection. [Independent adapter
+fixtures](../architectures/minicpm3/testing/leaf_fixtures.py) cover rank boundaries,
+nonunit suffix rotary, shared positional keys, exact zero tails, inverse value
+gather, scalar ordering, invalid counts and guards in SOURCE/bytecode.
+[Layer roots](../architectures/minicpm3/testing/layer_roots.loom) retain selected
+layers0/7/61, covering actual Q4_K/Q6_K FFN-down storage; [stage roots](../architectures/minicpm3/testing/stage_roots.loom)
+expose high-ID gather/scaling and final normalized/scaled tied-head witnesses.
+[Actual rank seam roots](../architectures/minicpm3/testing/seam_roots.loom)
+observe Q_a/normalization/Q_b, KV_a/latent normalization/KV_b, padded Q/K/V,
+attention, exact value compaction and scaled O from the same production helper
+sequence; independent host equations supply the device comparisons.
+Qualification is bounded numerical composition/state. The selected GGUF has
+sole declared EOS `<|im_end|>` and no `<|endoftext|>`; existing one-stop
+publication resolves its actual vocabulary identity without an invented second
+stop. Exact external tokenizer provenance remains unresolved, so original
+full-ID controls and ordinary SOURCE/bytecode Serve remain unqualified. No
+substituted tokenizer, shortened prompt, compressed-cache, full fidelity,
+performance or alternate-backend claim follows from this checkpoint.
+
 ## Qualification boundaries
 
 ### MXFP4 biased selected-expert components

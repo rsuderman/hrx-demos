@@ -133,7 +133,8 @@ void LoadQwen35Backbone(const Loader &, ModelDescriptor &, bool routed);
 void ReadDecoderGeometry(const Loader &, ModelDescriptor &,
                          bool allow_zero_kv = false,
                          bool allow_auxiliary_tail = false,
-                         const char *ffn_key = "feed_forward_length");
+                         const char *ffn_key = "feed_forward_length",
+                         bool allow_unequal_head_widths = false);
 void ReadRope(const Loader &, ModelDescriptor &, double base);
 void BindGlobals(const Loader &, ModelDescriptor &);
 void BindFeedForward(const Loader &, const ModelDescriptor &,

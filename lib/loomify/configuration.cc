@@ -16,6 +16,8 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
   if (!out || asset.empty())
     return Fail(error,
                 "configuration requires output and source asset identity");
+  if (m.low_rank_attention && m.family != "minicpm3")
+    return Fail(error, "unsupported low-rank attention for model family");
   if (m.routed_experts && m.family != "qwen3moe" && m.family != "qwen35moe" &&
       m.family != "mellum" && m.family != "lfm2moe" && m.family != "laguna" &&
       m.family != "flint")

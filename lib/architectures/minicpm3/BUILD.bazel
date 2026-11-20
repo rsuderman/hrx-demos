@@ -1,0 +1,39 @@
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:model_assembly.bzl", "ordinary_products")
+load("//lib/architectures:assemblies.bzl", "assembly")
+
+package(default_visibility = ["//visibility:public"])
+
+ordinary_products(assembly("minicpm3"))
+
+exports_files(["model.loom"])
+
+loom_merge(
+    name = "layer_fixture",
+    testonly = True,
+    srcs = [
+        ":implementation",
+        "//lib/architectures/minicpm3/testing:layer_roots.loom",
+    ],
+)
+
+loom_merge(
+    name = "stage_fixture",
+    testonly = True,
+    srcs = [
+        ":implementation",
+        "//lib/architectures/minicpm3/testing:stage_roots.loom",
+    ],
+)
+
+loom_merge(
+    name = "seam_fixture",
+    testonly = True,
+    srcs = [
+        ":implementation",
+        "//lib/architectures/minicpm3/testing:seam_roots.loom",
+    ],
+)

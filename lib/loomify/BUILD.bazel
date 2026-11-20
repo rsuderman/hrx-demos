@@ -629,6 +629,25 @@ cc_test(
 [cc_test(
     name = name,
     size = "small",
+    srcs = ["//lib/loomify/testing:minicpm3_configuration_test.cc"],
+    copts = _CXXOPTS,
+    defines = ["LOOMIFY_MINICPM3_REAL_ASSETS=1"] if real else [],
+    tags = ["manual"] if real else [],
+    deps = [
+        ":configuration",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+) for name, real in [
+    ("minicpm3_configuration_test", False),
+    ("minicpm3_real_assets_test", True),
+]]
+
+[cc_test(
+    name = name,
+    size = "small",
     srcs = ["//lib/loomify/testing:phi3_configuration_test.cc"],
     copts = _CXXOPTS,
     defines = ["LOOMIFY_PHI3_REAL_ASSETS=1"] if real else [],

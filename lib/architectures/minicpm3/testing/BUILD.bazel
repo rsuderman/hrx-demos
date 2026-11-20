@@ -1,0 +1,30 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "leaf_checks",
+    testonly = True,
+    srcs = ["leaf_fixtures.py"],
+    outs = ["leaf_checks.loom"],
+    cmd = "python3 $(location leaf_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "leaf",
+    checks = [":leaf_checks"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "leaf_provider",
+    provider_srcs = [
+        "//lib/programs/minicpm3:adapters.loom",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+)
+
+exports_files(["layer_roots.loom"])
+
+exports_files(["stage_roots.loom"])
+
+exports_files(["seam_roots.loom"])

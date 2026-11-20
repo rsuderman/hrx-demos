@@ -131,6 +131,7 @@ def main():
         "gemma3",
         "qwen3",
         "phi3",
+        "minicpm3",
         "mellum",
         "laguna",
         "flint",
@@ -154,7 +155,7 @@ def main():
         assert tokens_capacity == 8
         assert (
             context in (64, 4096)
-            if family == "phi3"
+            if family in ("phi3", "minicpm3")
             else context
             == (
                 (local_window + 127) // 64 * 64
@@ -205,8 +206,8 @@ def main():
         metadata_bytes = 2064
         map_origin = facts[prefix + ".attention.map_origin"]
         eos = (
-            facts["flint.publication.eos_id"]
-            if flint
+            facts[family + ".publication.eos_id"]
+            if flint or family == "minicpm3"
             else facts[
                 (family if family in ("qwen2vl", "qwen3vl") else prefix)
                 + ".publication.end_turn_id"
@@ -611,6 +612,7 @@ def main():
                 in (
                     "qwen3",
                     "phi3",
+                    "minicpm3",
                     "mellum",
                     "laguna",
                     "flint",
@@ -772,17 +774,21 @@ def main():
         assert reset == offset, (form, "reset replay")
         no_output, _ = run("no_output", 2, 7, 11, [100, 200, 300], initial_state, False)
         assert no_output[:2] == offset[:2], (form, "unselected computation/state")
-        if family == "phi3" and context == 4096:
+        if family == "minicpm3" or (family == "phi3" and context == 4096):
             fresh_origin, fresh_state = run(
                 "fresh_origin", 0, 0, 0, [100, 200, 300], initial_state
             )
-            _, boundary_state = run("last_valid", 0, 0, 4095, [100], initial_state)
-            run("rejected_position", 0, 0, 4096, [400], boundary_state, rejected=True)
+            _, boundary_state = run(
+                "last_valid", 0, 0, context - 1, [100], initial_state
+            )
+            run(
+                "rejected_position", 0, 0, context, [400], boundary_state, rejected=True
+            )
             run(
                 "rejected_crossing_chunk",
                 0,
                 7,
-                4095,
+                context - 1,
                 [400, 500],
                 boundary_state,
                 rejected=True,

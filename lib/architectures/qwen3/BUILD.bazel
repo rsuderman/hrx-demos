@@ -51,6 +51,9 @@ cc_binary(
     data = [
         ":layer_fixture",
         "//lib/architectures/phi3:layer_fixture",
+        "//lib/architectures/minicpm3:layer_fixture",
+        "//lib/architectures/minicpm3:stage_fixture",
+        "//lib/architectures/minicpm3:seam_fixture",
         "//lib/architectures/mellum:layer_fixture",
         "//lib/architectures/muse-glimmer:layer_fixture",
         "//lib/architectures/laguna:layer_fixture",

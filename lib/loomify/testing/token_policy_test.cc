@@ -911,6 +911,36 @@ TEST_F(TokenPolicyTest,
               "config.def @model.publication.eos_id = 4 : i32\n");
   }
 }
+TEST_F(TokenPolicyTest, MiniCpm3SingleImEndWithoutEndoftext) {
+  Open(false, true, false, "<|im_end|>", false, false, false, false, false, {},
+       false, true);
+  EXPECT_EQ(std::count(pieces.begin(), pieces.end(), "<|endoftext|>"), 0);
+  std::optional<PublicationTokenFacts> facts;
+  ASSERT_TRUE(
+      DerivePublicationTokenFacts(file.get(), "minicpm3", text, &facts, &error))
+      << error;
+  ASSERT_TRUE(facts);
+  ASSERT_EQ(facts->raw_stops.size(), 1u);
+  EXPECT_EQ(facts->raw_stops[0].piece, "<|im_end|>");
+  EXPECT_EQ(facts->raw_stops[0].id, 4);
+  EXPECT_EQ(facts->configuration_source,
+            "config.def @minicpm3.publication.eos_id = 4 : i32\n");
+  for (int invalid = 0; invalid < 3; ++invalid) {
+    facts->configuration_source = "prior";
+    Open(false, true, false, "<|im_end|>", false, false, false, false, false,
+         {}, invalid == 0, true);
+    if (invalid == 1)
+      text.token_pieces[4] = "absent";
+    if (invalid == 2)
+      for (auto &token : text.tokens)
+        if (token.source_key == "tokenizer.ggml.eos_token_id")
+          token.id = 3;
+    EXPECT_FALSE(DerivePublicationTokenFacts(file.get(), "minicpm3", text,
+                                             &facts, &error))
+        << invalid;
+    EXPECT_EQ(facts->configuration_source, "prior");
+  }
+}
 TEST_F(TokenPolicyTest, SparkSingleStopUsesRelocatedDeclaredEosOnly) {
   Open(false, true, false, u8"<｜end▁of▁sentence｜>");
   std::optional<PublicationTokenFacts> facts;

@@ -91,6 +91,12 @@ struct VisionLanguageDescriptor {
   uint64_t deepstack_layers = 0;
 };
 
+// Original low-rank projection geometry, independent of cache representation.
+struct LowRankAttentionDescriptor {
+  uint64_t query_rank = 0;
+  uint64_t kv_rank = 0;
+};
+
 struct ModelDescriptor {
   std::string family;
   // Source facts retained even when the selected assembly admits text only.
@@ -110,6 +116,7 @@ struct ModelDescriptor {
   double attention_temperature_scale = 0;
 
   RopeDescriptor rope;
+  std::optional<LowRankAttentionDescriptor> low_rank_attention;
   std::optional<SsmDescriptor> ssm;
   std::optional<ShortConvolutionDescriptor> short_convolution;
   std::optional<RoutedExpertsDescriptor> routed_experts;

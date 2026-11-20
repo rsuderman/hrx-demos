@@ -1,0 +1,78 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @runner.minicpm3.prefill_token_count : index
+
+config.decl @minicpm3.model.hidden_size : index
+
+config.decl @minicpm3.model.rms_epsilon : f32
+
+kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
+
+config.decl @minicpm3.model.vocabulary_size : index
+
+config.decl @minicpm3.model.output_weight_bytes : index
+
+config.decl @minicpm3.model.embedding_tag : index
+
+config.decl @minicpm3.model.embedding_weight_bytes : index
+
+kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+
+template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocab: index, %tag: index, %bytes: index, %origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
+
+command.def public @validated.minicpm3.embedding() launch(%parameters: buffer, %epoch: buffer, %ids: buffer, %raw: buffer, %output: buffer) {
+  %rows = config.get @runner.minicpm3.prefill_token_count : index
+  %hidden = config.get @minicpm3.model.hidden_size : index
+  %vocab = config.get @minicpm3.model.vocabulary_size : index
+  %tag = config.get @minicpm3.model.embedding_tag : index
+  %bytes = config.get @minicpm3.model.embedding_weight_bytes : index
+  %epsilon = config.get @minicpm3.model.rms_epsilon : f32
+  %origin = index.constant 12 : offset
+  %zero = index.constant 0 : offset
+  %phase = index.constant 0 : index
+  %countbytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %countbytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  %weight = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+  %view = buffer.view %raw[%zero] : buffer -> view<[%rows]x[%hidden]xf32>
+  template.apply<@llm.embedding.ordinary_f32>(%rows, %hidden, %vocab, %tag, %bytes, %origin, %epoch, %count, %ids, %weight, %view) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%bytes]xi8>, view<[%rows]x[%hidden]xf32>)
+  %scale = scalar.constant 12.0 : f32
+  kernel.launch @minicpm3.scale[%rows](%hidden, %rows, %scale, %count, %raw, %output) : [index](index, index, f32, buffer, buffer, buffer)
+  command.return
+}
+
+func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
+
+template.decl @llm.projection.pack_input(%policy: index, %rows: index, %capacity: index, %width: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer)
+
+template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %width: index, %columns: index, %tag: index, %bytes: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %count: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)
+
+command.def public @validated.minicpm3.head() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %normalized: buffer, %logits: buffer) {
+  %capacity = config.get @runner.minicpm3.prefill_token_count : index
+  %hidden = config.get @minicpm3.model.hidden_size : index
+  %vocab = config.get @minicpm3.model.vocabulary_size : index
+  %tag = index.constant 14 : index
+  %bytes = config.get @minicpm3.model.output_weight_bytes : index
+  %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
+  %weight = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %descriptor = index.constant 12 : offset
+  %countbytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %countbytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%zero, %descriptor, %epoch, %count) : (index, offset, buffer, buffer)
+  template.apply<@llm.output.norm_last>(%capacity, %zero, %origin, %hidden, %count, %residual, %gamma, %normalized) : (index, index, offset, index, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %policy = func.call pure @llm.projection.policy(%zero, %tag) : (index, index) -> (index)
+  %groupsize = index.constant 128 : index
+  %packet = index.constant 144 : offset
+  %groups = index.div %hidden, %groupsize : index
+  %packedbytes = index.scale %groups, %packet : index, offset -> offset
+  %packed = buffer.alloca<global> align(256) %packedbytes : buffer
+  %fixed = scalar.constant 1 : i32
+  template.apply<@llm.projection.pack_input>(%policy, %one, %one, %hidden, %zero, %fixed, %origin, %normalized, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  template.apply<@llm.projection.project_prepared>(%policy, %one, %one, %hidden, %vocab, %tag, %bytes, %fixed, %origin, %count, %normalized, %packed, %weight, %logits) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  command.return
+}

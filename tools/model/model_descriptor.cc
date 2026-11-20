@@ -26,7 +26,7 @@ void RejectHeadNorms(const Loader &l, std::string_view architecture) {
 }
 void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
                          bool allow_zero_kv, bool allow_auxiliary_tail,
-                         const char *ffn_key) {
+                         const char *ffn_key, bool allow_unequal_head_widths) {
   const auto auxiliary = l.Int("nextn_predict_layers", 0, false);
   if (auxiliary && !allow_auxiliary_tail)
     l.Fail("unsupported MoE/MTP feature: " + l.prefix + "nextn_predict_layers");
@@ -58,7 +58,7 @@ void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
       l.Int("attention.key_length", m.embedding_width / heads.front());
   m.value_head_width =
       l.Int("attention.value_length", m.embedding_width / heads.front());
-  if (m.key_head_width != m.value_head_width)
+  if (!allow_unequal_head_widths && m.key_head_width != m.value_head_width)
     l.Fail("unsupported unequal key/value head widths");
   m.rms_epsilon = l.Real("attention.layer_norm_rms_epsilon");
   m.rope.width = l.Int("rope.dimension_count", m.key_head_width);

@@ -43,10 +43,12 @@ int main(int argc, char **argv) {
       !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
       (descriptor.family != "qwen3" && descriptor.family != "phi3" &&
        descriptor.family != "mellum" && descriptor.family != "laguna" &&
-       descriptor.family != "muse-glimmer" && descriptor.family != "qwen3vl")) {
+       descriptor.family != "muse-glimmer" && descriptor.family != "qwen3vl" &&
+       descriptor.family != "minicpm3")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
+  const bool minicpm = descriptor.family == "minicpm3";
   const bool muse = descriptor.family == "muse-glimmer";
   const bool mellum = descriptor.family == "mellum";
   const bool laguna = descriptor.family == "laguna";
@@ -111,17 +113,36 @@ int main(int argc, char **argv) {
              "validated.muse-glimmer.layer4",
              "validated.muse-glimmer.attention4",
              "validated.muse-glimmer.ffn4"};
+  if (minicpm)
+    roots = {"validated.minicpm3.layer0",     "validated.minicpm3.attention0",
+             "validated.minicpm3.ffn0",       "validated.minicpm3.layer7",
+             "validated.minicpm3.attention7", "validated.minicpm3.ffn7",
+             "validated.minicpm3.layer61",    "validated.minicpm3.attention61",
+             "validated.minicpm3.ffn61"};
+  const bool seams = argc == 5 && minicpm && std::string(argv[4]) == "--seams";
   if (argc == 5) {
-    if (!muse || std::string(argv[4]) != "--stages")
-      return 1;
-    roots = {"validated.muse-glimmer.embedding", "validated.muse-glimmer.head"};
+    if (seams)
+      roots = {"validated.minicpm3.seams0"};
+    else {
+      if ((!muse && !minicpm) || std::string(argv[4]) != "--stages")
+        return 1;
+      roots =
+          minicpm
+              ? std::vector<const char *>{"validated.minicpm3.embedding",
+                                          "validated.minicpm3.head"}
+              : std::vector<const char *>{"validated.muse-glimmer.embedding",
+                                          "validated.muse-glimmer.head"};
+    }
   }
   const auto library = std::filesystem::path(argv[1]);
   const std::string numeric_family =
       descriptor.family == "qwen3vl" ? "qwen3" : descriptor.family;
-  auto product = (library / ("lib/architectures/" + numeric_family +
-                             "/layer_fixture.loombc"))
-                     .string();
+  auto product =
+      (library / ("lib/architectures/" + numeric_family +
+                  (seams                  ? "/seam_fixture.loombc"
+                   : minicpm && argc == 5 ? "/stage_fixture.loombc"
+                                          : "/layer_fixture.loombc")))
+          .string();
   loomc_module_t *module = nullptr;
   if (!LinkConfiguredProducts(
           context, workspace, config.source,
@@ -148,7 +169,7 @@ int main(int argc, char **argv) {
   const uint64_t layers = descriptor.layers.size(), pool = context_capacity,
                  base = 768 + 4 * 129;
   const auto hidden = descriptor.embedding_width,
-             head = descriptor.key_head_width;
+             head = minicpm ? 128 : descriptor.key_head_width;
   const auto qheads = descriptor.layers.front().query_heads,
              kvheads = descriptor.layers.front().kv_heads;
   const auto kv = kvheads * head;
@@ -172,7 +193,9 @@ int main(int argc, char **argv) {
          << ",\"rope_amplitude\":"
          << (phi ? descriptor.rope.longrope_amplitude
                  : descriptor.rope.yarn_amplitude)
-         << ",\"attention_scale\":" << float(1 / std::sqrt(double(head)))
+         << ",\"attention_scale\":"
+         << (minicpm ? 1.0f / std::sqrt(96.0f)
+                     : float(1 / std::sqrt(double(head))))
          << ",\"windows\":[";
   for (size_t i = 0; i < descriptor.layers.size(); ++i) {
     if (i)
@@ -188,7 +211,8 @@ int main(int argc, char **argv) {
   layout << "],\"tensors\":[";
   bool first = true;
   for (const auto &tensor : catalog.tensors) {
-    if (!mellum && !laguna && !muse && tensor.name.rfind("blk.0.", 0) != 0 &&
+    if (!minicpm && !mellum && !laguna && !muse &&
+        tensor.name.rfind("blk.0.", 0) != 0 &&
         tensor.name != "rope_factors_short.weight")
       continue;
     if (!first)

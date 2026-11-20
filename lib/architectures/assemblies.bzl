@@ -6,6 +6,30 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 
 ASSEMBLIES = [
     ordinary_assembly(
+        family = "minicpm3",
+        publisher_symbol = "minicpm3_publish_epoch_id",
+        resource_stem = "MiniCpm3",
+        reader_symbol = "kMiniCpm3Architecture",
+        emitter_symbol = "EmitMiniCpm3",
+        publication = "eos",
+        context_limit = 32768,
+        required_operations = ["kScaledF16ProjectionV1"],
+        unsupported = "MiniCpm3 requires ordinary greedy stages and the supported low-rank profile",
+        architecture_srcs = [
+            "//lib/architectures/minicpm3:model.loom",
+            "//lib/programs/minicpm3:implementation_sources",
+        ],
+        implementation_srcs = [
+            "//lib/kernels/decoder:implementation_sources",
+            "//lib/programs/projection:packed_sources",
+            "//lib/programs/projection:prepared_rows_sources",
+            "//lib/programs/projection:matrix_sources",
+            "//lib/kernels/selection:greedy_argmax.loom",
+            "//lib/kernels/epoch:count.loom",
+            "//lib/kernels/publication:two_stops.loom",
+        ],
+    ),
+    ordinary_assembly(
         family = "qwen2vl",
         resource_stem = "Qwen2Vl",
         reader_symbol = "kQwen2VlArchitecture",
