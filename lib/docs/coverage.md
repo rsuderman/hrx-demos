@@ -471,6 +471,19 @@ bounded Serve checks cover prompt, dependent decode, history, reset/replay and
 accounting. These are two checkpoint variants, not a new architecture or a claim
 of full-model numerical fidelity, media support or optimized IQ performance.
 
+Bonsai 1.7B, 4B and 8B Q1_0 checkpoints reuse the ordinary Qwen3 sequence and
+shared canonical Q8 projection policy. All three use factor 4 YaRN; their original
+contexts are 8192, 8192 and 16384 respectively. The 1.7B and 4B heads are tied;
+8B uses its independent `output.weight`. The 4B query width 4096 remains distinct
+from hidden width 2560. [Actual-asset configuration checks](../loomify/testing/qwen3_configuration_test.cc)
+validate every layer and named tensor range at token capacities 8 and 128.
+Bounded qualification covers strict SOURCE/bytecode roots, actual first/middle/last
+weight rows, independent first-layer arithmetic, full-model state ownership and
+cross-form equivalence, original-template full token IDs/streaming, and Serve
+prompt, dependent decode, full history, reset/replay, accounting and shutdown.
+These are three checkpoint outcomes, without a new pipeline, whole-model fidelity
+or throughput claim. Serving retains the one-resident-request fixed-pool limit.
+
 The [three-tap convolution](../kernels/convolution/shortconv3.loom) curates the
 existing LFM2 pipeline's B/C/X compute and history commit. It reads B/C/X,
 weights and selected history, writes the output, then updates only two history

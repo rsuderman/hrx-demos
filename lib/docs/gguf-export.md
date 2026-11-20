@@ -144,6 +144,19 @@ Inspection and native destinations must be distinct, and existing paths are refu
 flags. `--chat-template` requires a tokenizer. Serialization `--format` affects the
 module only; inspection is always text and stays outside the five-file package.
 
+Bonsai Q1_0 checkpoints use the same Qwen3 exporter; they need no per-checkpoint
+numerical source. Bind every matrix from its actual GGUF tag and shape:
+Bonsai 4B has hidden width 2560 and query width 4096, and Bonsai 8B has a separate
+output table while 1.7B/4B tie it to the embedding. Their factor 4 YaRN facts are
+read from the GGUF, including each checkpoint's original context and base.
+
+When reusing a cached Qwen tokenizer, verify its complete ID-to-piece inventory,
+BPE merges and special-role IDs against the GGUF before exporting. A matching
+chat-template hash alone does not establish tokenizer identity. Keep the original
+embedded template and qualify generated token IDs and streaming separately from
+numerical roots. Use meaningful bounded Serve queries and record whether
+dependent decode actually executed.
+
 The public C++ interface is `lib/loomify/gguf_model_builder.h`:
 
 ```cpp

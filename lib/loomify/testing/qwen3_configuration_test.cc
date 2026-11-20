@@ -498,12 +498,62 @@ TEST(Qwen3ConfigurationRealAssets, ReadsActualCheckpointAndAllNamedRanges) {
   ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &catalog, &error)) << error;
   ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
   ASSERT_EQ(m.family, "qwen3");
-  ASSERT_EQ(m.layers.size(), 28u);
-  EXPECT_EQ(m.embedding_width, 1024u);
-  EXPECT_EQ(m.layers.front().query_heads * m.key_head_width, 2048u);
+  const char *bonsai = std::getenv("HRX_BONSAI_VARIANT");
+  if (bonsai) {
+    struct Profile {
+      const char *key;
+      uint64_t hidden, ffn, layers, heads, original;
+      double base;
+      bool tied;
+    };
+    const Profile profiles[] = {
+        {"1.7b", 2048, 6144, 28, 16, 8192, 1000000, true},
+        {"4b", 2560, 9728, 36, 32, 8192, 5000000, true},
+        {"8b", 4096, 12288, 36, 32, 16384, 1000000, false},
+    };
+    const auto profile = std::find_if(
+        std::begin(profiles), std::end(profiles),
+        [&](const auto &value) { return std::string(bonsai) == value.key; });
+    ASSERT_NE(profile, std::end(profiles));
+    EXPECT_EQ(m.embedding_width, profile->hidden);
+    EXPECT_EQ(m.vocabulary_size, 151669u);
+    EXPECT_EQ(m.key_head_width, 128u);
+    EXPECT_EQ(m.value_head_width, 128u);
+    EXPECT_EQ(m.rope.width, 128u);
+    for (const auto &binding : m.globals) {
+      EXPECT_EQ(binding.tensor.storage_type,
+                binding.tensor.rank == 1 ? 0u : 41u)
+          << binding.role;
+      if (binding.role == "output")
+        EXPECT_EQ(binding.tensor.name,
+                  profile->tied ? "token_embd.weight" : "output.weight");
+    }
+    EXPECT_EQ(m.output_tied_to_embedding, profile->tied);
+    EXPECT_EQ(m.rope.scaling_kind, "yarn");
+    EXPECT_EQ(m.rope.scaling_factor, 4);
+    EXPECT_EQ(m.rope.original_context, profile->original);
+    EXPECT_EQ(m.rope.base, profile->base);
+    ASSERT_EQ(m.layers.size(), profile->layers);
+    for (const auto &layer : m.layers) {
+      EXPECT_EQ(layer.query_heads, profile->heads);
+      EXPECT_EQ(layer.kv_heads, 8u);
+      EXPECT_EQ(layer.feed_forward_width, profile->ffn);
+      for (const auto &binding : layer.tensors)
+        EXPECT_EQ(binding.tensor.storage_type,
+                  binding.tensor.rank == 1 ? 0u : 41u)
+            << binding.role;
+    }
+  } else {
+    ASSERT_EQ(m.layers.size(), 28u);
+    EXPECT_EQ(m.embedding_width, 1024u);
+    EXPECT_EQ(m.layers.front().query_heads * m.key_head_width, 2048u);
+  }
   ConfigurationFacts out;
-  ASSERT_TRUE(DeriveConfiguration(m, path, {128, 512}, &out, &error)) << error;
-  EXPECT_EQ(out.parameters.size(), 311u);
+  for (const uint64_t tokens : {8u, 128u}) {
+    ASSERT_TRUE(DeriveConfiguration(m, path, {tokens, 512}, &out, &error))
+        << error;
+    EXPECT_EQ(out.parameters.size(), 3 + 11 * m.layers.size());
+  }
   for (const auto &binding : out.parameters) {
     const auto *tensor = model::FindTensor(catalog, binding.tensor.name);
     ASSERT_NE(tensor, nullptr);
