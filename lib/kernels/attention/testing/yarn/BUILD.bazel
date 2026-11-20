@@ -1,0 +1,61 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+package(default_visibility = ["//visibility:private"])
+
+[loom_merge(
+    name = "yarn_provider_" + format,
+    testonly = True,
+    srcs = [
+        "programs.loom",
+        "plain_programs.loom",
+        "//lib/kernels/attention:rotary.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = profile + "_fixtures",
+    testonly = True,
+    srcs = ["fixtures.py"],
+    outs = [profile + "_checks.loom"],
+    cmd = "python3 $(location fixtures.py) --profile " + profile + " $@",
+) for profile in [
+    "none",
+    "linear",
+    "jan",
+    "bonsai17",
+    "bonsai4",
+    "bonsai8",
+    "ministral",
+    "mellum",
+    "laguna",
+    "gptoss",
+    "equal",
+    "clamped",
+]]
+
+[loom_checks(
+    name = profile,
+    checks = [":" + profile + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "yarn_provider",
+) for profile in [
+    "none",
+    "linear",
+    "jan",
+    "bonsai17",
+    "bonsai4",
+    "bonsai8",
+    "ministral",
+    "mellum",
+    "laguna",
+    "gptoss",
+    "equal",
+    "clamped",
+]]

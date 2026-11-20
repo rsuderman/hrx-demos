@@ -94,7 +94,8 @@ void ReadDecoderDimensions(const Loader &l, ModelDescriptor &m,
 void ReadRope(const Loader &l, ModelDescriptor &m, double base) {
   m.rope.base = base;
   m.rope.scaling_kind = l.String("rope.scaling.type", "linear");
-  if (m.rope.scaling_kind != "linear" && m.rope.scaling_kind != "none")
+  const bool yarn = m.rope.scaling_kind == "yarn";
+  if (m.rope.scaling_kind != "linear" && m.rope.scaling_kind != "none" && !yarn)
     l.Fail("unsupported RoPE scaling: " + m.rope.scaling_kind);
   double factor = l.Field("rope.scaling.factor")
                       ? l.Real("rope.scaling.factor", {}, false)
@@ -104,6 +105,77 @@ void ReadRope(const Loader &l, ModelDescriptor &m, double base) {
   m.rope.scaling_factor = factor == 0 ? 1 : factor;
   m.rope.original_context =
       l.Int("rope.scaling.original_context_length", m.training_context);
+  if (yarn) {
+    auto real = [&](const char *key, double fallback) {
+      const float value = float(l.Real(key, fallback, false));
+      if (!std::isfinite(value))
+        l.Fail(std::string("nonfinite F32 YaRN field: ") + key);
+      return value;
+    };
+    const float f = float(m.rope.scaling_factor), b = float(base);
+    if ((factor == 0 &&
+         (l.Field("rope.scaling.factor") || l.Field("rope.scale_linear"))) ||
+        !std::isfinite(f) || f <= 0 || !std::isfinite(b) || b <= 1 ||
+        !m.rope.width || m.rope.width % 2 || m.rope.width > m.key_head_width)
+      l.Fail("invalid YaRN factor/base/rotary width");
+    auto &r = m.rope;
+    r.yarn_beta_fast = real("rope.scaling.yarn_beta_fast", 32);
+    r.yarn_beta_slow = real("rope.scaling.yarn_beta_slow", 1);
+    // ext_factor is a finite policy admission, not an approximate numeric fact.
+    // Reject even a double value that would round to 1 when narrowed to F32.
+    const double ext = l.Real("rope.scaling.yarn_ext_factor", 1, false);
+    const float multiplier = real("rope.scaling.attn_factor", 1);
+    const double raw_logmul =
+        l.Real("rope.scaling.yarn_log_multiplier", 0, false);
+    const float logmul = real("rope.scaling.yarn_log_multiplier", 0);
+    if (r.yarn_beta_slow <= 0 || r.yarn_beta_fast < r.yarn_beta_slow ||
+        ext != 1 || multiplier <= 0 || raw_logmul < 0)
+      l.Fail("unsupported YaRN beta/ext/amplitude policy");
+    const float logarithm = f > 1 ? std::log(f) : 0;
+    // The consumed facts use separate F32 operations, including on hosts that
+    // permit contraction within an expression.
+    const volatile float scaled_logarithm = 0.1f * logarithm;
+    const float magnitude = 1.0f + scaled_logarithm;
+    const volatile float log_coefficient = 0.1f * logmul;
+    const volatile float denominator_term = log_coefficient * logarithm;
+    const float denominator = 1.0f + denominator_term;
+    float amplitude = logmul == 0 ? magnitude : magnitude / denominator;
+    if (l.Field("rope.scaling.yarn_attn_factor")) {
+      if (raw_logmul != 0)
+        l.Fail("unsupported YaRN complete amplitude with log multiplier");
+      amplitude = real("rope.scaling.yarn_attn_factor", 1);
+    }
+    r.yarn_amplitude = multiplier * amplitude;
+    if (!std::isfinite(denominator) || denominator <= 0 ||
+        !std::isfinite(r.yarn_amplitude) || r.yarn_amplitude <= 0)
+      l.Fail("invalid YaRN amplitude");
+    const float pi = float(std::acos(-1.0));
+    auto correction = [&](float beta) {
+      return float(r.width) *
+             std::log(float(r.original_context) / (beta * 2.0f * pi)) /
+             (2.0f * std::log(b));
+    };
+    const float fast = correction(r.yarn_beta_fast),
+                slow = correction(r.yarn_beta_slow);
+    if (!std::isfinite(fast) || !std::isfinite(slow))
+      l.Fail("nonfinite YaRN correction");
+    r.yarn_low = std::max(0.0f, std::floor(fast));
+    r.yarn_high = std::min(float(r.width - 1), std::ceil(slow));
+    if (r.yarn_low > r.yarn_high)
+      l.Fail("inverted YaRN correction");
+    const std::unordered_set<std::string> fields{
+        "type",           "factor",           "original_context_length",
+        "yarn_beta_fast", "yarn_beta_slow",   "yarn_ext_factor",
+        "attn_factor",    "yarn_attn_factor", "yarn_log_multiplier"};
+    const auto prefix = l.prefix + "rope.scaling.";
+    for (const auto &field : l.catalog.metadata)
+      if (field.key.rfind(prefix, 0) == 0 &&
+          !fields.count(field.key.substr(prefix.size())))
+        l.Fail("unsupported YaRN policy field: " + field.key);
+    for (auto &d : m.layers)
+      d.rope_base = base;
+    return;
+  }
   for (const char *key : {"rope.scaling.attn_factor", "rope.scaling.alpha",
                           "rope.scaling.finetuned"})
     l.Unsupported(key);

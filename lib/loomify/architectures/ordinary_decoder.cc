@@ -61,6 +61,18 @@ void EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
   p.Index(prefix + "model.history_capacity", history);
   p.Real(prefix + "model.rms_epsilon", float(m.rms_epsilon));
   p.Real(prefix + "model.rope_log_step", float(-2 * std::log(m.rope.base) / H));
+  // Dense and routed Qwen3 share the same attention command provider. Keep its
+  // rotary facts together so an unchanged routed consumer has an explicit plain
+  // selection as well; other families retain their own RoPE interfaces.
+  if (family_prefix == "qwen3") {
+    const bool yarn = m.rope.scaling_kind == "yarn";
+    p.Index(prefix + "model.rope_yarn", yarn);
+    p.Real(prefix + "model.rope_factor",
+           yarn ? float(m.rope.scaling_factor) : 1);
+    p.Real(prefix + "model.rope_correction_low", yarn ? m.rope.yarn_low : 0);
+    p.Real(prefix + "model.rope_correction_high", yarn ? m.rope.yarn_high : 0);
+    p.Real(prefix + "model.rope_amplitude", yarn ? m.rope.yarn_amplitude : 1);
+  }
   p.Real(prefix + "model.attention_scale", float(1 / std::sqrt(double(H))));
   p.Index(prefix + "model.embedding_tag", embedding.storage_tag);
   p.Index(prefix + "model.embedding_weight_bytes", embedding.weight_bytes);

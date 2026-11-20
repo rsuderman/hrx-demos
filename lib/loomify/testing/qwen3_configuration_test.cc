@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <memory>
 #include <map>
+#include <limits>
 #ifndef LOOMIFY_QWEN3_REAL_ASSETS
 #include "lib/loomify/linking.h"
 #include "loomc/source.h"
@@ -18,6 +19,69 @@
 #endif
 namespace hrx::loomify_gguf {
 namespace {
+TEST(Qwen3Configuration, ConsumesResolvedYarnAndExplicitPlainSelection) {
+  for (const auto &kind : {"none", "linear", "yarn"}) {
+    auto m = testing::Qwen3ModelFacts(2560, 1);
+    m.rope.scaling_kind = kind;
+    const bool yarn = m.rope.scaling_kind == "yarn";
+    if (yarn) {
+      m.rope.scaling_factor = double(float(3.2));
+      m.rope.original_context = 40960;
+      m.rope.yarn_low = 24;
+      m.rope.yarn_high = 41;
+      m.rope.yarn_amplitude = 1.1163151264190674f;
+    }
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(m, "yarn-facts", {17, 128}, &facts, &error))
+        << error;
+    EXPECT_NE(facts.source.find("@qwen3.model.rope_yarn = " +
+                                std::to_string(yarn) + " : index"),
+              std::string::npos);
+    for (const auto &field : {"rope_factor", "rope_correction_low",
+                              "rope_correction_high", "rope_amplitude"})
+      EXPECT_NE(facts.source.find(std::string("@qwen3.model.") + field + " = "),
+                std::string::npos);
+  }
+}
+TEST(Qwen3Configuration, RejectsMalformedResolvedYarnBeforePublication) {
+  for (int mutation = 0; mutation < 10; ++mutation) {
+    auto m = testing::Qwen3ModelFacts(2560, 1);
+    m.rope.scaling_kind = "yarn";
+    m.rope.scaling_factor = double(float(3.2));
+    m.rope.original_context = 40960;
+    m.rope.yarn_low = 24;
+    m.rope.yarn_high = 41;
+    m.rope.yarn_amplitude = 1.1163151264190674f;
+    if (mutation == 0)
+      m.rope.scaling_factor = 0;
+    if (mutation == 1)
+      m.rope.yarn_amplitude = 0;
+    if (mutation == 2)
+      m.rope.yarn_amplitude = std::numeric_limits<float>::infinity();
+    if (mutation == 3)
+      m.rope.yarn_low = -1;
+    if (mutation == 4)
+      m.rope.yarn_high = 128;
+    if (mutation == 5)
+      m.rope.yarn_high = 23;
+    if (mutation == 6)
+      m.rope.original_context = 0;
+    if (mutation == 7)
+      m.rope.base = 1;
+    if (mutation == 8)
+      m.rope.scaling_kind = "unknown";
+    if (mutation == 9)
+      m.rope.scaling_kind = "linear";
+    ConfigurationFacts facts;
+    facts.source = "unchanged";
+    std::string error;
+    EXPECT_FALSE(DeriveConfiguration(m, "bad-yarn-facts", {}, &facts, &error))
+        << mutation;
+    EXPECT_EQ(facts.source, "unchanged");
+    EXPECT_FALSE(error.empty());
+  }
+}
 #ifndef LOOMIFY_QWEN3_REAL_ASSETS
 TEST(Qwen3ModelRoot, TiedAndIndependentHeadsUseTheirActualParameter) {
   auto ok = [](loomc_status_t status) {

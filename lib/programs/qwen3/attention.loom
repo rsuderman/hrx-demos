@@ -16,6 +16,16 @@ config.decl @qwen3.model.rms_epsilon : f32
 
 config.decl @qwen3.model.rope_log_step : f32
 
+config.decl @qwen3.model.rope_yarn : index
+
+config.decl @qwen3.model.rope_factor : f32
+
+config.decl @qwen3.model.rope_correction_low : f32
+
+config.decl @qwen3.model.rope_correction_high : f32
+
+config.decl @qwen3.model.rope_amplitude : f32
+
 config.decl @qwen3.model.attention_scale : f32
 
 config.decl @qwen3.attention.cache_capacity : index
@@ -32,12 +42,26 @@ template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_ori
 
 kernel.decl @llm.decoder.prepare_qk_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
 
+kernel.decl @llm.decoder.prepare_qk_yarn_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
+
 template.def<@llm.decoder.prepare_qkv> @qwen3_prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
   %head = index.constant 128 : index
   %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
   %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
-  kernel.launch @llm.decoder.prepare_qk_h128[%rows, %qh](%capacity, %epsilon, %rope_step, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
-  kernel.launch @llm.decoder.prepare_qk_h128[%rows, %kh](%capacity, %epsilon, %rope_step, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  %kind = config.get @qwen3.model.rope_yarn : index
+  %zero = index.constant 0 : index
+  %yarn = index.cmp ne, %kind, %zero : index
+  scf.if %yarn {
+    %factor = config.get @qwen3.model.rope_factor : f32
+    %low = config.get @qwen3.model.rope_correction_low : f32
+    %high = config.get @qwen3.model.rope_correction_high : f32
+    %amplitude = config.get @qwen3.model.rope_amplitude : f32
+    kernel.launch @llm.decoder.prepare_qk_yarn_h128[%rows, %qh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+    kernel.launch @llm.decoder.prepare_qk_yarn_h128[%rows, %kh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  } else {
+    kernel.launch @llm.decoder.prepare_qk_h128[%rows, %qh](%capacity, %epsilon, %rope_step, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+    kernel.launch @llm.decoder.prepare_qk_h128[%rows, %kh](%capacity, %epsilon, %rope_step, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  }
   template.return
 }
 

@@ -65,9 +65,9 @@ int main(int argc, char **argv) {
       !Ok(loomc_workspace_create(nullptr, loomc_allocator_system(),
                                  &workspace)))
     return 1;
-  std::vector<const char *> roots = {"validated.qwen3.layer0",
-                                     "validated.qwen3.ffn0",
-                                     "validated.qwen3.attention0"};
+  std::vector<const char *> roots = {
+      "validated.qwen3.layer0", "validated.qwen3.ffn0",
+      "validated.qwen3.attention0", "validated.qwen3.qkv0"};
   const auto library = std::filesystem::path(argv[1]);
   auto product =
       (library / "lib/architectures/qwen3/layer_fixture.loombc").string();
@@ -112,6 +112,10 @@ int main(int argc, char **argv) {
          << ",\"epsilon\":" << std::setprecision(17) << descriptor.rms_epsilon
          << ",\"rope_log_step\":"
          << float(-2 * std::log(descriptor.rope.base) / head)
+         << ",\"rope_factor\":" << descriptor.rope.scaling_factor
+         << ",\"rope_low\":" << descriptor.rope.yarn_low
+         << ",\"rope_high\":" << descriptor.rope.yarn_high
+         << ",\"rope_amplitude\":" << descriptor.rope.yarn_amplitude
          << ",\"attention_scale\":" << float(1 / std::sqrt(double(head)))
          << ",\"tensors\":[";
   bool first = true;

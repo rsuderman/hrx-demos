@@ -44,6 +44,13 @@ struct RopeDescriptor {
   uint64_t original_context = 0;
   double base = 10000;
   double scaling_factor = 1;
+  // Resolved YaRN facts. amplitude is complete Q/K rotary magnitude, not an
+  // additional log multiplier; only rotated channels consume it.
+  float yarn_beta_fast = 32;
+  float yarn_beta_slow = 1;
+  float yarn_low = 0;
+  float yarn_high = 0;
+  float yarn_amplitude = 1;
   std::string scaling_kind = "linear";
   std::array<uint64_t, 4> sections{};
 };

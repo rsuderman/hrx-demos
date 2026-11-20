@@ -25,6 +25,8 @@ void LoadQwen2(const Loader &l, ModelDescriptor &m) {
   if (m.rope.width != m.key_head_width)
     l.Fail("invalid RoPE width");
   ReadRope(l, m, l.Real("rope.freq_base", 10000));
+  if (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear")
+    l.Fail("unsupported Qwen2 RoPE scaling: " + m.rope.scaling_kind);
   BindGlobals(l, m);
   for (auto &d : m.layers) {
     d.attention_ordinal = d.index;

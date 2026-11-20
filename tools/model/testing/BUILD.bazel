@@ -38,6 +38,19 @@ cc_test(
 )
 
 cc_test(
+    name = "yarn_test",
+    size = "small",
+    srcs = ["yarn_test.cc"],
+    copts = _CXXOPTS,
+    linkstatic = True,
+    deps = [
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "text_metadata_test",
     size = "small",
     srcs = ["text_metadata_test.cc"],

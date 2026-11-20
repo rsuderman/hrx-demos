@@ -1,0 +1,220 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Test adapter calls the actual production value/phase helpers. It contains no
+// independent numerical implementation; the frozen host generator is the oracle.
+template.decl @llm.attention.rope_neox_yarn_value(%h: index, %half: index, %r: index, %step: f32, %position: i32, %lane: index, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %input: buffer) -> (f32)
+
+template.decl @llm.attention.yarn_frequency_phase(%pair: index, %step: f32, %position: i32, %factor: f32, %low: f32, %high: f32) -> (f32, f32)
+
+kernel.def @yarn.fixture.rotate.h64(%head_size0: index, %rope_size0: index, %rows0: index) {
+  %h = index.constant 64 : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 3)] : index
+  %heads = index.constant 2 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%rope_size0: index, %logical_capacity: index, %base: i32, %count: i32, %step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %input: buffer, %output: buffer, %frequencies: buffer, %phases: buffer) {
+  %row0 = kernel.workgroup.id<y> : index
+  %head0 = kernel.workgroup.id<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %h0 = index.constant 64 : index
+  %h = index.assume %h0 [range(%h0, 32, 256), multiple_of(%h0, 32)] : index
+  %r = index.assume %rope_size0 [range(%rope_size0, 2, 256), multiple_of(%rope_size0, 2), le(%rope_size0, %h)] : index
+  %rows = kernel.workgroup.count<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 2), lt(%row0, %rows)] : index
+  %head = index.assume %head0 [range(%head0, 0, 1)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
+  %two = index.constant 2 : index
+  %width = index.mul %two, %h : index
+  %start = index.mul %head, %h : index
+  %element0 = index.add %start, %lane : index
+  %element = index.assume %element0 [lt(%element0, %width)] : index
+  %origin = index.constant 0 : offset
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %freq = buffer.view %frequencies[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %phase_out = buffer.view %phases[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %zero32 = scalar.constant 0 : i32
+  %row32 = index.cast %row : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %capacity32 = index.cast %logical_capacity : index to i32
+  %position = scalar.addi %base, %row32 : i32
+  %n_positive = scalar.cmpi sgt, %count, %zero32 : i32
+  %n_fits = scalar.cmpi sle, %count, %rows32 : i32
+  %active = scalar.cmpi slt, %row32, %count : i32
+  %base_valid = scalar.cmpi sge, %base, %zero32 : i32
+  %inside = scalar.cmpi slt, %position, %capacity32 : i32
+  %a = scalar.andi %n_positive, %n_fits : i1
+  %b = scalar.andi %active, %base_valid : i1
+  %c = scalar.andi %a, %b : i1
+  %valid = scalar.andi %c, %inside : i1
+  %zero = scalar.constant 0.0 : f32
+  scf.if %valid {
+    %source = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %raw = view.load %source[%row, %element] : view<[%rows]x[%width]xf32> -> f32
+    %word = index.constant 4 : offset
+    %bytes = index.scale %h, %word : index, offset -> offset
+    %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %values = buffer.view %scratch[%origin] : buffer -> view<[%h]xf32>
+    view.store %raw, %values[%lane] : f32, view<[%h]xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %half = index.div %r, %two : index
+    %value = template.apply<@llm.attention.rope_neox_yarn_value>(%h, %half, %r, %step, %position, %lane, %factor, %low, %high, %amplitude, %scratch) : (index, index, index, f32, i32, index, f32, f32, f32, f32, buffer) -> (f32)
+    view.store %value, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    %rotates = index.cmp ult, %lane, %r : index
+    %f, %p = scf.if %rotates -> (f32, f32) {
+      %pair = index.rem %lane, %half : index
+      %f_value, %p_value = template.apply<@llm.attention.yarn_frequency_phase>(%pair, %step, %position, %factor, %low, %high) : (index, f32, i32, f32, f32, f32) -> (f32, f32)
+      scf.yield %f_value, %p_value : f32, f32
+    } else {
+      scf.yield %zero, %zero : f32, f32
+    }
+    view.store %f, %freq[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %p, %phase_out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  } else {
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %zero, %freq[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %zero, %phase_out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @yarn.fixture.rotate.h128(%head_size0: index, %rope_size0: index, %rows0: index) {
+  %h = index.constant 128 : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 3)] : index
+  %heads = index.constant 2 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%rope_size0: index, %logical_capacity: index, %base: i32, %count: i32, %step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %input: buffer, %output: buffer, %frequencies: buffer, %phases: buffer) {
+  %row0 = kernel.workgroup.id<y> : index
+  %head0 = kernel.workgroup.id<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %h0 = index.constant 128 : index
+  %h = index.assume %h0 [range(%h0, 32, 256), multiple_of(%h0, 32)] : index
+  %r = index.assume %rope_size0 [range(%rope_size0, 2, 256), multiple_of(%rope_size0, 2), le(%rope_size0, %h)] : index
+  %rows = kernel.workgroup.count<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 2), lt(%row0, %rows)] : index
+  %head = index.assume %head0 [range(%head0, 0, 1)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
+  %two = index.constant 2 : index
+  %width = index.mul %two, %h : index
+  %start = index.mul %head, %h : index
+  %element0 = index.add %start, %lane : index
+  %element = index.assume %element0 [lt(%element0, %width)] : index
+  %origin = index.constant 0 : offset
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %freq = buffer.view %frequencies[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %phase_out = buffer.view %phases[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %zero32 = scalar.constant 0 : i32
+  %row32 = index.cast %row : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %capacity32 = index.cast %logical_capacity : index to i32
+  %position = scalar.addi %base, %row32 : i32
+  %n_positive = scalar.cmpi sgt, %count, %zero32 : i32
+  %n_fits = scalar.cmpi sle, %count, %rows32 : i32
+  %active = scalar.cmpi slt, %row32, %count : i32
+  %base_valid = scalar.cmpi sge, %base, %zero32 : i32
+  %inside = scalar.cmpi slt, %position, %capacity32 : i32
+  %a = scalar.andi %n_positive, %n_fits : i1
+  %b = scalar.andi %active, %base_valid : i1
+  %c = scalar.andi %a, %b : i1
+  %valid = scalar.andi %c, %inside : i1
+  %zero = scalar.constant 0.0 : f32
+  scf.if %valid {
+    %source = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %raw = view.load %source[%row, %element] : view<[%rows]x[%width]xf32> -> f32
+    %word = index.constant 4 : offset
+    %bytes = index.scale %h, %word : index, offset -> offset
+    %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %values = buffer.view %scratch[%origin] : buffer -> view<[%h]xf32>
+    view.store %raw, %values[%lane] : f32, view<[%h]xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %half = index.div %r, %two : index
+    %value = template.apply<@llm.attention.rope_neox_yarn_value>(%h, %half, %r, %step, %position, %lane, %factor, %low, %high, %amplitude, %scratch) : (index, index, index, f32, i32, index, f32, f32, f32, f32, buffer) -> (f32)
+    view.store %value, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    %rotates = index.cmp ult, %lane, %r : index
+    %f, %p = scf.if %rotates -> (f32, f32) {
+      %pair = index.rem %lane, %half : index
+      %f_value, %p_value = template.apply<@llm.attention.yarn_frequency_phase>(%pair, %step, %position, %factor, %low, %high) : (index, f32, i32, f32, f32, f32) -> (f32, f32)
+      scf.yield %f_value, %p_value : f32, f32
+    } else {
+      scf.yield %zero, %zero : f32, f32
+    }
+    view.store %f, %freq[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %p, %phase_out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  } else {
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %zero, %freq[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %zero, %phase_out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @yarn.fixture.rotate.h256(%head_size0: index, %rope_size0: index, %rows0: index) {
+  %h = index.constant 256 : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 3)] : index
+  %heads = index.constant 2 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%rope_size0: index, %logical_capacity: index, %base: i32, %count: i32, %step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %input: buffer, %output: buffer, %frequencies: buffer, %phases: buffer) {
+  %row0 = kernel.workgroup.id<y> : index
+  %head0 = kernel.workgroup.id<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %h0 = index.constant 256 : index
+  %h = index.assume %h0 [range(%h0, 32, 256), multiple_of(%h0, 32)] : index
+  %r = index.assume %rope_size0 [range(%rope_size0, 2, 256), multiple_of(%rope_size0, 2), le(%rope_size0, %h)] : index
+  %rows = kernel.workgroup.count<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 2), lt(%row0, %rows)] : index
+  %head = index.assume %head0 [range(%head0, 0, 1)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
+  %two = index.constant 2 : index
+  %width = index.mul %two, %h : index
+  %start = index.mul %head, %h : index
+  %element0 = index.add %start, %lane : index
+  %element = index.assume %element0 [lt(%element0, %width)] : index
+  %origin = index.constant 0 : offset
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %freq = buffer.view %frequencies[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %phase_out = buffer.view %phases[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %zero32 = scalar.constant 0 : i32
+  %row32 = index.cast %row : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %capacity32 = index.cast %logical_capacity : index to i32
+  %position = scalar.addi %base, %row32 : i32
+  %n_positive = scalar.cmpi sgt, %count, %zero32 : i32
+  %n_fits = scalar.cmpi sle, %count, %rows32 : i32
+  %active = scalar.cmpi slt, %row32, %count : i32
+  %base_valid = scalar.cmpi sge, %base, %zero32 : i32
+  %inside = scalar.cmpi slt, %position, %capacity32 : i32
+  %a = scalar.andi %n_positive, %n_fits : i1
+  %b = scalar.andi %active, %base_valid : i1
+  %c = scalar.andi %a, %b : i1
+  %valid = scalar.andi %c, %inside : i1
+  %zero = scalar.constant 0.0 : f32
+  scf.if %valid {
+    %source = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %raw = view.load %source[%row, %element] : view<[%rows]x[%width]xf32> -> f32
+    %word = index.constant 4 : offset
+    %bytes = index.scale %h, %word : index, offset -> offset
+    %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %values = buffer.view %scratch[%origin] : buffer -> view<[%h]xf32>
+    view.store %raw, %values[%lane] : f32, view<[%h]xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %half = index.div %r, %two : index
+    %value = template.apply<@llm.attention.rope_neox_yarn_value>(%h, %half, %r, %step, %position, %lane, %factor, %low, %high, %amplitude, %scratch) : (index, index, index, f32, i32, index, f32, f32, f32, f32, buffer) -> (f32)
+    view.store %value, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    %rotates = index.cmp ult, %lane, %r : index
+    %f, %p = scf.if %rotates -> (f32, f32) {
+      %pair = index.rem %lane, %half : index
+      %f_value, %p_value = template.apply<@llm.attention.yarn_frequency_phase>(%pair, %step, %position, %factor, %low, %high) : (index, f32, i32, f32, f32, f32) -> (f32, f32)
+      scf.yield %f_value, %p_value : f32, f32
+    } else {
+      scf.yield %zero, %zero : f32, f32
+    }
+    view.store %f, %freq[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %p, %phase_out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  } else {
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %zero, %freq[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    view.store %zero, %phase_out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}

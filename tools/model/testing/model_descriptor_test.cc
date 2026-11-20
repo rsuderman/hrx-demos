@@ -336,7 +336,7 @@ TEST(ModelDescriptor, UnsupportedVariantsRemainCatalogFacts) {
   Scalar(c, "llama.expert_count", uint64_t(8));
   Reject(c, "MoE/MTP");
   c = Model();
-  Scalar(c, "llama.rope.scaling.type", std::string("yarn"), 8);
+  Scalar(c, "llama.rope.scaling.type", std::string("unknown_scaling"), 8);
   Reject(c, "RoPE scaling");
   c = Model();
   Tensor(c, "blk.0.attn_qkv.weight", {8, 16});
