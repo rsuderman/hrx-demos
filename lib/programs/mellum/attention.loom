@@ -1,0 +1,91 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+config.decl @mellum.model.hidden_size : index
+
+config.decl @mellum.model.query_size : index
+
+config.decl @mellum.model.kv_size : index
+
+config.decl @mellum.model.query_heads : index
+
+config.decl @mellum.model.kv_heads : index
+
+config.decl @mellum.model.layer_count : index
+
+config.decl @mellum.model.rms_epsilon : f32
+
+config.decl @mellum.model.rope_log_step : f32
+
+config.decl @mellum.model.rope_log_step_local : f32
+
+func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
+
+config.decl @mellum.model.rope_factor : f32
+
+config.decl @mellum.model.rope_correction_low : f32
+
+config.decl @mellum.model.rope_correction_high : f32
+
+config.decl @mellum.model.rope_amplitude : f32
+
+config.decl @mellum.model.attention_scale : f32
+
+config.decl @mellum.attention.cache_capacity : index
+
+config.decl @mellum.attention.pool_capacity : index
+
+config.decl @mellum.attention.cache_base : offset
+
+config.decl @mellum.attention.map_origin : offset
+
+template.decl @mellum.matrix_attention(%layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
+
+kernel.decl @llm.decoder.prepare_qk_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.prepare_qk_yarn_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
+
+template.def<@llm.decoder.prepare_qkv> @mellum_prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
+  %head = index.constant 128 : index
+  %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
+  %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
+  %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+  %zero = index.constant 0 : index
+  %yarn = index.cmp eq, %local, %zero : index
+  scf.if %yarn {
+    %factor = config.get @mellum.model.rope_factor : f32
+    %low = config.get @mellum.model.rope_correction_low : f32
+    %high = config.get @mellum.model.rope_correction_high : f32
+    %amplitude = config.get @mellum.model.rope_amplitude : f32
+    kernel.launch @llm.decoder.prepare_qk_yarn_h128[%rows, %qh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+    kernel.launch @llm.decoder.prepare_qk_yarn_h128[%rows, %kh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  } else {
+    kernel.launch @llm.decoder.prepare_qk_h128[%rows, %qh](%capacity, %epsilon, %rope_step, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+    kernel.launch @llm.decoder.prepare_qk_h128[%rows, %kh](%capacity, %epsilon, %rope_step, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  }
+  template.return
+}
+
+command.def @loomify.mellum.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %hidden = config.get @mellum.model.hidden_size : index
+  %qwidth = config.get @mellum.model.query_size : index
+  %kv = config.get @mellum.model.kv_size : index
+  %qh = config.get @mellum.model.query_heads : index
+  %kh = config.get @mellum.model.kv_heads : index
+  %layers = config.get @mellum.model.layer_count : index
+  %capacity = config.get @mellum.attention.cache_capacity : index
+  %pool = config.get @mellum.attention.pool_capacity : index
+  %cache_base = config.get @mellum.attention.cache_base : offset
+  %map_origin = config.get @mellum.attention.map_origin : offset
+  %epsilon = config.get @mellum.model.rms_epsilon : f32
+  %global_step = config.get @mellum.model.rope_log_step : f32
+  %local_step = config.get @mellum.model.rope_log_step_local : f32
+  %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+  %zero = index.constant 0 : index
+  %is_local = index.cmp ne, %local, %zero : index
+  %rope_step = scf.select %is_local, %local_step, %global_step : f32
+  %scale = config.get @mellum.model.attention_scale : f32
+  template.apply<@mellum.matrix_attention>(%layer, %rows, %control_origin, %hidden, %qwidth, %kv, %qh, %kh, %layers, %capacity, %pool, %cache_base, %map_origin, %rope_step, %epsilon, %scale, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, offset, index, index, index, index, index, index, index, index, offset, offset, f32, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

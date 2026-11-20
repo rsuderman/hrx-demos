@@ -436,6 +436,27 @@ full-model additions. The shared head consumes the generated physical output
 tag and existing policy selector: Q6_K retains compatible policy0 and Q8_0 uses
 canonical policy1.
 
+Mellum2.1 has a separate [reader](../../tools/model/architectures/mellum.cc),
+[mapper](../loomify/architectures/mellum.cc) and maintained
+[layer sequence](../programs/mellum/layer.loom). Its bounded profile is
+E2304/Q4096/KV512/H128, routed F896/64 experts/top8, Q8_0 dense projections
+and independent output, with original rank3 expert ranges and independent
+Q4_K/Q5_K/Q6_K/Q8_0 gate/up and Q5_0/Q8_0 down encodings. Dense FFN metadata
+is not the routed width. Per-head Q/K RMS precedes plain local rotary or the
+resolved global YaRN profile. Per-layer window facts select local1024 or full
+causal traversal over the full paged F16 KV pool; the thin
+[ungated window adapter](../programs/mellum/window.loom) calls shared row-window
+attention. The [native tests](../loomify/testing/mellum_configuration_test.cc)
+cover original records and transactional malformed-fact rejection; actual-weight
+[component roots](../architectures/mellum/testing/layer_roots.loom) and the shared
+[layer](../architectures/qwen3/testing/emit_layer_validation.cc) and
+[state](../loomify/testing/run_epoch_validation.py) helpers expose bounded
+arithmetic, page ownership and local/global retention checks. Original-template
+controls and ordinary SOURCE/bytecode Serve are qualified separately from
+numerical components; unsupported custom tool-result content parts remain a
+native host admission boundary. These checks do not establish broad model
+accuracy, performance, media support or a different device backend.
+
 ## Qualification boundaries
 
 ### Numerical coverage extensions

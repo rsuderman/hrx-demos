@@ -41,12 +41,16 @@ int main(int argc, char **argv) {
   model::GgufCatalog catalog;
   if (!model::ReadGgufCatalog(input.get(), &catalog, &error) ||
       !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
-      (descriptor.family != "qwen3" && descriptor.family != "phi3")) {
+      (descriptor.family != "qwen3" && descriptor.family != "phi3" &&
+       descriptor.family != "mellum")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
+  const bool mellum = descriptor.family == "mellum";
+  const uint64_t context_capacity = mellum ? 1152 : 128;
   ConfigurationFacts config;
-  if (!DeriveConfiguration(descriptor, argv[2], {17, 128}, &config, &error)) {
+  if (!DeriveConfiguration(descriptor, argv[2], {17, context_capacity}, &config,
+                           &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -72,6 +76,17 @@ int main(int argc, char **argv) {
   if (phi)
     roots = {"validated.phi3.layer0", "validated.phi3.ffn0",
              "validated.phi3.attention0"};
+  if (mellum)
+    roots = {"validated.mellum.layer0",     "validated.mellum.ffn0",
+             "validated.mellum.attention0", "validated.mellum.layer1",
+             "validated.mellum.ffn1",       "validated.mellum.attention1",
+             "validated.mellum.layer3",     "validated.mellum.ffn3",
+             "validated.mellum.attention3", "validated.mellum.layer6",
+             "validated.mellum.ffn6",       "validated.mellum.attention6",
+             "validated.mellum.layer7",     "validated.mellum.ffn7",
+             "validated.mellum.attention7", "validated.mellum.layer27",
+             "validated.mellum.ffn27",      "validated.mellum.attention27",
+             "validated.mellum.window0",    "validated.mellum.window3"};
   const auto library = std::filesystem::path(argv[1]);
   auto product = (library / ("lib/architectures/" + descriptor.family +
                              "/layer_fixture.loombc"))
@@ -99,7 +114,7 @@ int main(int argc, char **argv) {
              loomc_allocator_system())) &&
          ok;
   }
-  const uint64_t layers = descriptor.layers.size(), pool = 128,
+  const uint64_t layers = descriptor.layers.size(), pool = context_capacity,
                  base = 768 + 4 * 129;
   const auto hidden = descriptor.embedding_width,
              head = descriptor.key_head_width;
@@ -112,7 +127,8 @@ int main(int argc, char **argv) {
          << ",\"cache_base\":" << base
          << ",\"map_origin\":2048,\"cache_bytes\":"
          << base + 4 * layers * pool * kv
-         << ",\"map_bytes\":2056,\"hidden\":" << hidden << ",\"head\":" << head
+         << ",\"map_bytes\":" << 2048 + 4 * (pool / 64)
+         << ",\"hidden\":" << hidden << ",\"head\":" << head
          << ",\"query_heads\":" << qheads << ",\"kv_heads\":" << kvheads
          << ",\"ffn\":" << descriptor.layers.front().feed_forward_width
          << ",\"epsilon\":" << std::setprecision(17) << descriptor.rms_epsilon
@@ -126,10 +142,16 @@ int main(int argc, char **argv) {
          << (phi ? descriptor.rope.longrope_amplitude
                  : descriptor.rope.yarn_amplitude)
          << ",\"attention_scale\":" << float(1 / std::sqrt(double(head)))
-         << ",\"tensors\":[";
+         << ",\"windows\":[";
+  for (size_t i = 0; i < descriptor.layers.size(); ++i) {
+    if (i)
+      layout << ",";
+    layout << descriptor.layers[i].attention_window;
+  }
+  layout << "],\"tensors\":[";
   bool first = true;
   for (const auto &tensor : catalog.tensors) {
-    if (tensor.name.rfind("blk.0.", 0) != 0 &&
+    if (!mellum && tensor.name.rfind("blk.0.", 0) != 0 &&
         tensor.name != "rope_factors_short.weight")
       continue;
     if (!first)

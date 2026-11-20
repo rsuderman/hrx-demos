@@ -125,11 +125,13 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
     family = layout["family"]
-    assert family in ("llama", "qwen35", "gemma3", "qwen3", "phi3")
+    assert family in ("llama", "qwen35", "gemma3", "qwen3", "phi3", "mellum")
     qwen = family == "qwen35"
     gemma = family == "gemma3"
+    mellum = family == "mellum"
+    windowed = gemma or mellum
     context = layout["context"]
-    local_window = max(layout["layer_windows"]) if gemma else 0
+    local_window = max(layout["layer_windows"]) if windowed else 0
     assert context % 64 == 0
     tokens_capacity = layout["tokens"]
     if args.specialized_qwen:
@@ -140,7 +142,8 @@ def main():
         assert (
             context in (64, 4096)
             if family == "phi3"
-            else context == (local_window + 64 if gemma else 64)
+            else context
+            == (local_window + 128 if mellum else local_window + 64 if gemma else 64)
         )
         assert not args.decode_root
     hidden = layout["hidden"]
@@ -184,9 +187,13 @@ def main():
     assert vocabulary > 400
     page_count = context // 64
     page_map = [
-        ((page + 3) % page_count if args.specialized_qwen else page)
+        ((page + 3) % page_count if args.specialized_qwen or mellum else page)
         for page in range(page_count)
     ]
+
+    def physical_position(position):
+        return page_map[position // 64] * 64 + position % 64
+
     rows = bytearray([83]) * (map_origin + 4 * page_count + 64)
     struct.pack_into(
         "<4q",
@@ -252,6 +259,21 @@ def main():
             "global_rotary_factor": global_factor,
             "numerical_oracle": "separate shared attention window oracle; this gate proves full-model routing and ownership",
             "criteria": f"P{local_window - 1}/N3 then dependent P{local_window + 2}/N1; excluded local KV invariance and included lower-edge sensitivity",
+        }
+
+    if mellum:
+        assert layout["layer_windows"] == [1024 if i % 4 != 3 else 0 for i in range(28)]
+        assert layout["layer_rope_bases"] == [500000] * 28
+        assert layout["rope_scaling_factor"] == 16
+        assert plane_count == 56 and plane_token_bytes == 1024
+        record["window_validation"] = {
+            "layer_windows": layout["layer_windows"],
+            "layer_rope_bases": layout["layer_rope_bases"],
+            "page_map": page_map,
+            "local_rotary_factor": 1,
+            "global_rotary_factor": 16,
+            "numerical_oracle": "separate owned H128 wrapper/shared window oracle; this gate proves actual model routing/state",
+            "criteria": "P1023/N3 then dependent P1026/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset",
         }
 
     def publish():
@@ -525,7 +547,7 @@ def main():
                     actual[1][active_end:residual_bytes]
                     == residual[active_end:residual_bytes]
                 ), (form, name, "inactive residual")
-            if family in ("qwen3", "phi3") and not rejected:
+            if family in ("qwen3", "phi3", "mellum") and not rejected:
                 # The ordinary gather defines every inactive logical row as zero.
                 active_end = (active_begin + len(tokens)) * hidden * 4
                 assert actual[1][active_end:residual_bytes] == bytes(
@@ -543,19 +565,29 @@ def main():
                 h.digest(actual[4]),
                 selected_id.hex() if selected_id else None,
             )
-            if gemma:
+            if windowed:
                 observations[name] = (
                     h.digest(active),
                     selected_id,
                     tuple(
                         h.digest(
-                            actual[4][
-                                kv_begin
-                                + (plane * context + position)
-                                * plane_token_bytes : kv_begin
-                                + (plane * context + position + len(tokens))
-                                * plane_token_bytes
-                            ]
+                            b"".join(
+                                actual[4][
+                                    kv_begin
+                                    + (
+                                        plane * context
+                                        + physical_position(position + row)
+                                    )
+                                    * plane_token_bytes : kv_begin
+                                    + (
+                                        plane * context
+                                        + physical_position(position + row)
+                                        + 1
+                                    )
+                                    * plane_token_bytes
+                                ]
+                                for row in range(len(tokens))
+                            )
                         )
                         for plane in range(plane_count)
                     ),
@@ -579,7 +611,7 @@ def main():
                 "full_state_sha256": proof[1],
                 "selected_i32_bytes": proof[2],
             }
-            if gemma:
+            if windowed:
                 comparison["input_state_sha256"] = h.digest(state)
                 comparison["written_kv_sha256"] = observations[name][2]
             record["comparisons"].append(comparison)
@@ -724,7 +756,7 @@ def main():
                     reset_state[offset : offset + size]
                     == fresh_state[offset : offset + size]
                 )
-        if gemma:
+        if windowed:
             # Finite, fully defined prior F16 K/V. This is a legal synthetic cache,
             # not a claim that the prefix was produced by a reference tokenizer/model.
             window_position = local_window - 1
@@ -737,7 +769,11 @@ def main():
                         (((plane * 7 + position * 3 + lane) % 31) - 15) / 64.0
                         for lane in range(width)
                     ]
-                    offset = kv_begin + (plane * context + position) * plane_token_bytes
+                    offset = (
+                        kv_begin
+                        + (plane * context + physical_position(position))
+                        * plane_token_bytes
+                    )
                     history[offset : offset + plane_token_bytes] = struct.pack(
                         "<" + "e" * width, *values
                     )
@@ -773,7 +809,9 @@ def main():
                         3
                     ):  # P=W+2 includes [3, W+2], excluding [0, 2].
                         offset = (
-                            kv_begin + (plane * context + position) * plane_token_bytes
+                            kv_begin
+                            + (plane * context + physical_position(position))
+                            * plane_token_bytes
                         )
                         excluded[offset : offset + plane_token_bytes] = struct.pack(
                             "<" + "e" * width, *([4.0] * width)
@@ -794,7 +832,7 @@ def main():
             # Position3 is the included lower edge. Change only the first local
             # layer's V row so full-model sensitivity has one unambiguous cause.
             included = bytearray(window_state)
-            offset = kv_begin + (context + 3) * plane_token_bytes
+            offset = kv_begin + (context + physical_position(3)) * plane_token_bytes
             included[offset : offset + plane_token_bytes] = struct.pack(
                 "<" + "e" * width, *([8.0] * width)
             )
@@ -814,7 +852,11 @@ def main():
             first_global = layout["layer_windows"].index(0)
             plane = 2 * first_global + 1
             for position in range(3):
-                offset = kv_begin + (plane * context + position) * plane_token_bytes
+                offset = (
+                    kv_begin
+                    + (plane * context + physical_position(position))
+                    * plane_token_bytes
+                )
                 global_prefix[offset : offset + plane_token_bytes] = struct.pack(
                     "<" + "e" * width, *([8.0] * width)
                 )
@@ -839,6 +881,15 @@ def main():
                 }
             )
             publish()
+            if mellum:
+                fresh, _ = run("fresh_origin", 0, 0, 0, [100, 200, 300], initial_state)
+                reset, _ = run(
+                    "dirty_reset_after_window", 0, 0, 0, [100, 200, 300], window_state
+                )
+                assert (
+                    observations["fresh_origin"]
+                    == observations["dirty_reset_after_window"]
+                ), (form, "dirty reset affected active output/new KV")
         os.close(fd)
     record["passed"] = True
     publish()

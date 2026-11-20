@@ -6,6 +6,29 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 
 ASSEMBLIES = [
     ordinary_assembly(
+        family = "mellum",
+        resource_stem = "Mellum",
+        reader_symbol = "kMellumArchitecture",
+        emitter_symbol = "EmitMellum",
+        publication = "text_and_turn",
+        context_limit = 131072,
+        required_operations = ["kScaledF16ProjectionV1"],
+        unsupported = "Mellum requires ordinary greedy stages and the supported expert profile",
+        architecture_srcs = [
+            "//lib/architectures/mellum:model.loom",
+            "//lib/programs/mellum:implementation_sources",
+        ],
+        implementation_srcs = [
+            "//lib/kernels/decoder:implementation_sources",
+            "//lib/programs/projection:packed_sources",
+            "//lib/programs/projection:prepared_rows_sources",
+            "//lib/programs/projection:matrix_sources",
+            "//lib/kernels/selection:greedy_argmax.loom",
+            "//lib/kernels/epoch:count.loom",
+            "//lib/kernels/publication:two_stops.loom",
+        ],
+    ),
+    ordinary_assembly(
         family = "phi3",
         resource_stem = "Phi3",
         reader_symbol = "kPhi3Architecture",

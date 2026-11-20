@@ -321,6 +321,7 @@ cc_binary(
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen3:implementation",
         "//lib/architectures/phi3:implementation",
+        "//lib/architectures/mellum:implementation",
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
@@ -429,4 +430,14 @@ cc_test(
         "@hrx_system//loom/binding/c/target/vm",
         "@hrx_system//loom/binding/c/target/amdgpu",
     ],
+)
+
+exports_files(["mellum_configuration_test.cc"])
+
+iree_cc_library(
+    name = "mellum_fixture",
+    testonly = True,
+    hdrs = ["mellum_fixture.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//tools/model:model_descriptor"],
 )

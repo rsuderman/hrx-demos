@@ -1,0 +1,278 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+#include "lib/loomify/configuration.h"
+#include "lib/loomify/testing/mellum_fixture.h"
+#include "gtest/gtest.h"
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <set>
+namespace hrx::loomify_gguf {
+namespace {
+[[maybe_unused]] model::MetadataRecord &Field(model::GgufCatalog &c,
+                                              const std::string &key) {
+  auto i = std::find_if(c.metadata.begin(), c.metadata.end(),
+                        [&](const auto &f) { return f.key == key; });
+  if (i == c.metadata.end())
+    std::abort();
+  return *i;
+}
+model::TensorBinding &Binding(model::ModelDescriptor &m,
+                              const std::string &role, size_t layer = 0) {
+  auto &b = m.layers[layer].tensors;
+  auto i = std::find_if(b.begin(), b.end(),
+                        [&](const auto &v) { return v.role == role; });
+  if (i == b.end())
+    std::abort();
+  return *i;
+}
+void ExpectPreserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
+  ASSERT_EQ(f.parameters.size(), c.tensors.size());
+  std::set<std::string> names;
+  for (const auto &p : f.parameters) {
+    EXPECT_TRUE(names.insert(p.tensor.name).second);
+    const auto *t = model::FindTensor(c, p.tensor.name);
+    ASSERT_NE(t, nullptr);
+    EXPECT_EQ(p.tensor.rank, t->rank);
+    EXPECT_EQ(p.tensor.normalized_extents, t->normalized_extents);
+    EXPECT_EQ(p.tensor.absolute_offset, t->absolute_offset);
+    EXPECT_EQ(p.tensor.byte_size, t->byte_size);
+    EXPECT_EQ(p.tensor.storage_type, t->storage_type);
+  }
+}
+#ifndef LOOMIFY_MELLUM_REAL_ASSETS
+TEST(MellumConfiguration, PreservesOriginalRankThreeAndLayerSchedule) {
+  auto c = testing::mellum::Catalog();
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_EQ(m.layers.size(), 6u);
+  ASSERT_TRUE(m.routed_experts);
+  EXPECT_EQ(m.routed_experts->feed_forward_width, 896u);
+  EXPECT_EQ(m.layers[0].feed_forward_width, 7168u);
+  EXPECT_EQ(m.rope.original_context, 8192u);
+  EXPECT_FLOAT_EQ(m.rope.yarn_amplitude, 1.2772588729858398f);
+  for (size_t i = 0; i < m.layers.size(); ++i) {
+    EXPECT_EQ(m.layers[i].attention_window, i % 4 == 3 ? 0u : 1024u);
+    EXPECT_EQ(Binding(m, "expert_down", i).tensor.rank, 3u);
+    EXPECT_EQ(Binding(m, "expert_down", i).tensor.normalized_extents[0], 896);
+  }
+  for (uint32_t rows : {1, 17, 128}) {
+    ConfigurationFacts f;
+    ASSERT_TRUE(
+        DeriveConfiguration(m, "fixture.gguf", {rows, 1152}, &f, &error))
+        << error;
+    ExpectPreserved(c, f);
+    EXPECT_NE(f.source.find("@mellum.model.hidden_size = 2304"),
+              std::string::npos);
+    EXPECT_NE(f.source.find("@mellum.model.rope_amplitude = 1.277"),
+              std::string::npos);
+    EXPECT_NE(f.source.find("@loomify.config.layer_window"), std::string::npos);
+    EXPECT_NE(f.source.find("@loomify.config.layer_experts"),
+              std::string::npos);
+  }
+}
+TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
+  const auto c = testing::mellum::Catalog();
+  model::ModelDescriptor original;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &original, &error)) << error;
+  for (int test = 0; test < 27; ++test) {
+    SCOPED_TRACE(test);
+    auto m = original;
+    ConfigurationSettings s{17, 1152};
+    switch (test) {
+    case 0:
+      m.family = "other";
+      break;
+    case 1:
+      m.embedding_width = 2048;
+      break;
+    case 2:
+      m.routed_experts->feed_forward_width = 768;
+      break;
+    case 3:
+      m.routed_experts->expert_count = 128;
+      break;
+    case 4:
+      m.routed_experts->experts_per_token = 4;
+      break;
+    case 5:
+      m.routed_experts->shared_feed_forward_width = 896;
+      break;
+    case 6:
+      m.key_head_width = 64;
+      break;
+    case 7:
+      s.context_capacity = 131073;
+      break;
+    case 8:
+      m.rope.scaling_kind = "linear";
+      break;
+    case 9:
+      m.rope.yarn_amplitude = std::numeric_limits<float>::quiet_NaN();
+      break;
+    case 10:
+      m.layers[0].attention_window = 999;
+      break;
+    case 11:
+      m.layers[1].rope_base = 10000;
+      break;
+    case 12:
+      m.layers[3].rope_base = 10000;
+      break;
+    case 13:
+      Binding(m, "expert_down").tensor.storage_type = 12;
+      break;
+    case 14:
+      Binding(m, "expert_gate").tensor.rank = 2;
+      break;
+    case 15:
+      --Binding(m, "expert_up").tensor.byte_size;
+      break;
+    case 16:
+      Binding(m, "expert_router").tensor.normalized_extents[1] = 128;
+      break;
+    case 17:
+      Binding(m, "query").tensor.storage_type = 12;
+      break;
+    case 18:
+      Binding(m, "query_norm").tensor.normalized_extents[0] = 256;
+      break;
+    case 19:
+      m.output_tied_to_embedding = true;
+      break;
+    case 20:
+      m.rope.original_context = 0;
+      break;
+    case 21:
+      m.rope.yarn_low = std::numeric_limits<float>::quiet_NaN();
+      break;
+    case 22:
+      m.rope.yarn_high = std::numeric_limits<float>::infinity();
+      break;
+    case 23:
+      m.rope.yarn_low = -1;
+      break;
+    case 24:
+      m.rope.yarn_low = m.rope.yarn_high + 1;
+      break;
+    case 25:
+      m.rope.yarn_high = 128;
+      break;
+    case 26:
+      m.rope.yarn_high = std::numeric_limits<float>::quiet_NaN();
+      break;
+    }
+    ConfigurationFacts f;
+    f.source = "preserved";
+    EXPECT_FALSE(DeriveConfiguration(m, "fixture.gguf", s, &f, &error));
+    EXPECT_EQ(f.source, "preserved");
+    EXPECT_FALSE(error.empty());
+  }
+}
+TEST(MellumReader, RejectsMalformedScheduleRolesAndRoutingTransactionally) {
+  for (int test = 0; test < 12; ++test) {
+    SCOPED_TRACE(test);
+    auto c = testing::mellum::Catalog();
+    auto &pattern = Field(c, "mellum.attention.sliding_window_pattern");
+    switch (test) {
+    case 0:
+      pattern.element_type = 4;
+      break;
+    case 1:
+      --pattern.element_count;
+      break;
+    case 2:
+      pattern.elements.pop_back();
+      break;
+    case 3:
+      pattern.elements_omitted = true;
+      break;
+    case 4:
+      pattern.elements[0] = uint64_t{1};
+      break;
+    case 5:
+      pattern.key = "mellum.absent";
+      break;
+    case 6:
+      c.metadata.push_back({"mellum.expert_shared_count", 4, uint64_t{1}});
+      break;
+    case 7:
+      c.metadata.push_back({"mellum.expert_weights_norm", 7, false});
+      break;
+    case 8:
+      c.metadata.push_back({"mellum.expert_gating_func", 4, uint64_t{2}});
+      break;
+    case 9:
+      c.metadata.push_back({"mellum.expert_weights_scale", 6, 2.0});
+      break;
+    case 10: {
+      auto &t =
+          *std::find_if(c.tensors.begin(), c.tensors.end(), [](const auto &t) {
+            return t.name == "blk.0.ffn_up_exps.weight";
+          });
+      t.rank = 2;
+      break;
+    }
+    case 11:
+      c.tensors.erase(
+          std::find_if(c.tensors.begin(), c.tensors.end(), [](const auto &t) {
+            return t.name == "blk.0.attn_q_norm.weight";
+          }));
+      break;
+    }
+    model::ModelDescriptor m;
+    m.name = "preserved";
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+    EXPECT_EQ(m.name, "preserved");
+    EXPECT_FALSE(error.empty());
+  }
+}
+#else
+TEST(MellumRealAssets, AllOriginalTensorsAndSixFormatClasses) {
+  const char *path = std::getenv("HRX_MELLUM_GGUF");
+  ASSERT_TRUE(path && *path)
+      << "manual real-asset target requires HRX_MELLUM_GGUF";
+  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
+                                                     std::fclose);
+  ASSERT_TRUE(file);
+  ASSERT_EQ(std::setvbuf(file.get(), nullptr, _IONBF, 0), 0);
+  model::GgufCatalog c;
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &c, &error)) << error;
+  ASSERT_EQ(c.tensors.size(), 339u);
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_EQ(m.layers.size(), 28u);
+  ASSERT_EQ(m.embedding_width, 2304u);
+  ASSERT_EQ(m.vocabulary_size, 98304u);
+  ASSERT_TRUE(m.routed_experts);
+  EXPECT_EQ(m.routed_experts->feed_forward_width, 896u);
+  std::set<std::array<uint32_t, 3>> tuples;
+  for (size_t i = 0; i < m.layers.size(); ++i) {
+    EXPECT_EQ(m.layers[i].attention_window, i % 4 == 3 ? 0u : 1024u);
+    tuples.insert({Binding(m, "expert_gate", i).tensor.storage_type,
+                   Binding(m, "expert_up", i).tensor.storage_type,
+                   Binding(m, "expert_down", i).tensor.storage_type});
+  }
+  EXPECT_EQ(tuples, (std::set<std::array<uint32_t, 3>>{{12, 12, 6},
+                                                       {12, 12, 8},
+                                                       {12, 13, 6},
+                                                       {12, 14, 6},
+                                                       {12, 14, 8},
+                                                       {14, 8, 8}}));
+  for (uint32_t rows : {1, 17, 128}) {
+    ConfigurationFacts f;
+    ASSERT_TRUE(DeriveConfiguration(m, path, {rows, 1152}, &f, &error))
+        << error;
+    ExpectPreserved(c, f);
+  }
+}
+#endif
+} // namespace
+} // namespace hrx::loomify_gguf
