@@ -19,6 +19,7 @@ filegroup(
         "//lib/kernels/attention:rotary.loom",
         "//lib/kernels/elementwise:geglu_row.loom",
         "//lib/kernels/elementwise:residual_row.loom",
+        "//lib/kernels/embedding:bf16_rows.loom",
         "//lib/kernels/embedding:q6k_rows.loom",
         "//lib/kernels/embedding:q8_0_rows.loom",
         "//lib/kernels/epoch:active_rows.loom",
@@ -27,5 +28,6 @@ filegroup(
         "//lib/kernels/publication:two_stops.loom",
         "//lib/kernels/selection:greedy_argmax.loom",
         "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
     ],
 )

@@ -44,6 +44,17 @@ struct Input {
 std::vector<Input> Inputs() {
   return {
       {"dense_odd33"},
+      {"bf16_dense_odd33", "gather", 3, 33, 3, 30, 198},
+      {"bf16_dense_odd257", "gather", 3, 257, 3, 30, 1542},
+      {"bf16_actual_gemma_root", "gather", 3, 3840, 262208, 30, 2013757440},
+      {"bf16_ordinary_full_vocab", "ordinary", 3, 3840, 262208, 30, 2013757440},
+      {"bf16_epoch", "epoch", 513, 256, 3, 30, 1536},
+      {"bf16_short", "gather", 3, 33, 3, 30, 197, false},
+      {"bf16_long", "gather", 3, 33, 3, 30, 199, false},
+      {"bf16_bad_hidden", "gather", 3, 31, 3, 30, 186, false},
+      {"bf16_wrapper_odd_rejected", "ordinary", 3, 33, 3, 30, 198, false},
+      {"bf16_wrapper_past_vocab", "ordinary", 3, 32, 262209, 30, 16781376,
+       false},
       {"dense_odd257", "gather", 3, 257, 3, 1, 1542},
       {"dense_minimum", "gather", 1, 32, 1, 1, 64},
       {"dense_maximum", "gather", 512, 32768, 2147483648LL, 1,

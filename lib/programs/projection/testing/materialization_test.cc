@@ -193,6 +193,17 @@ std::vector<Input> Inputs() {
       cases.push_back(input);
     }
   }
+  for (int rows : {1, 17}) {
+    Input input;
+    input.name = "bf16_matrix_canonical";
+    input.tag = 30;
+    input.width = 128;
+    input.rows = input.capacity = rows;
+    input.columns = 7;
+    input.bytes = 1792;
+    input.matrix_route = true;
+    cases.push_back(input);
+  }
   auto routed = [&](const char *name, int tag, int width, int columns, int rows,
                     int capacity, int bytes, bool expected) {
     Input input;
@@ -213,6 +224,14 @@ std::vector<Input> Inputs() {
   routed("routed_q8_preserved", 8, 4096, 32, 17, 512, 139264, true);
   routed("routed_f32_short_weights", 0, 4096, 32, 17, 512, 524284, false);
   routed("routed_f32_long_weights", 0, 4096, 32, 17, 512, 524292, false);
+  routed("routed_bf16", 30, 4096, 32, 17, 512, 262144, true);
+  routed("routed_bf16_odd", 30, 7, 5, 3, 5, 70, true);
+  routed("routed_bf16_short", 30, 1024, 16, 8, 17, 32766, false);
+  routed("routed_bf16_long", 30, 1024, 16, 8, 17, 32770, false);
+  routed("routed_bf16_gemma_head", 30, 3840, 262208, 1, 1, 2013757440, true);
+  routed("routed_bf16_output_limit", 30, 128, 262208, 1, 1, 67125248, true);
+  routed("routed_bf16_past_output_limit", 30, 128, 262209, 1, 1, 67125504,
+         false);
   routed("routed_f16", 1, 4096, 32, 17, 512, 262144, true);
   routed("routed_f16_state", 1, 1024, 16, 8, 17, 32768, true);
   routed("routed_f16_short_weights", 1, 1024, 16, 8, 17, 32766, false);
@@ -226,6 +245,10 @@ std::vector<Input> Inputs() {
          false);
   for (const auto &[name, policy, tag, valid] :
        std::vector<std::tuple<const char *, int, int, bool>>{
+           {"prepared_bf16_raw", 2, 30, true},
+           {"prepared_bf16_adapter", 1, 30, true},
+           {"prepared_bf16_compatible_rejected", 0, 30, false},
+           {"prepared_bf16_unknown_policy", 3, 30, false},
            {"prepared_raw", 2, 1, true},
            {"prepared_f32_raw", 2, 0, true},
            {"prepared_raw_adapter", 1, 1, true},
@@ -405,6 +428,23 @@ TEST_P(ProjectionMaterializationTest,
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
   EXPECT_EQ(succeeded, input.expected) << error;
+  if (succeeded && input.tag == 30) {
+    loomc_source_t *raw_text = nullptr;
+    status = loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text);
+    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+    Owner<loomc_source_t, loomc_source_release> printed(raw_text,
+                                                        loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    EXPECT_NE(text.find("kernel.launch @llm.projection.bf16_rows_kernel["),
+              std::string::npos);
+    EXPECT_EQ(text.find("kernel.launch @ggml_quantize_q8_1_x4_f32["),
+              std::string::npos);
+    EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_scaled_f16["),
+              std::string::npos);
+  }
   if (succeeded && (input.tag == 20 || input.tag == 21 || input.tag == 11)) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(

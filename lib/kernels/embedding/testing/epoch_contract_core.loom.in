@@ -123,6 +123,18 @@ func.def @epoch_contract.setup(%tag: index, %rows0: index, %vocab0: index, %stri
     }
     %low = index.cmp eq, %r, %zero : index
     %d = scf.select %low, %half, %unit : f16
+    %bf16_tag = index.constant 30 : index
+    %bf16 = index.cmp eq, %tag, %bf16_tag : index
+    scf.if %bf16 {
+      %low_bits = scalar.constant 16128 : i16
+      %high_bits = scalar.constant 16256 : i16
+      %bits = scf.select %low, %low_bits, %high_bits : i16
+      %width = index.constant 256 : index
+      %raw_row = buffer.view %weights[%base] : buffer -> view<256xi16>
+      scf.for %column = [%zero to %width step %one] {
+        view.store %bits, %raw_row[%column] : i16, view<256xi16>
+      }
+    } else {
     scf.if %f16 {
       %width = index.constant 256 : index
       %half_row = buffer.view %weights[%base] : buffer -> view<256xf16>
@@ -187,6 +199,7 @@ func.def @epoch_contract.setup(%tag: index, %rows0: index, %vocab0: index, %stri
         }
       }
     }
+    }
   }
   %nview = buffer.view %count[%zero_offset] : buffer -> view<1xi32>
   %n = view.load %nview[0] : view<1xi32> -> i32
@@ -242,7 +255,10 @@ func.def @epoch_contract.expected(%tag: index, %rows0: index, %vocab: index, %st
     %q6_only = index.cmp eq, %tag, %q6_tag : index
     %f16_tag = index.constant 1 : index
     %f16 = index.cmp eq, %tag, %f16_tag : index
-    %q6 = scalar.ori %q6_only, %f16 : i1
+    %raw_or_q6 = scalar.ori %q6_only, %f16 : i1
+    %bf16_tag = index.constant 30 : index
+    %bf16 = index.cmp eq, %tag, %bf16_tag : index
+    %q6 = scalar.ori %raw_or_q6, %bf16 : i1
     %q4_low = scalar.constant 1.0 : f32
     %q4_high = scalar.constant 2.0 : f32
     %q5_low = scalar.constant 9.0 : f32
@@ -350,7 +366,10 @@ func.def @ordinary_contract.expected(%tag: index, %vocab: index, %stride: index,
   %q6_only = index.cmp eq, %tag, %q6_tag : index
   %f16_tag = index.constant 1 : index
   %f16 = index.cmp eq, %tag, %f16_tag : index
-  %q6 = scalar.ori %q6_only, %f16 : i1
+  %raw_or_q6 = scalar.ori %q6_only, %f16 : i1
+    %bf16_tag = index.constant 30 : index
+    %bf16 = index.cmp eq, %tag, %bf16_tag : index
+    %q6 = scalar.ori %raw_or_q6, %bf16 : i1
   %q4_low = scalar.constant 1.0 : f32
   %q4_high = scalar.constant 2.0 : f32
   %q5_low = scalar.constant 9.0 : f32

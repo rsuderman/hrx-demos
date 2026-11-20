@@ -546,6 +546,18 @@ See [descriptor/configuration tests](../loomify/testing/lfm3_configuration_test.
 | Factor-aware H128 Q/K preparation and gated window attention | [Row wrappers](../kernels/attention/factored_rows.loom) reuse head RMS, NeoX rotary and causal row/window attention. Global frequency divisors are a bound F32 tensor; local rows use factor1 and their own rotary base. R query/norms/factors/gate/map/cache; W rotated rows/attention and selected KV positions through publication. | [Focused SOURCE/BC checks](../kernels/attention/testing/lfm3/checks.loom). |
 | One/two-stop epoch publication | [Shared templates](../kernels/publication/epoch_two_stops.loom) use one packet-guard/slot-write body with selected one-stop or two-stop mapping. Qwen2/Qwen3/LFM3 retain two stops; Spark supplies a single source EOS mapped to the packet terminal, preserving nonstops and private winners. | Existing publication/epoch fixtures and generated model package tests. |
 
+Raw BF16/tag30 weights reuse the same [raw projection reduction](../kernels/projection/f32_rows.loom)
+and [prepared dispatcher](../programs/projection/prepared_rows.loom): exact16-bit
+word extension, original F32 activations and ascending separate multiply/add,
+with rows1..512,K1..32768,N1..262208 at the raw provider. The
+[BF16 gather](../kernels/embedding/bf16_rows.loom) shares existing checked table,
+ordinary and epoch interfaces. [Gemma composition](../programs/gemma3/attention.loom)
+selects raw versus canonical inputs per operand; its epoch gather applies the
+existing embedding scale once. Independent [decoder fixtures](../kernels/embedding/testing/bf16_fixtures.py),
+[raw arithmetic witnesses](../programs/projection/testing/bf16_rows_fixtures.py),
+mixed QKV and full-vocabulary head fixtures cover the operation contract;
+exact-model package, state and numerical qualification remain separate outcomes.
+
 Raw F16 alpha/beta weights use the existing
 [F32 row reduction](../kernels/projection/f32_rows.loom) with a half-load
 specialization: exact F16-to-F32 extension, original F32 activations and the same

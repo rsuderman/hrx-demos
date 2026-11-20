@@ -235,3 +235,21 @@ loom_provider_checks(
         "compatible_gated_comparison.loom",
     ],
 )
+
+genrule(
+    name = "bf16_rows_fixtures",
+    testonly = True,
+    srcs = [
+        "bf16_rows_fixtures.py",
+        "f16_rows_fixtures.py",
+    ],
+    outs = ["bf16_rows_checks.loom"],
+    cmd = "python3 $(location bf16_rows_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "bf16_rows",
+    checks = [":bf16_rows_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "f16_rows_provider",
+)

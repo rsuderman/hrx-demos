@@ -71,6 +71,21 @@ func.def @raw_head.set_row(%token:index,%code:i8,%weight:buffer) {
   scf.for %column = [%zero to %width step %one] { view.store %half,%w[%column] : f16,view<256xf16> }
   func.return
 }
+func.def @bf16_head.set_row(%token:index,%code:i8,%weight:buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = index.constant 256 : index
+  %rowbytes = index.constant 512 : offset
+  %origin = index.scale %token,%rowbytes : index,offset -> offset
+  %w = buffer.view %weight[%origin] : buffer -> view<256xi16>
+  %value = scalar.sitofp %code : i8 to f32
+  %value_bits = scalar.bitcast %value : f32 to i32
+  %shift = scalar.constant 16 : i32
+  %upper = scalar.shrui %value_bits, %shift : i32
+  %half = scalar.trunci %upper : i32 to i16
+  scf.for %column = [%zero to %width step %one] { view.store %half,%w[%column] : i16,view<256xi16> }
+  func.return
+}
 """,
 ]
 args = "%input:buffer,%count:buffer,%gamma:buffer,%table_a:buffer,%table_b:buffer,%normalized:buffer,%token_a:buffer,%token_b:buffer"
@@ -80,21 +95,37 @@ cases += [
     for v, a in ((257, 1), (257, 16), (128256, 1), (128256, 16), (262208, 1))
 ]
 cases += [(1, 257, 2, 3, 16)]
-for tag, vocab, active, begin, count_origin in cases:
+cases += [
+    (30, 257, 1, 0, 0),
+    (30, 257, 16, 0, 0),
+    (30, 262208, 1, 0, 0),
+    (30, 257, 2, 3, 16),
+]
+cases = [(*case, False) for case in cases]
+cases.append((30, 262208, 1, 0, 0, True))
+for tag, vocab, active, begin, count_origin, unique_last in cases:
     name = f"head_tag{tag}_v{vocab}_a{active}"
     if begin or count_origin:
         name += f"_b{begin}_o{count_origin}"
+    if unique_last:
+        name += "_last_unique"
     count_words = count_origin // 4 + 3
-    size, elements = vocab * (512 if tag == 1 else 272), 17 * 256
-    setter = "raw_head" if tag == 1 else "q8_head"
-    policy = 2 if tag == 1 else 1
+    size, elements = vocab * (512 if tag in (1, 30) else 272), 17 * 256
+    setter = "bf16_head" if tag == 30 else "raw_head" if tag == 1 else "q8_head"
+    policy = 2 if tag in (1, 30) else 1
     sign = 1 if (begin + active) % 2 else -1
     winner_a, winner_b = (vocab - 2, vocab - 4) if sign > 0 else (41, 53)
+    if unique_last:
+        winner_a = vocab - 1
     text.append(
         f"func.def @{name}.init(%input:buffer,%table_a:buffer,%table_b:buffer) {{\n"
     )
     for table, ids, codes in (
-        ("table_a", (vocab - 2, vocab - 1, 41, 43), (3, 3, -5, -5)),
+        (
+            "table_a",
+            (vocab - 2, vocab - 1, 41, 43),
+            (3, 4 if unique_last else 3, -5, -5),
+        ),
         ("table_b", (vocab - 4, vocab - 3, 53, 59), (7, 7, -11, -11)),
     ):
         for i, (token, code) in enumerate(zip(ids, codes)):

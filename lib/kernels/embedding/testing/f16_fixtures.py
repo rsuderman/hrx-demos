@@ -37,8 +37,8 @@ def signed_byte(value):
     return str(value if value < 128 else value - 256)
 
 
-def emit_case(rows, hidden, vocab):
-    name = f"f16_r{rows}_h{hidden}_v{vocab}"
+def emit_case(rows, hidden, vocab, tag=1, anchors=ANCHORS):
+    name = f"{'f16' if tag == 1 else 'bf16'}_r{rows}_h{hidden}_v{vocab}"
     extent = 2 * hidden * vocab
     ids = tuple(dict.fromkeys((0, vocab - 1, vocab // 2)))
     lines = [
@@ -46,13 +46,13 @@ def emit_case(rows, hidden, vocab):
         "  %zero = index.constant 0 : index",
         "  %one = index.constant 1 : index",
         f"  %hidden = index.constant {hidden} : index",
-        f"  %period = index.constant {len(ANCHORS)} : index",
+        f"  %period = index.constant {len(anchors)} : index",
     ]
     for ordinal, token in enumerate(ids):
         lines += [
             f"  %origin{ordinal} = index.constant {16 + token * hidden * 2} : offset",
             f"  %row{ordinal} = buffer.view %weight[%origin{ordinal}] : buffer -> view<{hidden * 2}xi8>",
-            f"  %phase{ordinal} = index.constant {token % len(ANCHORS)} : index",
+            f"  %phase{ordinal} = index.constant {token % len(anchors)} : index",
             "  scf.for %c = [%zero to %hidden step %one] {",
             f"    %sum = index.add %c, %phase{ordinal} : index",
             "    %phase = index.rem %sum, %period : index",
@@ -60,7 +60,7 @@ def emit_case(rows, hidden, vocab):
             "    %lo = index.mul %c, %two : index",
             "    %hi = index.add %lo, %one : index",
         ]
-        for k, (bits, _) in enumerate(ANCHORS):
+        for k, (bits, _) in enumerate(anchors):
             lines += [
                 f"    %k{k} = index.constant {k} : index",
                 f"    %at{k} = index.cmp eq, %phase, %k{k} : index",
@@ -88,7 +88,7 @@ def emit_case(rows, hidden, vocab):
         f"  %rows = index.constant {rows} : index",
         f"  %hidden = index.constant {hidden} : index",
         f"  %vocab = index.constant {vocab} : index",
-        "  %tag = index.constant 1 : index",
+        f"  %tag = index.constant {tag} : index",
         f"  %bytes = index.constant {extent} : index",
         "  %bank = index.constant 16 : offset",
         "  %w = buffer.view %weight[%bank] : buffer -> view<[%bytes]xi8>",
@@ -99,7 +99,7 @@ def emit_case(rows, hidden, vocab):
         f"func.def @{name}.expected(%weight: buffer, %ids: buffer, %out: buffer) {{",
         "  %zero = index.constant 0 : index",
         "  %one = index.constant 1 : index",
-        f"  %period = index.constant {len(ANCHORS)} : index",
+        f"  %period = index.constant {len(anchors)} : index",
         f"  %rows = index.constant {rows} : index",
         f"  %hidden = index.constant {hidden} : index",
         "  %bank = index.constant 16 : offset",
@@ -113,12 +113,19 @@ def emit_case(rows, hidden, vocab):
         "      %sum = index.add %token, %c : index",
         "      %phase = index.rem %sum, %period : index",
     ]
-    for k, (_, value) in enumerate(ANCHORS):
+    for k, (_, value) in enumerate(anchors):
         lines += [
             f"      %k{k} = index.constant {k} : index",
             f"      %at{k} = index.cmp eq, %phase, %k{k} : index",
             f"      scf.if %at{k} {{",
-            f"        %value = scalar.constant {value} : f32",
+            *(
+                [
+                    f"        %bits = scalar.constant {value if value < 2147483648 else value - 4294967296} : i32",
+                    "        %value = scalar.bitcast %bits : i32 to f32",
+                ]
+                if isinstance(value, int)
+                else [f"        %value = scalar.constant {value} : f32"]
+            ),
             f"        view.store %value, %output[%r, %c] : f32, view<{rows}x{hidden}xf32>",
             "      }",
         ]
@@ -150,6 +157,13 @@ header = """// Copyright 2026 AMD ROCm Software
 // Generated independent half wire/value, guarded dense gather checks.
 template.decl @llm.embedding.gather_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 """
-Path(sys.argv[1]).write_text(
-    header + "\n\n".join(emit_case(*case) for case in CASES) + "\n"
-)
+
+
+def main(destination):
+    Path(destination).write_text(
+        header + "\n\n".join(emit_case(*case) for case in CASES) + "\n"
+    )
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

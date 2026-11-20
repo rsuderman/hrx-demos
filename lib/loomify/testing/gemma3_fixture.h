@@ -82,7 +82,10 @@ inline model::GgufCatalog LargeCatalog(uint32_t tag = 12) {
   Real(c, "rope.freq_base", 1e6);
   Real(c, "rope.scaling.factor", 8);
   c.metadata.push_back({"gemma3.rope.scaling.type", 8, std::string("linear")});
-  Tensor(c, "token_embd.weight", 3840, 262208, tag == 8 ? 8 : 14);
+  Tensor(c, "token_embd.weight", 3840, 262208,
+         tag == 30  ? 30
+         : tag == 8 ? 8
+                    : 14);
   Tensor(c, "output_norm.weight", 3840, 1, 0);
   for (int i = 0; i < 48; ++i) {
     const auto p = "blk." + std::to_string(i) + ".";

@@ -13,6 +13,7 @@ package(default_visibility = ["//visibility:public"])
     srcs = [
         "gather_q" + str(tag) + "_programs.loom",
         "//lib/kernels/gemma3:embedding.loom",
+        "//lib/kernels/embedding:bf16_rows.loom",
         "//lib/kernels/embedding:q6k_rows.loom",
         "//lib/kernels/embedding:q8_0_rows.loom",
         "//lib/kernels/projection:block32_sources",

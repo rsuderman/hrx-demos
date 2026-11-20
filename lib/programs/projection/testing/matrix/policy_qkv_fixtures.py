@@ -24,7 +24,7 @@ def load_helpers(path):
 
 
 def selected_policy(profile, tag):
-    if tag == 1:
+    if tag in (1, 30):
         return 2
     return 0 if profile == 0 and tag in (12, 14) else 1
 
@@ -41,6 +41,8 @@ def weight_parameters(h, tag, role, channel):
     sign = -1 if channel % 2 else 1
     d = h.f16((channel % 4 + role + 1) / 4093)
     code = (3, -5, 7)[role] if tag == 8 else (3, 5, 7)[role]
+    if tag == 30:
+        return sign * (role + 1) / 128, 1, 1, 0.0, 0
     if tag == 1:
         return sign * d, code, 1, 0.0, 0
     if tag == 2:
@@ -62,6 +64,10 @@ def weights(h, tag, role, width, columns):
     wire = bytearray()
     for channel in range(columns):
         d, code, scale, minimum_d, minimum = weight_parameters(h, tag, role, channel)
+        if tag == 30:
+            word = struct.unpack("<I", struct.pack("<f", h.f32(d * code)))[0] >> 16
+            wire.extend(struct.pack("<H", word) * width)
+            continue
         if tag == 1:
             wire.extend(struct.pack("<e", h.f16(d * code)) * width)
             continue
@@ -103,9 +109,9 @@ def weights(h, tag, role, width, columns):
 
 
 def dot(h, tag, role, channel, row, width, consumer_policy, active, packet_policy=None):
-    if tag == 1:
+    if tag in (1, 30):
         d, code, _, _, _ = weight_parameters(h, tag, role, channel)
-        coefficient = h.f16(d * code)
+        coefficient = h.f16(d * code) if tag == 1 else h.f32(d * code)
         total = 0.0
         for value in input_row(row, width):
             total = h.f32(total + h.f32(value * coefficient))
@@ -218,6 +224,12 @@ def emit(h, mode, destination):
             for tags in ((1, 1, 1), (1, 12, 8), (12, 1, 8), (8, 12, 1))
             for rows, active in ((1, 1), (8, 1), (17, 0), (17, 17), (64, 63))
         ]
+        cases += [
+            (profile, tags, 17, active, 13, 7)
+            for profile in (0, 1)
+            for tags in ((30, 14, 8), (30, 1, 30))
+            for active in (1, 17)
+        ]
         assert len(cases) == len(set(cases))
     out = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
@@ -288,17 +300,18 @@ def emit(h, mode, destination):
             out.append(
                 f"    %{role}w_owner = check.generate.fill value(-23) : tensor<{size+512}xi8>\n    %{role}w = check.tensor.view %{role}w_owner offset(256) : tensor<{size+512}xi8> -> tensor<{size}xi8>\n    %{role}_owner = check.generate.fill value(-991.0) : tensor<{rows*columns+8}xf32>\n    %{role} = check.tensor.view %{role}_owner offset(16) : tensor<{rows*columns+8}xf32> -> tensor<{rows*columns}xf32>\n    %{role}_prefix = check.tensor.view %{role}_owner offset(0) : tensor<{rows*columns+8}xf32> -> tensor<4xf32>\n    %{role}_suffix = check.tensor.view %{role}_owner offset({(rows*columns+4)*4}) : tensor<{rows*columns+8}xf32> -> tensor<4xf32>\n"
             )
+            if tag == 30:
+                compare += f"      check.expect.bitwise actual(%{role}_owner) expected(%{role}_owner) : tensor<{rows*columns+8}xf32>\n"
             compare += f"      check.expect.approximate actual(%{role}_owner) expected(%{role}_owner) atol(0.00001) rtol(0.00001) nan(same) : tensor<{rows*columns+8}xf32>,tensor<{rows*columns+8}xf32>\n      check.expect.bitwise actual(%{role}_prefix) expected(%{role}_prefix) : tensor<4xf32>\n      check.expect.bitwise actual(%{role}_suffix) expected(%{role}_suffix) : tensor<4xf32>\n"
             if rows > active:
                 out.append(
                     f"    %{role}_inactive = check.tensor.view %{role} offset({active*columns*4}) : tensor<{rows*columns}xf32> -> tensor<{(rows-active)*columns}xf32>\n"
                 )
-                if profile == 1 and tags == (12, 23, 14) and tag == 14:
-                    # This newly covered canonical Q6 role carries nsz in its
-                    # contraction. Its contract is numerical zero, not a sign
-                    # bit; do not change production math to tighten that policy.
-                    # Zero budgets still reject every nonzero value and NaN.
-                    # All original51 cases, IQ +0 and guards remain bitwise.
+                if profile == 1 and tag == 14:
+                    # Canonical Q6 carries nsz in its contraction, independently
+                    # of its siblings. Its contract is numerical zero, not a
+                    # sign bit; zero budgets reject every nonzero value and NaN.
+                    # Raw BF16/F16, IQ +0 and all guards remain bitwise.
                     compare += f"      check.expect.approximate actual(%{role}_inactive) expected(%{role}_inactive) atol(0.0) rtol(0.0) nan(same) : tensor<{(rows-active)*columns}xf32>,tensor<{(rows-active)*columns}xf32>\n"
                 else:
                     compare += f"      check.expect.bitwise actual(%{role}_inactive) expected(%{role}_inactive) : tensor<{(rows-active)*columns}xf32>\n"

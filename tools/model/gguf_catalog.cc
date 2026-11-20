@@ -152,6 +152,8 @@ Encoding Storage(uint32_t type) {
     return {1, 4, "f32"};
   case 1:
     return {1, 2, "f16"};
+  case 30:
+    return {1, 2, "bf16"};
   case 2:
     return {32, 18, "q4_0"};
   case 3:

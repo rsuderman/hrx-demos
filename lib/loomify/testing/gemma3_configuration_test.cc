@@ -71,6 +71,51 @@ TEST(Gemma3Configuration,
   EXPECT_FALSE(f.source.empty());
   EXPECT_EQ(output->tensor.storage_type, 8);
 }
+TEST(Gemma3Configuration, RawBFloatModelRetainsActualRolesAndTiedRoot) {
+  auto catalog = testing::gemma3::LargeCatalog(30);
+  model::ModelDescriptor descriptor;
+  ConfigurationFacts facts;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+      << error;
+  ASSERT_TRUE(DeriveConfiguration(descriptor, "bf16-fixture", {17, 256}, &facts,
+                                  &error))
+      << error;
+  EXPECT_EQ(descriptor.embedding_width, 3840u);
+  EXPECT_EQ(descriptor.vocabulary_size, 262208u);
+  EXPECT_EQ(descriptor.layers.size(), 48u);
+  EXPECT_TRUE(descriptor.output_tied_to_embedding);
+  size_t raw = 0, f32 = 0;
+  for (const auto &parameter : facts.parameters) {
+    const auto &tensor = parameter.tensor;
+    if (tensor.rank == 2) {
+      EXPECT_EQ(tensor.storage_type, 30u) << tensor.name;
+      EXPECT_EQ(tensor.byte_size, uint64_t{2} * tensor.normalized_extents[0] *
+                                      tensor.normalized_extents[1]);
+      ++raw;
+    } else {
+      EXPECT_EQ(tensor.storage_type, 0u) << tensor.name;
+      ++f32;
+    }
+  }
+  EXPECT_EQ(raw, 338u); // 337 stored matrices plus the tied output binding.
+  EXPECT_EQ(f32, 289u);
+  EXPECT_NE(facts.source.find("@gemma3.model.embedding_weight_tag = 30"),
+            std::string::npos);
+  EXPECT_NE(facts.source.find("@gemma3.model.output_weight_tag = 30"),
+            std::string::npos);
+  EXPECT_NE(facts.source.find("@gemma3.model.vocabulary_size = 262208"),
+            std::string::npos);
+  const auto norm = std::find_if(
+      descriptor.layers[0].tensors.begin(), descriptor.layers[0].tensors.end(),
+      [](const auto &binding) { return binding.role == "input_norm"; });
+  ASSERT_NE(norm, descriptor.layers[0].tensors.end());
+  norm->tensor.storage_type = 30;
+  facts.source = "unchanged";
+  EXPECT_FALSE(DeriveConfiguration(descriptor, "bad-norm", {}, &facts, &error));
+  EXPECT_EQ(facts.source, "unchanged");
+}
+
 TEST(Gemma3Configuration, WindowDefaultsOverridesAndUnsupportedMetadata) {
   auto c = Catalog();
   model::ModelDescriptor m;
@@ -284,5 +329,43 @@ TEST(Gemma3Configuration, ActualCheckpointLogicalReaderAndOwnedConfiguration) {
   m = {};
   EXPECT_NE(f.source.find("@gemma3.model.layer_count = 26"), std::string::npos);
 }
+TEST(Gemma3Configuration, ActualBFloatCheckpointRetainsEveryStoredRole) {
+  const char *path = std::getenv("LOOMIFY_TEST_GEMMA_BF16_GGUF");
+  if (!path || !*path)
+    GTEST_SKIP() << "LOOMIFY_TEST_GEMMA_BF16_GGUF not supplied";
+  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
+                                                     std::fclose);
+  ASSERT_TRUE(file);
+  ASSERT_EQ(std::setvbuf(file.get(), nullptr, _IONBF, 0), 0);
+  model::GgufCatalog catalog;
+  model::ModelDescriptor descriptor;
+  ConfigurationFacts facts;
+  std::string error;
+  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &catalog, &error)) << error;
+  EXPECT_EQ(catalog.tensors.size(), 626u);
+  EXPECT_LE(catalog.bytes_read, catalog.header_end);
+  std::map<uint32_t, size_t> tags;
+  for (const auto &tensor : catalog.tensors)
+    ++tags[tensor.storage_type];
+  EXPECT_EQ(tags[30], 337u);
+  EXPECT_EQ(tags[0], 289u);
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+      << error;
+  EXPECT_EQ(descriptor.embedding_width, 3840u);
+  EXPECT_EQ(descriptor.vocabulary_size, 262208u);
+  ASSERT_EQ(descriptor.layers.size(), 48u);
+  ASSERT_TRUE(DeriveConfiguration(descriptor, "actual-bf16", {17, 1088}, &facts,
+                                  &error))
+      << error;
+  EXPECT_EQ(facts.parameters.size(), 627u);
+  for (const auto &parameter : facts.parameters) {
+    const auto *stored = model::FindTensor(catalog, parameter.tensor.name);
+    ASSERT_NE(stored, nullptr);
+    EXPECT_EQ(parameter.tensor.absolute_offset, stored->absolute_offset);
+    EXPECT_EQ(parameter.tensor.byte_size, stored->byte_size);
+    EXPECT_EQ(parameter.tensor.storage_type, stored->storage_type);
+  }
+}
+
 } // namespace
 } // namespace hrx::loomify_gguf

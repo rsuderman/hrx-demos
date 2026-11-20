@@ -122,7 +122,7 @@ TEST(GgufCatalog, FirstModelEncodingsRetainRankIdentityAndSparseStorageSpans) {
       {3, "q4_1", 320},    {6, "q5_0", 352},  {8, "q8_0", 544},
       {12, "q4_K", 288},   {13, "q5_K", 352}, {14, "q6_K", 420},
       {23, "iq4_XS", 272}, {11, "q3_K", 220}, {20, "iq4_NL", 288},
-      {21, "iq3_S", 220}};
+      {21, "iq3_S", 220},  {30, "bf16", 1024}};
   for (const auto &test : cases) {
     SCOPED_TRACE(test.name);
     const uint64_t relative = uint64_t{1} << 32;
@@ -145,6 +145,21 @@ TEST(GgufCatalog, FirstModelEncodingsRetainRankIdentityAndSparseStorageSpans) {
     EXPECT_EQ(tensor.byte_size, test.bytes);
     EXPECT_EQ(catalog.bytes_read, header.size());
   }
+}
+
+TEST(GgufCatalog, RawBFloatStorageChecksExtentsWithoutHalfReinterpretation) {
+  uint64_t bytes = 0;
+  ASSERT_TRUE(EncodedTensorByteSize(30, 3840, 262208, &bytes));
+  EXPECT_EQ(bytes, uint64_t{2013757440});
+  EXPECT_FALSE(EncodedTensorByteSize(30, UINT64_MAX, 2, &bytes));
+  auto header = TensorHeader(30, {33, 3});
+  const auto data = (header.size() + 31) / 32 * 32;
+  GgufCatalog catalog;
+  std::string error;
+  EXPECT_FALSE(InspectSparse(header, data + 197, &catalog, &error));
+  ASSERT_TRUE(InspectSparse(header, data + 198, &catalog, &error)) << error;
+  EXPECT_EQ(catalog.tensors.front().storage_name, "bf16");
+  EXPECT_EQ(catalog.tensors.front().byte_size, 198u);
 }
 
 TEST(GgufCatalog, IQStorageCoversAuxiliaryRowsAndRejectsTruncatedPayloads) {

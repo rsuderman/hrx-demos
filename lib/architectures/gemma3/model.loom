@@ -1,5 +1,8 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+
+func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
+
 // Architecture order lives here; generated configuration contains facts only.
 config.decl @runner.gemma3.prefill_token_count : index
 
@@ -45,8 +48,9 @@ command.def @loomify.gemma3.model() launch(%parameters: buffer, %residual: buffe
   %output_bytes = config.get @gemma3.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
   %weight = command.parameter %parameters, "token_embd.weight" : view<[%output_bytes]xi8>
-  %policy = index.constant 1 : index
+  %profile = index.constant 1 : index
   %tag = config.get @gemma3.model.output_weight_tag : index
+  %policy = func.call pure @llm.projection.policy(%profile, %tag) : (index, index) -> (index)
   template.apply<@llm.output.last_greedy>(%rows, %zero, %zero_offset, %hidden, %vocab, %output_bytes, %policy, %tag, %residual, %count, %gamma, %weight, %selected_ids) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%output_bytes]xi8>, buffer)
   command.return
 }

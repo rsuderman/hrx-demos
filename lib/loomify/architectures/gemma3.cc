@@ -12,9 +12,9 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
                 "configuration requires output and source asset identity");
   const auto E = m.embedding_width, V = m.vocabulary_size, H = m.key_head_width;
   if (m.family != "gemma3" || m.layers.empty() || m.layers.size() > 64 || !E ||
-      E > 32768 || H != 256 || m.value_head_width != H || !V || V > 262208 ||
-      m.ssm || !m.output_tied_to_embedding || m.rope.width != H ||
-      !PositiveF32(m.rope.scaling_factor) ||
+      E < 128 || E > 32768 || E % 128 || H != 256 || m.value_head_width != H ||
+      !V || V > 262208 || m.ssm || !m.output_tied_to_embedding ||
+      m.rope.width != H || !PositiveF32(m.rope.scaling_factor) ||
       (m.rope.scaling_kind == "none" && m.rope.scaling_factor != 1) ||
       (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear") ||
       !PositiveF32(m.rms_epsilon))
@@ -26,7 +26,8 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
   OrdinaryEmbeddingFacts embedding;
   CanonicalProjectionFacts output;
   if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding) ||
-      (embedding.storage_tag != 8 && embedding.storage_tag != 14) ||
+      (embedding.storage_tag != 8 && embedding.storage_tag != 14 &&
+       embedding.storage_tag != 30) ||
       !p.CanonicalProjection(m.globals, "output", E, V, std::nullopt,
                              &output) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}))
@@ -69,7 +70,8 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
       CanonicalProjectionFacts projection;
       const auto *tensor = Role(l.tensors, std::get<0>(shape));
       if (!tensor || (tensor->storage_type != 6 && tensor->storage_type != 8 &&
-                      tensor->storage_type != 12 && tensor->storage_type != 14))
+                      tensor->storage_type != 12 &&
+                      tensor->storage_type != 14 && tensor->storage_type != 30))
         return Fail(error, "unsupported Gemma3 projection encoding");
       if (!p.CanonicalProjection(l.tensors, std::get<0>(shape),
                                  std::get<1>(shape), std::get<2>(shape),

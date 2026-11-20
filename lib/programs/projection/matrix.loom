@@ -103,7 +103,10 @@ template.def<@llm.projection.matrix> @llm_projection_matrix(%capacity: index, %i
   %new_iq = scalar.ori %iq4_nl, %iq3_s : i1
   %new_formats = scalar.ori %new_iq, %q3k : i1
   %iq_formats = scalar.ori %new_formats, %iq4_xs : i1
-  %canonical_only = scalar.ori %quantized, %iq_formats : i1
+  %bf16_tag = index.constant 30 : index
+  %bf16 = index.cmp eq, %tag, %bf16_tag : index
+  %packed_canonical = scalar.ori %quantized, %iq_formats : i1
+  %canonical_only = scalar.ori %packed_canonical, %bf16 : i1
   scf.if %canonical_only {
     template.apply<@llm.projection.policy_rows>(%one, %capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
   } else {

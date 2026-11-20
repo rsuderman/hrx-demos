@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-from f16_rows_fixtures import f32, half_dot
+from f16_rows_fixtures import bf16_dot, f32, half_dot
 
 
 def npy(path, kind, data, count):
@@ -36,7 +36,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def fixture(rows, width, columns, weight_bytes, paths):
+def fixture(rows, width, columns, weight_bytes, paths, tag=1):
     total = rows * columns
     text = f"""template.decl @llm.projection.project_prepared(%policy:index,%rows:index,%capacity:index,%K:index,%N:index,%tag:index,%B:index,%fixed:i32,%origin:offset,%count:buffer,%input:buffer,%packed:buffer,%weight:view<[%B]xi8>,%output:buffer)
 command.def @actual.raw_f16() launch(%input:buffer,%weights:buffer,%count:buffer,%output:buffer,%expected:buffer) {{
@@ -44,7 +44,7 @@ command.def @actual.raw_f16() launch(%input:buffer,%weights:buffer,%count:buffer
   %R = index.constant {rows} : index
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
-  %tag = index.constant 1 : index
+  %tag = index.constant {tag} : index
   %B = index.constant {weight_bytes} : index
   %origin = index.constant 0 : offset
   %dynamic = scalar.constant -1 : i32
@@ -121,7 +121,10 @@ def main():
     ):
         parser.add_argument("--" + flag, type=Path, required=True)
     parser.add_argument("--tensor", action="append", help="repeat actual tensor name")
+    parser.add_argument("--weight-format", choices=("f16", "bf16"), default="f16")
     args = parser.parse_args()
+    tag = 30 if args.weight_format == "bf16" else 1
+    dot = bf16_dot if tag == 30 else half_dot
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert not os.environ.get("PYTHONPATH") and not os.environ.get("PYTHONHOME")
     assert os.environ.get("LOOM_SERVE_DIR") and args.output.is_absolute()
@@ -143,14 +146,14 @@ def main():
     assert len(tensors) == len(set(tensors))
     providers = {"source": args.provider_text, "bytecode": args.provider_bc}
     record = dict(
-        evidence="sampled actual raw-F16 full-K dots, not full-model accuracy",
+        evidence=f"sampled actual raw-{args.weight_format} full-K dots, not full-model accuracy",
         source_asset=str(args.gguf.resolve()),
         tensor_facts_sha256=digest(args.tensor_facts.read_bytes()),
         provider_sha256={k: digest(p.read_bytes()) for k, p in providers.items()},
         oracle_source_sha256=digest(
             Path(__file__).with_name("f16_rows_fixtures.py").read_bytes()
         ),
-        oracle="IEEEhalf via struct; original F32, ascending-K F32 multiply/add",
+        oracle=f"{args.weight_format} independent wire decode; original F32, ascending-K F32 multiply/add",
         criterion="bitwise including output guards and immutable inputs",
         passed=False,
         runs=[],
@@ -164,7 +167,7 @@ def main():
         for ordinal, name in enumerate(tensors):
             tensor = facts["tensors"][name]
             width, full_columns, tail0, tail1 = tensor["dims"]
-            assert tensor["rank"] == 2 and tensor["tag"] == 1
+            assert tensor["rank"] == 2 and tensor["tag"] == tag
             assert tail0 == tail1 == 1 and 0 < width <= 32768 and full_columns > 0
             assert tensor["bytes"] == width * full_columns * 2
             assert 0 <= tensor["offset"] <= before.st_size - tensor["bytes"]
@@ -175,7 +178,20 @@ def main():
                 source.seek(offset)
                 wire = source.read(width * 2)
                 assert len(wire) == width * 2
-                assert all(math.isfinite(v) for (v,) in struct.iter_unpack("<e", wire))
+                assert all(
+                    math.isfinite(v)
+                    for (v,) in struct.iter_unpack(
+                        "<e" if tag == 1 else "<f",
+                        (
+                            wire
+                            if tag == 1
+                            else b"".join(
+                                struct.pack("<I", word << 16)
+                                for (word,) in struct.iter_unpack("<H", wire)
+                            )
+                        ),
+                    )
+                )
                 wires.append(wire)
                 identities.append(
                     dict(
@@ -203,7 +219,7 @@ def main():
                 x = [-777.0] * 4 + [v for row in inputs for v in row]
                 x += [float("nan")] * ((rows - active) * width) + [-777.0] * 4
                 expected = [
-                    half_dot(inputs[r], wire) if r < active else 0.0
+                    dot(inputs[r], wire) if r < active else 0.0
                     for r in range(rows)
                     for wire in wires
                 ]
@@ -223,7 +239,7 @@ def main():
                 )
                 case = work / "case.loom"
                 case.write_text(
-                    fixture(rows, width, len(selected), len(sampled), paths)
+                    fixture(rows, width, len(selected), len(sampled), paths, tag=tag)
                 )
                 try:
                     for form, provider in providers.items():

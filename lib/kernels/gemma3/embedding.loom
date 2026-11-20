@@ -13,6 +13,8 @@ template.decl @llm.token_embedding_q8_0_f32.row(%hidden_size: index, %token_id_i
 
 template.decl @llm.token_embedding_q6k_f32.row(%hidden: index, %row_bytes: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
 
+template.decl @llm.token_embedding_bf16_f32.row(%hidden: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
+
 func.decl @llm.active_row(%row: index, %begin: index, %fixed_count: i32, %origin: offset, %count: buffer) -> (i1)
 
 // Direct epoch input positions are independent of compact activation rows.
@@ -56,11 +58,18 @@ kernel.def @gemma3_token_embedding_epoch_q8_f32(%token_count0: index) {
       %q8_hidden = index.assume %hidden_size [range(%hidden_size, 32, 32768), multiple_of(%hidden_size, 32)] : index
       template.apply<@llm.token_embedding_q8_0_f32.row>(%q8_hidden, %bounded_id, %output_origin, %scale, %weight, %output) : (index, i32, offset, f32, buffer, buffer)
     } else {
-      %block = index.constant 256 : index
-      %encoded_block_bytes = index.constant 210 : index
-      %blocks = index.div %hidden_size, %block : index
-      %encoded_row_bytes = index.mul %blocks, %encoded_block_bytes : index
-      template.apply<@llm.token_embedding_q6k_f32.row>(%hidden_size, %encoded_row_bytes, %bounded_id, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+      %bf16_tag = index.constant 30 : index
+      %bf16 = index.cmp eq, %tag, %bf16_tag : index
+      scf.if %bf16 {
+        %raw_hidden = index.assume %hidden_size [range(%hidden_size, 32, 32768)] : index
+        template.apply<@llm.token_embedding_bf16_f32.row>(%raw_hidden, %bounded_id, %output_origin, %weight, %output) : (index, i32, offset, buffer, buffer)
+      } else {
+        %block = index.constant 256 : index
+        %encoded_block_bytes = index.constant 210 : index
+        %blocks = index.div %hidden_size, %block : index
+        %encoded_row_bytes = index.mul %blocks, %encoded_block_bytes : index
+        template.apply<@llm.token_embedding_q6k_f32.row>(%hidden_size, %encoded_row_bytes, %bounded_id, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+      }
       // Each thread rescales exactly the packets it decoded, in F32.
       %thread = kernel.workitem.id<x> : index
       %four = index.constant 4 : index

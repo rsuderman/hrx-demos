@@ -96,7 +96,7 @@ def gemma_window_witness(module, windows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("emitted", "gguf", "reflector", "runner", "output", "gpu-lock"):
+    for name in ("emitted", "gguf", "reflector", "observer", "output", "gpu-lock"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument(
         "--specialized-qwen",
@@ -408,11 +408,13 @@ def main():
             captures = case / "capture"
             captures.mkdir(exist_ok=True)
             command = [
-                str(args.runner),
+                str(args.observer),
                 str(case / "check.loom"),
                 "--library=" + str(module),
                 "--case=@actual_epoch",
                 "--device=amdgpu",
+                "--capture-output-root=" + str(captures.resolve()),
+                *["--capture-argument=" + str(index) for index in range(1, 7)],
             ]
             with (
                 args.gpu_lock.open("a") as lock,
@@ -421,7 +423,7 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 result = subprocess.run(
                     command,
-                    env=dict(env, LOOM_FFN_CAPTURE_DIR=str(captures)),
+                    env=env,
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     pass_fds=(fd,),

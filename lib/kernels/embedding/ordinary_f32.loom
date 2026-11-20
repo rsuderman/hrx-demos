@@ -5,6 +5,8 @@ func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> 
 
 template.decl @llm.embedding.decode_f32_row(%hidden: index, %tag: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
 
+template.decl @llm.embedding.bounded_extent(%value: index, %limit: index)
+
 template.decl @llm.embedding.table_contract(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index)
 
 kernel.def @llm.embedding.ordinary_f32_kernel(%rows0: index) {
@@ -14,7 +16,7 @@ kernel.def @llm.embedding.ordinary_f32_kernel(%rows0: index) {
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%hidden0: index, %vocabulary0: index, %tag: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
   %hidden = index.assume %hidden0 [range(%hidden0, 32, 32768), multiple_of(%hidden0, 32)] : index
-  %vocabulary = index.assume %vocabulary0 [range(%vocabulary0, 1, 262144)] : index
+  %vocabulary = index.assume %vocabulary0 [range(%vocabulary0, 1, 262208)] : index
   %rows = kernel.workgroup.count<x> : index
   %row = kernel.workgroup.id<x> : index
   %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
@@ -36,7 +38,7 @@ kernel.def @llm.embedding.ordinary_f32_kernel(%rows0: index) {
     %input = index.assume %input_row [range(%input_row, 0, 511), lt(%input_row, %rows)] : index
     %id_word = view.load %tokens[%input] : view<[%rows]xi32> -> i32
     %id_value = index.cast %id_word : i32 to index
-    %id = index.assume %id_value [range(%id_value, 0, 262143), lt(%id_value, %vocabulary)] : index
+    %id = index.assume %id_value [range(%id_value, 0, 262207), lt(%id_value, %vocabulary)] : index
     %token = index.cast %id : index to i32
     template.apply<@llm.embedding.decode_f32_row>(%hidden, %tag, %token, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
   } else {
@@ -53,7 +55,14 @@ kernel.def @llm.embedding.ordinary_f32_kernel(%rows0: index) {
 
 template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 
-template.def<@llm.embedding.ordinary_f32> @llm_embedding_ordinary_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>) where [range(%rows, 1, 512), range(%hidden, 32, 32768), multiple_of(%hidden, 32), range(%vocabulary, 1, 262144)] {
+template.def<@llm.embedding.ordinary_f32> @llm_embedding_ordinary_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>) where [range(%rows, 1, 512), range(%hidden, 32, 32768), multiple_of(%hidden, 32), range(%vocabulary, 1, 262208)] {
+  %bf16_tag = index.constant 30 : index
+  %bf16 = index.cmp eq, %tag, %bf16_tag : index
+  scf.if %bf16 {
+  } else {
+    %limit = index.constant 262144 : index
+    template.apply<@llm.embedding.bounded_extent>(%vocabulary, %limit) : (index, index)
+  }
   template.apply<@llm.embedding.table_contract>(%rows, %hidden, %vocabulary, %tag, %weight_bytes) : (index, index, index, index, index)
   kernel.launch @llm.embedding.ordinary_f32_kernel[%rows](%hidden, %vocabulary, %tag, %control_origin, %epoch, %count, %ids, %weight, %output) : [index](index, index, index, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, view<[%rows]x[%hidden]xf32>)
   template.return

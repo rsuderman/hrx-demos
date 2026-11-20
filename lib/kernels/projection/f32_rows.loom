@@ -4,7 +4,7 @@
 // Each workitem owns output columns; inactive inputs are never read.
 // F16 weights extend at their load; both paths retain original F32 activations
 // and the same ascending-K multiply followed by add.
-template.decl @llm.projection.unquantized_rows(%half_weights: i1, %input_width0: index, %output_width0: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+template.decl @llm.projection.unquantized_rows(%half_weights: i1, %bf16_weights: i1, %input_width0: index, %output_width0: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 kernel.def @llm.projection.f32_rows_kernel(%rows0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
@@ -12,8 +12,9 @@ kernel.def @llm.projection.f32_rows_kernel(%rows0: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%input_width0: index, %output_width0: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %bf16 = scalar.constant false : i1
   %half = scalar.constant false : i1
-  template.apply<@llm.projection.unquantized_rows>(%half, %input_width0, %output_width0, %fixed_count, %count_origin, %count, %input, %weight, %output) : (i1, index, index, i32, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.unquantized_rows>(%half, %bf16, %input_width0, %output_width0, %fixed_count, %count_origin, %count, %input, %weight, %output) : (i1, i1, index, index, i32, offset, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -23,12 +24,25 @@ kernel.def @llm.projection.f16_rows_kernel(%rows0: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%input_width0: index, %output_width0: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %bf16 = scalar.constant false : i1
   %half = scalar.constant true : i1
-  template.apply<@llm.projection.unquantized_rows>(%half, %input_width0, %output_width0, %fixed_count, %count_origin, %count, %input, %weight, %output) : (i1, index, index, i32, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.unquantized_rows>(%half, %bf16, %input_width0, %output_width0, %fixed_count, %count_origin, %count, %input, %weight, %output) : (i1, i1, index, index, i32, offset, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
-template.def<@llm.projection.unquantized_rows> device @llm_projection_unquantized_rows(%half_weights: i1, %input_width0: index, %output_width0: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+kernel.def @llm.projection.bf16_rows_kernel(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input_width0: index, %output_width0: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %bf16 = scalar.constant true : i1
+  %half = scalar.constant false : i1
+  template.apply<@llm.projection.unquantized_rows>(%half, %bf16, %input_width0, %output_width0, %fixed_count, %count_origin, %count, %input, %weight, %output) : (i1, i1, index, index, i32, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+template.def<@llm.projection.unquantized_rows> device @llm_projection_unquantized_rows(%half_weights: i1, %bf16_weights: i1, %input_width0: index, %output_width0: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
   %input_width = index.assume %input_width0 [range(%input_width0, 1, 32768)] : index
   %output_width = index.assume %output_width0 [range(%output_width0, 1, 262208)] : index
   %rows0 = kernel.workgroup.count<x> : index
@@ -70,9 +84,20 @@ template.def<@llm.projection.unquantized_rows> device @llm_projection_unquantize
           %extended = scalar.extf %stored : f16 to f32
           scf.yield %extended : f32
         } else {
-          %w = buffer.view %weight_noalias[%origin] : buffer -> view<[%output_width]x[%input_width]xf32>
-          %stored = view.load %w[%column, %k] : view<[%output_width]x[%input_width]xf32> -> f32
-          scf.yield %stored : f32
+          %raw = scf.if %bf16_weights -> (f32) {
+            %w = buffer.view %weight_noalias[%origin] : buffer -> view<[%output_width]x[%input_width]xi16>
+            %stored = view.load %w[%column, %k] : view<[%output_width]x[%input_width]xi16> -> i16
+            %wide = scalar.extui %stored : i16 to i32
+            %shift = scalar.constant 16 : i32
+            %bits = scalar.shli %wide, %shift : i32
+            %value = scalar.bitcast %bits : i32 to f32
+            scf.yield %value : f32
+          } else {
+            %w = buffer.view %weight_noalias[%origin] : buffer -> view<[%output_width]x[%input_width]xf32>
+            %stored = view.load %w[%column, %k] : view<[%output_width]x[%input_width]xf32> -> f32
+            scf.yield %stored : f32
+          }
+          scf.yield %raw : f32
         }
         %product = scalar.mulf %a, %b : f32
         %next = scalar.addf %acc, %product : f32

@@ -27,23 +27,50 @@ def half_dot(activations, wire):
     return total
 
 
+def bf16_dot(activations, wire):
+    """Independent BF16 word extension and ascending-K F32 multiply then add."""
+    if len(wire) != len(activations) * 2:
+        raise ValueError("one complete raw-BF16 row is required")
+    total = 0.0
+    for activation, (word,) in zip(activations, struct.iter_unpack("<H", wire)):
+        weight = struct.unpack("<f", struct.pack("<I", word << 16))[0]
+        total = f32(total + f32(f32(activation) * weight))
+    return total
+
+
 HALF_BITS = (0x3C00, 0xBC00, 0x3800, 0x0001, 0x8000, 0xC100)
 ACTIVATIONS = (1 + 1 / 4096, 1.0, -3 / 8, 1024.0, -0.25, 0.125)
 
 
-def expected(row, column):
+def expected(row, column, bits=HALF_BITS, activations=ACTIVATIONS, tag=1):
     wire = b"".join(
-        struct.pack("<H", HALF_BITS[(slot + column) % len(HALF_BITS)])
-        for slot in range(len(ACTIVATIONS))
+        struct.pack("<H", bits[(slot + column) % len(bits)])
+        for slot in range(len(activations))
     )
-    return half_dot([f32((row + 1) * value) for value in ACTIVATIONS], wire)
+    values = [f32((row + 1) * value) for value in activations]
+    if tag == 1:
+        return half_dot(values, wire)
+    return bf16_dot(values, wire)
 
 
-def fixture(rows, width, columns, active, capacity=None, route="adapter"):
+def fixture(
+    rows,
+    width,
+    columns,
+    active,
+    capacity=None,
+    route="adapter",
+    tag=1,
+    bits=HALF_BITS,
+    activations=ACTIVATIONS,
+):
     capacity = capacity or rows
-    key = f"f16_{route}_r{rows}_k{width}_n{columns}_c{active}_p{capacity}".replace(
+    key = f"{'f16' if tag == 1 else 'bf16'}_{route}_r{rows}_k{width}_n{columns}_c{active}_p{capacity}".replace(
         "-", "m"
     )
+    wire_type = "f16" if tag == 1 else "i16"
+    zero_wire = "0.0" if tag == 1 else "0"
+    guard_wire = "-555.0" if tag == 1 else "-555"
     size = 2 * width * columns
     live = active if 0 < active <= rows else 0
     indexes = (0, 1, 2, 3, 4, width - 1)
@@ -54,12 +81,12 @@ def fixture(rows, width, columns, active, capacity=None, route="adapter"):
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
   %zero_f = scalar.constant 0.0 : f32
-  %zero_h = scalar.constant 0.0 : f16
+  %zero_h = scalar.constant {zero_wire} : {wire_type}
   %P = index.constant {capacity} : index
   %nan_bits = scalar.constant 2143289344 : i32
   %nan = scalar.bitcast %nan_bits : i32 to f32
   %x = buffer.view %input[%origin] : buffer -> view<{capacity}x{width}xf32>
-  %w = buffer.view %weight[%origin] : buffer -> view<{columns}x{width}xf16>
+  %w = buffer.view %weight[%origin] : buffer -> view<{columns}x{width}x{wire_type}>
   scf.for %r = [%zero to %P step %one] {{ scf.for %k = [%zero to %K step %one] {{ view.store %nan,%x[%r,%k] : f32,view<{capacity}x{width}xf32> }} }}
 """)
     for row in range(live):
@@ -68,20 +95,23 @@ def fixture(rows, width, columns, active, capacity=None, route="adapter"):
         )
         for slot, index in enumerate(indexes):
             out.append(
-                f"  %x{row}_{slot} = scalar.constant {f32((row + 1) * ACTIVATIONS[slot])!r} : f32\n  view.store %x{row}_{slot},%x[{row},{index}] : f32,view<{capacity}x{width}xf32>\n"
+                f"  %x{row}_{slot} = scalar.constant {f32((row + 1) * activations[slot])!r} : f32\n  view.store %x{row}_{slot},%x[{row},{index}] : f32,view<{capacity}x{width}xf32>\n"
             )
     out.append(
-        f"  scf.for %c = [%zero to %N step %one] {{ scf.for %k = [%zero to %K step %one] {{ view.store %zero_h,%w[%c,%k] : f16,view<{columns}x{width}xf16> }} }}\n"
+        f"  scf.for %c = [%zero to %N step %one] {{ scf.for %k = [%zero to %K step %one] {{ view.store %zero_h,%w[%c,%k] : {wire_type},view<{columns}x{width}x{wire_type}> }} }}\n"
     )
-    for slot, bits in enumerate(HALF_BITS):
-        signed = bits if bits < 32768 else bits - 65536
-        out.append(
-            f"  %bits{slot} = scalar.constant {signed} : i16\n  %h{slot} = scalar.bitcast %bits{slot} : i16 to f16\n"
-        )
+    for slot, word in enumerate(bits):
+        signed = word if word < 32768 else word - 65536
+        if tag == 1:
+            out.append(
+                f"  %bits{slot} = scalar.constant {signed} : i16\n  %h{slot} = scalar.bitcast %bits{slot} : i16 to f16\n"
+            )
+        else:
+            out.append(f"  %h{slot} = scalar.constant {signed} : i16\n")
     for column in range(columns):
         for slot, index in enumerate(indexes):
             out.append(
-                f"  view.store %h{(slot + column) % 6},%w[{column},{index}] : f16,view<{columns}x{width}xf16>\n"
+                f"  view.store %h{(slot + column) % 6},%w[{column},{index}] : {wire_type},view<{columns}x{width}x{wire_type}>\n"
             )
     out.append("  func.return\n}\n")
     count_setup = ""
@@ -104,7 +134,7 @@ def fixture(rows, width, columns, active, capacity=None, route="adapter"):
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
   %B = index.constant {size} : index
-  %tag = index.constant 1 : index
+  %tag = index.constant {tag} : index
   %origin = index.constant 0 : offset
   %w = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
 """)
@@ -132,7 +162,7 @@ func.def @{key}.expected({args}) {{
 """)
     for row in range(rows):
         for column in range(columns):
-            value = expected(row, column) if row < live else 0.0
+            value = expected(row, column, bits, activations, tag) if row < live else 0.0
             out.append(
                 f"  %v{row}_{column} = scalar.constant {value!r} : f32\n  view.store %v{row}_{column},%y[{row},{column}] : f32,view<{rows}x{columns}xf32>\n"
             )
@@ -142,18 +172,18 @@ check.scenario @{key}.witness {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
     %input_owner = check.generate.fill value(-777.0) : tensor<{capacity * width + 8}xf32>
     %input = check.tensor.view %input_owner offset(16) : tensor<{capacity * width + 8}xf32> -> tensor<{capacity * width}xf32>
-    %weight_owner = check.generate.fill value(-555.0) : tensor<{width * columns + 16}xf16>
-    %weight = check.tensor.view %weight_owner offset(16) : tensor<{width * columns + 16}xf16> -> tensor<{width * columns}xf16>
+    %weight_owner = check.generate.fill value({guard_wire}) : tensor<{width * columns + 16}x{wire_type}>
+    %weight = check.tensor.view %weight_owner offset(16) : tensor<{width * columns + 16}x{wire_type}> -> tensor<{width * columns}x{wire_type}>
     %count = check.generate.fill value({-999 if route in ('fixed', 'offset') else active}) : tensor<3xi32>
     {count_setup}
     %packed = check.generate.fill value(-99) : tensor<16xi8>
     %output_owner = check.generate.fill value(-888.0) : tensor<{capacity * columns + 8}xf32>
     %output = check.tensor.view %output_owner offset(16) : tensor<{capacity * columns + 8}xf32> -> tensor<{capacity * columns}xf32>
-    check.generate<@{key}.init>(%input,%weight) : (tensor<{capacity * width}xf32>,tensor<{width * columns}xf16>) -> ()
-    check.compare<@{key}.actual,@{key}.expected>(%input,%weight,%count,%packed,%output) : (tensor<{capacity * width}xf32>,tensor<{width * columns}xf16>,tensor<3xi32>,tensor<16xi8>,tensor<{capacity * columns}xf32>) -> () {{
+    check.generate<@{key}.init>(%input,%weight) : (tensor<{capacity * width}xf32>,tensor<{width * columns}x{wire_type}>) -> ()
+    check.compare<@{key}.actual,@{key}.expected>(%input,%weight,%count,%packed,%output) : (tensor<{capacity * width}xf32>,tensor<{width * columns}x{wire_type}>,tensor<3xi32>,tensor<16xi8>,tensor<{capacity * columns}xf32>) -> () {{
       check.expect.bitwise actual(%output_owner) expected(%output_owner) : tensor<{capacity * columns + 8}xf32>
       check.expect.bitwise actual(%input_owner) expected(%input_owner) : tensor<{capacity * width + 8}xf32>
-      check.expect.bitwise actual(%weight_owner) expected(%weight_owner) : tensor<{width * columns + 16}xf16>
+      check.expect.bitwise actual(%weight_owner) expected(%weight_owner) : tensor<{width * columns + 16}x{wire_type}>
       check.expect.bitwise actual(%count) expected(%count) : tensor<3xi32>
       check.expect.bitwise actual(%packed) expected(%packed) : tensor<16xi8>
     }}

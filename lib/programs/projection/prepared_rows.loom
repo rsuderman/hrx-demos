@@ -13,7 +13,10 @@ func.def public pure inline @llm.projection.policy(%profile: index, %tag: index)
   %q6 = index.constant 14 : index
   %is_f32 = index.cmp eq, %tag, %zero : index
   %is_f16 = index.cmp eq, %tag, %one : index
-  %raw = scalar.ori %is_f32, %is_f16 : i1
+  %bf16 = index.constant 30 : index
+  %is_bf16 = index.cmp eq, %tag, %bf16 : index
+  %raw16 = scalar.ori %is_f16, %is_bf16 : i1
+  %raw = scalar.ori %is_f32, %raw16 : i1
   %classic = index.cmp eq, %profile, %zero : index
   %is_q4 = index.cmp eq, %tag, %q4 : index
   %is_q6 = index.cmp eq, %tag, %q6 : index

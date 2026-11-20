@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
 
-template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
 
 kernel.decl @gemma3_rmsnorm_active_f32(%rows$24: index) launch(%rows$25: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
@@ -47,21 +51,27 @@ command.def @loomify.gemma3.ffn(%layer: index, %phase: index, %rows: index) laun
   %post_elements = index.mul %rows, %hidden : index
   %post_bytes = index.scale %post_elements, %word : index, offset -> offset
   %post = buffer.alloca<global> align(256) %post_bytes : buffer
-  %packed_row_groups = index.div %hidden, %block : index
-  %packed_groups = index.mul %rows, %packed_row_groups : index
-  %packed_bytes = index.scale %packed_groups, %packed_block : index, offset -> offset
-  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
-  %down_packed_row_groups = index.div %f, %block : index
-  %down_packed_groups = index.mul %rows, %down_packed_row_groups : index
-  %down_packed_bytes = index.scale %down_packed_groups, %packed_block : index, offset -> offset
-  %down_packed = buffer.alloca<global> align(256) %down_packed_bytes : buffer
   kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %residual, %pregamma, %normal) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
-  template.apply<@llm.projection.pack_input>(%policy, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normal, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
-  template.apply<@llm.projection.project_packed>(%policy, %gt, %rows, %rows, %hidden, %f, %gb, %zero, %dynamic, %origin, %count, %packed, %gw, %gate) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gb]xi8>, buffer)
-  template.apply<@llm.projection.project_packed>(%policy, %ut, %rows, %rows, %hidden, %f, %ub, %zero, %dynamic, %origin, %count, %packed, %uw, %up) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%ub]xi8>, buffer)
+  %gp = func.call pure @llm.projection.policy(%policy, %gt) : (index, index) -> (index)
+  %upolicy = func.call pure @llm.projection.policy(%policy, %ut) : (index, index) -> (index)
+  %raw_policy = index.constant 2 : index
+  %gr = index.cmp eq, %gp, %raw_policy : index
+  %ur = index.cmp eq, %upolicy, %raw_policy : index
+  %both_raw = scalar.andi %gr, %ur : i1
+  %packed = scf.if %both_raw -> (buffer) {
+    scf.yield %normal : buffer
+  } else {
+    %packed_row_groups = index.div %hidden, %block : index
+    %packed_groups = index.mul %rows, %packed_row_groups : index
+    %packed_bytes = index.scale %packed_groups, %packed_block : index, offset -> offset
+    %storage = buffer.alloca<global> align(256) %packed_bytes : buffer
+    template.apply<@llm.projection.pack_input>(%policy, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normal, %storage) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    scf.yield %storage : buffer
+  }
+  template.apply<@llm.projection.project_prepared>(%gp, %rows, %rows, %hidden, %f, %gt, %gb, %dynamic, %origin, %count, %normal, %packed, %gw, %gate) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
+  template.apply<@llm.projection.project_prepared>(%upolicy, %rows, %rows, %hidden, %f, %ut, %ub, %dynamic, %origin, %count, %normal, %packed, %uw, %up) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%ub]xi8>, buffer)
   kernel.launch @gemma3_geglu[%rows, %f](%f, %count, %gate, %up, %activated) : [index, index](index, buffer, buffer, buffer, buffer)
-  template.apply<@llm.projection.pack_input>(%policy, %rows, %rows, %f, %zero, %dynamic, %origin, %count, %activated, %down_packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
-  template.apply<@llm.projection.project_packed>(%policy, %dt, %rows, %rows, %f, %hidden, %db, %zero, %dynamic, %origin, %count, %down_packed, %dw, %down) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%db]xi8>, buffer)
+  template.apply<@llm.projection.policy_rows>(%policy, %rows, %f, %hidden, %dt, %db, %count, %activated, %dw, %down) : (index, index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
   kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %down, %postgamma, %post) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
   kernel.launch @gemma3_residual[%rows](%count, %post, %residual) : [index](buffer, buffer, buffer)
   command.return
