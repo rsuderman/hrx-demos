@@ -1,0 +1,25 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @mistral3.temperature(%position: i32, %original: index, %scale: f32) -> (f32)
+
+kernel.def @mistral3.fixture.temperature() {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%output: buffer) {
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %limit = index.constant 16 : index
+  %inside = index.cmp ult, %lane, %limit : index
+  scf.if %inside {
+    %original = index.constant 16384 : index
+    %position0 = index.mul %lane, %original : index
+    %position = index.cast %position0 : index to i32
+    %scale = scalar.constant 0.10000000149011612 : f32
+    %value = template.apply<@mistral3.temperature>(%position, %original, %scale) : (i32, index, f32) -> (f32)
+    %origin = index.constant 0 : offset
+    %out = buffer.view %output[%origin] : buffer -> view<16xf32>
+    view.store %value, %out[%lane] : f32, view<16xf32>
+  }
+  kernel.return
+}

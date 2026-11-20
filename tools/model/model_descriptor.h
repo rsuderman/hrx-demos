@@ -92,6 +92,8 @@ struct ModelDescriptor {
   uint64_t key_head_width = 0;
   uint64_t value_head_width = 0;
   double rms_epsilon = 0;
+  // Optional query-only, absolute-position attention temperature coefficient.
+  double attention_temperature_scale = 0;
 
   RopeDescriptor rope;
   std::optional<SsmDescriptor> ssm;

@@ -1,0 +1,83 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Layout-only adjacent-pair adapter over the unchanged shared YaRN value math.
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+template.decl @llm.attention.rope_neox_yarn_value(%h: index, %half: index, %rotary: index, %step: f32, %position: i32, %lane: index, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %input: buffer) -> (f32)
+
+template.decl @mistral3.temperature(%position: i32, %original: index, %scale: f32) -> (f32)
+
+template.def<@mistral3.temperature> device @mistral3_temperature(%position: i32, %original: index, %scale: f32) -> (f32) {
+  // All admitted positions are nonnegative and below262144. Integer division
+  // is exactly the donor's float-position division/floor for original16384.
+  %p = index.cast %position : i32 to index
+  %bucket = index.div %p, %original : index
+  %one_index = index.constant 1 : index
+  %argument_index = index.add %bucket, %one_index : index
+  %argument32 = index.cast %argument_index : index to i32
+  %argument = scalar.uitofp %argument32 : i32 to f32
+  %logarithm = scalar.logf<afn> %argument : f32
+  %term = scalar.mulf %logarithm, %scale : f32
+  %one = scalar.constant 1.0 : f32
+  %temperature = scalar.addf %one, %term : f32
+  template.return %temperature : f32
+}
+
+kernel.def @mistral3.prepare_qk(%rows0: index, %heads0: index, %query0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%query_flag: index, %capacity0: index, %step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %scale: f32, %original: index, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer) {
+  %rows = kernel.workgroup.count<y> : index
+  %heads = kernel.workgroup.count<x> : index
+  %row0 = kernel.workgroup.id<y> : index
+  %head0 = kernel.workgroup.id<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
+  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  %origin = index.constant 0 : offset
+  %h = index.constant 128 : index
+  %width = index.mul %heads, %h : index
+  %head_start = index.mul %head, %h : index
+  %element0 = index.add %head_start, %lane : index
+  %element = index.assume %element0 [lt(%element0, %width)] : index
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.if %valid {
+    %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
+    %two = index.constant 2 : index
+    %half = index.constant 64 : index
+    %pair = index.div %lane, %two : index
+    %odd = index.rem %lane, %two : index
+    %half_offset = index.mul %odd, %half : index
+    %mapped0 = index.add %pair, %half_offset : index
+    %mapped = index.assume %mapped0 [range(%mapped0, 0, 127), lt(%mapped0, %h)] : index
+    %scratch_bytes = index.constant 512 : offset
+    %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+    %reordered = buffer.view %scratch[%origin] : buffer -> view<128xf32>
+    view.store %raw, %reordered[%mapped] : f32, view<128xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %position32 = index.cast %position : index to i32
+    %rotated = template.apply<@llm.attention.rope_neox_yarn_value>(%h, %half, %h, %step, %position32, %mapped, %factor, %low, %high, %amplitude, %scratch) : (index, index, index, f32, i32, index, f32, f32, f32, f32, buffer) -> (f32)
+    %query = index.assume %query_flag [range(%query_flag, 0, 1)] : index
+    %one = index.constant 1 : index
+    %is_query = index.cmp eq, %query, %one : index
+    %value = scf.if %is_query -> (f32) {
+      %temperature = template.apply<@mistral3.temperature>(%position32, %original, %scale) : (i32, index, f32) -> (f32)
+      %scaled = scalar.mulf %rotated, %temperature : f32
+      scf.yield %scaled : f32
+    } else {
+      scf.yield %rotated : f32
+    }
+    view.store %value, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  } else {
+    %zero = scalar.constant 0.0 : f32
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}

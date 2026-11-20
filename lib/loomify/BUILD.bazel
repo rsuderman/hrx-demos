@@ -101,6 +101,7 @@ iree_cc_library(
         "//lib/architectures/qwen3moe:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
         "//lib/architectures/qwen35moe:__pkg__",
+        "//lib/architectures/mistral3:__pkg__",
         "//lib/architectures/qwen35/testing:__pkg__",
         "//lib/architectures/spark2_5:__pkg__",
         "//lib/loomify/testing:__pkg__",
@@ -124,6 +125,7 @@ iree_cc_library(
         "//lib/architectures/qwen2:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
         "//lib/architectures/qwen35moe:__pkg__",
+        "//lib/architectures/mistral3:__pkg__",
         "//lib/architectures/qwen35/testing:__pkg__",
         "//lib/loomify/testing:__pkg__",
         "//lib/programs/ffn/testing:__pkg__",
@@ -388,6 +390,7 @@ iree_cc_library(
         "//lib/architectures/llama:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
         "//lib/architectures/qwen35moe:__pkg__",
+        "//lib/architectures/mistral3:__pkg__",
         "//lib/loomify/testing:__pkg__",
         "//lib/serving/testing:__pkg__",
         "//lib/text/testing:__pkg__",
@@ -593,6 +596,20 @@ cc_test(
     name = "qwen35moe_configuration_test",
     size = "small",
     srcs = ["//lib/loomify/testing:qwen35moe_configuration_test.cc"],
+    copts = _CXXOPTS,
+    deps = [
+        ":configuration",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "mistral3_configuration_test",
+    size = "small",
+    srcs = ["//lib/loomify/testing:mistral3_configuration_test.cc"],
     copts = _CXXOPTS,
     deps = [
         ":configuration",

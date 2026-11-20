@@ -1,0 +1,42 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+[genrule(
+    name = "prepare_c" + str(c) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/kernels/attention/testing/yarn:fixtures.py",
+    ],
+    outs = [
+        "prepare_c" + str(c) + "_checks.loom",
+        "prepare_c" + str(c) + "_checks.json",
+    ],
+    cmd = "python3 $(location fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/kernels/attention/testing/yarn:fixtures.py) $(location prepare_c" + str(c) + "_checks.loom) " + str(c) + " && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location prepare_c" + str(c) + "_checks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for c in [
+    1,
+    17,
+    512,
+]]
+
+[loom_provider_checks(
+    name = "prepare_c" + str(c),
+    checks = ["prepare_c" + str(c) + "_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "prepare_c" + str(c) + "_provider",
+    provider_srcs = [
+        "programs.loom",
+        "//lib/programs/mistral3:prepare_qk.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+) for c in [
+    1,
+    17,
+    512,
+]]

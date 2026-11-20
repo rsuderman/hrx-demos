@@ -841,6 +841,42 @@ TEST_F(TokenPolicyTest, PublicationUsesSourceIdsDespiteMalformedTemplate) {
             "config.def @llama.publication.end_message_id = 3 : i32\n"
             "config.def @llama.publication.end_turn_id = 4 : i32\n");
 }
+TEST_F(TokenPolicyTest,
+       MinistralSingleStopPreservesDeclaredSentenceEosAndRollback) {
+  Open(false, true, false, "</s>");
+  std::optional<PublicationTokenFacts> facts;
+  ASSERT_TRUE(internal::DeriveSourcePublication(
+      file.get(), PublicationLayout::kEos, "mistral3", text, &facts, &error))
+      << error;
+  ASSERT_TRUE(facts);
+  ASSERT_EQ(facts->raw_stops.size(), 1u);
+  EXPECT_EQ(facts->raw_stops.front().id, 4);
+  EXPECT_EQ(facts->raw_stops.front().piece, "</s>");
+  EXPECT_EQ(facts->configuration_source,
+            "config.def @mistral3.publication.eos_id = 4 : i32\n");
+  for (int invalid = 0; invalid < 4; ++invalid) {
+    facts->configuration_source = "preserved";
+    if (invalid == 0)
+      Open(false, true, false, "unknown");
+    if (invalid == 1)
+      Open(false, true, false, "</s>", false, false, false, false, false, {},
+           true);
+    if (invalid == 2) {
+      Open(false, true, false, "</s>");
+      for (auto &t : text.tokens)
+        if (t.source_key == "tokenizer.ggml.eos_token_id")
+          t.id = 3;
+    }
+    if (invalid == 3) {
+      Open(false, true, false, "unknown");
+      text.token_pieces[4] = "</s>";
+    }
+    EXPECT_FALSE(internal::DeriveSourcePublication(
+        file.get(), PublicationLayout::kEos, "mistral3", text, &facts, &error))
+        << invalid;
+    EXPECT_EQ(facts->configuration_source, "preserved");
+  }
+}
 TEST_F(TokenPolicyTest, SparkSingleStopUsesRelocatedDeclaredEosOnly) {
   Open(false, true, false, u8"<｜end▁of▁sentence｜>");
   std::optional<PublicationTokenFacts> facts;

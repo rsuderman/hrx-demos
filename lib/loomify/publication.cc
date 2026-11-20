@@ -27,7 +27,8 @@ bool SelectSourceProfile(PublicationLayout layout,
     return Fail(error, "publication requires declared EOS identity");
   switch (layout) {
   case PublicationLayout::kEos:
-    if (identity.piece == u8"<｜end▁of▁sentence｜>") {
+    if (identity.piece == u8"<｜end▁of▁sentence｜>" ||
+        identity.piece == "</s>") {
       *profile = {{identity.piece}, 0, 0};
       return true;
     }
