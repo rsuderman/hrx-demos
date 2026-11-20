@@ -453,6 +453,64 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(Arguments(calls2[0]), R"({\"unchanged\":4})");
 }
 
+TEST_P(InputEnvironmentTest, ConditionalFunctionAliasKeepsArgumentProjection) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{{ '<A>' }}{{ m.content }}{% if m.tool_calls %}"
+      "{% for c in m.tool_calls %}"
+      "{% set fn = c.function if c.function is defined else c %}"
+      "{{ '<call>{\"name\":' }}{{ fn.name | tojson }}{{ ',\"arguments\":' }}"
+      "{% for k,v in fn.arguments.items() %}{% endfor %}"
+      "{{ fn.arguments | tojson }}{{ '}</call>' }}"
+      "{% endfor %}{% endif %}{{ '</A>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<A>' }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "function-alias.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate selector;
+  ASSERT_TRUE(CompileTemplateSelector(
+      source, "function-alias.jinja", analysis.adaptation_selector_template,
+      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+      << diagnostic.message;
+  PrepareAdapters(analysis, selector, {}, {});
+  auto request = [](std::string_view arguments) {
+    return "{\"messages\":[{\"role\":\"assistant\",\"content\":\"\","
+           "\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"f\","
+           "\"arguments\":" +
+           std::string(arguments) + "}}]}]}";
+  };
+  auto adapted_arguments = [&](const std::string &environment) {
+    const auto messages = Field(environment, "messages");
+    if (!messages)
+      return std::optional<std::string>{};
+    const auto rows = Elements(*messages);
+    if (rows.empty())
+      return std::optional<std::string>{};
+    const auto calls = Field(rows[0], "tool_calls");
+    if (!calls)
+      return std::optional<std::string>{};
+    const auto entries = Elements(*calls);
+    if (entries.empty())
+      return std::optional<std::string>{};
+    return Arguments(entries[0]);
+  };
+  EXPECT_EQ(adapted_arguments(Render(request(R"("{\"x\":1}")"))), "{\"x\":1}");
+  const auto ordinary =
+      Render(R"({"messages":[{"role":"user","content":"untouched"}]})");
+  EXPECT_EQ(Field(ordinary, "messages"),
+            R"([{"role":"user","content":"untouched"}])");
+  for (const char *bad : {R"("not-json")", R"("[]")", R"("null")", "{}", "0"}) {
+    SCOPED_TRACE(bad);
+    std::string output = "preserved", error;
+    EXPECT_FALSE(prepared_->Render(request(bad), &output, &error));
+    EXPECT_EQ(output, "preserved");
+    EXPECT_FALSE(error.empty());
+  }
+  EXPECT_EQ(adapted_arguments(Render(request(R"("{\"x\":1}")"))), "{\"x\":1}");
+}
+
 TEST_P(InputEnvironmentTest,
        GeneratedMappingRejectsInvalidWireArgumentsAndRecovers) {
   TextFormatAnalysis analysis;

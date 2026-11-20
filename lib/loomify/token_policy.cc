@@ -189,6 +189,30 @@ bool FinalizeTokenPolicy(
           static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
     return Fail(error, "generated text requires bounded GGUF vocabulary");
   const auto *vocab = iree_tokenizer_vocab(prepared.impl_->tokenizer.get());
+  std::optional<TokenIdentity> declared_eos;
+  if (std::find(frame_suffixes.begin(), frame_suffixes.end(), "") !=
+      frame_suffixes.end()) {
+    // A stop need not be rendered by the template. Only an exactly empty
+    // suffix uses this declaration; nonempty framing still proves its stop.
+    constexpr auto key = "tokenizer.ggml.eos_token_id";
+    for (const auto &issue : text.token_issues)
+      if (issue.source_key == key)
+        return Fail(error, std::string(key) + ": " + issue.message);
+    const model::DeclaredToken *eos = nullptr;
+    for (const auto &role : text.tokens)
+      if (role.source_key == key) {
+        if (eos)
+          return Fail(error, "ambiguous declared EOS identity");
+        eos = &role;
+      }
+    TokenIdentity identity;
+    if (!eos || eos->id >= text.vocabulary->count() ||
+        !internal::ReadTokenIdentity(text, *eos, &identity, error))
+      return Fail(error, "empty assistant suffix requires valid declared EOS");
+    if (!CheckNative(vocab, identity, error))
+      return false;
+    declared_eos = std::move(identity);
+  }
   std::vector<std::optional<TokenIdentity>> terminals(frame_suffixes.size());
   std::map<std::string, TokenIdentity> markers;
   const std::set<std::string> requested(required_atomic_markers.begin(),
@@ -198,7 +222,9 @@ bool FinalizeTokenPolicy(
           [&](uint64_t id, std::string_view piece, std::string *issue) {
             if (piece.empty())
               return true;
-            bool terminal_candidate = false;
+            const bool declared_candidate =
+                declared_eos && piece == declared_eos->piece;
+            bool terminal_candidate = declared_candidate;
             for (const auto &suffix : frame_suffixes)
               terminal_candidate |=
                   suffix.compare(0, piece.size(), piece) == 0 &&
@@ -230,9 +256,10 @@ bool FinalizeTokenPolicy(
               return false;
             for (size_t i = 0; i < frame_suffixes.size(); ++i) {
               const auto &suffix = frame_suffixes[i];
-              if (suffix.compare(0, piece.size(), piece) != 0 ||
-                  !OnlyFrameWhitespace(
-                      std::string_view(suffix).substr(piece.size())))
+              if (!(suffix.empty() && declared_candidate) &&
+                  (suffix.compare(0, piece.size(), piece) != 0 ||
+                   !OnlyFrameWhitespace(
+                       std::string_view(suffix).substr(piece.size()))))
                 continue;
               auto &selected = terminals[i];
               if (selected && selected->piece.size() == piece.size())

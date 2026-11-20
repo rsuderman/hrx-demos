@@ -735,6 +735,122 @@ TEST_F(TokenPolicyTest, AnalyzedGemmaFrameIsIndependentOfDeclaredEos) {
   EXPECT_EQ(bound.roles.at("tokenizer.ggml.eos_token_id").id, 2);
   EXPECT_EQ(prepared.globals().at("bos_token"), "<bos>");
 }
+TEST_F(TokenPolicyTest, EmptyAssistantSuffixUsesUnconsumedDeclaredEos) {
+  Open();
+  PreparedTokenBindings prepared;
+  ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &prepared, &error));
+  EXPECT_TRUE(prepared.globals().empty());
+  BoundTokenPolicy bound;
+  ASSERT_TRUE(FinalizeTokenPolicy(file.get(), prepared, text, {},
+                                  {"", "<|eot_id|>\n"}, {}, &bound, &error))
+      << error;
+  EXPECT_EQ(bound.terminal.id, 4);
+  EXPECT_EQ(bound.terminal.piece, "<|eot_id|>");
+  EXPECT_EQ(bound.encode_flags, 0u);
+  bound.text_source = "prior";
+  const PublicationTokenFacts conflicting{{{2, "<|end_of_text|>"}}, 0, {}};
+  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, conflicting,
+                                   {""}, {}, &bound, &error));
+  EXPECT_NE(error.find("differs from numerical publication"),
+            std::string::npos);
+  EXPECT_EQ(bound.text_source, "prior");
+  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, {},
+                                   {"", "<|eom_id|>"}, {}, &bound, &error));
+  EXPECT_NE(error.find("different terminals"), std::string::npos);
+  EXPECT_EQ(bound.text_source, "prior");
+}
+TEST_F(TokenPolicyTest, EmptyAssistantSuffixRejectsInvalidDeclaredEos) {
+  for (int invalid = 0; invalid < 8; ++invalid) {
+    SCOPED_TRACE(invalid);
+    Open();
+    auto json = Json();
+    if (invalid == 0)
+      text.tokens.erase(text.tokens.begin());
+    else if (invalid == 1)
+      text.token_issues.push_back({"tokenizer.ggml.eos_token_id", "malformed"});
+    else if (invalid == 2)
+      text.tokens.front().id = pieces.size();
+    else if (invalid == 3)
+      text.token_pieces.erase(4);
+    else if (invalid == 4)
+      text.tokens.push_back(text.tokens.front());
+    else if (invalid == 5)
+      json = Json(true);
+    else if (invalid == 6) {
+      const std::string special = R"("content":"<|eot_id|>","special":true)";
+      const auto at = json.find(special);
+      ASSERT_NE(at, std::string::npos);
+      json.replace(at, special.size(),
+                   R"("content":"<|eot_id|>","special":false)");
+    } else {
+      // Duplicate the raw GGUF piece while retaining the original native vocab.
+      Open(false, true, false, {}, false, false, false, false, false, {}, true);
+    }
+    PreparedTokenBindings prepared;
+    ASSERT_TRUE(PrepareTokenBindings({}, text, json, &prepared, &error))
+        << error;
+    BoundTokenPolicy bound;
+    bound.text_source = "prior";
+    EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, {}, {""}, {},
+                                     &bound, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(bound.text_source, "prior");
+  }
+}
+TEST_F(TokenPolicyTest, EmptyAssistantSuffixPreservesInitialPromptAndTokenIds) {
+  Open();
+  auto source = EncodedInputSource();
+  const std::string suffix = " + '<|eot_id|>'";
+  for (auto at = source.find(suffix); at != std::string::npos;
+       at = source.find(suffix))
+    source.erase(at, suffix.size());
+  const auto json = Json();
+  iree_tokenizer_t *raw = nullptr;
+  ASSERT_TRUE(iree_status_is_ok(iree_tokenizer_from_huggingface_json(
+      iree_make_string_view(json.data(), json.size()), iree_allocator_system(),
+      &raw)));
+  std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> tokenizer(
+      raw, iree_tokenizer_free);
+  for (bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode);
+    const auto options = PreparationOptions(bytecode);
+    const ChatTemplateSelection selected{"uncatalogued.no-suffix", {}, source};
+    PreparedTextControl prepared;
+    ASSERT_TRUE(PrepareGeneratedText(selected, file.get(), text, {}, json,
+                                     options, &prepared, &error))
+        << error;
+    std::unique_ptr<jinja::PreparedTemplate> chat, input;
+    ASSERT_TRUE(jinja::PreparedTemplate::Prepare(
+        PreparedChatProduct(prepared), options.helper_root,
+        options.scratch_parent, bytecode, &chat, &error))
+        << error;
+    std::string actual;
+    ASSERT_TRUE(chat->Render(R"({"messages":[{"role":"user","content":"a"}]})",
+                             &actual, &error))
+        << error;
+    EXPECT_EQ(actual, "<|begin_of_text|><|header|>a<|header|>");
+    ASSERT_TRUE(jinja::PreparedTemplate::Prepare(
+        PreparedEncodedInputProduct(prepared), options.helper_root,
+        options.scratch_parent, bytecode, &input, &error, tokenizer.get()))
+        << error;
+    for (int format : {0, 1}) {
+      ASSERT_TRUE(input->Render(InputRequest(format, 0, 8), &actual, &error))
+          << error;
+      EXPECT_EQ(actual, format ? TokenBytes({1, 5, 0, 5}) : TokenBytes({0}));
+      // Stop identity is not a rendered closure. Existing continued-input
+      // paths must reject rather than inserting an invented EOS delimiter.
+      for (int boundary : {1, 2}) {
+        actual = "prior";
+        EXPECT_FALSE(
+            input->Render(InputRequest(format, boundary, 8), &actual, &error));
+        EXPECT_NE(error.find("no source-qualified terminal closure"),
+                  std::string::npos)
+            << error;
+        EXPECT_EQ(actual, "prior");
+      }
+    }
+  }
+}
 TEST_F(TokenPolicyTest, AnalyzedFrameMustResolveOneSharedNativeTerminal) {
   Open();
   PreparedTokenBindings prepared;
@@ -743,7 +859,7 @@ TEST_F(TokenPolicyTest, AnalyzedFrameMustResolveOneSharedNativeTerminal) {
   bound.text_source = "prior";
   for (const std::vector<std::string> suffixes :
        {std::vector<std::string>{},
-        {""},
+        {" "},
         {"a"},
         {"<|eot_id|>extra"},
         {"<|eot_id|>", "<|eom_id|>"}}) {

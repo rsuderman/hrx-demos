@@ -1577,6 +1577,55 @@ TEST(TextFormatAnalysisTest, OverwrittenMacroMessageDoesNotKeepTargetIdentity) {
   EXPECT_FALSE(diagnostic.message.empty());
 }
 
+TEST(TextFormatAnalysisTest, AdaptationFollowsConditionalFunctionAlias) {
+  for (const char *alias :
+       {"c.function", "c.function if c.function is defined else c",
+        "c if c.function is undefined else c.function"}) {
+    SCOPED_TRACE(alias);
+    for (bool inspect_function : {false, true}) {
+      // A nested function record has no further function field. Inspecting it
+      // must retain the source STRING branch rather than force argument
+      // mapping.
+      if (inspect_function && std::string(alias) == "c.function")
+        continue;
+      auto calls = ConditionalArgumentCalls(
+          inspect_function ? "fn.function is defined" : "true");
+      for (auto at = calls.find("c.function"); at != std::string::npos;
+           at = calls.find("c.function"))
+        calls.replace(at, 10, "fn");
+      const std::string loop = "{% for c in m.tool_calls %}";
+      calls.insert(calls.find(loop) + loop.size(),
+                   "{% set fn = " + std::string(alias) + " %}");
+      const auto source = Frame("{{ m.content }}" + calls);
+      TextFormatAnalysis analysis;
+      Diagnostic diagnostic;
+      ASSERT_TRUE(AnalyzeTextFormat(source, "function-alias.jinja", {},
+                                    &analysis, &diagnostic))
+          << diagnostic.message;
+      const std::string call =
+          R"({"type":"function","function":{"name":"f","arguments":"{\"x\":1}"}})";
+      const auto message =
+          "{\"role\":\"assistant\",\"content\":\"A\",\"tool_calls\":[" + call +
+          "]}";
+      for (bool bytecode : {false, true}) {
+        auto selector =
+            PrepareSelection(source, analysis.adaptation_selector_template,
+                             bytecode, TemplateSelectorKind::Adaptation);
+        ASSERT_NE(selector, nullptr);
+        int64_t id = -1, mode = -1;
+        ASSERT_TRUE(Select(*selector,
+                           WorkerEnvironment(analysis,
+                                             "{\"messages\":[" + message + "]}",
+                                             message, 0, call, 0),
+                           &id, &mode));
+        EXPECT_EQ(id, inspect_function ? kTextAdaptationArgumentStrings
+                                       : kTextAdaptationMappingArguments);
+        EXPECT_EQ(mode, 0);
+      }
+    }
+  }
+}
+
 TEST(TextFormatAnalysisTest, AdaptationSelectionIsPerOriginalMessage) {
   const auto source =
       Frame("{{ m.content }}" + ConditionalArgumentCalls("message_index == 1"));

@@ -64,7 +64,9 @@ bool PrepareTokenBindings(const std::vector<std::string> &external_names,
                           PreparedTokenBindings *out, std::string *error);
 // Resolves the longest GGUF/native special prefix of each analyzed assistant
 // frame, permitting only trailing literal whitespace. Alternatives must agree
-// on the terminal identity. Ordinary text delimiters add no atomic obligations;
+// on the terminal identity. Exactly empty suffixes use the validated declared
+// GGUF EOS without adding it to rendered prompts. Ordinary text delimiters add
+// no atomic obligations;
 // only actual native consumers contribute required_atomic_markers.
 bool FinalizeTokenPolicy(
     FILE *gguf, const PreparedTokenBindings &, const model::TextMetadata &,

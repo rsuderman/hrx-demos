@@ -3382,6 +3382,17 @@ private:
         return {Origin::Unknown, expr};
       Value parent = Resolve(expr.args[0], path, context);
       auto member = MemberName(expr);
+      // A conditional call/function view shares name/arguments, not the
+      // containing call's nested function field. Keep that lookup on the
+      // actual selected record so definedness guards do not invent it.
+      if (projection_mode_ && member && *member == "function" &&
+          parent.expression.kind == Expr::Kind::Conditional &&
+          (parent.origin == Origin::Call ||
+           parent.origin == Origin::Function)) {
+        Expr access = expr;
+        access.args[0] = std::move(parent.expression);
+        return {Origin::Request, std::move(access)};
+      }
       if (member && parent.origin == Origin::Message) {
         if (*member == "role" && !projection_mode_)
           return Constant(context.continued_user ? "user" : "assistant", expr);
@@ -3998,6 +4009,13 @@ private:
       Value b = Resolve(expr.args[2], projection_mode_ ? no : path, context);
       if (a.expression.kind == Expr::Kind::Undefined ||
           b.expression.kind == Expr::Kind::Undefined)
+        return Phi(condition.expression, a, b);
+      // Both views expose the current call's name/arguments. Keep that
+      // provenance through a nested-or-flat function alias during projection,
+      // while retaining the original conditional and its lazy branches.
+      if (projection_mode_ &&
+          ((a.origin == Origin::Function && b.origin == Origin::Call) ||
+           (a.origin == Origin::Call && b.origin == Origin::Function)))
         return Phi(condition.expression, a, b);
       if (IsFuture(a.origin) && b.string && b.string->empty()) {
         Expr subject = a.expression;
