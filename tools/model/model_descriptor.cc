@@ -25,7 +25,8 @@ void RejectHeadNorms(const Loader &l, std::string_view architecture) {
   }
 }
 void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
-                         bool allow_zero_kv, bool allow_auxiliary_tail) {
+                         bool allow_zero_kv, bool allow_auxiliary_tail,
+                         const char *ffn_key) {
   const auto auxiliary = l.Int("nextn_predict_layers", 0, false);
   if (auxiliary && !allow_auxiliary_tail)
     l.Fail("unsupported MoE/MTP feature: " + l.prefix + "nextn_predict_layers");
@@ -45,7 +46,7 @@ void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
   m.stored_layer_count = layers;
   m.embedding_width = l.Int("embedding_length");
   m.training_context = l.Int("context_length");
-  auto ff = l.Dimensions("feed_forward_length", layers);
+  auto ff = l.Dimensions(ffn_key, layers);
   auto heads = l.Dimensions("attention.head_count", layers);
   auto kv =
       l.Dimensions("attention.head_count_kv", layers, heads, allow_zero_kv);

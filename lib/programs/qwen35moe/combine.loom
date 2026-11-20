@@ -1,0 +1,39 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+// Exact elementwise alias of routed is permitted after routing has completed.
+kernel.def @loomify.qwen35moe.combine(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %logits: buffer, %shared: buffer, %routed: buffer) {
+  %rows = kernel.workgroup.count<y> : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  scf.if %active {
+    %origin = index.constant 0 : offset
+    %z = buffer.view %logits[%origin] : buffer -> view<[%rows]xf32>
+    %s = buffer.view %shared[%origin] : buffer -> view<[%rows]x2048xf32>
+    %r = buffer.view %routed[%origin] : buffer -> view<[%rows]x2048xf32>
+    %logit = view.load %z[%row] : view<[%rows]xf32> -> f32
+    %zero = scalar.constant 0.0 : f32
+    %one = scalar.constant 1.0 : f32
+    %negative = scalar.subf %zero, %logit : f32
+    %ex = scalar.expf<afn> %negative : f32
+    %denom = scalar.addf %one, %ex : f32
+    %prob = scalar.divf %one, %denom : f32
+    %lane = kernel.workitem.id<x> : index
+    %width = index.constant 2048 : index
+    %step = index.constant 256 : index
+    scf.for %channel = [%lane to %width step %step] {
+      %sv = view.load %s[%row, %channel] : view<[%rows]x2048xf32> -> f32
+      %rv = view.load %r[%row, %channel] : view<[%rows]x2048xf32> -> f32
+      %merged = scalar.fmaf %prob, %sv, %rv : f32
+      view.store %merged, %r[%row, %channel] : f32, view<[%rows]x2048xf32>
+    }
+  }
+  kernel.return
+}

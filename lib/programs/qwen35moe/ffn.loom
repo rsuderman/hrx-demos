@@ -1,0 +1,55 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.ffn.direct_routed(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer)
+
+template.decl @llm.ffn.canonical_swiglu(%rows: index, %hidden: index, %ffn: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %normal: buffer, %gate_weight: view<[%gb]xi8>, %up_weight: view<[%ub]xi8>, %down_weight: view<[%db]xi8>, %down: buffer)
+
+template.decl @llm.projection.f32_rows(%rows: index, %input_width: index, %output_width: index, %count: buffer, %input: buffer, %weight: view<[%output_width]x[%input_width]xf32>, %output: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
+
+config.decl @qwen.model.rms_epsilon : f32
+
+func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
+
+func.decl pure @loomify.config.layer_shared_ffn(%layer: index) -> (index, index, index, index, index, index)
+
+kernel.decl @loomify.qwen35moe.combine(%rows: index) launch(%count: buffer, %logits: buffer, %shared: buffer, %routed: buffer)
+
+// One post-mixer RMS; both branches and scalar gate consume the same F32 rows.
+command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 39), eq(%verification, 0), range(%spans, 0, 64)] {
+  %hidden = index.constant 2048 : index
+  %ffn = index.constant 512 : index
+  %experts = index.constant 256 : index
+  %top = index.constant 8 : index
+  %one = index.constant 1 : index
+  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
+  %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index)
+  %gamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<2048xf32>
+  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<256x2048xf32>
+  %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
+  %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
+  %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
+  %shared_gate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
+  %shared_up = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
+  %shared_down = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
+  %shared_router = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<1x2048xf32>
+  %row_bytes = index.constant 8192 : offset
+  %word = index.constant 4 : offset
+  %bytes = index.scale %rows, %row_bytes : index, offset -> offset
+  %logit_bytes = index.scale %rows, %word : index, offset -> offset
+  %normal = buffer.alloca<global> align(256) %bytes : buffer
+  %routed = buffer.alloca<global> align(256) %bytes : buffer
+  %shared = buffer.alloca<global> align(256) %bytes : buffer
+  %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<2048xf32>, buffer)
+  template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %routed) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<256x2048xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+  template.apply<@llm.ffn.canonical_swiglu>(%rows, %hidden, %ffn, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %shared_gate, %shared_up, %shared_down, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+  template.apply<@llm.projection.f32_rows>(%rows, %hidden, %one, %count, %normal, %shared_router, %logits) : (index, index, index, buffer, buffer, view<1x2048xf32>, buffer)
+  kernel.launch @loomify.qwen35moe.combine[%rows](%count, %logits, %shared, %routed) : [index](buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %routed, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.return
+}

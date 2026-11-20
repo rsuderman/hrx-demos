@@ -1,0 +1,45 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+[genrule(
+    name = "combine_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "combine_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+    ],
+    outs = ["combine_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location combine_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $@ " + str(capacity),
+) for capacity in [
+    1,
+    17,
+    512,
+]]
+
+[loom_provider_checks(
+    name = "combine_c" + str(capacity),
+    checks = [":combine_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "combine_c" + str(capacity) + "_provider",
+    provider_srcs = [
+        "//lib/programs/qwen35moe:combine.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+) for capacity in [
+    1,
+    17,
+    512,
+]]
+
+filegroup(
+    name = "real_weight_generator",
+    testonly = True,
+    srcs = [
+        "real_shared_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+)

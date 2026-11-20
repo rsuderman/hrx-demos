@@ -18,7 +18,7 @@ exports_files([
 _NUMERICAL_SOURCES = [
     "//lib/kernels/decoder:rows.loom",
     "//lib/kernels/qwen:configured_provider_sources",
-    "//lib/programs/qwen35:implementation_sources",
+    "//lib/programs/qwen35:backbone_sources",
     "//lib/kernels/qwen/gdn:common.loom",
     "//lib/kernels/qwen/gdn:prefill.loom",
     "//lib/kernels/qwen/gdn:spans.loom",
@@ -43,7 +43,10 @@ _NUMERICAL_SOURCES = [
 
 filegroup(
     name = "numerical_sources",
-    srcs = _NUMERICAL_SOURCES,
+    srcs = _NUMERICAL_SOURCES + [
+        "//lib/programs/qwen35:ffn.loom",
+        "//lib/programs/qwen35:dense_continuation.loom",
+    ],
 )
 
 filegroup(
@@ -130,4 +133,9 @@ loom_merge(
         "control_core.loom",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
     ],
+)
+
+filegroup(
+    name = "backbone_sources",
+    srcs = _NUMERICAL_SOURCES,
 )

@@ -191,6 +191,22 @@ ASSEMBLIES = [
             "//lib/architectures/qwen35:execution",
         ],
     ),
+    custom_assembly(
+        family = "qwen35moe",
+        resource_stem = "Qwen35Moe",
+        reader_symbol = "kQwen35MoeArchitecture",
+        emitter_symbol = "EmitQwen35Moe",
+        publication = "host_managed",
+        context_limit = 262144,
+        required_operations = ["kAttentionPrefillH256V1"],
+        roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"],
+        decode_root = "generated.qwen_decode_epoch",
+        products = [
+            "//lib/architectures/qwen35moe:implementation",
+            "//lib/architectures/qwen35moe:prepare_library",
+            "//lib/architectures/qwen35moe:execution",
+        ],
+    ),
 ]
 
 validate_assemblies(ASSEMBLIES)

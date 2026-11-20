@@ -47,9 +47,7 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%token_capacity: index, %span_capac
 
 kernel.decl @qwen38_attention_clear_attended(%token_capacity$76: index) launch(%token_capacity$77: index, %output: buffer)
 
-command.decl @qwen38_ffn_gate_up_prefill(%token_count: index, %schedule_token_count: index, %layer: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %post_normalized: buffer, %control: buffer, %swiglu: buffer)
-
-command.decl @qwen38_ffn_down_prefill(%token_count: index, %schedule_token_count: index, %layer: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %control: buffer, %swiglu: buffer, %residual: buffer)
+command.decl @loomify.qwen.ffn_continuation(%token_count: index, %schedule_token_count: index, %layer: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %control: buffer)
 
 func.decl pure @loomify.config.attention_projections(%ordinal: index) -> (index, index, index, index, index, index, index, index)
 
@@ -72,19 +70,16 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   %key_norm_weight = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head_size]xf32>
   %value_weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%value_bytes]xi8>
   %output_weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%output_bytes]xi8>
-  %post_norm_weight = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden_size]xf32>
   %hidden_capacity = config.get @qwen.model.hidden_capacity_bytes : index
   %hidden_q8_capacity = config.get @qwen.model.hidden_q8_capacity_bytes : index
   %query_gate_capacity = config.get @qwen.model.query_gate_capacity_bytes : index
   %kv_capacity = config.get @qwen.model.kv_capacity_bytes : index
   %attention_capacity = config.get @qwen.model.projection_capacity_bytes : index
-  %ffn_capacity = config.get @qwen.model.ffn_capacity_bytes : index
   %hidden_allocation = index.cast %hidden_capacity : index to offset
   %hidden_q8_allocation = index.cast %hidden_q8_capacity : index to offset
   %query_gate_allocation = index.cast %query_gate_capacity : index to offset
   %kv_allocation = index.cast %kv_capacity : index to offset
   %attention_allocation = index.cast %attention_capacity : index to offset
-  %ffn_allocation = index.cast %ffn_capacity : index to offset
   %capacity = index.constant 512 : index
   %normalized = buffer.alloca<global> align(256) %hidden_allocation : buffer
   %normalized_q8 = buffer.alloca<global> align(256) %hidden_q8_allocation : buffer
@@ -119,10 +114,6 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   template.apply<@llm.projection.pack_input>(%canonical, %token_count, %capacity, %attention_size, %zero, %fixed_count, %origin, %control, %attention_output, %packed_attention) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
   template.apply<@llm.projection.project_packed>(%canonical, %output_tag, %token_count, %capacity, %attention_size, %hidden_size, %output_bytes, %zero, %fixed_count, %origin, %control, %packed_attention, %output_weight, %projected) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%output_bytes]xi8>, buffer)
   kernel.launch @qwen38_residual_add_f32_prefill[%token_count](%capacity, %residual, %projected, %residual) : [index](index, buffer, buffer, buffer)
-  %post_normalized = buffer.alloca<global> align(256) %hidden_allocation : buffer
-  kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%capacity, %epsilon, %residual, %post_norm_weight, %post_normalized) : [index](index, f32, buffer, view<[%hidden_size]xf32>, buffer)
-  %swiglu = buffer.alloca<global> align(256) %ffn_allocation : buffer
-  command.launch @qwen38_ffn_gate_up_prefill[%token_count, %schedule_token_count, %layer, %verification_depth, %span_capacity](%parameters, %post_normalized, %control, %swiglu) : [index, index, index, index, index](buffer, buffer, buffer, buffer)
-  command.launch @qwen38_ffn_down_prefill[%token_count, %schedule_token_count, %layer, %verification_depth, %span_capacity](%parameters, %control, %swiglu, %residual) : [index, index, index, index, index](buffer, buffer, buffer, buffer)
+  command.launch @loomify.qwen.ffn_continuation[%token_count, %schedule_token_count, %layer, %verification_depth, %span_capacity](%parameters, %residual, %control) : [index, index, index, index, index](buffer, buffer, buffer)
   command.return
 }

@@ -32,6 +32,7 @@ std::vector<bool> Recurrent(const Loader &l, size_t count) {
     out.push_back(value(v));
   return out;
 }
+} // namespace
 const char *Qwen35TensorSuffix(std::string_view role, bool is_layer) {
   if (!is_layer)
     return nullptr;
@@ -58,9 +59,13 @@ const char *Qwen35TensorSuffix(std::string_view role, bool is_layer) {
     return "ssm_out.weight";
   return HeadNormTensorSuffix(role);
 }
-void LoadQwen35(const Loader &l, ModelDescriptor &m) {
+void LoadQwen35Backbone(const Loader &l, ModelDescriptor &m, bool routed) {
   l.Unsupported("attention.sliding_window");
-  ReadDecoderDimensions(l, m, false, true);
+  if (routed)
+    ReadDecoderGeometry(l, m, false, false,
+                        "expert_shared_feed_forward_length");
+  else
+    ReadDecoderDimensions(l, m, false, true);
   ReadRope(l, m, l.Real("rope.freq_base", 10000));
   BindGlobals(l, m);
   auto sections = l.Field("rope.dimension_sections");
@@ -103,7 +108,8 @@ void LoadQwen35(const Loader &l, ModelDescriptor &m) {
     const auto e = m.embedding_width;
     l.Bind(m, d.tensors, "input_norm", {e}, d.index);
     l.Bind(m, d.tensors, "post_norm", {e}, d.index);
-    BindFeedForward(l, m, d);
+    if (!routed)
+      BindFeedForward(l, m, d);
     if (recurrent[d.index]) {
       d.kind = LayerKind::kGatedDeltaNet;
       d.recurrent_ordinal = recurrent_ordinal++;
@@ -126,6 +132,10 @@ void LoadQwen35(const Loader &l, ModelDescriptor &m) {
       BindHeadNorms(l, m, d);
     }
   }
+}
+namespace {
+void LoadQwen35(const Loader &l, ModelDescriptor &m) {
+  LoadQwen35Backbone(l, m, false);
 }
 } // namespace
 const ModelArchitecture kQwen35Architecture{"qwen35", LoadQwen35,

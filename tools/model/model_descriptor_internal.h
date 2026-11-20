@@ -128,9 +128,12 @@ uint64_t Product(uint64_t a, uint64_t b);
 void ReadDecoderDimensions(const Loader &, ModelDescriptor &,
                            bool allow_zero_kv = false,
                            bool allow_auxiliary_tail = false);
+const char *Qwen35TensorSuffix(std::string_view role, bool is_layer);
+void LoadQwen35Backbone(const Loader &, ModelDescriptor &, bool routed);
 void ReadDecoderGeometry(const Loader &, ModelDescriptor &,
                          bool allow_zero_kv = false,
-                         bool allow_auxiliary_tail = false);
+                         bool allow_auxiliary_tail = false,
+                         const char *ffn_key = "feed_forward_length");
 void ReadRope(const Loader &, ModelDescriptor &, double base);
 void BindGlobals(const Loader &, ModelDescriptor &);
 void BindFeedForward(const Loader &, const ModelDescriptor &,

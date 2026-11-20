@@ -64,6 +64,7 @@ exports_files(
         "qwen3_configuration_test.cc",
         "qwen3_fixture.h",
         "qwen3moe_configuration_test.cc",
+        "qwen35moe_configuration_test.cc",
         "qwen3moe_fixture.h",
         "gemma3_fixture.h",
         "qwen2_fixture.h",

@@ -16,7 +16,8 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
                     uint64_t out, std::initializer_list<uint32_t> tags) {
     return p.Tensor(bindings, role, in, out, tags, layer);
   };
-  if (m.family != "qwen35" || !m.ssm || m.layers.empty() ||
+  const bool routed = m.family == "qwen35moe";
+  if ((m.family != "qwen35" && !routed) || !m.ssm || m.layers.empty() ||
       m.layers.size() > 64 ||
       (m.stored_layer_count && m.stored_layer_count < m.layers.size()))
     return Fail(
@@ -63,9 +64,18 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       !tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
   p.Projection(*Role(m.globals, "output"), E, V);
+  if (routed &&
+      (!m.routed_experts || L != 40 || E != 2048 ||
+       m.routed_experts->expert_count != 256 ||
+       m.routed_experts->experts_per_token != 8 ||
+       m.routed_experts->feed_forward_width != 512 ||
+       m.routed_experts->shared_feed_forward_width != 512 || F != 512))
+    return Fail(error, "unsupported Qwen35MoE routed/shared profile");
+  if (!routed && m.routed_experts)
+    return Fail(error, "dense Qwen35 cannot consume routed experts");
   uint64_t gdn_count = 0, attention_count = 0;
   std::vector<std::vector<uint64_t>> routes, ffn, attention_projections,
-      gdn_projections;
+      gdn_projections, experts, shared;
   for (size_t slot = 0; slot < m.layers.size(); ++slot) {
     const auto &l = m.layers[slot];
     layer = l.index;
@@ -74,8 +84,36 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       return Fail(error, "unsupported Qwen layer identity or geometry");
     const auto &t = l.tensors;
     if (!tensor(t, "input_norm", E, 1, {0}) ||
-        !tensor(t, "post_norm", E, 1, {0}) ||
-        !BindFfnProjections(p, l, E, {}, ffn))
+        !tensor(t, "post_norm", E, 1, {0}))
+      return false;
+    if (routed) {
+      if (!p.Tensor(t, "expert_router", E, 256, {0}, l.index, 2) ||
+          !p.TensorShape(t, "expert_gate", {E, F, 256}, {12}, l.index) ||
+          !p.TensorShape(t, "expert_up", {E, F, 256}, {12}, l.index) ||
+          !p.TensorShape(t, "expert_down", {F, E, 256}, {12}, l.index) ||
+          !p.Tensor(t, "shared_router", E, 1, {0}, l.index,
+                    Role(t, "shared_router") ? Role(t, "shared_router")->rank
+                                             : 1) ||
+          !tensor(t, "shared_gate", E, F, {8}) ||
+          !tensor(t, "shared_up", E, F, {8}) ||
+          !tensor(t, "shared_down", F, E, {8}))
+        return false;
+      std::vector<uint64_t> expert_row, shared_row;
+      for (const char *role : {"expert_gate", "expert_up", "expert_down"})
+        expert_row.push_back(Role(t, role)->storage_type);
+      for (const char *role : {"expert_gate", "expert_up", "expert_down"})
+        expert_row.push_back(Role(t, role)->byte_size);
+      for (const char *role : {"shared_gate", "shared_up", "shared_down"}) {
+        const auto &weight = *Role(t, role);
+        p.Projection(weight, role == std::string("shared_down") ? F : E,
+                     role == std::string("shared_down") ? E : F);
+        shared_row.push_back(weight.storage_type);
+      }
+      for (const char *role : {"shared_gate", "shared_up", "shared_down"})
+        shared_row.push_back(Role(t, role)->byte_size);
+      experts.push_back(std::move(expert_row));
+      shared.push_back(std::move(shared_row));
+    } else if (!BindFfnProjections(p, l, E, {}, ffn))
       return false;
     if (l.kind == model::LayerKind::kGatedDeltaNet) {
       if (!l.recurrent_ordinal || *l.recurrent_ordinal != gdn_count ||
@@ -280,7 +318,12 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
   p.Lookup("loomify.config.layer_route", routes);
   p.Lookup("loomify.config.attention_projections", attention_projections);
   p.Lookup("loomify.config.gdn_projections", gdn_projections);
-  p.Lookup("loomify.config.layer_ffn", ffn);
+  if (routed) {
+    p.Lookup("loomify.config.layer_experts", experts);
+    p.Lookup("loomify.config.layer_shared_ffn", shared);
+  } else {
+    p.Lookup("loomify.config.layer_ffn", ffn);
+  }
   p.facts.source = p.text.str();
   *out = std::move(p.facts);
   if (error)

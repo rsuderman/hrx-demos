@@ -5,7 +5,6 @@ package(default_visibility = ["//visibility:public"])
 _PROGRAM_SOURCES = [
     "attention.loom",
     "attention_interface.loom",
-    "ffn.loom",
     "gdn.loom",
     "gdn_interface.loom",
     "output.loom",
@@ -13,9 +12,22 @@ _PROGRAM_SOURCES = [
 ]
 
 # The standalone FFN adapter is selected by its operation fixtures only.
-exports_files(_PROGRAM_SOURCES + ["ffn_adapter.loom"])
+exports_files(_PROGRAM_SOURCES + [
+    "ffn_adapter.loom",
+    "ffn.loom",
+    "dense_continuation.loom",
+])
 
 filegroup(
     name = "implementation_sources",
+    srcs = [
+        ":backbone_sources",
+        "ffn.loom",
+        "dense_continuation.loom",
+    ],
+)
+
+filegroup(
+    name = "backbone_sources",
     srcs = _PROGRAM_SOURCES,
 )

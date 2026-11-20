@@ -295,3 +295,5 @@ _G1_CASES = [
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 ) for name, _ in _G1_CASES]
+
+exports_files(["fixtures.py"])
