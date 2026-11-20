@@ -1,0 +1,154 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// D1 alternate label tokens reduce by maximum logit within each option.
+// Source preparation owns disjoint question/output partitions.
+template.decl @llm.decision.grouped_probabilities_body(%groups_arg: index, %labels_arg: index, %temperature: f32, %count: buffer, %question_ranges: buffer, %group_ranges: buffer, %logits: buffer, %output: buffer)
+
+kernel.def @llm.decision.grouped_probabilities(%questions0: index) {
+  %questions = index.assume %questions0 [range(%questions0, 1, 32)] : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%questions, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%groups_arg: index, %labels_arg: index, %temperature: f32, %count: buffer, %question_ranges: buffer, %group_ranges: buffer, %logits: buffer, %output: buffer) {
+  template.apply<@llm.decision.grouped_probabilities_body>(%groups_arg, %labels_arg, %temperature, %count, %question_ranges, %group_ranges, %logits, %output) : (index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+template.def<@llm.decision.grouped_probabilities_body> device @llm.decision.grouped_probabilities_body.implementation(%groups_arg: index, %labels_arg: index, %temperature: f32, %count: buffer, %question_ranges: buffer, %group_ranges: buffer, %logits: buffer, %output: buffer) {
+  %questions0 = kernel.workgroup.count<x> : index
+  %questions = index.assume %questions0 [range(%questions0, 1, 32)] : index
+  %groups = index.assume %groups_arg [range(%groups_arg, 1, 256)] : index
+  %labels = index.assume %labels_arg [range(%labels_arg, 1, 2048)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [range(%row0, 0, 31), lt(%row0, %questions)] : index
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zf = scalar.constant 0.0 : f32
+  %unit = scalar.constant 1.0 : f32
+  %z32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %eight32 = scalar.constant 8 : i32
+  %max_groups32 = scalar.constant 255 : i32
+  %maximum_finite = scalar.constant 3.4028234663852886e+38 : f32
+  %packet = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %aq = view.load %packet[0] : view<3xi32> -> i32
+  %ag = view.load %packet[1] : view<3xi32> -> i32
+  %al = view.load %packet[2] : view<3xi32> -> i32
+  %q32 = index.cast %questions : index to i32
+  %g32 = index.cast %groups : index to i32
+  %l32 = index.cast %labels : index to i32
+  %row32 = index.cast %row : index to i32
+  %q_nonnegative = scalar.cmpi sge, %aq, %z32 : i32
+  %q_bounded = scalar.cmpi sle, %aq, %q32 : i32
+  %g_nonnegative = scalar.cmpi sge, %ag, %z32 : i32
+  %g_bounded = scalar.cmpi sle, %ag, %g32 : i32
+  %l_nonnegative = scalar.cmpi sge, %al, %z32 : i32
+  %l_bounded = scalar.cmpi sle, %al, %l32 : i32
+  %live = scalar.cmpi slt, %row32, %aq : i32
+  %q_ok = scalar.andi %q_nonnegative, %q_bounded : i1
+  %g_ok = scalar.andi %g_nonnegative, %g_bounded : i1
+  %l_ok = scalar.andi %l_nonnegative, %l_bounded : i1
+  %qg_ok = scalar.andi %q_ok, %g_ok : i1
+  %counts_ok = scalar.andi %qg_ok, %l_ok : i1
+  %active_row = scalar.andi %counts_ok, %live : i1
+  %positive = scalar.cmpf ogt, %temperature, %zf : f32
+  %finite = scalar.cmpf ole, %temperature, %maximum_finite : f32
+  %temperature_ok = scalar.andi %positive, %finite : i1
+  %valid = scalar.andi %active_row, %temperature_ok : i1
+  scf.if %valid {
+    %qr = buffer.view %question_ranges[%origin] : buffer -> view<[%questions]x3xi32>
+    %first32 = view.load %qr[%row, 0] : view<[%questions]x3xi32> -> i32
+    %width32 = view.load %qr[%row, 1] : view<[%questions]x3xi32> -> i32
+    %out32 = view.load %qr[%row, 2] : view<[%questions]x3xi32> -> i32
+    %end32 = scalar.addi %first32, %width32 : i32
+    %out_end32 = scalar.addi %out32, %width32 : i32
+    %a = scalar.cmpi sge, %first32, %z32 : i32
+    %b = scalar.cmpi sge, %width32, %one32 : i32
+    %c = scalar.cmpi sle, %width32, %max_groups32 : i32
+    %d = scalar.cmpi sle, %end32, %ag : i32
+    %e = scalar.cmpi sgt, %end32, %first32 : i32
+    %f = scalar.cmpi sge, %out32, %z32 : i32
+    %g = scalar.cmpi sle, %out_end32, %g32 : i32
+    %h = scalar.cmpi sgt, %out_end32, %out32 : i32
+    %ab = scalar.andi %a, %b : i1
+    %cd = scalar.andi %c, %d : i1
+    %ef = scalar.andi %e, %f : i1
+    %gh = scalar.andi %g, %h : i1
+    %abcd = scalar.andi %ab, %cd : i1
+    %efgh = scalar.andi %ef, %gh : i1
+    %question_ok = scalar.andi %abcd, %efgh : i1
+    scf.if %question_ok {
+      %first0 = index.cast %first32 : i32 to index
+      %first = index.assume %first0 [range(%first0, 0, 255), lt(%first0, %groups)] : index
+      %width0 = index.cast %width32 : i32 to index
+      %width = index.assume %width0 [range(%width0, 1, 255), le(%width0, %groups)] : index
+      %out_first0 = index.cast %out32 : i32 to index
+      %out_first = index.assume %out_first0 [range(%out_first0, 0, 255), lt(%out_first0, %groups)] : index
+      %gr = buffer.view %group_ranges[%origin] : buffer -> view<[%groups]x2xi32>
+      %true = scalar.constant true : i1
+      %all_valid = scf.for %i = [%zero to %width step %one](%previous = %true : i1) -> (i1) {
+        %group0 = index.add %first, %i : index
+        %group = index.assume %group0 [range(%group0, 0, 255), lt(%group0, %groups)] : index
+        %lf = view.load %gr[%group, 0] : view<[%groups]x2xi32> -> i32
+        %lc = view.load %gr[%group, 1] : view<[%groups]x2xi32> -> i32
+        %le = scalar.addi %lf, %lc : i32
+        %la = scalar.cmpi sge, %lf, %z32 : i32
+        %lb = scalar.cmpi sge, %lc, %one32 : i32
+        %lc_ok = scalar.cmpi sle, %lc, %eight32 : i32
+        %ld = scalar.cmpi sle, %le, %al : i32
+        %le_ok = scalar.cmpi sgt, %le, %lf : i32
+        %lab = scalar.andi %la, %lb : i1
+        %lcd = scalar.andi %lc_ok, %ld : i1
+        %labcd = scalar.andi %lab, %lcd : i1
+        %label_ok = scalar.andi %labcd, %le_ok : i1
+        %next = scalar.andi %previous, %label_ok : i1
+        scf.yield %next : i1
+      }
+      scf.if %all_valid {
+        %bytes = index.constant 1024 : offset
+        %scratch = buffer.alloca<private> align(16) %bytes : buffer
+        %scores = buffer.view %scratch[%origin] : buffer -> view<256xf32>
+        %ls = buffer.view %logits[%origin] : buffer -> view<[%labels]xf32>
+        %negative = scalar.constant -3.4028234663852886e+38 : f32
+        %maximum = scf.for %i = [%zero to %width step %one](%old = %negative : f32) -> (f32) {
+          %group0 = index.add %first, %i : index
+          %group = index.assume %group0 [range(%group0, 0, 255), lt(%group0, %groups)] : index
+          %lf32 = view.load %gr[%group, 0] : view<[%groups]x2xi32> -> i32
+          %lc32 = view.load %gr[%group, 1] : view<[%groups]x2xi32> -> i32
+          %lf0 = index.cast %lf32 : i32 to index
+          %lf = index.assume %lf0 [range(%lf0, 0, 2047), lt(%lf0, %labels)] : index
+          %lc0 = index.cast %lc32 : i32 to index
+          %lc = index.assume %lc0 [range(%lc0, 1, 8)] : index
+          %best = scf.for %j = [%zero to %lc step %one](%m = %negative : f32) -> (f32) {
+            %label0 = index.add %lf, %j : index
+            %label = index.assume %label0 [range(%label0, 0, 2047), lt(%label0, %labels)] : index
+            %logit = view.load %ls[%label] : view<[%labels]xf32> -> f32
+            %next = scalar.maxnumf %m, %logit : f32
+            scf.yield %next : f32
+          }
+          view.store %best, %scores[%i] : f32, view<256xf32>
+          %next = scalar.maxnumf %old, %best : f32
+          scf.yield %next : f32
+        }
+        %sum = scf.for %i = [%zero to %width step %one](%old = %zf : f32) -> (f32) {
+          %score = view.load %scores[%i] : view<256xf32> -> f32
+          %delta = scalar.subf %score, %maximum : f32
+          %scaled = scalar.divf %delta, %temperature : f32
+          %exp = scalar.expf<afn> %scaled : f32
+          view.store %exp, %scores[%i] : f32, view<256xf32>
+          %next = scalar.addf %old, %exp : f32
+          scf.yield %next : f32
+        }
+        %out = buffer.view %output[%origin] : buffer -> view<[%groups]xf32>
+        scf.for %i = [%zero to %width step %one] {
+          %exp = view.load %scores[%i] : view<256xf32> -> f32
+          %probability = scalar.divf %exp, %sum : f32
+          %destination0 = index.add %out_first, %i : index
+          %destination = index.assume %destination0 [range(%destination0, 0, 255), lt(%destination0, %groups)] : index
+          view.store %probability, %out[%destination] : f32, view<[%groups]xf32>
+        }
+      }
+    }
+  }
+  template.return
+}

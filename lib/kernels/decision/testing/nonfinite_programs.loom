@@ -1,0 +1,33 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Only nonfinite scalar witnesses use these entries: portable command scalar
+// arguments cannot represent NaN. Exact fixture bits reach the production body.
+template.decl @llm.attention.decision_rows_body(%window: index, %scale: f32, %count: buffer, %ranges: buffer, %query: buffer, %key: buffer, %value: buffer, %gate: buffer, %output: buffer)
+
+template.decl @llm.decision.grouped_probabilities_body(%groups: index, %labels: index, %temperature: f32, %count: buffer, %qr: buffer, %gr: buffer, %logits: buffer, %output: buffer)
+
+kernel.def @d1.nonfinite_attention(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %qh = index.constant 16 : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %qh, %one) workgroup_size(%h, %one, %one) : index
+} launch(%window: index, %scalars: buffer, %count: buffer, %ranges: buffer, %query: buffer, %key: buffer, %value: buffer, %gate: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %view = buffer.view %scalars[%origin] : buffer -> view<1xf32>
+  %scale = view.load %view[0] : view<1xf32> -> f32
+  template.apply<@llm.attention.decision_rows_body>(%window, %scale, %count, %ranges, %query, %key, %value, %gate, %output) : (index, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @d1.nonfinite_groups(%questions0: index) {
+  %questions = index.assume %questions0 [range(%questions0, 1, 32)] : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%questions, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%groups: index, %labels: index, %scalars: buffer, %count: buffer, %qr: buffer, %gr: buffer, %logits: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %view = buffer.view %scalars[%origin] : buffer -> view<1xf32>
+  %temperature = view.load %view[0] : view<1xf32> -> f32
+  template.apply<@llm.decision.grouped_probabilities_body>(%groups, %labels, %temperature, %count, %qr, %gr, %logits, %output) : (index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

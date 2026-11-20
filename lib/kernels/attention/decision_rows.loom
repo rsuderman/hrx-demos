@@ -1,0 +1,118 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Complete finite questions. Ranges are source-validated question partitions;
+// device admission additionally prevents out-of-bounds and inactive reads.
+func.decl @llm_attention_online_softmax_update(%old_max: f32, %old_sum: f32, %old_acc: f32, %score: f32, %value: f32) -> (f32, f32, f32)
+
+template.decl @llm.attention.decision_rows_body(%window: index, %scale: f32, %count: buffer, %ranges: buffer, %query: buffer, %key: buffer, %value: buffer, %gate: buffer, %output: buffer)
+
+kernel.def @llm.attention.decision_rows_h128(%rows0: index, %query_heads0: index, %kv_heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %qh = index.assume %query_heads0 [range(%query_heads0, 16, 16)] : index
+  %kh = index.assume %kv_heads0 [range(%kv_heads0, 4, 4)] : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %qh, %one) workgroup_size(%h, %one, %one) : index
+} launch(%window: index, %scale: f32, %count: buffer, %ranges: buffer, %query: buffer, %key: buffer, %value: buffer, %gate: buffer, %output: buffer) {
+  template.apply<@llm.attention.decision_rows_body>(%window, %scale, %count, %ranges, %query, %key, %value, %gate, %output) : (index, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+template.def<@llm.attention.decision_rows_body> device @llm.attention.decision_rows_body.implementation(%window: index, %scale: f32, %count: buffer, %ranges: buffer, %query: buffer, %key: buffer, %value: buffer, %gate: buffer, %output: buffer) {
+  %rows0 = kernel.workgroup.count<x> : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %head0 = kernel.workgroup.id<y> : index
+  %head = index.assume %head0 [range(%head0, 0, 15)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %local_window = index.constant 256 : index
+  %packet = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active = view.load %packet[0] : view<3xi32> -> i32
+  %z32 = scalar.constant 0 : i32
+  %rows32 = index.cast %rows : index to i32
+  %row32 = index.cast %row : index to i32
+  %nonnegative = scalar.cmpi sge, %active, %z32 : i32
+  %bounded = scalar.cmpi sle, %active, %rows32 : i32
+  %live = scalar.cmpi slt, %row32, %active : i32
+  %counts_ok = scalar.andi %nonnegative, %bounded : i1
+  %active_row = scalar.andi %counts_ok, %live : i1
+  %global = index.cmp eq, %window, %zero : index
+  %local = index.cmp eq, %window, %local_window : index
+  %window_ok = scalar.ori %global, %local : i1
+  %model_scale = scalar.constant 0.088388346135616302 : f32
+  %scale_ok = scalar.cmpf oeq, %scale, %model_scale : f32
+  %scalars_ok = scalar.andi %window_ok, %scale_ok : i1
+  %valid = scalar.andi %active_row, %scalars_ok : i1
+  scf.if %valid {
+    %info = buffer.view %ranges[%origin] : buffer -> view<[%rows]x3xi32>
+    %start32 = view.load %info[%row, 0] : view<[%rows]x3xi32> -> i32
+    %length32 = view.load %info[%row, 1] : view<[%rows]x3xi32> -> i32
+    %position32 = view.load %info[%row, 2] : view<[%rows]x3xi32> -> i32
+    %end32 = scalar.addi %start32, %length32 : i32
+    %relative32 = scalar.subi %row32, %start32 : i32
+    %a = scalar.cmpi sge, %start32, %z32 : i32
+    %b = scalar.cmpi sgt, %length32, %z32 : i32
+    %c = scalar.cmpi sle, %end32, %active : i32
+    %d = scalar.cmpi sgt, %end32, %start32 : i32
+    %e = scalar.cmpi sge, %row32, %start32 : i32
+    %f = scalar.cmpi slt, %row32, %end32 : i32
+    %g = scalar.cmpi eq, %position32, %relative32 : i32
+    %ab = scalar.andi %a, %b : i1
+    %cd = scalar.andi %c, %d : i1
+    %ef = scalar.andi %e, %f : i1
+    %abcd = scalar.andi %ab, %cd : i1
+    %efg = scalar.andi %ef, %g : i1
+    %range_ok = scalar.andi %abcd, %efg : i1
+    scf.if %range_ok {
+      %start0 = index.cast %start32 : i32 to index
+      %start = index.assume %start0 [range(%start0, 0, 511), lt(%start0, %rows)] : index
+      %end0 = index.cast %end32 : i32 to index
+      %end = index.assume %end0 [range(%end0, 1, 512), le(%end0, %rows)] : index
+      %after = index.add %row, %one : index
+      %long = index.cmp ugt, %after, %local_window : index
+      // Match the shared causal traversal: clamp before subtracting, keeping
+      // early prefixes nonnegative and avoiding a gfx11 SCC scheduling cycle.
+      %retained = scf.select %long, %local_window, %after : index
+      %lower0 = index.sub %after, %retained : index
+      %past_start = index.cmp ugt, %lower0, %start : index
+      %lower = scf.select %past_start, %lower0, %start : index
+      %begin = scf.select %global, %start, %lower : index
+      %stop = scf.select %global, %end, %after : index
+      %kh = index.div %head, %four : index
+      %q = buffer.view %query[%origin] : buffer -> view<[%rows]x16x128xf32>
+      %k = buffer.view %key[%origin] : buffer -> view<[%rows]x4x128xf32>
+      %v = buffer.view %value[%origin] : buffer -> view<[%rows]x4x128xf32>
+      %qv = view.load %q[%row, %head, %lane] : view<[%rows]x16x128xf32> -> f32
+      %negative = scalar.constant -3.4028234663852886e+38 : f32
+      %zf = scalar.constant 0.0 : f32
+      %maximum, %total, %sum = scf.for %source0 = [%begin to %stop step %one](%m = %negative : f32, %s = %zf : f32, %acc = %zf : f32) -> (f32, f32, f32) {
+        %source = index.assume %source0 [range(%source0, 0, 511), lt(%source0, %rows)] : index
+        %kv = view.load %k[%source, %kh, %lane] : view<[%rows]x4x128xf32> -> f32
+        %product = scalar.mulf %qv, %kv : f32
+        %dot = kernel.workgroup.reduce<addf> %product : f32
+        %score = scalar.mulf %dot, %scale : f32
+        %vv = view.load %v[%source, %kh, %lane] : view<[%rows]x4x128xf32> -> f32
+        %nm, %ns, %na = func.call @llm_attention_online_softmax_update(%m, %s, %acc, %score, %vv) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+        scf.yield %nm, %ns, %na : f32, f32, f32
+      }
+      %gates = buffer.view %gate[%origin] : buffer -> view<[%rows]x16xf32>
+      %logit = view.load %gates[%row, %head] : view<[%rows]x16xf32> -> f32
+      %negative_logit = scalar.negf %logit : f32
+      %exp = scalar.expf<afn> %negative_logit : f32
+      %unit = scalar.constant 1.0 : f32
+      %denominator = scalar.addf %unit, %exp : f32
+      %sigmoid = scalar.divf %unit, %denominator : f32
+      %attended = scalar.divf %sum, %total : f32
+      %result = scalar.mulf %attended, %sigmoid : f32
+      %out = buffer.view %output[%origin] : buffer -> view<[%rows]x16x128xf32>
+      view.store %result, %out[%row, %head, %lane] : f32, view<[%rows]x16x128xf32>
+    }
+  }
+  template.return
+}
