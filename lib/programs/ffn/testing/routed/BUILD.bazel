@@ -245,3 +245,54 @@ cc_test(
         "@hrx_system//loom/binding/c/target/amdgpu",
     ],
 )
+
+# Finite G1 geometry: reuse the existing independent pack/codec/oracle machinery.
+_G1_CASES = [
+    ("router_c1", "router 1"),
+    ("router_c17", "router 17"),
+    ("pack_c1", "pack 1"),
+    ("pack_c17", "pack 17"),
+] + [
+    (
+        "pair_g" + str(gate) + "_u" + str(up),
+        "pair 1 " + str(gate) + " " + str(up),
+    )
+    for gate in _GATE_FORMATS
+    for up in _GATE_FORMATS
+] + [
+    (
+        "down_q" + str(tag),
+        "down 1 " + str(tag),
+    )
+    for tag in _DOWN_FORMATS
+] + [
+    (
+        "composition_" + str(gate) + "_" + str(up) + "_" + str(down),
+        "composition 1 " + str(gate) + " " + str(up) + " " + str(down),
+    )
+    for gate, up, down in _COMPOSITIONS
+] + [
+    ("id_bounds", "id_bounds 1 12"),
+    ("pair_c17", "pair 17 12 12"),
+    ("down_c17", "down 17 12"),
+    ("composition_c17", "composition 17 12 12 12"),
+    ("composition_c512", "composition 512 12 12 12"),
+]
+
+[genrule(
+    name = "g1_" + name + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "geometry_fixtures.py",
+    ],
+    outs = ["g1_" + name + "_checks.loom"],
+    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
+) for name, arguments in _G1_CASES]
+
+[loom_checks(
+    name = "routed_g1_" + name,
+    checks = [":g1_" + name + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for name, _ in _G1_CASES]

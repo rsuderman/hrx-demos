@@ -49,6 +49,9 @@ struct Case {
   int experts = 128;
   int assignments_per_token = 8;
   int input_repeat = 1;
+  int hidden = 2048;
+  int expert_width = 768;
+  int topk = 8;
 };
 int64_t WeightBytes(int tag) {
   // Independent fixed-profile wire extents: 128 * 2048 * 768 values.
@@ -170,6 +173,74 @@ std::vector<Case> Cases() {
       c.input_repeat = 8;
     cases.push_back(c);
   }
+  // G1 has a different complete geometry and twice as many router columns.
+  // Retain the full original corpus and add factorized static-codec coverage.
+  const auto old_cases = cases;
+  for (const auto &old : old_cases) {
+    if (old.name.rfind("pair_", 0) != 0 && old.name.rfind("down_", 0) != 0)
+      continue;
+    Case c = old;
+    c.name = "g1_" + old.name;
+    c.expert_width = 512;
+    c.experts = 256;
+    c.gate_bytes = WeightBytes(c.gate_tag) / 3 * 4;
+    c.up_bytes = WeightBytes(c.up_tag) / 3 * 4;
+    c.down_bytes = WeightBytes(c.down_tag) / 3 * 4;
+    cases.push_back(c);
+  }
+  Case g1{"g1_capacity512", 512};
+  g1.expert_width = 512;
+  g1.experts = 256;
+  g1.gate_bytes = g1.up_bytes = g1.down_bytes = 150994944;
+  cases.push_back(g1);
+  for (const auto &name :
+       {"g1_bad_D", "g1_bad_F", "g1_bad_X", "g1_bad_T", "g1_old_extent",
+        "g1_short_gate", "g1_long_up", "g1_overflow_down", "g1_bad_router",
+        "g1_gate_q5_0"}) {
+    Case c = g1;
+    c.name = name;
+    c.capacity = 1;
+    c.expected = false;
+    if (c.name == "g1_bad_D")
+      c.hidden = 4096;
+    if (c.name == "g1_bad_F")
+      c.expert_width = 1024;
+    if (c.name == "g1_bad_X")
+      c.experts = 128;
+    if (c.name == "g1_bad_T")
+      c.topk = 4;
+    if (c.name == "g1_old_extent")
+      c.down_bytes = 113246208;
+    if (c.name == "g1_short_gate")
+      --c.gate_bytes;
+    if (c.name == "g1_long_up")
+      ++c.up_bytes;
+    if (c.name == "g1_overflow_down")
+      c.down_bytes = INT64_MAX;
+    if (c.name == "g1_bad_router")
+      c.bad_router_shape = true;
+    if (c.name == "g1_gate_q5_0") {
+      c.gate_tag = 6;
+      c.gate_bytes = 184549376;
+    }
+    cases.push_back(c);
+  }
+  for (bool gate : {false, true}) {
+    for (int tag : {12, 13, 14, 8, 6}) {
+      Case c = g1;
+      c.name = "g1_single_" + std::string(gate ? "gate_" : "down_") +
+               std::to_string(tag);
+      c.capacity = 1;
+      c.matmul = true;
+      c.down_tag = tag;
+      c.down_bytes = WeightBytes(tag) / 3 * 4;
+      c.width = gate ? 2048 : 512;
+      c.columns = gate ? 512 : 2048;
+      c.input_repeat = gate ? 8 : 1;
+      c.expected = !gate || tag != 6;
+      cases.push_back(c);
+    }
+  }
   return cases;
 }
 TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
@@ -202,7 +273,9 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
       SCOPED_TRACE(input.name);
       SCOPED_TRACE(bytecode);
       const std::string router_shape =
-          input.bad_router_shape ? "64x4096xf32" : "128x2048xf32";
+          input.bad_router_shape ? "64x4096xf32"
+                                 : std::to_string(input.experts) + "x" +
+                                       std::to_string(input.hidden) + "xf32";
       const std::string gate_shape =
           input.bad_gate_rank ? "128x884736xi8" : "[%GB]xi8";
       std::ostringstream source;
@@ -211,10 +284,14 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
             << "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%E:index,%A:index,%I:index,%tag:index,%B:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)\n";
       else
         source
-            << "template.decl @llm.ffn.direct_routed(%C:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<128x2048xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
+            << "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
       source
           << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer) {\n"
           << "  %C = index.constant " << input.capacity << " : index\n"
+          << "  %D = index.constant " << input.hidden << " : index\n"
+          << "  %F = index.constant " << input.expert_width << " : index\n"
+          << "  %X = index.constant " << input.experts << " : index\n"
+          << "  %T = index.constant " << input.topk << " : index\n"
           << "  %GT = index.constant " << input.gate_tag << " : index\n"
           << "  %UT = index.constant " << input.up_tag << " : index\n"
           << "  %DT = index.constant " << input.down_tag << " : index\n"
@@ -240,7 +317,7 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
             << "  template.apply<@llm.experts.indexed_matmul>(%R,%K,%N,%E,%A,%I,%DT,%DB,%count,%router,%x,%dv,%out) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)\n";
       } else {
         source
-            << "  template.apply<@llm.ffn.direct_routed>(%C,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,buffer,buffer,view<"
+            << "  template.apply<@llm.ffn.direct_routed>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<"
             << router_shape << ">,view<" << gate_shape
             << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer)\n";
       }

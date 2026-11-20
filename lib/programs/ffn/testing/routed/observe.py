@@ -28,11 +28,11 @@ router = replace_once(
     "  %prob = scalar.divf %lex_in, %lden : f32",
     """  %prob = scalar.divf %lex_in, %lden : f32
   scf.if %in_range {
-    %observe_e = index.assume %tb [range(%tb, 0, 127)] : index
-    %observe_logits = buffer.view %logits_out[%zero] : buffer -> view<[%tokens]x128xf32>
-    %observe_probabilities = buffer.view %probabilities_out[%zero] : buffer -> view<[%tokens]x128xf32>
-    view.store %raw, %observe_logits[%token, %observe_e] : f32, view<[%tokens]x128xf32>
-    view.store %prob, %observe_probabilities[%token, %observe_e] : f32, view<[%tokens]x128xf32>
+    %observe_e = index.assume %tb [range(%tb, 0, 255)] : index
+    %observe_logits = buffer.view %logits_out[%zero] : buffer -> view<[%tokens]x[%cE]xf32>
+    %observe_probabilities = buffer.view %probabilities_out[%zero] : buffer -> view<[%tokens]x[%cE]xf32>
+    view.store %raw, %observe_logits[%token, %observe_e] : f32, view<[%tokens]x[%cE]xf32>
+    view.store %prob, %observe_probabilities[%token, %observe_e] : f32, view<[%tokens]x[%cE]xf32>
   }""",
 )
 router = replace_once(
@@ -40,15 +40,15 @@ router = replace_once(
     "  } else {\n    %tid_inactive =",
     """  } else {
     %observe_thread = kernel.workitem.id<x> : index
-    %observe_limit = index.constant 128 : index
+    %observe_limit = index.assume %experts_arg [range(%experts_arg, 128, 256)] : index
     %observe_writes = index.cmp ult, %observe_thread, %observe_limit : index
     scf.if %observe_writes {
       %observe_origin = index.constant 0 : offset
       %observe_zero = scalar.constant 0.0 : f32
-      %observe_logits = buffer.view %logits_out[%observe_origin] : buffer -> view<[%tokens]x128xf32>
-      %observe_probabilities = buffer.view %probabilities_out[%observe_origin] : buffer -> view<[%tokens]x128xf32>
-      view.store %observe_zero, %observe_logits[%token, %observe_thread] : f32, view<[%tokens]x128xf32>
-      view.store %observe_zero, %observe_probabilities[%token, %observe_thread] : f32, view<[%tokens]x128xf32>
+      %observe_logits = buffer.view %logits_out[%observe_origin] : buffer -> view<[%tokens]x[%experts_arg]xf32>
+      %observe_probabilities = buffer.view %probabilities_out[%observe_origin] : buffer -> view<[%tokens]x[%experts_arg]xf32>
+      view.store %observe_zero, %observe_logits[%token, %observe_thread] : f32, view<[%tokens]x[%experts_arg]xf32>
+      view.store %observe_zero, %observe_probabilities[%token, %observe_thread] : f32, view<[%tokens]x[%experts_arg]xf32>
     }
     %tid_inactive =""",
 )
@@ -109,20 +109,20 @@ for gate in blocks:
         gate_row = 2048 // blocks[gate][0] * blocks[gate][1]
         up_row = 2048 // blocks[up][0] * blocks[up][1]
         indexed += f"""
-kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index) {{
+kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index) {{
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %threads = index.constant 64 : index
   %groups = index.div %N, %two : index
   kernel.launch.config workgroups(%R, %groups, %one) workgroup_size(%threads, %one, %one) : index
-}} launch(%N0: index, %R0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer) {{
+}} launch(%N0: index, %R0: index, %K0: index, %X0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer) {{
   %GT = index.constant {gate} : index
   %UT = index.constant {up} : index
   %GR = index.constant {gate_row} : offset
-  %GE = index.constant {768 * gate_row} : offset
+  %GE = index.scale %N0, %GR : index, offset -> offset
   %UR = index.constant {up_row} : offset
-  %UE = index.constant {768 * up_row} : offset
-  func.call @routed.observe_gate_up_body(%N0,%R0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%gate_out,%up_out) : (index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
+  %UE = index.scale %N0, %UR : index, offset -> offset
+  func.call @routed.observe_gate_up_body(%N0,%R0,%X0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%gate_out,%up_out) : (index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
   kernel.return
 }}
 """

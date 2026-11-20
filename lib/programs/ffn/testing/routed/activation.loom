@@ -63,11 +63,11 @@ kernel.def target(@llm.platform.experts.wave32) @routed.raw_codes(%tag: index) {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.route_sums(%C: index) {
+kernel.def target(@llm.platform.experts.wave32) @routed.route_sums(%C: index, %X: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%C: index, %probabilities: buffer, %weights: buffer, %sums: buffer, %flags: buffer) {
+} launch(%C: index, %X: index, %probabilities: buffer, %weights: buffer, %sums: buffer, %flags: buffer) {
   %thread = kernel.workitem.id<x> : index
   %zero = index.constant 0 : index
   %writer = index.cmp eq, %thread, %zero : index
@@ -77,16 +77,16 @@ kernel.def target(@llm.platform.experts.wave32) @routed.route_sums(%C: index) {
     %origin = index.constant 0 : offset
     %one = index.constant 1 : index
     %eight = index.constant 8 : index
-    %experts = index.constant 128 : index
+    %experts = index.assume %X [range(%X, 128, 256), multiple_of(%X, 128)] : index
     %zf = scalar.constant 0.0 : f32
     %limit = scalar.constant 3.4e+38 : f32
     %yes = scalar.constant true : i1
-    %pv = buffer.view %probabilities[%origin] : buffer -> view<[%C]x128xf32>
+    %pv = buffer.view %probabilities[%origin] : buffer -> view<[%C]x[%X]xf32>
     %wv = buffer.view %weights[%origin] : buffer -> view<[%C]x8xf32>
     %sv = buffer.view %sums[%origin] : buffer -> view<[%C]x2xf32>
     %fv = buffer.view %flags[%origin] : buffer -> view<[%C]xi32>
     %p_sum, %p_valid = scf.for %e = [%zero to %experts step %one](%acc = %zf : f32, %valid = %yes : i1) -> (f32, i1) {
-      %x = view.load %pv[%row, %e] : view<[%C]x128xf32> -> f32
+      %x = view.load %pv[%row, %e] : view<[%C]x[%X]xf32> -> f32
       %finite_nonnegative = scalar.cmpf oge, %x, %zf : f32
       %bounded = scalar.cmpf olt, %x, %limit : f32
       %ok = scalar.andi %finite_nonnegative, %bounded : i1

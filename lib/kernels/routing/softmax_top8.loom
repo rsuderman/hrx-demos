@@ -11,11 +11,11 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 target.decl @llm.platform.experts.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%tokens: index) {
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%tokens: index, %experts: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%tokens_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+} launch(%tokens_arg: index, %experts_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %token_id = kernel.workgroup.id<x> : index
   %token = index.assume %token_id [lt(%token_id, %tokens)] : index
@@ -33,34 +33,36 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
     %c2 = index.constant 2 : index
     %c3 = index.constant 3 : index
     %cHG = index.constant 64 : index
-    %cE = index.constant 128 : index
+    %cE = index.assume %experts_arg [range(%experts_arg, 128, 256), multiple_of(%experts_arg, 128)] : index
     %zero_f = scalar.constant 0.0 : f32
     %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x64x32xf32>
-    %w_view = buffer.view %w[%zero] : buffer -> view<128x64x32xf32>
-    %lg_bytes = index.constant 512 : offset
+    %w_view = buffer.view %w[%zero] : buffer -> view<[%cE]x64x32xf32>
+    %logit_word_bytes = index.constant 4 : offset
+    %lg_bytes = index.scale %cE, %logit_word_bytes : index, offset -> offset
     %lg = buffer.alloca<workgroup> align(16) %lg_bytes : buffer
-    %lg_view = buffer.view %lg[%zero] : buffer -> view<128xf32>
+    %lg_view = buffer.view %lg[%zero] : buffer -> view<[%cE]xf32>
     %first = index.cmp eq, %lane, %c0 : index
-    %cEPW = index.constant 16 : index
+    %eight = index.constant 8 : index
+    %cEPW = index.div %cE, %eight : index
     %e0 = index.mul %wave, %cEPW : index
     %cU = index.constant 4 : index
     scf.for %j = [%c0 to %cEPW step %cU] {
       %e_raw = index.add %e0, %j : index
       %ex0_raw = index.add %e_raw, %c0 : index
-      %ex0 = index.assume %ex0_raw [range(%ex0_raw, 0, 127)] : index
+      %ex0 = index.assume %ex0_raw [range(%ex0_raw, 0, 255)] : index
       %ex1_raw = index.add %e_raw, %c1 : index
-      %ex1 = index.assume %ex1_raw [range(%ex1_raw, 0, 127)] : index
+      %ex1 = index.assume %ex1_raw [range(%ex1_raw, 0, 255)] : index
       %ex2_raw = index.add %e_raw, %c2 : index
-      %ex2 = index.assume %ex2_raw [range(%ex2_raw, 0, 127)] : index
+      %ex2 = index.assume %ex2_raw [range(%ex2_raw, 0, 255)] : index
       %ex3_raw = index.add %e_raw, %c3 : index
-      %ex3 = index.assume %ex3_raw [range(%ex3_raw, 0, 127)] : index
+      %ex3 = index.assume %ex3_raw [range(%ex3_raw, 0, 255)] : index
       %part0, %part1, %part2, %part3 = scf.for %g = [%lane to %cHG step %c32](%acc0 = %zero_f : f32, %acc1 = %zero_f : f32, %acc2 = %zero_f : f32, %acc3 = %zero_f : f32) -> (f32, f32, f32, f32) {
         %bg = index.assume %g [range(%g, 0, 63)] : index
         %xv = vector.load %x_view[%token, %bg, %c0] : view<[%tokens]x64x32xf32> -> vector<32xf32>
-        %wv0 = vector.load %w_view[%ex0, %bg, %c0] : view<128x64x32xf32> -> vector<32xf32>
-        %wv1 = vector.load %w_view[%ex1, %bg, %c0] : view<128x64x32xf32> -> vector<32xf32>
-        %wv2 = vector.load %w_view[%ex2, %bg, %c0] : view<128x64x32xf32> -> vector<32xf32>
-        %wv3 = vector.load %w_view[%ex3, %bg, %c0] : view<128x64x32xf32> -> vector<32xf32>
+        %wv0 = vector.load %w_view[%ex0, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
+        %wv1 = vector.load %w_view[%ex1, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
+        %wv2 = vector.load %w_view[%ex2, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
+        %wv3 = vector.load %w_view[%ex3, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
         %d0 = vector.dotf<reassoc|contract> %wv0, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
         %nx0 = scalar.addf %acc0, %d0 : f32
         %d1 = vector.dotf<reassoc|contract> %wv1, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
@@ -76,10 +78,10 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
       %logit2 = kernel.subgroup.reduce<addf> %part2 : f32
       %logit3 = kernel.subgroup.reduce<addf> %part3 : f32
       scf.if %first {
-        view.store %logit0, %lg_view[%ex0] : f32, view<128xf32>
-        view.store %logit1, %lg_view[%ex1] : f32, view<128xf32>
-        view.store %logit2, %lg_view[%ex2] : f32, view<128xf32>
-        view.store %logit3, %lg_view[%ex3] : f32, view<128xf32>
+        view.store %logit0, %lg_view[%ex0] : f32, view<[%cE]xf32>
+        view.store %logit1, %lg_view[%ex1] : f32, view<[%cE]xf32>
+        view.store %logit2, %lg_view[%ex2] : f32, view<[%cE]xf32>
+        view.store %logit3, %lg_view[%ex3] : f32, view<[%cE]xf32>
       }
     }
 
@@ -93,8 +95,8 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
     // normalized probability ranking/removal retains the donor sentinel.
     %padding_logit = scalar.constant -3.4028234663852886e+38 : f32
     %prob_r, %raw = scf.if %in_range -> (f32, f32) {
-      %be = index.assume %tb [range(%tb, 0, 127)] : index
-      %lgt = view.load %lg_view[%be] : view<128xf32> -> f32
+      %be = index.assume %tb [range(%tb, 0, 255)] : index
+      %lgt = view.load %lg_view[%be] : view<[%cE]xf32> -> f32
       %prob_v = scalar.addf %lgt, %zero_f : f32
 
       %score_v = scalar.addf %prob_v, %zero_f : f32
