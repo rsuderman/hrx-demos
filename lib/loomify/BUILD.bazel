@@ -640,3 +640,15 @@ cc_test(
     ("phi3_configuration_test", False),
     ("phi3_real_assets_test", True),
 ]]
+
+iree_cc_library(
+    name = "padded_attention",
+    srcs = ["padded_attention.cc"],
+    hdrs = ["padded_attention.h"],
+    cxxopts = ["-std=c++17"],
+    visibility = [
+        "//lib/loomify:__pkg__",
+        "//lib/loomify/testing:__pkg__",
+    ],
+    deps = ["//tools/model:gguf_catalog"],
+)

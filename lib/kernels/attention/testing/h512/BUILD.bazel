@@ -1,0 +1,158 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+[genrule(
+    name = "prepare_h" + str(head) + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["prepare_h" + str(head) + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare " + str(head) + " " + str(capacity),
+) for head in [
+    256,
+    512,
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_merge(
+    name = "provider_" + format,
+    testonly = True,
+    srcs = [
+        "programs.loom",
+        "//lib/programs/decoder:padded_attention_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = "prepare_h" + str(head) + "_c" + str(capacity),
+    checks = [":prepare_h" + str(head) + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for head in [
+    256,
+    512,
+] for capacity in [
+    1,
+    17,
+]]
+
+[genrule(
+    name = "attention_g" + str(profile) + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["attention_g" + str(profile) + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ attention " + str(profile) + " " + str(capacity),
+) for profile in [
+    0,
+    1,
+    2,
+    3,
+    4,
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_checks(
+    name = "attention_g" + str(profile) + "_c" + str(capacity),
+    checks = [":attention_g" + str(profile) + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for profile in [
+    0,
+    1,
+    2,
+    3,
+    4,
+] for capacity in [
+    1,
+    17,
+]]
+
+[genrule(
+    name = "publication_g" + str(profile) + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["publication_g" + str(profile) + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ publication " + str(profile) + " " + str(capacity),
+) for profile in [
+    0,
+    1,
+    2,
+    3,
+    4,
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_checks(
+    name = "publication_g" + str(profile) + "_c" + str(capacity),
+    checks = [":publication_g" + str(profile) + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for profile in [
+    0,
+    1,
+    2,
+    3,
+    4,
+] for capacity in [
+    1,
+    17,
+]]
+
+# Actual selected-weight witnesses use the same public matrix/padded operations.
+[loom_merge(
+    name = "actual_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/programs/decoder:padded_attention_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/kernels/epoch:count.loom",
+        "//lib/programs/projection:packed_sources",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/projection/testing:fixture_config.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "prepare_h512_c512_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["prepare_h512_c512_checks.loom"],
+    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare 512 512",
+)
+
+loom_checks(
+    name = "prepare_h512_c512",
+    checks = [":prepare_h512_c512_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)

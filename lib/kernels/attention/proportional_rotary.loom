@@ -1,0 +1,62 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Proportional NeoX keeps H/2 partner separation and denominator H.
+// Caller supplies normalized scratch after a complete-head workgroup barrier.
+template.decl @llm.attention.yarn_frequency_phase(%pair: index, %step: f32, %position: i32, %factor: f32, %low: f32, %high: f32) -> (f32, f32)
+
+template.decl @llm.attention.rope_proportional_value(%H: index, %pairs: index, %step: f32, %position: i32, %lane: index, %input: buffer) -> (f32)
+
+template.def<@llm.attention.rope_proportional_value> device @llm_attention_rope_proportional_value(%H: index, %pairs: index, %step: f32, %position: i32, %lane0: index, %input: buffer) -> (f32) {
+  %lane = index.assume %lane0 [range(%lane0, 0, 511), lt(%lane0, %H)] : index
+  %origin = index.constant 0 : offset
+  %head = buffer.view %input[%origin] : buffer -> view<[%H]xf32>
+  %own = view.load %head[%lane] : view<[%H]xf32> -> f32
+  %two = index.constant 2 : index
+  %half = index.div %H, %two : index
+  %pair = index.rem %lane, %half : index
+  %rotates = index.cmp ult, %pair, %pairs : index
+  %value = scf.if %rotates -> (f32) {
+    %low_half = index.cmp ult, %lane, %half : index
+    %partner = scf.if %low_half -> (index) {
+      %p = index.add %lane, %half : index
+      scf.yield %p : index
+    } else {
+      scf.yield %pair : index
+    }
+    %bounded = index.assume %partner [range(%partner, 0, 511), lt(%partner, %H)] : index
+    %other = view.load %head[%bounded] : view<[%H]xf32> -> f32
+    %one = scalar.constant 1.0 : f32
+    %zero = scalar.constant 0.0 : f32
+    // factor1 gives exact blend1; share staged frequency/angle evaluation.
+    %frequency, %phase = template.apply<@llm.attention.yarn_frequency_phase>(%pair, %step, %position, %one, %zero, %one) : (index, f32, i32, f32, f32, f32) -> (f32, f32)
+    // The unwrapped phase remains observable and staged as specified. The
+    // target recipe requires bounded argument reduction for native trig.
+    // Reduce radians before native approximate trig, as in adjacent RoPE.
+    // Split 2*pi and fused subtraction preserve the phase at large positions.
+    %inv_two_pi = scalar.constant 0.15915494309189535 : f32
+    %two_pi_high = scalar.constant 6.28125 : f32
+    %two_pi_mid = scalar.constant 0.001934051513671875 : f32
+    %two_pi_low = scalar.constant 1.2556659144769252e-06 : f32
+    %turns0 = scalar.mulf %phase, %inv_two_pi : f32
+    %turns = scalar.roundf %turns0 : f32
+    %negative_turns = scalar.negf %turns : f32
+    %after_high = scalar.fmaf %negative_turns, %two_pi_high, %phase : f32
+    %after_mid = scalar.fmaf %negative_turns, %two_pi_mid, %after_high : f32
+    %reduced_angle = scalar.fmaf %negative_turns, %two_pi_low, %after_mid : f32
+    %sine0 = scalar.sinf<afn> %reduced_angle : f32
+    %cosine0 = scalar.cosf<afn> %reduced_angle : f32
+    %a = scalar.mulf %own, %cosine0 : f32
+    %b = scalar.mulf %other, %sine0 : f32
+    %result = scf.if %low_half -> (f32) {
+      %v = scalar.subf %a, %b : f32
+      scf.yield %v : f32
+    } else {
+      %v = scalar.addf %a, %b : f32
+      scf.yield %v : f32
+    }
+    scf.yield %result : f32
+  } else {
+    scf.yield %own : f32
+  }
+  template.return %value : f32
+}

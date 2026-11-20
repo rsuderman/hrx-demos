@@ -1,5 +1,7 @@
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["attention.loom"])
@@ -8,3 +10,24 @@ filegroup(
     name = "implementation_sources",
     srcs = ["attention.loom"],
 )
+
+exports_files(["padded_attention.loom"])
+
+filegroup(
+    name = "padded_attention_sources",
+    srcs = [
+        "padded_attention.loom",
+        "//lib/kernels/attention:padded_rows.loom",
+        "//lib/kernels/attention:proportional_rotary.loom",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+)
+
+[loom_merge(
+    name = "padded_attention" + ("_text" if format == "text" else ""),
+    srcs = [":padded_attention_sources"],
+    output_format = format,
+) for format in [
+    "bc",
+    "text",
+]]

@@ -42,9 +42,20 @@ template.def<@llm.attention.row_f32> device @llm_attention_row_f32(%query_heads:
   template.return
 }
 
+template.decl @llm.attention.row_padded_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
+
 template.def<@llm.attention.row_window_f32> device @llm_attention_row_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer) {
+  // Preserve the original entry's H<=256 lane precondition and dense layout.
+  %old_lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %head_size)] : index
+  %half_bytes = index.constant 2 : offset
+  %row_stride = index.scale %cache_width, %half_bytes : index, offset -> offset
+  template.apply<@llm.attention.row_padded_window_f32>(%query_heads, %key_heads, %head_size, %query_width, %cache_width, %row_stride, %logical_capacity, %window, %pool_capacity, %map_origin, %query_origin, %output_origin, %key_origin, %value_origin, %map, %attention_scale, %position_i32, %head0, %old_lane, %has_gate, %query, %gate, %key_cache, %value_cache, %output) : (index, index, index, index, index, offset, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.attention.row_padded_window_f32> device @llm_attention_row_padded_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer) {
   %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %query_heads)] : index
-  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %head_size)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 511), lt(%lane0, %head_size)] : index
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   // Callers provide positive, divisible GQA head counts and matching widths.
@@ -58,8 +69,6 @@ template.def<@llm.attention.row_window_f32> device @llm_attention_row_window_f32
   %physical_capacity = scf.select %pooled, %pool_capacity, %logical_capacity : index
   %query_view = buffer.view %query[%query_origin] : buffer -> view<[%query_width]xf32>
   %output_view = buffer.view %output[%output_origin] : buffer -> view<[%query_width]xf32>
-  %key_cache_view = buffer.view %key_cache[%key_origin] : buffer -> view<[%physical_capacity]x[%cache_width]xf16>
-  %value_cache_view = buffer.view %value_cache[%value_origin] : buffer -> view<[%physical_capacity]x[%cache_width]xf16>
   %position0 = index.cast %position_i32 : i32 to index
   %position = index.assume %position0 [range(%position0, 0, 262143), lt(%position0, %logical_capacity)] : index
   %context_count0 = index.add %position, %c1 : index
@@ -88,8 +97,13 @@ template.def<@llm.attention.row_window_f32> device @llm_attention_row_window_f32
     %physical = index.assume %physical0 [lt(%physical0, %physical_capacity)] : index
     %cache_column0 = index.add %key_head_base, %lane : index
     %cache_column = index.assume %cache_column0 [range(%cache_column0, 0, 32767), lt(%cache_column0, %cache_width)] : index
-    %key_f16 = view.load %key_cache_view[%physical, %cache_column] : view<[%physical_capacity]x[%cache_width]xf16> -> f16
-    %value_f16 = view.load %value_cache_view[%physical, %cache_column] : view<[%physical_capacity]x[%cache_width]xf16> -> f16
+    %row_bytes = index.scale %physical, %row_stride : index, offset -> offset
+    %key_row = index.add %key_origin, %row_bytes : offset
+    %value_row = index.add %value_origin, %row_bytes : offset
+    %key_cache_view = buffer.view %key_cache[%key_row] : buffer -> view<[%cache_width]xf16>
+    %value_cache_view = buffer.view %value_cache[%value_row] : buffer -> view<[%cache_width]xf16>
+    %key_f16 = view.load %key_cache_view[%cache_column] : view<[%cache_width]xf16> -> f16
+    %value_f16 = view.load %value_cache_view[%cache_column] : view<[%cache_width]xf16> -> f16
     %key = scalar.extf %key_f16 : f16 to f32
     %value = scalar.extf %value_f16 : f16 to f32
     %dot_part0 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %query_value, %key : f32

@@ -1,0 +1,137 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Deterministic independent input construction, not an attention oracle.
+func.def public @h512.fixture_cache(%H: index, %KH: index, %M: index, %P: index, %pages: index, %position: index, %paged: i1, %cache: buffer, %map: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %sixty_four = index.constant 64 : index
+  %origin = index.constant 0 : offset
+  %half_bytes = index.constant 2 : offset
+  %stride = index.scale %M, %half_bytes : index, offset -> offset
+  %plane = index.scale %P, %stride : index, offset -> offset
+  %ko = index.constant 64 : offset
+  %vo = index.add %ko, %plane : offset
+  %keys = buffer.view %cache[%ko] : buffer -> view<[%P]x[%M]xf16>
+  %values = buffer.view %cache[%vo] : buffer -> view<[%P]x[%M]xf16>
+  %entries = buffer.view %map[%origin] : buffer -> view<[%pages]xi32>
+  %previous = index.sub %pages, %one : index
+  %last = index.sub %H, %one : index
+  %seven = index.constant 7 : index
+  %eleven = index.constant 11 : index
+  %thirteen = index.constant 13 : index
+  %zf = scalar.constant 0.0 : f32
+  scf.for %page = [%zero to %pages step %one] {
+    %next = index.add %page, %one : index
+    %mapped = index.rem %next, %pages : index
+    %chosen = scf.select %paged, %mapped, %page : index
+    %word = index.cast %chosen : index to i32
+    view.store %word, %entries[%page] : i32, view<[%pages]xi32>
+  }
+  scf.for %physical = [%zero to %P step %one] {
+    %page = index.div %physical, %sixty_four : index
+    %within = index.rem %physical, %sixty_four : index
+    %prior = index.add %page, %previous : index
+    %logical_page = index.rem %prior, %pages : index
+    %begin = index.mul %logical_page, %sixty_four : index
+    %permuted = index.add %begin, %within : index
+    %logical = scf.select %paged, %permuted, %physical : index
+    %future = index.cmp ugt, %logical, %position : index
+    %first = index.cmp eq, %logical, %zero : index
+    %key_mod = index.rem %logical, %seven : index
+    %value_mod = index.rem %logical, %thirteen : index
+    %key_i = index.cast %key_mod : index to i32
+    %value_i = index.cast %value_mod : index to i32
+    %key_f = scalar.uitofp %key_i : i32 to f32
+    %value_f = scalar.uitofp %value_i : i32 to f32
+    scf.for %head = [%zero to %KH step %one] {
+      %head_i = index.cast %head : index to i32
+      %head_f = scalar.uitofp %head_i : i32 to f32
+      %one_sixteenth = scalar.constant 0.0625 : f32
+      %one_thirtysecond = scalar.constant 0.03125 : f32
+      %quarter = scalar.constant 0.25 : f32
+      %three = scalar.constant 3.0 : f32
+      %centered = scalar.subf %key_f, %three : f32
+      %key_term = scalar.mulf %centered, %one_sixteenth : f32
+      %head_key = scalar.mulf %head_f, %one_thirtysecond : f32
+      %key = scalar.addf %key_term, %head_key : f32
+      %head_value = scalar.mulf %head_f, %quarter : f32
+      %token_value = scalar.mulf %value_f, %one_thirtysecond : f32
+      %base_first = scalar.constant 32.0 : f32
+      %base_normal = scalar.constant 2.0 : f32
+      %base_future = scalar.constant 1000.0 : f32
+      %ordinary = scf.select %first, %base_first, %base_normal : f32
+      %base = scf.select %future, %base_future, %ordinary : f32
+      %base_token = scalar.addf %base, %token_value : f32
+      %base_head = scalar.addf %base_token, %head_value : f32
+      %head_start = index.mul %head, %H : index
+      scf.for %lane = [%zero to %H step %one] {
+        %column = index.add %head_start, %lane : index
+        %key_lane = index.cmp eq, %lane, %last : index
+        %key_component = scf.select %key_lane, %key, %zf : f32
+        %key16 = scalar.fptrunc %key_component : f32 to f16
+        view.store %key16, %keys[%physical, %column] : f16, view<[%P]x[%M]xf16>
+        %component_i = index.rem %lane, %eleven : index
+        %component32 = index.cast %component_i : index to i32
+        %component = scalar.uitofp %component32 : i32 to f32
+        %component_term = scalar.mulf %component, %one_sixteenth : f32
+        %value = scalar.addf %base_head, %component_term : f32
+        %value16 = scalar.fptrunc %value : f32 to f16
+        view.store %value16, %values[%physical, %column] : f16, view<[%P]x[%M]xf16>
+      }
+    }
+  }
+  func.return
+}
+
+func.decl @llm.decoder.position(%row: index, %C: index, %capacity: index, %origin: offset, %control: buffer) -> (i1, index)
+
+func.decl @llm.attention.unweighted_head_rms(%raw: f32, %divisor: f32, %epsilon: f32) -> (f32)
+
+func.def public inline @h512.observe_vnorm(%C: index, %heads: index, %H: index, %capacity: index, %epsilon: f32, %control: buffer, %input: buffer, %output: buffer) {
+  %r = kernel.workgroup.id<y> : index
+  %g = kernel.workgroup.id<x> : index
+  %l = kernel.workitem.id<x> : index
+  %row = index.assume %r [range(%r, 0, 511), lt(%r, %C)] : index
+  %head = index.assume %g [range(%g, 0, 127), lt(%g, %heads)] : index
+  %lane = index.assume %l [range(%l, 0, 511), lt(%l, %H)] : index
+  %origin = index.constant 0 : offset
+  %valid, %position = func.call @llm.decoder.position(%row, %C, %capacity, %origin, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  %out = buffer.view %output[%origin] : buffer -> view<[%C]x[%heads]x[%H]xf32>
+  %value = scf.if %valid -> (f32) {
+    %in = buffer.view %input[%origin] : buffer -> view<[%C]x[%heads]x[%H]xf32>
+    %raw = view.load %in[%row, %head, %lane] : view<[%C]x[%heads]x[%H]xf32> -> f32
+    %h32 = index.cast %H : index to i32
+    %divisor = scalar.uitofp %h32 : i32 to f32
+    %normal = func.call @llm.attention.unweighted_head_rms(%raw, %divisor, %epsilon) : (f32, f32, f32) -> (f32)
+    scf.yield %normal : f32
+  } else {
+    %zero = scalar.constant 0.0 : f32
+    scf.yield %zero : f32
+  }
+  view.store %value, %out[%row, %head, %lane] : f32, view<[%C]x[%heads]x[%H]xf32>
+  func.return
+}
+
+kernel.def @h512.observe_vnorm_h256(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %capacity: index, %epsilon: f32, %control: buffer, %input: buffer, %output: buffer) {
+  %H = index.constant 256 : index
+  func.call @h512.observe_vnorm(%C, %heads, %H, %capacity, %epsilon, %control, %input, %output) : (index, index, index, index, f32, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @h512.observe_vnorm_h512(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %capacity: index, %epsilon: f32, %control: buffer, %input: buffer, %output: buffer) {
+  %H = index.constant 512 : index
+  func.call @h512.observe_vnorm(%C, %heads, %H, %capacity, %epsilon, %control, %input, %output) : (index, index, index, index, f32, buffer, buffer, buffer)
+  kernel.return
+}

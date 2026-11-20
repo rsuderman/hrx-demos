@@ -404,3 +404,29 @@ iree_cc_library(
     visibility = ["//visibility:public"],
     deps = ["//tools/model:model_descriptor"],
 )
+
+cc_test(
+    name = "padded_attention_test",
+    size = "small",
+    srcs = ["padded_attention_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/serving:ordinary_prepare.loom",
+        "//lib/programs/decoder:padded_attention.loom",
+        "//lib/programs/decoder:padded_attention",
+        "//lib/programs/decoder:padded_attention_text",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:padded_attention",
+        "//lib/loomify:native_linking",
+        "//lib/loomify:token_policy",
+        "//lib/loomify/testing:prepare_vm",
+        "//tools/model:gguf_catalog",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/vm",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
