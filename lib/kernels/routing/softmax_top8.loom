@@ -5,6 +5,8 @@
 // Active math, split metadata, reductions and precision retain donor semantics.
 // Fixed-capacity uniform count guards are the maintained wrapper adaptation.
 
+func.decl @llm.routing.project_f32(%tokens: index, %token: index, %experts: index, %width: index, %input: buffer, %router: buffer, %logits: buffer)
+
 func.decl @llm.routing.normalize_selected(%probability: f32, %total: f32) -> (f32)
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
@@ -23,68 +25,16 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
   %multiplier = index.constant 1 : index
   %active = func.call @llm.experts.active(%tokens, %multiplier, %token, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
-    %wave_id = kernel.subgroup.id : index
-    %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
-    %lane_id = kernel.subgroup.lane.id : index
-    %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
     %zero = index.constant 0 : offset
     %c0 = index.constant 0 : index
     %c1 = index.constant 1 : index
-    %c32 = index.constant 32 : index
-    %c2 = index.constant 2 : index
-    %c3 = index.constant 3 : index
-    %cHG = index.div %width, %c32 : index
     %cE = index.assume %experts_arg [range(%experts_arg, 64, 256), multiple_of(%experts_arg, 64)] : index
     %zero_f = scalar.constant 0.0 : f32
-    %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x[%cHG]x32xf32>
-    %w_view = buffer.view %w[%zero] : buffer -> view<[%cE]x[%cHG]x32xf32>
     %logit_word_bytes = index.constant 4 : offset
     %lg_bytes = index.scale %cE, %logit_word_bytes : index, offset -> offset
     %lg = buffer.alloca<workgroup> align(16) %lg_bytes : buffer
     %lg_view = buffer.view %lg[%zero] : buffer -> view<[%cE]xf32>
-    %first = index.cmp eq, %lane, %c0 : index
-    %eight = index.constant 8 : index
-    %cEPW = index.div %cE, %eight : index
-    %e0 = index.mul %wave, %cEPW : index
-    %cU = index.constant 4 : index
-    scf.for %j = [%c0 to %cEPW step %cU] {
-      %e_raw = index.add %e0, %j : index
-      %ex0_raw = index.add %e_raw, %c0 : index
-      %ex0 = index.assume %ex0_raw [range(%ex0_raw, 0, 255)] : index
-      %ex1_raw = index.add %e_raw, %c1 : index
-      %ex1 = index.assume %ex1_raw [range(%ex1_raw, 0, 255)] : index
-      %ex2_raw = index.add %e_raw, %c2 : index
-      %ex2 = index.assume %ex2_raw [range(%ex2_raw, 0, 255)] : index
-      %ex3_raw = index.add %e_raw, %c3 : index
-      %ex3 = index.assume %ex3_raw [range(%ex3_raw, 0, 255)] : index
-      %part0, %part1, %part2, %part3 = scf.for %g = [%lane to %cHG step %c32](%acc0 = %zero_f : f32, %acc1 = %zero_f : f32, %acc2 = %zero_f : f32, %acc3 = %zero_f : f32) -> (f32, f32, f32, f32) {
-        %bg = index.assume %g [range(%g, 0, 71), lt(%g, %cHG)] : index
-        %xv = vector.load %x_view[%token, %bg, %c0] : view<[%tokens]x[%cHG]x32xf32> -> vector<32xf32>
-        %wv0 = vector.load %w_view[%ex0, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
-        %wv1 = vector.load %w_view[%ex1, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
-        %wv2 = vector.load %w_view[%ex2, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
-        %wv3 = vector.load %w_view[%ex3, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
-        %d0 = vector.dotf<reassoc|contract> %wv0, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
-        %nx0 = scalar.addf %acc0, %d0 : f32
-        %d1 = vector.dotf<reassoc|contract> %wv1, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
-        %nx1 = scalar.addf %acc1, %d1 : f32
-        %d2 = vector.dotf<reassoc|contract> %wv2, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
-        %nx2 = scalar.addf %acc2, %d2 : f32
-        %d3 = vector.dotf<reassoc|contract> %wv3, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
-        %nx3 = scalar.addf %acc3, %d3 : f32
-        scf.yield %nx0, %nx1, %nx2, %nx3 : f32, f32, f32, f32
-      }
-      %logit0 = kernel.subgroup.reduce<addf> %part0 : f32
-      %logit1 = kernel.subgroup.reduce<addf> %part1 : f32
-      %logit2 = kernel.subgroup.reduce<addf> %part2 : f32
-      %logit3 = kernel.subgroup.reduce<addf> %part3 : f32
-      scf.if %first {
-        view.store %logit0, %lg_view[%ex0] : f32, view<[%cE]xf32>
-        view.store %logit1, %lg_view[%ex1] : f32, view<[%cE]xf32>
-        view.store %logit2, %lg_view[%ex2] : f32, view<[%cE]xf32>
-        view.store %logit3, %lg_view[%ex3] : f32, view<[%cE]xf32>
-      }
-    }
+    func.call @llm.routing.project_f32(%tokens, %token, %cE, %width, %x, %w, %lg) : (index, index, index, index, buffer, buffer, buffer)
 
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     %t0 = kernel.workitem.id<x> : index

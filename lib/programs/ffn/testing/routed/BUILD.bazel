@@ -228,6 +228,7 @@ _FORMAT_CHECKS = ["wire"] + [
 cc_test(
     name = "materialization_test",
     size = "small",
+    timeout = "moderate",
     srcs = ["materialization_test.cc"],
     copts = ["-std=c++17"],
     data = [
@@ -358,3 +359,99 @@ _G2A_CASES = [
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 ) for name, _ in _G2A_CASES]
+
+# Independent fixed-logit and projection-to-selection contracts remain separate.
+[genrule(
+    name = "sigmoid_" + policy + "_" + mode + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "real_weight_fixtures.py",
+        "sigmoid_fixtures.py",
+    ],
+    outs = ["sigmoid_" + policy + "_" + mode + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ " + policy + " " + mode + " " + str(capacity),
+) for policy in [
+    "lfm",
+    "flint",
+    "laguna",
+] for mode in [
+    "fixed",
+    "projected",
+] for capacity in [
+    1,
+    17,
+    512,
+]]
+
+[loom_merge(
+    name = "sigmoid_provider_" + format,
+    testonly = True,
+    srcs = [
+        "sigmoid.loom",
+        "//lib/programs/ffn:routed_selection_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = "sigmoid_" + policy + "_" + mode + "_c" + str(capacity),
+    checks = [":sigmoid_" + policy + "_" + mode + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sigmoid_provider",
+) for policy in [
+    "lfm",
+    "flint",
+    "laguna",
+] for mode in [
+    "fixed",
+    "projected",
+] for capacity in [
+    1,
+    17,
+    512,
+]]
+
+cc_test(
+    name = "sigmoid_materialization_test",
+    size = "small",
+    srcs = ["sigmoid_materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:routed_selection",
+        "//lib/programs/ffn:routed_selection_text",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:native_linking",
+        "//tools/model:gguf_catalog",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
+genrule(
+    name = "sigmoid_clamp_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "real_weight_fixtures.py",
+        "sigmoid_fixtures.py",
+    ],
+    outs = ["sigmoid_clamp_checks.loom"],
+    cmd = "python3 $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ flint clamp 1",
+)
+
+loom_checks(
+    name = "sigmoid_clamp",
+    checks = [":sigmoid_clamp_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sigmoid_provider",
+)

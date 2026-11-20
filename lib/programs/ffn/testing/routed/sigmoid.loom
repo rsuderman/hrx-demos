@@ -1,0 +1,178 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Fixed-logit tests call the genuine production score and selection helpers.
+func.decl @llm.routing.sigmoid_score(%logit: f32, %bias: f32) -> (f32, f32)
+
+func.decl @llm.routing.sigmoid_select(%tokens: index, %token: index, %experts: index, %topk: index, %scale: f32, %biased: i1, %lg: buffer, %bias: buffer, %ids: buffer, %weights: buffer)
+
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+target.decl @llm.platform.experts.wave32
+
+kernel.def target(@llm.platform.experts.wave32) @routed.fixed_sigmoid(%C: index, %X: index, %T: index, %bias_flag: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %X: index, %T: index, %bias_flag: index, %scale: f32, %count: buffer, %logits: buffer, %bias: buffer, %ids: buffer, %weights: buffer, %probabilities: buffer, %scores: buffer) {
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %C)] : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%C, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %biased = index.cmp ne, %bias_flag, %zero : index
+  %in_experts = index.cmp ult, %thread, %X : index
+  %p = buffer.view %probabilities[%origin] : buffer -> view<[%C]x[%X]xf32>
+  %s = buffer.view %scores[%origin] : buffer -> view<[%C]x[%X]xf32>
+  scf.if %active {
+    %four = index.constant 4 : offset
+    %bytes = index.scale %X, %four : index, offset -> offset
+    %local = buffer.alloca<workgroup> align(16) %bytes : buffer
+    scf.if %in_experts {
+      %input = buffer.view %logits[%origin] : buffer -> view<[%C]x[%X]xf32>
+      %local_view = buffer.view %local[%origin] : buffer -> view<[%X]xf32>
+      %logit = view.load %input[%row, %thread] : view<[%C]x[%X]xf32> -> f32
+      view.store %logit, %local_view[%thread] : f32, view<[%X]xf32>
+      %correction = scf.if %biased -> (f32) {
+        %b = buffer.view %bias[%origin] : buffer -> view<[%X]xf32>
+        %value = view.load %b[%thread] : view<[%X]xf32> -> f32
+        scf.yield %value : f32
+      } else {
+        %none = scalar.constant 0.0 : f32
+        scf.yield %none : f32
+      }
+      %probability, %score = func.call @llm.routing.sigmoid_score(%logit, %correction) : (f32, f32) -> (f32, f32)
+      view.store %probability, %p[%row, %thread] : f32, view<[%C]x[%X]xf32>
+      view.store %score, %s[%row, %thread] : f32, view<[%C]x[%X]xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    func.call @llm.routing.sigmoid_select(%C, %row, %X, %T, %scale, %biased, %local, %bias, %ids, %weights) : (index, index, index, index, f32, i1, buffer, buffer, buffer, buffer)
+  } else {
+    %zf = scalar.constant 0.0 : f32
+    scf.if %in_experts {
+      view.store %zf, %p[%row, %thread] : f32, view<[%C]x[%X]xf32>
+      view.store %zf, %s[%row, %thread] : f32, view<[%C]x[%X]xf32>
+    }
+    %selected = index.cmp ult, %thread, %T : index
+    scf.if %selected {
+      %i = buffer.view %ids[%origin] : buffer -> view<[%C]x[%T]xi32>
+      %w = buffer.view %weights[%origin] : buffer -> view<[%C]x[%T]xf32>
+      %zi = scalar.constant 0 : i32
+      view.store %zi, %i[%row, %thread] : i32, view<[%C]x[%T]xi32>
+      view.store %zf, %w[%row, %thread] : f32, view<[%C]x[%T]xf32>
+    }
+  }
+  kernel.return
+}
+
+// Observe the genuine projection and score seams without replacing routing.
+func.decl @llm.routing.project_f32(%C: index, %row: index, %X: index, %width: index, %input: buffer, %router: buffer, %logits: buffer)
+
+kernel.def target(@llm.platform.experts.wave32) @routed.projected_scores(%C: index, %X: index, %bias_flag: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %X: index, %bias_flag: index, %count: buffer, %input: buffer, %router: buffer, %bias: buffer, %logits: buffer, %probabilities: buffer, %scores: buffer) {
+  %r = kernel.workgroup.id<x> : index
+  %row = index.assume %r [lt(%r, %C)] : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %active = func.call @llm.experts.active(%C, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %in_experts = index.cmp ult, %thread, %X : index
+  %l = buffer.view %logits[%origin] : buffer -> view<[%C]x[%X]xf32>
+  %p = buffer.view %probabilities[%origin] : buffer -> view<[%C]x[%X]xf32>
+  %s = buffer.view %scores[%origin] : buffer -> view<[%C]x[%X]xf32>
+  scf.if %active {
+    %four = index.constant 4 : offset
+    %bytes = index.scale %X, %four : index, offset -> offset
+    %local = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %width = index.constant 2048 : index
+    func.call @llm.routing.project_f32(%C, %row, %X, %width, %input, %router, %local) : (index, index, index, index, buffer, buffer, buffer)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %in_experts {
+      %lg = buffer.view %local[%origin] : buffer -> view<[%X]xf32>
+      %logit = view.load %lg[%thread] : view<[%X]xf32> -> f32
+      %biased = index.cmp ne, %bias_flag, %zero : index
+      %correction = scf.if %biased -> (f32) {
+        %b = buffer.view %bias[%origin] : buffer -> view<[%X]xf32>
+        %value = view.load %b[%thread] : view<[%X]xf32> -> f32
+        scf.yield %value : f32
+      } else {
+        %none = scalar.constant 0.0 : f32
+        scf.yield %none : f32
+      }
+      %probability, %score = func.call @llm.routing.sigmoid_score(%logit, %correction) : (f32, f32) -> (f32, f32)
+      view.store %logit, %l[%row, %thread] : f32, view<[%C]x[%X]xf32>
+      view.store %probability, %p[%row, %thread] : f32, view<[%C]x[%X]xf32>
+      view.store %score, %s[%row, %thread] : f32, view<[%C]x[%X]xf32>
+    }
+  } else {
+    scf.if %in_experts {
+      %none = scalar.constant 0.0 : f32
+      view.store %none, %l[%row, %thread] : f32, view<[%C]x[%X]xf32>
+      view.store %none, %p[%row, %thread] : f32, view<[%C]x[%X]xf32>
+      view.store %none, %s[%row, %thread] : f32, view<[%C]x[%X]xf32>
+    }
+  }
+  kernel.return
+}
+
+// Independent scalar references author per-element lo/hi before execution.
+kernel.def target(@llm.platform.experts.wave32) @routed.within_intervals(%N: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%N, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%N: index, %actual: buffer, %bounds: buffer, %flags: buffer) {
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %N)] : index
+  %thread = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %writer = index.cmp eq, %thread, %zero : index
+  scf.if %writer {
+    %origin = index.constant 0 : offset
+    %a = buffer.view %actual[%origin] : buffer -> view<[%N]xf32>
+    %b = buffer.view %bounds[%origin] : buffer -> view<[%N]x2xf32>
+    %f = buffer.view %flags[%origin] : buffer -> view<[%N]xi32>
+    %value = view.load %a[%row] : view<[%N]xf32> -> f32
+    %low = view.load %b[%row, 0] : view<[%N]x2xf32> -> f32
+    %high = view.load %b[%row, 1] : view<[%N]x2xf32> -> f32
+    %above = scalar.cmpf oge, %value, %low : f32
+    %below = scalar.cmpf ole, %value, %high : f32
+    %ok = scalar.andi %above, %below : i1
+    %one_i = scalar.constant 1 : i32
+    %zero_i = scalar.constant 0 : i32
+    %flag = scf.select %ok, %one_i, %zero_i : i32
+    view.store %flag, %f[%row] : i32, view<[%N]xi32>
+  }
+  kernel.return
+}
+
+func.decl @llm.routing.normalize_selected(%probability: f32, %total: f32) -> (f32)
+
+kernel.def target(@llm.platform.experts.wave32) @routed.selected_clamp() {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%values: buffer, %weights: buffer) {
+  %thread = kernel.workitem.id<x> : index
+  %eight = index.constant 8 : index
+  %active = index.cmp ult, %thread, %eight : index
+  scf.if %active {
+    %slot = index.assume %thread [range(%thread, 0, 7)] : index
+    %origin = index.constant 0 : offset
+    %input = buffer.view %values[%origin] : buffer -> view<8x3xf32>
+    %output = buffer.view %weights[%origin] : buffer -> view<8xf32>
+    %p = view.load %input[%slot, 0] : view<8x3xf32> -> f32
+    %sum = view.load %input[%slot, 1] : view<8x3xf32> -> f32
+    %scale = view.load %input[%slot, 2] : view<8x3xf32> -> f32
+    %normalized = func.call @llm.routing.normalize_selected(%p, %sum) : (f32, f32) -> (f32)
+    %weight = scalar.mulf %normalized, %scale : f32
+    view.store %weight, %output[%slot] : f32, view<8xf32>
+  }
+  kernel.return
+}

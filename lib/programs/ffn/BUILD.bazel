@@ -81,3 +81,25 @@ filegroup(
     "bc",
     "text",
 ]]
+
+exports_files(["routed_selection.loom"])
+
+filegroup(
+    name = "routed_selection_sources",
+    srcs = [
+        "routed_selection.loom",
+        "//lib/kernels/routing:project_f32.loom",
+        "//lib/kernels/routing:sigmoid_topk.loom",
+        "//lib/kernels/routing:selected_weights.loom",
+        "//lib/kernels/experts:common.loom",
+    ],
+)
+
+[loom_merge(
+    name = "routed_selection" + ("_text" if format == "text" else ""),
+    srcs = [":routed_selection_sources"],
+    output_format = format,
+) for format in [
+    "bc",
+    "text",
+]]
