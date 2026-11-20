@@ -125,16 +125,20 @@ struct Loader {
 };
 
 uint64_t Product(uint64_t a, uint64_t b);
+enum class DecoderCausality { kCausal, kNoncausal };
 void ReadDecoderDimensions(const Loader &, ModelDescriptor &,
                            bool allow_zero_kv = false,
-                           bool allow_auxiliary_tail = false);
+                           bool allow_auxiliary_tail = false,
+                           DecoderCausality = DecoderCausality::kCausal);
+void LoadLfm3Backbone(const Loader &, ModelDescriptor &, DecoderCausality);
 const char *Qwen35TensorSuffix(std::string_view role, bool is_layer);
 void LoadQwen35Backbone(const Loader &, ModelDescriptor &, bool routed);
 void ReadDecoderGeometry(const Loader &, ModelDescriptor &,
                          bool allow_zero_kv = false,
                          bool allow_auxiliary_tail = false,
                          const char *ffn_key = "feed_forward_length",
-                         bool allow_unequal_head_widths = false);
+                         bool allow_unequal_head_widths = false,
+                         DecoderCausality = DecoderCausality::kCausal);
 void ReadRope(const Loader &, ModelDescriptor &, double base);
 void BindGlobals(const Loader &, ModelDescriptor &);
 void BindFeedForward(const Loader &, const ModelDescriptor &,

@@ -29,6 +29,17 @@ def copy(name, destination, size):
 """
 
 
+class SparseInput:
+    """Initialize selected rows in a full physical table without a huge blob."""
+
+    def __init__(self, size, segments):
+        self.size = size
+        self.segments = segments
+
+    def __len__(self):
+        return self.size
+
+
 class Fixtures:
     def __init__(self):
         self.parts = [
@@ -49,6 +60,26 @@ kernel.decl @d1.nonfinite_groups(%questions:index) launch(%groups:index,%labels:
         )
         args = ",".join("%" + k for k in inputs) + ",%output"
         for key, data in {**inputs, "expected": floats(expected)}.items():
+            if isinstance(data, SparseInput):
+                pieces = []
+                for i, (offset, wire) in enumerate(data.segments):
+                    symbol = f"{name}.{key}_{i}"
+                    self.parts.append(
+                        f'global.rodata.def @{symbol} = bytes("{wire.hex()}")\n'
+                    )
+                    pieces.append(
+                        f" %src{i} = global.load @{symbol} : buffer\n"
+                        f" %z{i} = index.constant 0 : offset\n"
+                        f" %dst{i} = index.constant {offset} : offset\n"
+                        f" %size{i} = index.constant {len(wire)} : offset\n"
+                        f" buffer.copy %src{i}[%z{i}], %{key}[%dst{i}], %size{i}\n"
+                    )
+                self.parts.append(
+                    f"func.def @{name}.init_{key}(%{key}:buffer) {{\n"
+                    + "".join(pieces)
+                    + " func.return\n}\n"
+                )
+                continue
             self.parts.append(
                 f'global.rodata.def @{name}.{key} = bytes("{data.hex()}")\n'
             )

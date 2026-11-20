@@ -1,0 +1,84 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Selected tied-Q6 label rows over the actual F32 final hidden, without Q8/F16.
+template.decl @ggml.q6k.f32_vector4(%weight: buffer, %row_origin: offset, %block: index, %group: index, %packet: index) -> (vector<4xf32>)
+
+kernel.def @d1.label_logits_q6(%labels0: index) {
+  %labels = index.assume %labels0 [range(%labels0, 1, 2048)] : index
+  %threads = index.constant 64 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%labels, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %count: buffer, %records: buffer, %hidden: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %labels0 = kernel.workgroup.count<x> : index
+  %labels = index.assume %labels0 [range(%labels0, 1, 2048)] : index
+  %label0 = kernel.workgroup.id<x> : index
+  %label = index.assume %label0 [range(%label0, 0, 2047), lt(%label0, %labels)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 63)] : index
+  %origin = index.constant 0 : offset
+  %z32 = scalar.constant 0 : i32
+  %vocab32 = scalar.constant 128000 : i32
+  %n32 = index.cast %rows : index to i32
+  %l32 = index.cast %labels : index to i32
+  %label32 = index.cast %label : index to i32
+  %packet = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active_l = view.load %packet[0] : view<3xi32> -> i32
+  %active_n = view.load %packet[1] : view<3xi32> -> i32
+  %a = scalar.cmpi sge, %active_l, %z32 : i32
+  %b = scalar.cmpi sle, %active_l, %l32 : i32
+  %c = scalar.cmpi sge, %active_n, %z32 : i32
+  %d = scalar.cmpi sle, %active_n, %n32 : i32
+  %e = scalar.cmpi slt, %label32, %active_l : i32
+  %ab = scalar.andi %a, %b : i1
+  %cd = scalar.andi %c, %d : i1
+  %abcd = scalar.andi %ab, %cd : i1
+  %live = scalar.andi %abcd, %e : i1
+  scf.if %live {
+    %ids = buffer.view %records[%origin] : buffer -> view<[%labels]x2xi32>
+    %token32 = view.load %ids[%label, 0] : view<[%labels]x2xi32> -> i32
+    %row32 = view.load %ids[%label, 1] : view<[%labels]x2xi32> -> i32
+    %f = scalar.cmpi sge, %token32, %z32 : i32
+    %g = scalar.cmpi slt, %token32, %vocab32 : i32
+    %h = scalar.cmpi sge, %row32, %z32 : i32
+    %i = scalar.cmpi slt, %row32, %active_n : i32
+    %fg = scalar.andi %f, %g : i1
+    %hi = scalar.andi %h, %i : i1
+    %valid = scalar.andi %fg, %hi : i1
+    scf.if %valid {
+      %token0 = index.cast %token32 : i32 to index
+      %token = index.assume %token0 [range(%token0, 0, 127999)] : index
+      %row0 = index.cast %row32 : i32 to index
+      %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+      %eight = index.constant 8 : index
+      %four = index.constant 4 : index
+      %thirty_two = index.constant 32 : index
+      %block_width = index.constant 256 : index
+      %zero = index.constant 0 : index
+      %one = index.constant 1 : index
+      %row_bytes = index.constant 1680 : offset
+      %row_origin = index.scale %token, %row_bytes : index, offset -> offset
+      %block = index.div %lane, %eight : index
+      %group = index.rem %lane, %eight : index
+      %block_column = index.mul %block, %block_width : index
+      %group_column = index.madd %group, %thirty_two, %block_column : index
+      %x = buffer.view %hidden[%origin] : buffer -> view<[%rows]x2048xf32>
+      %zf = scalar.constant 0.0 : f32
+      %partial = scf.for %p = [%zero to %eight step %one](%acc = %zf : f32) -> (f32) {
+        %column0 = index.madd %p, %four, %group_column : index
+        %column = index.assume %column0 [range(%column0, 0, 2044), multiple_of(%column0, 4)] : index
+        %wv = template.apply<@ggml.q6k.f32_vector4>(%weight, %row_origin, %block, %group, %p) : (buffer, offset, index, index, index) -> (vector<4xf32>)
+        %xv = vector.load %x[%row, %column] : view<[%rows]x2048xf32> -> vector<4xf32>
+        %next = vector.dotf<reassoc|contract> %wv, %xv, %acc : vector<4xf32>, vector<4xf32>, f32
+        scf.yield %next : f32
+      }
+      %sum = kernel.workgroup.reduce<addf> %partial : f32
+      %first = index.cmp eq, %lane, %zero : index
+      scf.if %first {
+        %out = buffer.view %output[%origin] : buffer -> view<[%labels]xf32>
+        view.store %sum, %out[%label] : f32, view<[%labels]xf32>
+      }
+    }
+  }
+  kernel.return
+}

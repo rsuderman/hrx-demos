@@ -1,0 +1,55 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Seven ordered LFM3 taps, with fresh zero history at every question boundary.
+func.decl @d1.question_row(%row: index, %rows: index, %count: buffer, %ranges: buffer) -> (i1, index, index)
+
+kernel.def @d1.shortconv7(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %groups = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %ranges: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %rows0 = kernel.workgroup.count<y> : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %channel0 = index.madd %group, %threads, %lane : index
+  %channel = index.assume %channel0 [range(%channel0, 0, 2047)] : index
+  %valid, %start, %position = func.call @d1.question_row(%row, %rows, %count, %ranges) : (index, index, buffer, buffer) -> (i1, index, index)
+  scf.if %valid {
+    %origin = index.constant 0 : offset
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    %six = index.constant 6 : index
+    %seven = index.constant 7 : index
+    %zf = scalar.constant 0.0 : f32
+    %bcx = buffer.view %input[%origin] : buffer -> view<[%rows]x3x2048xf32>
+    %weights = buffer.view %weight[%origin] : buffer -> view<2048x7xf32>
+    %sum = scf.for %tap = [%zero to %seven step %one](%acc = %zf : f32) -> (f32) unroll {
+      %distance = index.sub %six, %tap : index
+      %present = index.cmp uge, %position, %distance : index
+      %current = scf.if %present -> (f32) {
+        %source0 = index.sub %row, %distance : index
+        %source = index.assume %source0 [range(%source0, 0, 511), lt(%source0, %rows)] : index
+        %b = view.load %bcx[%source, 0, %channel] : view<[%rows]x3x2048xf32> -> f32
+        %x = view.load %bcx[%source, 2, %channel] : view<[%rows]x3x2048xf32> -> f32
+        %product = scalar.mulf %b, %x : f32
+        scf.yield %product : f32
+      } else {
+        scf.yield %zf : f32
+      }
+      %w = view.load %weights[%channel, %tap] : view<2048x7xf32> -> f32
+      %next = scalar.fmaf %w, %current, %acc : f32
+      scf.yield %next : f32
+    }
+    %c = view.load %bcx[%row, 1, %channel] : view<[%rows]x3x2048xf32> -> f32
+    %result = scalar.mulf %c, %sum : f32
+    %out = buffer.view %output[%origin] : buffer -> view<[%rows]x2048xf32>
+    view.store %result, %out[%row, %channel] : f32, view<[%rows]x2048xf32>
+  }
+  kernel.return
+}

@@ -1,0 +1,18 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Current public finite ABI. Request formatting/packing is task-owned control.
+type.decl import("finite", "batch") @FiniteBatch
+
+func.decl import("runner") @execute_2(%stage: i32, %input: hal.buffer, %output: hal.buffer) -> (i64)
+
+func.decl import("finite", "batch_finish") @finite_batch_finish(%batch: ptr<@FiniteBatch>)
+
+func.def public @run(%state: buffer, %stage: i32, %input: hal.buffer, %output: hal.buffer, %batch: ptr<@FiniteBatch>) {
+  %stamp = func.call @execute_2(%stage, %input, %output) : (i32, hal.buffer, hal.buffer) -> (i64)
+  func.return
+}
+
+func.def public @collect_batch(%state: buffer, %batch: ptr<@FiniteBatch>) {
+  func.call @finite_batch_finish(%batch) : (ptr<@FiniteBatch>)
+  func.return
+}

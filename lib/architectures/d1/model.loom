@@ -1,0 +1,91 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One stateless complete-question cohort. No causal cache or decode epoch.
+config.decl @d1.model.token_capacity : index
+
+config.decl @d1.model.question_capacity : index
+
+config.decl @d1.model.group_capacity : index
+
+config.decl @d1.model.label_capacity : index
+
+config.decl @d1.packet.ids_origin : offset
+
+config.decl @d1.packet.token_ranges_origin : offset
+
+config.decl @d1.packet.question_ranges_origin : offset
+
+config.decl @d1.packet.group_ranges_origin : offset
+
+config.decl @d1.packet.label_records_origin : offset
+
+config.decl @lfm3.model.hidden_size : index
+
+config.decl @lfm3.model.vocabulary_size : index
+
+config.decl @lfm3.model.layer_count : index
+
+config.decl @lfm3.model.embedding_tag : index
+
+config.decl @lfm3.model.embedding_weight_bytes : index
+
+kernel.decl @d1.prepare_counts() launch(%rows: index, %input: buffer, %output: buffer)
+
+template.decl @llm.embedding.table_contract(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index)
+
+kernel.decl @llm.embedding.ordinary_f32_kernel(%rows: index) launch(%hidden: index, %vocab: index, %tag: index, %origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer)
+
+command.decl @loomify.d1.layer(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer)
+
+command.decl @loomify.d1.head(%rows: index) launch(%parameters: buffer, %residual: buffer, %tokens: buffer, %labels_count: buffer, %groups_count: buffer, %questions: buffer, %groups: buffer, %labels: buffer, %output: buffer)
+
+command.def @loomify.d1.model() launch(%parameters: buffer, %input: buffer, %output: buffer) {
+  %R = config.get @d1.model.token_capacity : index
+  %Q = config.get @d1.model.question_capacity : index
+  %G = config.get @d1.model.group_capacity : index
+  %L = config.get @d1.model.label_capacity : index
+  %E = config.get @lfm3.model.hidden_size : index
+  %V = config.get @lfm3.model.vocabulary_size : index
+  %layers = config.get @lfm3.model.layer_count : index
+  %tag = config.get @lfm3.model.embedding_tag : index
+  %weight_bytes = config.get @lfm3.model.embedding_weight_bytes : index
+  %ids_origin = config.get @d1.packet.ids_origin : offset
+  %ranges_origin = config.get @d1.packet.token_ranges_origin : offset
+  %questions_origin = config.get @d1.packet.question_ranges_origin : offset
+  %groups_origin = config.get @d1.packet.group_ranges_origin : offset
+  %labels_origin = config.get @d1.packet.label_records_origin : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %label_count_origin = index.constant 32 : offset
+  %group_count_origin = index.constant 48 : offset
+  %count_bytes = index.constant 64 : offset
+  %word = index.constant 4 : offset
+  %counts = buffer.alloca<global> align(256) %count_bytes : buffer
+  kernel.launch @d1.prepare_counts(%R, %input, %counts) : (index, buffer, buffer)
+  %tokens = buffer.view %counts[%origin] : buffer -> view<8xi32>
+  %labels_count = buffer.view %counts[%label_count_origin] : buffer -> view<4xi32>
+  %groups_count = buffer.view %counts[%group_count_origin] : buffer -> view<4xi32>
+  %ids = buffer.view %input[%ids_origin] : buffer -> view<[%R]xi32>
+  %ranges = buffer.view %input[%ranges_origin] : buffer -> view<[%R]x3xi32>
+  %questions = buffer.view %input[%questions_origin] : buffer -> view<[%Q]x3xi32>
+  %groups = buffer.view %input[%groups_origin] : buffer -> view<[%G]x2xi32>
+  %labels = buffer.view %input[%labels_origin] : buffer -> view<[%L]x2xi32>
+  %elements = index.mul %R, %E : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %residual = buffer.alloca<global> align(256) %bytes : buffer
+  %residual_view = buffer.view %residual[%origin] : buffer -> view<[%R]x[%E]xf32>
+  %embedding = command.parameter %parameters, "token_embd.weight" : view<[%weight_bytes]xi8>
+  template.apply<@llm.embedding.table_contract>(%R, %E, %V, %tag, %weight_bytes) : (index, index, index, index, index)
+  kernel.launch @llm.embedding.ordinary_f32_kernel[%R](%E, %V, %tag, %origin, %tokens, %tokens, %ids, %embedding, %residual_view) : [index](index, index, index, offset, view<8xi32>, view<8xi32>, view<[%R]xi32>, view<[%weight_bytes]xi8>, view<[%R]x[%E]xf32>)
+  scf.for %layer = [%zero to %layers step %one] unroll {
+    command.launch @loomify.d1.layer[%layer, %R](%parameters, %residual, %tokens, %ranges) : [index, index](buffer, buffer, view<8xi32>, view<[%R]x3xi32>)
+  }
+  command.launch @loomify.d1.head[%R](%parameters, %residual, %tokens, %labels_count, %groups_count, %questions, %groups, %labels, %output) : [index](buffer, buffer, view<8xi32>, view<4xi32>, view<4xi32>, view<[%Q]x3xi32>, view<[%G]x2xi32>, view<[%L]x2xi32>, buffer)
+  command.return
+}
+
+command.def public @generated.d1_decide() launch(%parameters: buffer, %input: buffer, %output: buffer) {
+  command.launch @loomify.d1.model(%parameters, %input, %output) : (buffer, buffer, buffer)
+  command.return
+}

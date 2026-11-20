@@ -13,6 +13,51 @@ genrule(
     cmd = "python3 $(location fixtures.py) $@",
 )
 
+genrule(
+    name = "numerical_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "numerical_fixtures.py",
+        "//lib/programs/projection/testing/matrix:wide_q6_fixture_encoder",
+    ],
+    outs = ["numerical_checks.loom"],
+    cmd = "python3 $(location numerical_fixtures.py) $@ $(location //lib/programs/projection/testing/matrix:wide_q6_fixture_encoder)",
+)
+
+[loom_merge(
+    name = "numerical_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/attention:normalization.loom",
+        "//lib/kernels/attention:rotary.loom",
+        "//lib/kernels/decision:counts.loom",
+        "//lib/kernels/decision:clear.loom",
+        "//lib/kernels/decision:label_logits.loom",
+        "//lib/kernels/decision:prepare_qk.loom",
+        "//lib/kernels/decision:ranges.loom",
+        "//lib/kernels/decision:shortconv.loom",
+        "//lib/kernels/embedding:q6k_rows.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "numerical_" + format + "_test",
+    srcs = [
+        ":numerical_fixtures",
+        ":numerical_provider_" + format,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for format in [
+    "text",
+    "bc",
+]]
+
 [loom_merge(
     name = "provider_" + format,
     testonly = True,

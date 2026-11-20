@@ -2,18 +2,25 @@
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/lfm3_internal.h"
 namespace hrx::loomify_gguf::internal {
-bool EmitLfm3(const model::ModelDescriptor &m, const std::string &asset,
-              const ConfigurationSettings &s, ConfigurationFacts *out,
-              std::string *error) {
+bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
+                    const ConfigurationSettings &settings,
+                    Lfm3Execution execution, ConfigurationFacts *out,
+                    std::string *error) {
+  const bool decision = execution == Lfm3Execution::kD1Decision;
+  auto s = settings;
+  if (decision)
+    s.token_capacity = s.context_capacity;
   if (!out || asset.empty())
     return Fail(error,
                 "configuration requires output and source asset identity");
   const auto E = m.embedding_width, V = m.vocabulary_size, H = m.key_head_width;
-  if (m.family != "lfm3" || m.layers.empty() || m.layers.size() > 64 ||
-      E < 1024 || E > 8192 || E % 1024 || !V || V > 262144 || H != 128 ||
-      m.value_head_width != H || m.rope.width != H || m.ssm ||
-      !m.short_convolution || m.short_convolution->width != E ||
+  if (m.family != (decision ? "lfm3-d1" : "lfm3") ||
+      bool(m.decision) != decision || m.layers.empty() ||
+      m.layers.size() > 64 || E < 1024 || E > 8192 || E % 1024 || !V ||
+      V > 262144 || H != 128 || m.value_head_width != H || m.rope.width != H ||
+      m.ssm || !m.short_convolution || m.short_convolution->width != E ||
       m.short_convolution->kernel != 7 ||
       m.short_convolution->history_rows != 6 || m.rope.scaling_factor != 1 ||
       (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear") ||
@@ -37,9 +44,17 @@ bool EmitLfm3(const model::ModelDescriptor &m, const std::string &asset,
   p.error = error;
   OrdinaryEmbeddingFacts embedding;
   CanonicalProjectionFacts output;
-  if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding) ||
-      !p.CanonicalProjection(m.globals, "output", E, V, {}, &output) ||
-      !p.Tensor(m.globals, "output_norm", E, 1, {0}) ||
+  if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding))
+    return false;
+  if (decision) {
+    const auto *head = Role(m.globals, "output");
+    if (!head || head->storage_type != 14 ||
+        !p.Tensor(m.globals, "output", E, V, {14}, {}, 2))
+      return false;
+    output = {14, head->byte_size, E, V};
+  } else if (!p.CanonicalProjection(m.globals, "output", E, V, {}, &output))
+    return false;
+  if (!p.Tensor(m.globals, "output_norm", E, 1, {0}) ||
       !p.Tensor(m.globals, "rope_frequencies", H / 2, 1, {0}))
     return false;
   std::vector<std::vector<uint64_t>> info, attention, attention_gate, ffn, conv;
@@ -119,15 +134,6 @@ bool EmitLfm3(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(error, "LFM3 requires attention and convolution layers");
   if (!localbase)
     localbase = m.rope.base;
-  const auto history = std::max<uint64_t>(s.token_capacity, 129),
-             pool = (s.context_capacity + 63) / 64 * 64;
-  const auto base = 768 + 4 * history;
-  uint64_t kvbytes, historybytes, historybase;
-  if (!Product(na, 2 * pool * KV * 2, &kvbytes) ||
-      !Sum(base, kvbytes, &historybase) ||
-      !Product(nc, 6 * E * 4, &historybytes) ||
-      historybytes > uint64_t(INT64_MAX) - historybase)
-    return Fail(error, "LFM3 state extent overflow");
   for (const auto &fact : std::vector<std::pair<const char *, uint64_t>>{
            {"hidden_size", E},
            {"vocabulary_size", V},
@@ -138,7 +144,6 @@ bool EmitLfm3(const model::ModelDescriptor &m, const std::string &asset,
            {"query_heads", QH},
            {"kv_heads", KH},
            {"head_size", H},
-           {"history_capacity", history},
            {"embedding_weight_bytes", embedding.weight_bytes},
            {"embedding_tag", embedding.storage_tag},
            {"output_weight_bytes", output.weight_bytes},
@@ -150,16 +155,51 @@ bool EmitLfm3(const model::ModelDescriptor &m, const std::string &asset,
   p.Real("lfm3.model.attention_scale", float(1 / std::sqrt(double(H))));
   p.Real("lfm3.model.rope_log_step", float(-2 * std::log(m.rope.base) / H));
   p.Real("lfm3.model.rope_log_step_swa", float(-2 * std::log(localbase) / H));
-  p.Index("runner.lfm3.prefill_token_count", s.token_capacity);
-  p.Index("lfm3.shortconv.taps", 7);
-  p.Index("lfm3.shortconv.history_base", historybase, "offset");
-  p.Index("lfm3.attention.cache_capacity", s.context_capacity);
-  p.Index("lfm3.attention.pool_capacity", pool);
-  p.Index("lfm3.attention.cache_base", base, "offset");
-  p.Index("lfm3.attention.map_origin", 2048, "offset");
-  p.Index("qwen38.greedy_argmax.output_capacity", V);
-  p.OrdinaryPreparation(E, na, KV, history, s.token_capacity,
-                        s.context_capacity, pool, base, 2048, historybytes);
+  if (decision) {
+    uint64_t ids_bytes, ranges_bytes, ranges_origin, questions_origin,
+        groups_origin, labels_origin, input_bytes;
+    if (!Product(s.context_capacity, 4, &ids_bytes) ||
+        !Product(s.context_capacity, 12, &ranges_bytes) ||
+        !Sum(16, ids_bytes, &ranges_origin) ||
+        !Sum(ranges_origin, ranges_bytes, &questions_origin) ||
+        !Sum(questions_origin, 32 * 12, &groups_origin) ||
+        !Sum(groups_origin, 256 * 8, &labels_origin) ||
+        !Sum(labels_origin, 2048 * 8, &input_bytes))
+      return Fail(error, "D1 packet extent overflow");
+    p.Index("d1.model.token_capacity", s.context_capacity);
+    p.Index("d1.model.question_capacity", 32);
+    p.Index("d1.model.group_capacity", 256);
+    p.Index("d1.model.label_capacity", 2048);
+    p.Real("d1.model.temperature", float(m.decision->noul_temperature));
+    p.Index("d1.packet.ids_origin", 16, "offset");
+    p.Index("d1.packet.token_ranges_origin", ranges_origin, "offset");
+    p.Index("d1.packet.question_ranges_origin", questions_origin, "offset");
+    p.Index("d1.packet.group_ranges_origin", groups_origin, "offset");
+    p.Index("d1.packet.label_records_origin", labels_origin, "offset");
+    p.Index("d1.packet.input_bytes", input_bytes, "offset");
+    p.Index("d1.packet.output_bytes", 256 * 4, "offset");
+  } else {
+    const auto history = std::max<uint64_t>(s.token_capacity, 129),
+               pool = (s.context_capacity + 63) / 64 * 64;
+    const auto base = 768 + 4 * history;
+    uint64_t kvbytes, historybytes, historybase;
+    if (!Product(na, 2 * pool * KV * 2, &kvbytes) ||
+        !Sum(base, kvbytes, &historybase) ||
+        !Product(nc, 6 * E * 4, &historybytes) ||
+        historybytes > uint64_t(INT64_MAX) - historybase)
+      return Fail(error, "LFM3 state extent overflow");
+    p.Index("lfm3.model.history_capacity", history);
+    p.Index("runner.lfm3.prefill_token_count", s.token_capacity);
+    p.Index("lfm3.shortconv.taps", 7);
+    p.Index("lfm3.shortconv.history_base", historybase, "offset");
+    p.Index("lfm3.attention.cache_capacity", s.context_capacity);
+    p.Index("lfm3.attention.pool_capacity", pool);
+    p.Index("lfm3.attention.cache_base", base, "offset");
+    p.Index("lfm3.attention.map_origin", 2048, "offset");
+    p.Index("qwen38.greedy_argmax.output_capacity", V);
+    p.OrdinaryPreparation(E, na, KV, history, s.token_capacity,
+                          s.context_capacity, pool, base, 2048, historybytes);
+  }
   p.ProjectionCapacities();
   p.Lookup("loomify.config.layer_info", info);
   p.Lookup("loomify.config.layer_attention", attention);
@@ -171,5 +211,10 @@ bool EmitLfm3(const model::ModelDescriptor &m, const std::string &asset,
   if (error)
     error->clear();
   return true;
+}
+bool EmitLfm3(const model::ModelDescriptor &m, const std::string &asset,
+              const ConfigurationSettings &s, ConfigurationFacts *out,
+              std::string *error) {
+  return EmitLfm3Family(m, asset, s, Lfm3Execution::kCausalText, out, error);
 }
 } // namespace hrx::loomify_gguf::internal

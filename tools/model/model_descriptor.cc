@@ -26,7 +26,8 @@ void RejectHeadNorms(const Loader &l, std::string_view architecture) {
 }
 void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
                          bool allow_zero_kv, bool allow_auxiliary_tail,
-                         const char *ffn_key, bool allow_unequal_head_widths) {
+                         const char *ffn_key, bool allow_unequal_head_widths,
+                         DecoderCausality causality) {
   const auto auxiliary = l.Int("nextn_predict_layers", 0, false);
   if (auxiliary && !allow_auxiliary_tail)
     l.Fail("unsupported MoE/MTP feature: " + l.prefix + "nextn_predict_layers");
@@ -35,9 +36,13 @@ void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
     l.Unsupported(key);
   if (const auto *f = l.Field("attention.causal")) {
     const auto *v = std::get_if<bool>(&f->scalar);
-    if (f->source_type != 7 || !v || !*v)
-      l.Fail("unsupported noncausal attention");
-  }
+    if (f->source_type != 7 || !v ||
+        *v != (causality == DecoderCausality::kCausal))
+      l.Fail(causality == DecoderCausality::kCausal
+                 ? "unsupported noncausal attention"
+                 : "D1 requires declared noncausal attention");
+  } else if (causality == DecoderCausality::kNoncausal)
+    l.Fail("D1 requires declared noncausal attention");
   auto layers = l.Int("block_count");
   if (layers > 512)
     l.Fail("block_count exceeds structural layer limit512");
@@ -86,11 +91,13 @@ void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
   }
 }
 void ReadDecoderDimensions(const Loader &l, ModelDescriptor &m,
-                           bool allow_zero_kv, bool allow_auxiliary_tail) {
+                           bool allow_zero_kv, bool allow_auxiliary_tail,
+                           DecoderCausality causality) {
   for (const char *key : {"expert_count", "expert_used_count"})
     if (l.Int(key, 0, false) != 0)
       l.Fail(std::string("unsupported MoE/MTP feature: ") + l.prefix + key);
-  ReadDecoderGeometry(l, m, allow_zero_kv, allow_auxiliary_tail);
+  ReadDecoderGeometry(l, m, allow_zero_kv, allow_auxiliary_tail,
+                      "feed_forward_length", false, causality);
 }
 void ReadVisionLanguageTextFacts(const Loader &l, ModelDescriptor &m,
                                  bool interleaved) {

@@ -23,8 +23,10 @@ const char *Lfm3TensorSuffix(std::string_view role, bool is_layer) {
     return "shortconv.out_proj.weight";
   return HeadNormTensorSuffix(role);
 }
-void LoadLfm3(const Loader &l, ModelDescriptor &m) {
-  ReadDecoderDimensions(l, m, true);
+} // namespace
+void LoadLfm3Backbone(const Loader &l, ModelDescriptor &m,
+                      DecoderCausality causality) {
+  ReadDecoderDimensions(l, m, true, false, causality);
   ReadRope(l, m, l.Real("rope.freq_base"));
   if (m.rope.width != m.key_head_width)
     l.Fail("LFM3 rotary width must equal head width");
@@ -75,6 +77,14 @@ void LoadLfm3(const Loader &l, ModelDescriptor &m) {
   }
   if (!attention || !convolution)
     l.Fail("LFM3 requires attention and short-convolution layers");
+}
+namespace {
+void LoadLfm3(const Loader &l, ModelDescriptor &m) {
+  if (l.Field("decision.type")) {
+    kD1Architecture.load(l, m);
+    return;
+  }
+  LoadLfm3Backbone(l, m, DecoderCausality::kCausal);
 }
 } // namespace
 const ModelArchitecture kLfm3Architecture{"lfm3", LoadLfm3, Lfm3TensorSuffix};

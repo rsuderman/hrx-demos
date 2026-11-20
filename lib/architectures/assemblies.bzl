@@ -456,6 +456,21 @@ ASSEMBLIES = [
             "//lib/architectures/qwen35moe:execution",
         ],
     ),
+    custom_assembly(
+        family = "lfm3-d1",
+        resource_stem = "D1",
+        reader_symbol = "kD1Architecture",
+        emitter_symbol = "EmitD1",
+        publication = "host_managed",
+        context_limit = 512,
+        required_operations = [],
+        roots = ["generated.d1_decide"],
+        products = [
+            "//lib/architectures/d1:implementation",
+            "//lib/architectures/d1:prepare_library",
+            "//lib/architectures/d1:execution",
+        ],
+    ),
 ]
 
 validate_assemblies(ASSEMBLIES)

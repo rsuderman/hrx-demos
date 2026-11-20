@@ -70,6 +70,7 @@ iree_cc_library(
         "architectures/ordinary_decoder.h",
         "architectures/lfm2.h",
         "configuration_internal.h",
+        "architectures/lfm3_internal.h",
         "publication.cc",
         ":assembly_registry",
     ] + native_sources(ASSEMBLIES),
@@ -94,6 +95,7 @@ iree_cc_library(
     srcs = ["configuration.cc"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//lib/architectures/d1:__pkg__",
         "//lib/architectures/lfm2:__pkg__",
         "//lib/architectures/lfm2moe:__pkg__",
         "//lib/architectures/lfm3:__pkg__",

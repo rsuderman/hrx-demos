@@ -497,3 +497,17 @@ iree_cc_library(
 )
 
 exports_files(["muse_glimmer_configuration_test.cc"])
+
+cc_test(
+    name = "d1_configuration_test",
+    size = "small",
+    srcs = ["d1_configuration_test.cc"],
+    copts = _CXXOPTS,
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:gguf_numerical_builder",
+        "//tools/model/testing:d1_fixture",
+        "@googletest//:gtest_main",
+    ],
+)

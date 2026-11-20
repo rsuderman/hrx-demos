@@ -97,6 +97,13 @@ struct LowRankAttentionDescriptor {
   uint64_t kv_rank = 0;
 };
 
+struct DecisionDescriptor {
+  std::string type;
+  double noul_temperature = 0;
+  double choice_temperature = 0;
+  double score_temperature = 0;
+};
+
 struct ModelDescriptor {
   std::string family;
   // Source facts retained even when the selected assembly admits text only.
@@ -120,6 +127,7 @@ struct ModelDescriptor {
   std::optional<SsmDescriptor> ssm;
   std::optional<ShortConvolutionDescriptor> short_convolution;
   std::optional<RoutedExpertsDescriptor> routed_experts;
+  std::optional<DecisionDescriptor> decision;
   bool output_tied_to_embedding = false;
   std::vector<TensorBinding> globals;
   std::vector<LayerDescriptor> layers;

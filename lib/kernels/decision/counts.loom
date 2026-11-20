@@ -1,0 +1,51 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Private complete-question packet views; no persistent decoder state.
+kernel.def @d1.prepare_counts() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%rows0: index, %input: buffer, %output: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %sixteen = index.constant 16 : index
+  %zf = scalar.constant 0 : i32
+  %header = buffer.view %input[%origin] : buffer -> view<4xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<16xi32>
+  scf.for %i = [%zero to %sixteen step %one] {
+    view.store %zf, %out[%i] : i32, view<16xi32>
+  }
+  %n = view.load %header[0] : view<4xi32> -> i32
+  %q = view.load %header[1] : view<4xi32> -> i32
+  %g = view.load %header[2] : view<4xi32> -> i32
+  %l = view.load %header[3] : view<4xi32> -> i32
+  %r32 = index.cast %rows : index to i32
+  %qcap = scalar.constant 32 : i32
+  %gcap = scalar.constant 256 : i32
+  %lcap = scalar.constant 2048 : i32
+  %a = scalar.cmpi sge, %n, %zf : i32
+  %b = scalar.cmpi sle, %n, %r32 : i32
+  %c = scalar.cmpi sge, %q, %zf : i32
+  %d = scalar.cmpi sle, %q, %qcap : i32
+  %e = scalar.cmpi sge, %g, %zf : i32
+  %f = scalar.cmpi sle, %g, %gcap : i32
+  %h = scalar.cmpi sge, %l, %zf : i32
+  %i = scalar.cmpi sle, %l, %lcap : i32
+  %ab = scalar.andi %a, %b : i1
+  %cd = scalar.andi %c, %d : i1
+  %ef = scalar.andi %e, %f : i1
+  %hi = scalar.andi %h, %i : i1
+  %abcd = scalar.andi %ab, %cd : i1
+  %efhi = scalar.andi %ef, %hi : i1
+  %valid = scalar.andi %abcd, %efhi : i1
+  scf.if %valid {
+    view.store %n, %out[0] : i32, view<16xi32>
+    view.store %l, %out[8] : i32, view<16xi32>
+    view.store %n, %out[9] : i32, view<16xi32>
+    view.store %q, %out[12] : i32, view<16xi32>
+    view.store %g, %out[13] : i32, view<16xi32>
+    view.store %l, %out[14] : i32, view<16xi32>
+  }
+  kernel.return
+}

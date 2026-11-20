@@ -1,0 +1,99 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One fixed complete-question stage and immutable admission/packet facts.
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+
+func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
+
+func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+config.decl @d1.model.token_capacity : index
+
+config.decl @d1.model.question_capacity : index
+
+config.decl @d1.model.group_capacity : index
+
+config.decl @d1.model.label_capacity : index
+
+config.decl @d1.packet.ids_origin : offset
+
+config.decl @d1.packet.token_ranges_origin : offset
+
+config.decl @d1.packet.question_ranges_origin : offset
+
+config.decl @d1.packet.group_ranges_origin : offset
+
+config.decl @d1.packet.label_records_origin : offset
+
+config.decl @d1.packet.input_bytes : offset
+
+config.decl @d1.packet.output_bytes : offset
+
+func.def public @prepare(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, buffer, buffer, buffer) {
+  %fields, %kind, %length = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %object = scalar.constant 2 : i32
+  %zero64 = scalar.constant 0 : i64
+  %is_object = scalar.cmpi eq, %kind, %object : i32
+  %empty = scalar.cmpi eq, %length, %zero64 : i64
+  %valid = scalar.andi %is_object, %empty : i1
+  %valid32 = scalar.extui %valid : i1 to i32
+  %diagnostic = buffer.constant utf8("D1 preparation expects empty options") : buffer
+  func.call @require(%valid32, %diagnostic) : (i32, buffer)
+  %R = config.get @d1.model.token_capacity : index
+  %Q = config.get @d1.model.question_capacity : index
+  %G = config.get @d1.model.group_capacity : index
+  %L = config.get @d1.model.label_capacity : index
+  %ids = config.get @d1.packet.ids_origin : offset
+  %ranges = config.get @d1.packet.token_ranges_origin : offset
+  %questions = config.get @d1.packet.question_ranges_origin : offset
+  %groups = config.get @d1.packet.group_ranges_origin : offset
+  %labels = config.get @d1.packet.label_records_origin : offset
+  %input_bytes = config.get @d1.packet.input_bytes : offset
+  %output_bytes = config.get @d1.packet.output_bytes : offset
+  %r64 = index.cast %R : index to i64
+  %q64 = index.cast %Q : index to i64
+  %g64 = index.cast %G : index to i64
+  %l64 = index.cast %L : index to i64
+  %ids64 = index.cast %ids : offset to i64
+  %ranges64 = index.cast %ranges : offset to i64
+  %questions64 = index.cast %questions : offset to i64
+  %groups64 = index.cast %groups : offset to i64
+  %labels64 = index.cast %labels : offset to i64
+  %input64 = index.cast %input_bytes : offset to i64
+  %output64 = index.cast %output_bytes : offset to i64
+  %root = buffer.constant utf8("generated.d1_decide") : buffer
+  %key = buffer.constant utf8("d1.model.token_capacity") : buffer
+  %stage = func.call @stage(%root, %r64) : (buffer, i64) -> (i32)
+  func.call @config_i64(%stage, %key, %r64) : (i32, buffer, i64)
+  %scope = buffer.constant utf8("model") : buffer
+  %policy = buffer.constant utf8("weights.loom") : buffer
+  %source = func.call @source_scope(%scope) : (buffer) -> (i32)
+  %zero32 = scalar.constant 0 : i32
+  func.call @parameter(%stage, %zero32, %zero32, %source, %policy) : (i32, i32, i32, i32, buffer)
+  %stage64 = scalar.extui %stage : i32 to i64
+  %state_bytes = index.constant 96 : offset
+  %origin = index.constant 0 : offset
+  %state = buffer.alloca<private> align(8) %state_bytes : buffer
+  %words = buffer.view %state[%origin] : buffer -> view<12xi64>
+  view.store %r64, %words[0] : i64, view<12xi64>
+  view.store %q64, %words[1] : i64, view<12xi64>
+  view.store %g64, %words[2] : i64, view<12xi64>
+  view.store %l64, %words[3] : i64, view<12xi64>
+  view.store %ids64, %words[4] : i64, view<12xi64>
+  view.store %ranges64, %words[5] : i64, view<12xi64>
+  view.store %questions64, %words[6] : i64, view<12xi64>
+  view.store %groups64, %words[7] : i64, view<12xi64>
+  view.store %labels64, %words[8] : i64, view<12xi64>
+  view.store %input64, %words[9] : i64, view<12xi64>
+  view.store %output64, %words[10] : i64, view<12xi64>
+  view.store %stage64, %words[11] : i64, view<12xi64>
+  %tokenizer = buffer.constant utf8("text") : buffer
+  %name = buffer.constant utf8("LiquidAI-d1-2B") : buffer
+  func.return %r64, %input64, %output64, %output64, %tokenizer, %name, %state : i64, i64, i64, i64, buffer, buffer, buffer
+}

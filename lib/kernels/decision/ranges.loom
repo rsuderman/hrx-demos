@@ -1,0 +1,52 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Source owns consistent question partitions; this guards each consumed row.
+func.def public inline @d1.question_row(%row: index, %rows: index, %count: buffer, %ranges: buffer) -> (i1, index, index) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %z32 = scalar.constant 0 : i32
+  %false = scalar.constant false : i1
+  %packet = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %n = view.load %packet[0] : view<3xi32> -> i32
+  %rows32 = index.cast %rows : index to i32
+  %row32 = index.cast %row : index to i32
+  %a = scalar.cmpi sge, %n, %z32 : i32
+  %b = scalar.cmpi sle, %n, %rows32 : i32
+  %c = scalar.cmpi slt, %row32, %n : i32
+  %ab = scalar.andi %a, %b : i1
+  %live = scalar.andi %ab, %c : i1
+  %valid, %begin, %position = scf.if %live -> (i1, index, index) {
+    %info = buffer.view %ranges[%origin] : buffer -> view<[%rows]x3xi32>
+    %start32 = view.load %info[%row, 0] : view<[%rows]x3xi32> -> i32
+    %length32 = view.load %info[%row, 1] : view<[%rows]x3xi32> -> i32
+    %position32 = view.load %info[%row, 2] : view<[%rows]x3xi32> -> i32
+    %end32 = scalar.addi %start32, %length32 : i32
+    %relative32 = scalar.subi %row32, %start32 : i32
+    %d = scalar.cmpi sge, %start32, %z32 : i32
+    %e = scalar.cmpi sgt, %length32, %z32 : i32
+    %f = scalar.cmpi sle, %end32, %n : i32
+    %g = scalar.cmpi sgt, %end32, %start32 : i32
+    %h = scalar.cmpi sge, %row32, %start32 : i32
+    %i = scalar.cmpi slt, %row32, %end32 : i32
+    %j = scalar.cmpi eq, %position32, %relative32 : i32
+    %de = scalar.andi %d, %e : i1
+    %fg = scalar.andi %f, %g : i1
+    %hi = scalar.andi %h, %i : i1
+    %defg = scalar.andi %de, %fg : i1
+    %hij = scalar.andi %hi, %j : i1
+    %good = scalar.andi %defg, %hij : i1
+    %start, %pos = scf.if %good -> (index, index) {
+      %start0 = index.cast %start32 : i32 to index
+      %start = index.assume %start0 [range(%start0, 0, 511), lt(%start0, %rows)] : index
+      %pos0 = index.cast %position32 : i32 to index
+      %pos = index.assume %pos0 [range(%pos0, 0, 511), lt(%pos0, %rows)] : index
+      scf.yield %start, %pos : index, index
+    } else {
+      scf.yield %zero, %zero : index, index
+    }
+    scf.yield %good, %start, %pos : i1, index, index
+  } else {
+    scf.yield %false, %zero, %zero : i1, index, index
+  }
+  func.return %valid, %begin, %position : i1, index, index
+}

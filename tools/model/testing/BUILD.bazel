@@ -10,6 +10,27 @@ _CXXOPTS = select({
     "//conditions:default": ["-std=c++17"],
 })
 
+iree_cc_library(
+    name = "d1_fixture",
+    testonly = True,
+    hdrs = ["d1_fixture.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//tools/model:gguf_catalog"],
+)
+
+cc_test(
+    name = "d1_descriptor_test",
+    size = "small",
+    srcs = ["d1_descriptor_test.cc"],
+    copts = _CXXOPTS,
+    linkstatic = True,
+    deps = [
+        ":d1_fixture",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_test(
     name = "gguf_catalog_test",
     size = "small",

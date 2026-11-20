@@ -272,6 +272,10 @@ bool GgufModelBuilder::Configure(const GgufBuildOptions &options,
   if (!ConfigureNumerical(options, &configured, error))
     return false;
   if (package) {
+    if (impl_->descriptor.decision)
+      return Fail(
+          error,
+          "D1 numerical configuration is available; finite serving package preparation is not implemented");
     auto data = std::make_shared<PackageConfiguration>();
     if (!ConfigurePackageData(impl_->source_asset, impl_->text_metadata,
                               impl_->publication_tokens,

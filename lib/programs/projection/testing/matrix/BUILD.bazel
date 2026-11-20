@@ -560,3 +560,10 @@ genrule(
     "text",
     "bc",
 ]]
+
+filegroup(
+    name = "wide_q6_fixture_encoder",
+    testonly = True,
+    srcs = ["wide_q6_fixtures.py"],
+    visibility = ["//lib/kernels/decision/testing:__pkg__"],
+)

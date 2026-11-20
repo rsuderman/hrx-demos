@@ -1,0 +1,58 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+kernel.decl @llm.decoder.rmsnorm_active(%rows$0: index, %width$1: index) launch(%rows$2: index, %width$3: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width$10: index) launch(%width$11: index, %count: buffer, %source: buffer, %residual: buffer)
+
+config.decl @lfm3.model.hidden_size : index
+
+config.decl @lfm3.model.rms_epsilon : f32
+
+config.decl @lfm3.model.post_rms_epsilon : f32
+
+func.decl pure @loomify.config.layer_info(%layer: index) -> (index, index, index)
+
+command.decl @loomify.d1.shortconv(%layer: index, %rows: index) launch(%parameters: buffer, %normalized: buffer, %count: buffer, %ranges: buffer, %output: buffer)
+
+command.decl @loomify.d1.attention(%layer: index, %window: index, %rows: index) launch(%parameters: buffer, %normalized: buffer, %count: buffer, %ranges: buffer, %output: buffer)
+
+command.decl @loomify.lfm3.ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+
+command.def @loomify.d1.mixer_delta(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer, %post: buffer) where [range(%rows, 1, 512)] {
+  %hidden = config.get @lfm3.model.hidden_size : index
+  %rms_epsilon = config.get @lfm3.model.rms_epsilon : f32
+  %post_rms_epsilon = config.get @lfm3.model.post_rms_epsilon : f32
+  %word = index.constant 4 : offset
+  %zero = index.constant 0 : index
+  %kind, %ordinal, %window = func.call pure @loomify.config.layer_info(%layer) : (index) -> (index, index, index)
+  %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %postgamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
+  %normal_elements = index.mul %rows, %hidden : index
+  %normal_bytes = index.scale %normal_elements, %word : index, offset -> offset
+  %normal = buffer.alloca<global> align(256) %normal_bytes : buffer
+  %mixed_elements = index.mul %rows, %hidden : index
+  %mixed_bytes = index.scale %mixed_elements, %word : index, offset -> offset
+  %mixed = buffer.alloca<global> align(256) %mixed_bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %rms_epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %attention = index.cmp eq, %kind, %zero : index
+  scf.if %attention {
+    command.launch @loomify.d1.attention[%layer, %window, %rows](%parameters, %normal, %count, %ranges, %mixed) : [index, index, index](buffer, buffer, buffer, buffer, buffer)
+  } else {
+    command.launch @loomify.d1.shortconv[%layer, %rows](%parameters, %normal, %count, %ranges, %mixed) : [index, index](buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %post_rms_epsilon, %count, %mixed, %postgamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  command.return
+}
+
+// Keep the first residual branch observable without duplicating its math.
+command.def @loomify.d1.layer(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer) where [range(%rows, 1, 512)] {
+  %hidden = config.get @lfm3.model.hidden_size : index
+  %word = index.constant 4 : offset
+  %elements = index.mul %rows, %hidden : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %post = buffer.alloca<global> align(256) %bytes : buffer
+  command.launch @loomify.d1.mixer_delta[%layer, %rows](%parameters, %residual, %count, %ranges, %post) : [index, index](buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.launch @loomify.lfm3.ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
+  command.return
+}

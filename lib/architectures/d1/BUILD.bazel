@@ -1,0 +1,102 @@
+load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "model.loom",
+    "prepare.loom",
+    "execution.loom",
+])
+
+loom_merge(
+    name = "implementation",
+    srcs = [
+        "model.loom",
+        "//lib/programs/d1:implementation_sources",
+    ],
+)
+
+loom_merge(
+    name = "implementation_text",
+    testonly = True,
+    srcs = [
+        "model.loom",
+        "//lib/programs/d1:implementation_sources",
+    ],
+    output_format = "text",
+)
+
+loom_merge(
+    name = "prepare_library",
+    srcs = ["prepare.loom"],
+)
+
+loom_merge(
+    name = "execution",
+    srcs = ["execution.loom"],
+)
+
+loom_merge(
+    name = "layer_fixture",
+    testonly = True,
+    srcs = [
+        ":implementation",
+        "testing/roots.loom",
+    ],
+)
+
+loom_merge(
+    name = "layer_fixture_text",
+    testonly = True,
+    srcs = [
+        ":implementation_text",
+        "testing/roots.loom",
+    ],
+    output_format = "text",
+)
+
+cc_test(
+    name = "materialization_test",
+    srcs = ["testing/materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":layer_fixture",
+        ":layer_fixture_text",
+        "//lib/platforms/amdgpu/gfx11:targets",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//tools/model/testing:d1_fixture",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_binary(
+    name = "emit_validation",
+    testonly = True,
+    srcs = ["testing/emit_validation.cc"],
+    cxxopts = ["-std=c++17"],
+    data = [
+        ":layer_fixture",
+        "//lib/platforms/amdgpu/gfx11:targets",
+    ],
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//tools/model:model_descriptor",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
+exports_files([
+    "testing/oracle.py",
+    "testing/run_layer_validation.py",
+])
