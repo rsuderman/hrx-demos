@@ -181,7 +181,13 @@ TEST(Lfm3Configuration, RejectsUnsupportedFactsTransactionally) {
       DeriveConfiguration(bad, "fixture.gguf", {8, 256}, &facts, &error));
   EXPECT_EQ(facts.source, "preserve");
   bad = m;
-  bad.layers[0].tensors[4].tensor.storage_type = 2;
+  auto &ffn_gate = bad.layers[0].tensors[4];
+  ASSERT_EQ(ffn_gate.role, "ffn_gate");
+  // Raw F32 has a valid catalog extent but no canonical FFN path.
+  ffn_gate.tensor.storage_type = 0;
+  ASSERT_TRUE(model::EncodedTensorByteSize(
+      0, ffn_gate.tensor.normalized_extents[0],
+      ffn_gate.tensor.normalized_extents[1], &ffn_gate.tensor.byte_size));
   EXPECT_FALSE(
       DeriveConfiguration(bad, "fixture.gguf", {8, 256}, &facts, &error));
   EXPECT_EQ(facts.source, "preserve");
@@ -227,10 +233,10 @@ TEST(Lfm3Configuration, AttentionGateRetainsPerLayerF32AndQ4Facts) {
     auto bad = m;
     auto &t = gate(bad);
     if (mutation == 0) {
-      t.storage_type =
-          1; // Valid F16 extent, unsupported canonical gate format.
-      ASSERT_TRUE(
-          model::EncodedTensorByteSize(1, m.embedding_width, 16, &t.byte_size));
+      t.storage_type = 7; // Q5_1 has no maintained gate encoding.
+      uint64_t bytes;
+      ASSERT_FALSE(model::EncodedTensorByteSize(t.storage_type,
+                                                m.embedding_width, 16, &bytes));
     }
     if (mutation == 1)
       t.rank = 1;
@@ -251,7 +257,7 @@ TEST(Lfm3Configuration, AttentionGateRetainsPerLayerF32AndQ4Facts) {
 
 TEST(Lfm3Configuration,
      AttentionGateUsesExistingProjectionFormatsAndCapacities) {
-  for (uint32_t tag : {0u, 6u, 8u, 12u, 13u, 14u}) {
+  for (uint32_t tag : {0u, 1u, 2u, 6u, 8u, 12u, 13u, 14u}) {
     SCOPED_TRACE(tag);
     auto c = testing::Lfm3Catalog(2048);
     model::ModelDescriptor m;
@@ -297,8 +303,11 @@ TEST(Lfm3Configuration,
     ASSERT_NE(bound, facts.parameters.end());
     EXPECT_EQ(bound->tensor.storage_type, tag);
     const uint64_t block_values =
-        tag == 0 ? 1 : (tag == 6 || tag == 8 ? 32 : 256);
+        tag == 0 || tag == 1 ? 1
+                             : (tag == 2 || tag == 6 || tag == 8 ? 32 : 256);
     const uint64_t block_bytes = tag == 0    ? 4
+                                 : tag == 1  ? 2
+                                 : tag == 2  ? 18
                                  : tag == 6  ? 22
                                  : tag == 8  ? 34
                                  : tag == 12 ? 144
@@ -317,8 +326,9 @@ TEST(Lfm3Configuration,
                           std::to_string(bound->tensor.byte_size) + " : index"),
               std::string::npos);
     // Gate-only formats require sixteen outputs instead of unused default1.
-    if (tag != 0 && tag != 12) {
-      const std::string encoding = tag == 6    ? "q5_0"
+    if (tag != 0 && tag != 1 && tag != 12) {
+      const std::string encoding = tag == 2    ? "q4_0"
+                                   : tag == 6  ? "q5_0"
                                    : tag == 8  ? "q8_0"
                                    : tag == 13 ? "q5k"
                                                : "q6k";

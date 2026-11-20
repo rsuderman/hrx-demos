@@ -24,5 +24,7 @@ cc_test(
     ],
     copts = ["-std=c++17"],
     linkstatic = True,
+    # Archived assertion-transfer input, not a supported validation target.
+    tags = ["manual"],
     deps = RENDER_DEPS,
 )

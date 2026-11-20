@@ -1,4 +1,4 @@
-func.decl @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_packet_capacity: i32, %next_packet_capacity: i32, %eos: i32, %metadata: buffer, %tokens: buffer) -> (i32)
+func.decl @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_packet_capacity: i32, %next_packet_capacity: i32, %eos: i32, %metadata: buffer, %tokens: buffer) -> (i32, buffer, i64, i64)
 
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
@@ -21,12 +21,12 @@ func.def @actual_packet_5_2_1(%plan: buffer, %input: buffer, %metadata: buffer, 
   view.store %first, %requests[0, 5] : i32, view<32x9xi32>
   view.store %one, %requests[0, 6] : i32, view<32x9xi32>
   view.store %zero, %requests[0, 7] : i32, view<32x9xi32>
-  %a = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %first, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32)
+  %a, %a_transfers, %a_offset, %a_length = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %first, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32, buffer, i64, i64)
   view.store %last, %requests[0, 0] : i32, view<32x9xi32>
   view.store %first, %requests[0, 1] : i32, view<32x9xi32>
   view.store %last, %requests[0, 5] : i32, view<32x9xi32>
   view.store %selected, %requests[0, 6] : i32, view<32x9xi32>
-  %b = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %last, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32)
+  %b, %b_transfers, %b_offset, %b_length = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %last, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32, buffer, i64, i64)
   func.return
 }
 
@@ -110,12 +110,12 @@ func.def @actual_packet_2_5_1(%plan: buffer, %input: buffer, %metadata: buffer, 
   view.store %first, %requests[0, 5] : i32, view<32x9xi32>
   view.store %one, %requests[0, 6] : i32, view<32x9xi32>
   view.store %zero, %requests[0, 7] : i32, view<32x9xi32>
-  %a = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %first, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32)
+  %a, %a_transfers, %a_offset, %a_length = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %first, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32, buffer, i64, i64)
   view.store %last, %requests[0, 0] : i32, view<32x9xi32>
   view.store %first, %requests[0, 1] : i32, view<32x9xi32>
   view.store %last, %requests[0, 5] : i32, view<32x9xi32>
   view.store %selected, %requests[0, 6] : i32, view<32x9xi32>
-  %b = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %last, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32)
+  %b, %b_transfers, %b_offset, %b_length = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %last, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32, buffer, i64, i64)
   func.return
 }
 
@@ -199,12 +199,12 @@ func.def @actual_packet_5_2_0(%plan: buffer, %input: buffer, %metadata: buffer, 
   view.store %first, %requests[0, 5] : i32, view<32x9xi32>
   view.store %one, %requests[0, 6] : i32, view<32x9xi32>
   view.store %zero, %requests[0, 7] : i32, view<32x9xi32>
-  %a = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %first, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32)
+  %a, %a_transfers, %a_offset, %a_length = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %first, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32, buffer, i64, i64)
   view.store %last, %requests[0, 0] : i32, view<32x9xi32>
   view.store %first, %requests[0, 1] : i32, view<32x9xi32>
   view.store %last, %requests[0, 5] : i32, view<32x9xi32>
   view.store %selected, %requests[0, 6] : i32, view<32x9xi32>
-  %b = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %last, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32)
+  %b, %b_transfers, %b_offset, %b_length = func.call @encode_epoch(%control, %plan, %input, %control, %one, %zero, %last, %zero, %zero, %capacity, %zero, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32, buffer, i64, i64)
   func.return
 }
 

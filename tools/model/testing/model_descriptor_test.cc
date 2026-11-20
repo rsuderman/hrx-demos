@@ -330,8 +330,8 @@ TEST(ModelDescriptor, BadMetadataGeometryAndShapeRollback) {
 }
 TEST(ModelDescriptor, UnsupportedVariantsRemainCatalogFacts) {
   auto c = Model();
-  c.architecture = "qwen3moe";
-  Reject(c, "unsupported architecture");
+  c.architecture = "unknown_test_architecture";
+  Reject(c, "unsupported architecture: unknown_test_architecture");
   c = Model();
   Scalar(c, "llama.expert_count", uint64_t(8));
   Reject(c, "MoE/MTP");
@@ -344,6 +344,18 @@ TEST(ModelDescriptor, UnsupportedVariantsRemainCatalogFacts) {
   c = Model();
   Tensor(c, "blk.0.attn_q.bias", {8});
   Reject(c, "optional bias");
+}
+TEST(ModelDescriptor, Qwen3MoeRequiresArchitectureAndExpertMetadata) {
+  auto c = Model();
+  c.architecture = "qwen3moe";
+  // Admission must not allow another family's metadata to supply geometry.
+  Reject(c, "missing required metadata: qwen3moe.block_count");
+  for (auto &field : c.metadata)
+    field.key.replace(0, std::string("llama").size(), c.architecture);
+  // Valid decoder geometry still requires the routed-expert facts.
+  Reject(c, "missing required metadata: qwen3moe.expert_count");
+  Scalar(c, "qwen3moe.expert_count", std::string("8"), 8);
+  Reject(c, "expected integer metadata: qwen3moe.expert_count");
 }
 TEST(ModelDescriptor, ExplicitHeadWidthsAndPreferredRopeFactor) {
   auto c = Model();

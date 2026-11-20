@@ -4,6 +4,9 @@
 // These keys were already required by the original combined head provider.
 config.def @qwen.model.tie_word_embeddings = 1 : index
 
+// The tied token embedding bank uses the GGUF Q6_K storage tag.
+config.def @qwen.model.output_storage_type = 14 : index
+
 config.def @qwen.model.vocabulary_size = 248320 : index
 
 // ceil(V / 4096) * sizeof(f32); V * sizeof(f32).

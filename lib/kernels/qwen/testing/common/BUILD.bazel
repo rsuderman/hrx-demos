@@ -1,9 +1,9 @@
 load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
-load("@hrx_system//loom/target/amdgpu:execution_profiles.bzl", "AMD_GPU_HARDWARE_PROFILE")
 
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
 load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -14,6 +14,7 @@ exports_files([
 
 _SOURCES = [
     "//lib/platforms/amdgpu/gfx11:targets.loom",
+    "//lib/kernels/decoder:implementation_sources",
     "//lib/programs/qwen35:ffn.loom",
     "ffn_facts.loom",
     "common_programs.loom",

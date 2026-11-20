@@ -1,7 +1,6 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
-load("@hrx_system//loom/target/amdgpu:execution_profiles.bzl", "AMD_GPU_HARDWARE_PROFILE")
-load("//build_tools:loom_testing.bzl", "loom_provider_checks")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
 loom_provider_checks(
     name = "q5_head",

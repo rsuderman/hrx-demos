@@ -38,8 +38,7 @@ FIXTURES = (
 )
 ROOT = Path(__file__).resolve().parents[1]
 HARDWARE_TAGS = {
-    "exclusive-if-local",
-    "resource_group:gpu-device",
+    # This runner owns its GPU lock and serial test scheduling itself.
     "loom-executor=hardware",
     "loom-target-class=gpu",
     "loom-execution-profile=amd_gpu_hardware",

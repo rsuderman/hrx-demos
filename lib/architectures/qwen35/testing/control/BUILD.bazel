@@ -11,11 +11,20 @@ genrule(
     cmd = "sed 's/func.decl import(\"input\") @require/func.decl @require/' $(location //lib/serving:request_check.loom) > $@",
 )
 
+genrule(
+    name = "fixed_epoch_abi_test_source",
+    testonly = True,
+    srcs = ["//loom-pipeline:llm/common/fixed_epoch_abi.loom"],
+    outs = ["fixed_epoch_abi_test.loom"],
+    cmd = "sed 's/func.decl import(\"input\") @require/func.decl @require/' $(location //loom-pipeline:llm/common/fixed_epoch_abi.loom) > $@",
+)
+
 loom_test(
     name = "packet_execution_test",
     srcs = [
         "//lib/architectures/qwen35:control_core.loom",
         ":control_test.loom",
+        ":fixed_epoch_abi_test.loom",
         "imports.loom",
         "packet_checks.loom",
     ],

@@ -34,11 +34,70 @@ template.def<@llm.attention.rope_neox_factor_value> device @llm_attention_rope_n
     %pair_f32 = scalar.uitofp %pair_i32 : i32 to f32
     %position_f32 = scalar.sitofp %position : i32 to f32
     %log_frequency = scalar.mulf %pair_f32, %log_frequency_step : f32
-    %frequency = scalar.expf<afn> %log_frequency : f32
+    // Native exp's base conversion can lose a frequency ULP, amplified by
+    // the position. Reduce by split ln(2), evaluate exp on [-ln(2)/2,ln(2)/2]
+    // with FMA, then scale by an exact normal power of two. Preserve native
+    // behavior outside this finite normal range, including NaN/Inf inputs.
+    %exp_lower = scalar.constant -80.0 : f32
+    %exp_upper = scalar.constant 80.0 : f32
+    %exp_above = scalar.cmpf oge, %log_frequency, %exp_lower : f32
+    %exp_below = scalar.cmpf ole, %log_frequency, %exp_upper : f32
+    %exp_regular = scalar.andi %exp_above, %exp_below : i1
+    %frequency = scf.if %exp_regular -> (f32) {
+      %log2e = scalar.constant 1.4426950408889634 : f32
+      %ln2_hi = scalar.constant 0.693145751953125 : f32
+      %ln2_lo = scalar.constant 1.428606765330187e-06 : f32
+      %exp_power0 = scalar.mulf %log_frequency, %log2e : f32
+      %exp_power = scalar.roundf %exp_power0 : f32
+      %exp_negative_power = scalar.negf %exp_power : f32
+      %exp_residual_hi = scalar.fmaf %exp_negative_power, %ln2_hi, %log_frequency : f32
+      %exp_residual = scalar.fmaf %exp_negative_power, %ln2_lo, %exp_residual_hi : f32
+      %exp_c9 = scalar.constant 2.7557319223985893e-06 : f32
+      %exp_c8 = scalar.constant 2.4801587301587302e-05 : f32
+      %exp_c7 = scalar.constant 0.00019841269841269841 : f32
+      %exp_c6 = scalar.constant 0.0013888888888888889 : f32
+      %exp_c5 = scalar.constant 0.0083333333333333332 : f32
+      %exp_c4 = scalar.constant 0.041666666666666664 : f32
+      %exp_c3 = scalar.constant 0.16666666666666666 : f32
+      %exp_c2 = scalar.constant 0.5 : f32
+      %exp_one = scalar.constant 1.0 : f32
+      %exp_p8 = scalar.fmaf %exp_c9, %exp_residual, %exp_c8 : f32
+      %exp_p7 = scalar.fmaf %exp_p8, %exp_residual, %exp_c7 : f32
+      %exp_p6 = scalar.fmaf %exp_p7, %exp_residual, %exp_c6 : f32
+      %exp_p5 = scalar.fmaf %exp_p6, %exp_residual, %exp_c5 : f32
+      %exp_p4 = scalar.fmaf %exp_p5, %exp_residual, %exp_c4 : f32
+      %exp_p3 = scalar.fmaf %exp_p4, %exp_residual, %exp_c3 : f32
+      %exp_p2 = scalar.fmaf %exp_p3, %exp_residual, %exp_c2 : f32
+      %exp_p1 = scalar.fmaf %exp_p2, %exp_residual, %exp_one : f32
+      %exp_p0 = scalar.fmaf %exp_p1, %exp_residual, %exp_one : f32
+      %exp_power_i32 = scalar.fptosi %exp_power : f32 to i32
+      %exp_bias = scalar.constant 127 : i32
+      %exp_shift = scalar.constant 23 : i32
+      %exp_biased = scalar.addi %exp_power_i32, %exp_bias : i32
+      %exp_bits = scalar.shli %exp_biased, %exp_shift : i32
+      %exp_scale = scalar.bitcast %exp_bits : i32 to f32
+      %exp_scaled = scalar.mulf %exp_p0, %exp_scale : f32
+      scf.yield %exp_scaled : f32
+    } else {
+      %exp_native = scalar.expf<afn> %log_frequency : f32
+      scf.yield %exp_native : f32
+    }
     %unscaled_angle = scalar.mulf %position_f32, %frequency : f32
     %angle = scalar.divf %unscaled_angle, %factor : f32
-    %sine = scalar.sinf<afn> %angle : f32
-    %cosine = scalar.cosf<afn> %angle : f32
+    // Reduce radians before native approximate trig, as in adjacent RoPE.
+    // Split 2*pi and fused subtraction preserve the phase at large positions.
+    %inv_two_pi = scalar.constant 0.15915494309189535 : f32
+    %two_pi_high = scalar.constant 6.28125 : f32
+    %two_pi_mid = scalar.constant 0.001934051513671875 : f32
+    %two_pi_low = scalar.constant 1.2556659144769252e-06 : f32
+    %turns0 = scalar.mulf %angle, %inv_two_pi : f32
+    %turns = scalar.roundf %turns0 : f32
+    %negative_turns = scalar.negf %turns : f32
+    %after_high = scalar.fmaf %negative_turns, %two_pi_high, %angle : f32
+    %after_mid = scalar.fmaf %negative_turns, %two_pi_mid, %after_high : f32
+    %reduced_angle = scalar.fmaf %negative_turns, %two_pi_low, %after_mid : f32
+    %sine = scalar.sinf<afn> %reduced_angle : f32
+    %cosine = scalar.cosf<afn> %reduced_angle : f32
     %own_cosine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %value, %cosine : f32
     %partner_sine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %partner_value, %sine : f32
     %rotated = scf.if %is_low_half -> (f32) {

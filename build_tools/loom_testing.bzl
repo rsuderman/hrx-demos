@@ -2,8 +2,24 @@
 # SPDX-License-Identifier: MIT
 """Paired representations of the same explicit provider/check boundary."""
 
-load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
+load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_execution_profile", "loom_test")
+load("@hrx_system//loom/target/amdgpu:execution_profiles.bzl", _AMD_GPU_HARDWARE_PROFILE = "AMD_GPU_HARDWARE_PROFILE")
 load("//build_tools:loom_merge.bzl", "loom_merge")
+
+# Correctness tests have independent inputs and outputs. They do not need the
+# whole-process exclusivity used for performance measurement.
+AMD_GPU_HARDWARE_PROFILE = loom_execution_profile(
+    name = _AMD_GPU_HARDWARE_PROFILE.name,
+    target_family = _AMD_GPU_HARDWARE_PROFILE.target_family,
+    target_class = _AMD_GPU_HARDWARE_PROFILE.target_class,
+    executor = _AMD_GPU_HARDWARE_PROFILE.executor,
+    runner_args = _AMD_GPU_HARDWARE_PROFILE.runner_args,
+    runner = _AMD_GPU_HARDWARE_PROFILE.runner,
+    build_requirements = _AMD_GPU_HARDWARE_PROFILE.build_requirements,
+    run_requirements = _AMD_GPU_HARDWARE_PROFILE.run_requirements,
+    resource_group = None,
+    tags = _AMD_GPU_HARDWARE_PROFILE.tags,
+)
 
 def loom_checks(name, provider_name, checks, execution_profiles, **kwargs):
     """Add checks sharing an existing text/BC provider pair."""

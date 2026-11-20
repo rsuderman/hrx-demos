@@ -30,5 +30,16 @@ build:opt --host_copt=-O3
 build:opt --host_cxxopt=-O3
 
 test --test_output=errors
+
+# All non-manual local Loomify tests, including SOURCE/BC hardware tests.
+test:loomify --target_pattern_file=build_tools/loomify-tests.txt
+test:loomify --build_tests_only
+test:loomify --keep_going
+test:loomify --jobs=HOST_CPUS
+test:loomify --local_test_jobs=HOST_CPUS
+# Correctness validation does not need per-test ThinLTO linking.
+test:loomify --compilation_mode=opt
+test:loomify --features=-thin_lto
+
 try-import %workspace%/.bazelrc.configured
 try-import %workspace%/.bazelrc.local
