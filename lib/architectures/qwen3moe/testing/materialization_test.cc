@@ -101,7 +101,7 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
         for (const char *kernel :
              {"llm.routing.softmax_top8", "llm.experts.pack_split_q8",
               "llm.experts.indexed_swiglu_q4", "llm.experts.indexed_down_q4",
-              "llm.routing.weighted_top8"})
+              "llm.routing.weighted_topk"})
           EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),
                     std::string::npos)
               << kernel;

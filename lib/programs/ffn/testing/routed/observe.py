@@ -109,13 +109,13 @@ for gate in blocks:
             )
             symbol += "_k2304" if width == 2304 else ""
             indexed += f"""
-    kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index) {{
+    kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index, %T: index) {{
       %one = index.constant 1 : index
       %two = index.constant 2 : index
       %threads = index.constant {64 if width == 2048 else 96} : index
       %groups = index.div %N, %two : index
       kernel.launch.config workgroups(%R, %groups, %one) workgroup_size(%threads, %one, %one) : index
-    }} launch(%N0: index, %R0: index, %K0: index, %X0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer) {{
+    }} launch(%N0: index, %R0: index, %K0: index, %X0: index, %T0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer) {{
       %W = index.assume %K0 [eq(%K0, {width})] : index
   %GT = index.constant {gate} : index
       %UT = index.constant {up} : index
@@ -123,7 +123,7 @@ for gate in blocks:
       %GE = index.scale %N0, %GR : index, offset -> offset
       %UR = func.call pure @llm.experts.row_bytes(%UT,%W) : (index,index) -> (offset)
       %UE = index.scale %N0, %UR : index, offset -> offset
-      func.call @routed.observe_gate_up_body(%N0,%R0,%W,%X0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%gate_out,%up_out) : (index,index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
+      func.call @routed.observe_gate_up_body(%N0,%R0,%W,%X0,%T0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%gate_out,%up_out) : (index,index,index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
       kernel.return
     }}
     """

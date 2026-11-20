@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
-"""G1 finite-profile cases using the maintained independent routed oracles.
+"""Finite G1/G2 profile cases using the maintained independent routed oracles.
 
 Usage: geometry_fixtures.py HELPERS.py OUTPUT STAGE CAPACITY [TAGS...]
 No source rewriting, observed GPU inputs or alternate math implementation.
@@ -14,6 +14,11 @@ from pathlib import Path
 
 def main():
     arguments = sys.argv[1:]
+    g2b = next(
+        (flag for flag in ("--g2b-top4", "--g2b-top6") if flag in arguments), None
+    )
+    if g2b:
+        arguments.remove(g2b)
     g2a = "--g2a" in arguments
     if g2a:
         arguments.remove("--g2a")
@@ -25,9 +30,14 @@ def main():
     assert 1 <= c <= 512
     tags = [int(tag) for tag in tags]
     width, hidden, experts = (2304, 896, 64) if g2a else (2048, 512, 256)
-    out = h.Emit(hidden=hidden, experts=experts, model_width=width)
+    fanout = 8
+    if g2b:
+        width, hidden, experts, fanout = (
+            (2048, 1536, 64, 4) if g2b.endswith("top4") else (2048, 512, 256, 6)
+        )
+    out = h.Emit(hidden=hidden, experts=experts, model_width=width, fanout=fanout)
     if stage == "router":
-        assert not tags
+        assert not tags and not g2b
         h.CAPACITIES = (c,)
         h.emit_router(out, experts=experts)
     elif stage == "pack":
@@ -52,7 +62,7 @@ def main():
     elif stage == "composition":
         assert len(tags) == 3
         h.emit_formats_composition(
-            out, *tags, c=c, expert_width=hidden, experts=experts
+            out, *tags, c=c, expert_width=hidden, experts=experts, selected=bool(g2b)
         )
     else:
         raise ValueError(stage)

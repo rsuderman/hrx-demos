@@ -52,6 +52,8 @@ struct Case {
   int hidden = 2048;
   int expert_width = 768;
   int topk = 8;
+  bool selected = false;
+  int assignment_delta = 0;
 };
 int64_t WeightBytes(int tag) {
   // Independent fixed-profile wire extents: 128 * 2048 * 768 values.
@@ -339,6 +341,135 @@ std::vector<Case> Cases() {
       c.expected = gate ? tag != 6 : (tag == 8 || tag == 6);
       cases.push_back(c);
     }
+  // G2b selected packets admit fanout4/6 without changing routing policy.
+  for (int top : {4, 6}) {
+    Case profile{"g2b_top" + std::to_string(top)};
+    profile.selected = true;
+    profile.topk = profile.assignments_per_token = top;
+    profile.experts = top == 4 ? 64 : 256;
+    profile.expert_width = top == 4 ? 1536 : 512;
+    auto bytes = [top](int tag) -> int64_t {
+      if (top == 4)
+        return WeightBytes(tag); // Same value count as old128/F768.
+      switch (tag) {
+      case 12:
+        return 150994944;
+      case 13:
+      case 6:
+        return 184549376;
+      case 14:
+        return 220200960;
+      case 8:
+        return 285212672;
+      }
+      return 0;
+    };
+    profile.gate_bytes = profile.up_bytes = profile.down_bytes = bytes(12);
+    for (int capacity : {1, 17, 512}) {
+      for (int gate : {12, 13, 14, 8})
+        for (int up : {12, 13, 14, 8}) {
+          Case c = profile;
+          c.capacity = capacity;
+          c.name += "_c" + std::to_string(capacity) + "_pair" +
+                    std::to_string(gate) + "_" + std::to_string(up);
+          c.gate_tag = gate;
+          c.up_tag = up;
+          c.gate_bytes = bytes(gate);
+          c.up_bytes = bytes(up);
+          cases.push_back(c);
+        }
+      for (int down : {12, 13, 14, 8, 6}) {
+        Case c = profile;
+        c.capacity = capacity;
+        c.down_tag = down;
+        c.down_bytes = bytes(down);
+        c.name +=
+            "_c" + std::to_string(capacity) + "_down" + std::to_string(down);
+        cases.push_back(c);
+      }
+    }
+    for (int role = 0; role < 3; ++role) {
+      for (int delta : {-1, 1}) {
+        Case c = profile;
+        c.expected = false;
+        c.name +=
+            "_extent" + std::to_string(role) + "_" + std::to_string(delta);
+        (role == 0   ? c.gate_bytes
+         : role == 1 ? c.up_bytes
+                     : c.down_bytes) += delta;
+        cases.push_back(c);
+      }
+      Case c = profile;
+      c.expected = false;
+      c.name += "_overflow" + std::to_string(role);
+      (role == 0   ? c.gate_bytes
+       : role == 1 ? c.up_bytes
+                   : c.down_bytes) = INT64_MAX;
+      cases.push_back(c);
+    }
+    if (top == 6) {
+      Case old = profile;
+      old.name += "_top8_is_existing_G1";
+      old.topk = 8;
+      old.assignments_per_token = 8;
+      cases.push_back(old);
+    }
+    for (int change = 0; change < 9; ++change) {
+      Case c = profile;
+      c.expected = false;
+      c.name += "_reject" + std::to_string(change);
+      if (change == 0)
+        c.hidden += 256;
+      if (change == 1)
+        c.expert_width += 128;
+      if (change == 2)
+        c.experts = top == 4 ? 128 : 64;
+      if (change == 3)
+        c.topk = 5;
+      if (change == 4)
+        c.capacity = 0;
+      if (change == 5)
+        c.capacity = 513;
+      if (change == 6) {
+        c.gate_tag = 6;
+        c.gate_bytes = bytes(6);
+      }
+      if (change == 7)
+        c.bad_gate_rank = true;
+      if (change == 8)
+        c.selected = false; // Cannot call a softmax-T8 entry with this profile.
+      cases.push_back(c);
+    }
+    for (bool gate : {false, true})
+      for (int tag : {12, 13, 14, 8, 6}) {
+        Case c = profile;
+        c.matmul = true;
+        c.selected = false;
+        c.width = gate ? 2048 : profile.expert_width;
+        c.columns = gate ? profile.expert_width : 2048;
+        c.input_repeat = gate ? top : 1;
+        c.down_tag = tag;
+        c.down_bytes = bytes(tag);
+        c.expected = !gate || tag != 6;
+        c.name += gate ? "_single_gate" : "_single_down";
+        c.name += std::to_string(tag);
+        cases.push_back(c);
+        if (c.expected) {
+          for (int change = 0; change < 3; ++change) {
+            Case bad = c;
+            bad.expected = false;
+            bad.name += "_bad" + std::to_string(change);
+            if (change == 0)
+              bad.assignment_delta = 1;
+            if (change == 1)
+              bad.assignments_per_token = 8;
+            if (change == 2)
+              bad.input_repeat = gate ? 1 : top;
+            cases.push_back(bad);
+          }
+        }
+      }
+  }
   return cases;
 }
 TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
@@ -380,11 +511,14 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
       if (input.matmul)
         source
             << "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%E:index,%A:index,%I:index,%tag:index,%B:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)\n";
+      else if (input.selected)
+        source
+            << "template.decl @llm.ffn.selected_experts(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
       else
         source
             << "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
       source
-          << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer) {\n"
+          << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer,%ids:buffer,%weights:buffer) {\n"
           << "  %C = index.constant " << input.capacity << " : index\n"
           << "  %D = index.constant " << input.hidden << " : index\n"
           << "  %F = index.constant " << input.expert_width << " : index\n"
@@ -405,7 +539,9 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
           << "  %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>\n";
       if (input.matmul) {
         source
-            << "  %R = index.constant " << 8 * input.capacity << " : index\n"
+            << "  %R = index.constant "
+            << input.topk * input.capacity + input.assignment_delta
+            << " : index\n"
             << "  %K = index.constant " << input.width << " : index\n"
             << "  %N = index.constant " << input.columns << " : index\n"
             << "  %E = index.constant " << input.experts << " : index\n"
@@ -413,6 +549,10 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
             << " : index\n"
             << "  %I = index.constant " << input.input_repeat << " : index\n"
             << "  template.apply<@llm.experts.indexed_matmul>(%R,%K,%N,%E,%A,%I,%DT,%DB,%count,%router,%x,%dv,%out) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)\n";
+      } else if (input.selected) {
+        source
+            << "  template.apply<@llm.ffn.selected_experts>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<"
+            << gate_shape << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer)\n";
       } else {
         source
             << "  template.apply<@llm.ffn.direct_routed>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<"

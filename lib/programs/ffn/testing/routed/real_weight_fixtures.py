@@ -47,12 +47,21 @@ class Actual:
         geometry = facts.get("expert_geometry")
         self.geometry_only = geometry is not None
         require(
-            not self.geometry_only or geometry == [2304, 896, 64, 8],
+            not self.geometry_only
+            or geometry
+            in ([2304, 896, 64, 8], [2048, 1536, 64, 4], [2048, 512, 256, 6]),
             "unsupported exact expert geometry",
         )
-        self.width = 2304 if self.geometry_only else 2048
+        self.width = geometry[0] if self.geometry_only else 2048
+        self.fanout = geometry[3] if self.geometry_only else 8
+        self.preselected = self.fanout != 8
         require(
-            tag in ((8, 6) if self.geometry_only else (12, 14)),
+            tag
+            in (
+                (8, 6)
+                if geometry == [2304, 896, 64, 8]
+                else (12, 13, 14, 8, 6) if self.preselected else (12, 14)
+            ),
             "unsupported finite-profile down tag",
         )
         require(
@@ -63,7 +72,9 @@ class Actual:
         self.shared_operation = self.g1 or self.geometry_only
         require(not self.g1 or tag == 12, "G1 cached witness has Q4 down")
         self.hidden, self.experts = (
-            (896, 64) if self.geometry_only else (512, 256) if self.g1 else (768, 128)
+            (geometry[1], geometry[2])
+            if self.geometry_only
+            else (512, 256) if self.g1 else (768, 128)
         )
         self.source = Path(facts["source_asset"])
         self.stat = self.source.stat()
@@ -124,8 +135,12 @@ class Actual:
                 "norm",
             )
         )
-        self.router = self.record(
-            prefix + "ffn_gate_inp.weight", 0, [self.width, self.experts], "router"
+        self.router = (
+            None
+            if self.preselected
+            else self.record(
+                prefix + "ffn_gate_inp.weight", 0, [self.width, self.experts], "router"
+            )
         )
         self.gate = self.record(
             prefix + "ffn_gate_exps.weight",
@@ -288,37 +303,51 @@ def oracle(actual):
         if actual.shared_operation
         else actual.floats(actual.norm)
     )
-    router, router_bytes = actual.floats(actual.router)
+    router, router_bytes = (
+        ([], b"") if actual.preselected else actual.floats(actual.router)
+    )
     # G1 proves the shared numerical operation, not Qwen35 family norm order.
     normalized = (
-        [h.F(((ch % 17) - 8) / 8) for ch in range(actual.width)]
+        [
+            h.F(((ch % 17) - 8) * (2 if actual.preselected else 1 / 8))
+            for ch in range(actual.width)
+        ]
         if actual.shared_operation
         else rms(h, residual, gamma)
     )
-    logits = [
-        h.F(
-            math.fsum(
-                normalized[ch] * router[e * actual.width + ch]
-                for ch in range(actual.width)
+    if actual.preselected:
+        logits, probabilities, margins = [], [], []
+        ids = h.selected_ids(1, actual.experts, actual.fanout)[0]
+        weights = [
+            h.selected_slot_weight(k, actual.fanout) for k in range(actual.fanout)
+        ]
+    else:
+        logits = [
+            h.F(
+                math.fsum(
+                    normalized[ch] * router[e * actual.width + ch]
+                    for ch in range(actual.width)
+                )
             )
-        )
-        for e in range(actual.experts)
-    ]
-    exponentials = [math.exp(value - max(logits)) for value in logits]
-    probabilities = [h.F(value / math.fsum(exponentials)) for value in exponentials]
-    order = sorted(range(actual.experts), key=lambda e: (-probabilities[e], e))
-    margins = []
-    for left, right in zip(order[:8], order[1:9]):
-        gap = logits[left] - logits[right]
-        bound = sum(1e-5 + 1e-4 * abs(logits[e]) for e in (left, right))
-        require(
-            gap > bound,
-            f"fixed-input top8 ill-conditioned: experts {left}/{right}, logit gap {gap}, required > {bound}",
-        )
-        margins.append({"left": left, "right": right, "gap": gap, "required_gt": bound})
-    ids = order[:8]
-    denominator = max(sum(probabilities[e] for e in ids), 2**-14)
-    weights = [h.F(probabilities[e] / denominator) for e in ids]
+            for e in range(actual.experts)
+        ]
+        exponentials = [math.exp(value - max(logits)) for value in logits]
+        probabilities = [h.F(value / math.fsum(exponentials)) for value in exponentials]
+        order = sorted(range(actual.experts), key=lambda e: (-probabilities[e], e))
+        margins = []
+        for left, right in zip(order[:8], order[1:9]):
+            gap = logits[left] - logits[right]
+            bound = sum(1e-5 + 1e-4 * abs(logits[e]) for e in (left, right))
+            require(
+                gap > bound,
+                f"fixed-input top8 ill-conditioned: experts {left}/{right}, logit gap {gap}, required > {bound}",
+            )
+            margins.append(
+                {"left": left, "right": right, "gap": gap, "required_gt": bound}
+            )
+        ids = order[:8]
+        denominator = max(sum(probabilities[e] for e in ids), 2**-14)
+        weights = [h.F(probabilities[e] / denominator) for e in ids]
     packed_input = actual.quantize(normalized)
     gate_values, up_values, hidden, down_values = [], [], [], []
     gate_chunks, up_chunks, down_chunks = [], [], []
@@ -383,7 +412,7 @@ def oracle(actual):
     combined = []
     for ch in range(3):
         value = h.F(0)
-        for index in range(8):
+        for index in range(actual.fanout):
             value = h.fmadd(weights[index], down_values[index][ch], value)
         combined.append(value)
     head_input, head_chunks, head_values = [], [], []
@@ -432,8 +461,14 @@ def oracle(actual):
         up_chunks=up_chunks,
         down_chunks=down_chunks,
         head_chunks=head_chunks,
-        margin=probabilities[order[7]] - probabilities[order[8]],
-        logit_margin=logits[order[7]] - logits[order[8]],
+        margin=(
+            None
+            if actual.preselected
+            else probabilities[order[7]] - probabilities[order[8]]
+        ),
+        logit_margin=(
+            None if actual.preselected else logits[order[7]] - logits[order[8]]
+        ),
         margins=margins,
     )
 
@@ -521,9 +556,9 @@ def scenario(h, out, name, tensors, outputs, selected=None, exact=None):
 
 PACK = "kernel.decl @llm.experts.pack_split_q8(%R:index,%K:index,%M:index) launch(%R0:index,%K0:index,%M0:index,%count:buffer,%x:buffer,%packed:buffer)"
 ROUTE = "kernel.decl @routed.observe_route(%C:index,%X:index,%D:index) launch(%C0:index,%X0:index,%D0:index,%x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer,%logits:buffer,%probabilities:buffer)"
-OBSERVE = "kernel.decl @routed.observe_gate_up(%N:index,%R:index,%K:index,%X:index) launch(%N0:index,%R0:index,%K0:index,%X0:index,%count:buffer,%ids:buffer,%packed:buffer,%gate:buffer,%up:buffer,%hidden:buffer,%gate_values:buffer,%up_values:buffer)"
+OBSERVE = "kernel.decl @routed.observe_gate_up(%N:index,%R:index,%K:index,%X:index,%T:index) launch(%N0:index,%R0:index,%K0:index,%X0:index,%T0:index,%count:buffer,%ids:buffer,%packed:buffer,%gate:buffer,%up:buffer,%hidden:buffer,%gate_values:buffer,%up_values:buffer)"
 DOWN = "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%X:index,%T:index,%M:index,%tag:index,%bytes:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%out:buffer)"
-COMBINE = "kernel.decl @llm.routing.weighted_top8(%C:index,%D:index) launch(%C0:index,%D0:index,%count:buffer,%ys:buffer,%weights:buffer,%out:buffer)"
+COMBINE = "kernel.decl @llm.routing.weighted_topk(%C:index,%D:index,%T:index) launch(%C0:index,%D0:index,%T0:index,%count:buffer,%ys:buffer,%weights:buffer,%out:buffer)"
 RMS = "template.decl @llm.ffn.rms_routed(%C:index,%E:index,%eps:f32,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,%router:view<128x2048xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)"
 HEAD = "template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%E:index,%V:index,%tag:index,%bytes:index,%count:buffer,%x:buffer,%weight:view<[%bytes]xi8>,%out:buffer)"
 
@@ -594,7 +629,9 @@ def weight_tensors(a):
 
 
 def emit_experts(a, o):
-    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts, model_width=a.width)
+    h, out = a.h, a.h.Emit(
+        hidden=a.hidden, experts=a.experts, model_width=a.width, fanout=a.fanout
+    )
     observer_symbol = h.paired_symbol(
         a.gate["tag"], a.up["tag"], observed=True, model_width=a.width
     )
@@ -608,18 +645,18 @@ def emit_experts(a, o):
     tensors = (
         [
             ("x", a.width, "f32", "0.0"),
-            ("ids", 8, "i32", 0),
-            ("weights", 8, "f32", "0.0"),
+            ("ids", a.fanout, "i32", 0),
+            ("weights", a.fanout, "f32", "0.0"),
             ("count", 3, "i32", 0),
         ]
         + weight_tensors(a)
         + [
             (key, size, "f32", "99.0")
             for key, size in (
-                ("gate_values", 8 * a.hidden),
-                ("up_values", 8 * a.hidden),
-                ("hidden", 8 * a.hidden),
-                ("down_values", (8 * a.width)),
+                ("gate_values", a.fanout * a.hidden),
+                ("up_values", a.fanout * a.hidden),
+                ("hidden", a.fanout * a.hidden),
+                ("down_values", (a.fanout * a.width)),
                 ("combined", a.width),
             )
         ]
@@ -638,7 +675,7 @@ def emit_experts(a, o):
         name + ".actual",
         args,
         f"""  %C = index.constant 1 : index
-  %R = index.constant 8 : index
+  %R = index.constant {a.fanout} : index
   %E = index.constant {a.width} : index
   %F = index.constant {a.hidden} : index
   %X = index.constant {a.experts} : index
@@ -646,32 +683,32 @@ def emit_experts(a, o):
   %DB = index.constant {a.down['bytes']} : index
   %origin = index.constant 0 : offset
   %pb = index.constant {(a.width * 5 // 4)} : offset
-  %hb = index.constant {10 * a.hidden} : offset
+  %hb = index.constant {a.fanout * a.hidden * 5 // 4} : offset
   %packed = buffer.alloca<global> align(256) %pb : buffer
   %packed_hidden = buffer.alloca<global> align(256) %hb : buffer
   %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
   kernel.launch @llm.experts.pack_split_q8[%C,%E,%C](%C,%E,%C,%count,%x,%packed) : [index,index,index](index,index,index,buffer,buffer,buffer)
-  kernel.launch @{observer_symbol}[%F,%R,%profile_D,%profile_X](%F,%R,%profile_D,%profile_X,%count,%ids,%packed,%gate,%up,%hidden,%gate_values,%up_values) : [index,index,index,index](index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @{observer_symbol}[%F,%R,%profile_D,%profile_X,%profile_T](%F,%R,%profile_D,%profile_X,%profile_T,%count,%ids,%packed,%gate,%up,%hidden,%gate_values,%up_values) : [index,index,index,index,index](index,index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
   kernel.launch @llm.experts.pack_split_q8[%R,%F,%R](%R,%F,%R,%count,%hidden,%packed_hidden) : [index,index,index](index,index,index,buffer,buffer,buffer)
   template.apply<@llm.experts.indexed_matmul>(%R,%F,%E,%X,%R,%C,%tag,%DB,%count,%ids,%packed_hidden,%dv,%down_values) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)
-  kernel.launch @llm.routing.weighted_top8[%C,%profile_D](%C,%profile_D,%count,%down_values,%weights,%combined) : [index,index](index,index,buffer,buffer,buffer,buffer)""",
+  kernel.launch @llm.routing.weighted_topk[%C,%profile_D,%profile_T](%C,%profile_D,%profile_T,%count,%down_values,%weights,%combined) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer)""",
     )
     out.func(name + ".expected", args)
     selected = {}
     for key in ("gate_values", "up_values", "hidden"):
         entries = [
             (expert * a.hidden + ch, o[key][expert][ch])
-            for expert in range(8)
+            for expert in range(a.fanout)
             for ch in (0, 1, a.hidden - 1)
         ]
-        values(out, key, entries, 8 * a.hidden)
+        values(out, key, entries, a.fanout * a.hidden)
         selected[key] = [index for index, _ in entries]
     entries = [
         (expert * a.width + ch, o["down_values"][expert][j])
-        for expert in range(8)
+        for expert in range(a.fanout)
         for j, ch in enumerate((0, 1, (a.width - 1)))
     ]
-    values(out, "down_values", entries, (8 * a.width))
+    values(out, "down_values", entries, (a.fanout * a.width))
     selected["down_values"] = [index for index, _ in entries]
     out.zero("combined", a.width)
     for ch, value in zip((0, 1, (a.width - 1)), o["combined"]):
@@ -691,14 +728,22 @@ def emit_experts(a, o):
 
 def emit_direct_composition(a, o):
     """G1 shared operation only, without a family RMS/residual/shared branch."""
-    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts, model_width=a.width)
+    h, out = a.h, a.h.Emit(
+        hidden=a.hidden, experts=a.experts, model_width=a.width, fanout=a.fanout
+    )
     out.add(
-        "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)"
+        "template.decl @llm.ffn.selected_experts(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)"
+        if a.preselected
+        else "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)"
     )
     tensors = (
         [
             ("x", a.width, "f32", "0.0"),
-            ("router", a.experts * a.width, "f32", "0.0"),
+            *(
+                [("ids", a.fanout, "i32", 0), ("weights", a.fanout, "f32", "0.0")]
+                if a.preselected
+                else [("router", a.experts * a.width, "f32", "0.0")]
+            ),
             ("count", 3, "i32", 0),
         ]
         + weight_tensors(a)
@@ -710,15 +755,13 @@ def emit_direct_composition(a, o):
         out,
         name,
         tensors,
-        {"x": o["normalized"]},
-        {"router": [(0, o["router_bytes"])]}
+        {"x": o["normalized"]}
+        | ({"ids": o["ids"], "weights": o["weights"]} if a.preselected else {}),
+        ({} if a.preselected else {"router": [(0, o["router_bytes"])]})
         | {key: o[key + "_chunks"] for key in ("gate", "up", "down")},
     )
     args = [key for key, _, _, _ in tensors]
-    out.command(
-        name + ".actual",
-        args,
-        f"""  %C = index.constant 1 : index
+    body = f"""  %C = index.constant 1 : index
   %GT = index.constant {a.gate["tag"]} : index
   %UT = index.constant {a.up["tag"]} : index
   %DT = index.constant {a.down["tag"]} : index
@@ -726,12 +769,15 @@ def emit_direct_composition(a, o):
   %UB = index.constant {a.up['bytes']} : index
   %DB = index.constant {a.down['bytes']} : index
   %origin = index.constant 0 : offset
-  %rv = buffer.view %router[%origin] : buffer -> view<{a.experts}x{a.width}xf32>
   %gv = buffer.view %gate[%origin] : buffer -> view<[%GB]xi8>
   %uv = buffer.view %up[%origin] : buffer -> view<[%UB]xi8>
   %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
-  template.apply<@llm.ffn.direct_routed>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%combined) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<{a.experts}x{a.width}xf32>,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)""",
-    )
+"""
+    if a.preselected:
+        body += "  template.apply<@llm.ffn.selected_experts>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%combined) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)"
+    else:
+        body += f"  %rv = buffer.view %router[%origin] : buffer -> view<{a.experts}x{a.width}xf32>\n  template.apply<@llm.ffn.direct_routed>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%combined) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<{a.experts}x{a.width}xf32>,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)"
+    out.command(name + ".actual", args, body)
     out.func(name + ".expected", args)
     out.zero("combined", a.width)
     for channel, value in zip((0, 1, (a.width - 1)), o["combined"]):
@@ -891,8 +937,7 @@ def main():
                 "residual",
                 "normalized",
                 "gamma",
-                "logits",
-                "probabilities",
+                *(("logits", "probabilities") if not actual.preselected else ()),
                 "weights",
                 "combined",
                 "final",
@@ -906,7 +951,8 @@ def main():
         )
     report["top8_adjacent_logit_conditioning"] = observed["margins"]
     require(
-        len(actual.pack_reports) == (9 if actual.shared_operation else 10),
+        len(actual.pack_reports)
+        == actual.fanout + (1 if actual.shared_operation else 2),
         "expected input/8hidden/optional head pack reports",
     )
     report["pack_rows_normalized_then_selected_hidden_then_head"] = actual.pack_reports
@@ -951,7 +997,9 @@ def main():
     }
     # Generation and all numerical assertions precede any public-check outputs.
     modules = {
-        "router.loom": emit_router(actual, observed),
+        **(
+            {} if actual.preselected else {"router.loom": emit_router(actual, observed)}
+        ),
         "experts.loom": emit_experts(actual, observed),
         "composition.loom": (
             emit_direct_composition(actual, observed)
@@ -966,16 +1014,19 @@ def main():
     }
     if actual.shared_operation:
         report["coverage"] = (
-            f"Shared router/selected8 full{actual.hidden} gate-up experts/down channels0,1,{actual.width-1}/direct composition; synthetic independent input; no family norm/sharedFFN/sequence/head/model claim"
+            f"Shared {'caller-selected' if actual.preselected else 'router-selected'}{actual.fanout} full{actual.hidden} gate-up experts/down channels0,1,{actual.width-1}/composition; synthetic independent input; no family norm/sharedFFN/sequence/head/model claim"
         )
         for key in ("head_tag", "head_conditioning", "rms_epsilon_f32"):
             report.pop(key, None)
         report["selected_tensors"] = {
             record["name"]: record
             for record in (actual.router, actual.gate, actual.up, actual.down)
+            if record is not None
         }
         report["independent_input"] = (
-            "F32(((channel%17)-8)/8), one token; no family norm/readback"
+            "F32(2*((channel%17)-8)), one token; independently conditioned selected-packet witness; no family norm/readback"
+            if actual.preselected
+            else "F32(((channel%17)-8)/8), one token; no family norm/readback"
         )
         require(
             max(map(abs, observed["combined"])) > 1e-3,
