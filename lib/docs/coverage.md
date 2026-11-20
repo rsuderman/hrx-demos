@@ -534,6 +534,24 @@ share a numerical recipe; their actual GGUF weights remain independent inputs.
 These are numerical construction and staged execution interfaces. They do not
 enable new chat-template policies or establish independent whole-model fidelity.
 
+### LFM2.5MoE numerical assembly
+
+The [LFM2MoE reader](../../tools/model/architectures/lfm2moe.cc) and
+[configuration adapter](../loomify/architectures/lfm2moe.cc) retain the actual
+40-layer schedule, two leading dense FFNs, 38 rank3 expert sets, F32 router and
+correction bias. The [FFN provider](../programs/lfm2moe/ffn.loom) reuses the
+LFM2 model, layer, attention, convolution and dense FFN bodies. It selects shared
+sigmoid-biased top4 routing and the finite D2048/F1536/64-expert operation;
+uncorrected selected probabilities supply normalized combine weights.
+[Native facts](../loomify/testing/lfm2moe_configuration_test.cc) and
+[materialization](../architectures/lfm2moe/testing/materialization_test.cc)
+cover the complete actual table, malformed roles and SOURCE/BC composition.
+Selected actual Q4/Q6 routed FFNs have independent arithmetic/guard checks;
+actual dense/convolution/attention boundary runs cover append and dirty reset.
+Numerical SOURCE/BC generation is qualified separately from the original
+embedded template: its tool-call function-name capture currently blocks full
+package generation. No new complete-model or Serve coverage is claimed.
+
 ### Spark configuration and bounded execution
 
 The [Spark reader](../../tools/model/architectures/spark2_5.cc) and

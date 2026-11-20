@@ -441,3 +441,24 @@ iree_cc_library(
     visibility = ["//visibility:public"],
     deps = ["//tools/model:model_descriptor"],
 )
+
+iree_cc_library(
+    name = "lfm2moe_fixture",
+    testonly = True,
+    hdrs = ["lfm2moe_fixture.h"],
+    visibility = ["//lib/architectures/lfm2moe:__pkg__"],
+    deps = ["//tools/model:model_descriptor"],
+)
+
+cc_test(
+    name = "lfm2moe_configuration_test",
+    srcs = ["lfm2moe_configuration_test.cc"],
+    cxxopts = _CXXOPTS,
+    linkstatic = True,
+    deps = [
+        ":lfm2moe_fixture",
+        "//lib/loomify:configuration",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest_main",
+    ],
+)

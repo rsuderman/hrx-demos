@@ -1,0 +1,533 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @runner.lfm2.prefill_token_count : index
+
+command.decl @loomify.lfm2.layer(%layer: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
+
+kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
+
+command.def public @validated.lfm2moe.layer0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 0 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer1() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 1 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 2 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 3 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer4() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 4 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer5() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 5 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer6() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 6 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer7() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 7 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer8() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 8 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer9() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 9 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer10() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 10 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer11() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 11 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer12() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 12 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer13() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 13 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer14() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 14 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer15() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 15 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer16() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 16 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer17() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 17 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer18() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 18 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer19() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 19 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer20() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 20 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer21() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 21 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer22() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 22 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer23() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 23 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer24() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 24 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer25() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 25 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer26() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 26 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer27() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 27 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer28() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 28 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer29() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 29 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer30() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 30 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer31() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 31 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer32() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 32 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer33() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 33 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer34() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 34 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer35() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 35 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer36() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 36 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer37() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 37 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer38() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 38 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.layer39() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 39 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%layer, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.boundary() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %first = index.constant 1 : index
+  %attention = index.constant 2 : index
+  %last = index.constant 3 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %size = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %size : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%first, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%attention, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.lfm2.layer[%last, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.decl @loomify.lfm2.ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+
+command.def public @validated.lfm2moe.ffn0() launch(%parameters: buffer, %residual: buffer, %count: buffer) {
+  %layer = index.constant 0 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  command.launch @loomify.lfm2.ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.ffn2() launch(%parameters: buffer, %residual: buffer, %count: buffer) {
+  %layer = index.constant 2 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  command.launch @loomify.lfm2.ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.ffn3() launch(%parameters: buffer, %residual: buffer, %count: buffer) {
+  %layer = index.constant 3 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  command.launch @loomify.lfm2.ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.lfm2moe.ffn5() launch(%parameters: buffer, %residual: buffer, %count: buffer) {
+  %layer = index.constant 5 : index
+  %rows = config.get @runner.lfm2.prefill_token_count : index
+  command.launch @loomify.lfm2.ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
+  command.return
+}

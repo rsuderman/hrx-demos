@@ -6,16 +6,18 @@ _SOURCES = [
     "attention.loom",
     "packet.loom",
     "shortconv.loom",
-    "ffn.loom",
+    "dense_ffn.loom",
     "layer.loom",
     "output.loom",
-    "publication.loom",
 ]
 
-exports_files(_SOURCES)
+exports_files(_SOURCES + [
+    "ffn.loom",
+    "publication.loom",
+])
 
 filegroup(
-    name = "implementation_sources",
+    name = "backbone_sources",
     srcs = _SOURCES + [
         "//lib/kernels/convolution:shortconv3.loom",
         "//lib/kernels/decoder:implementation_sources",
@@ -25,5 +27,14 @@ filegroup(
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/output:last_greedy.loom",
         "//lib/programs/projection:packed_sources",
+    ],
+)
+
+filegroup(
+    name = "implementation_sources",
+    srcs = [
+        ":backbone_sources",
+        "ffn.loom",
+        "publication.loom",
     ],
 )

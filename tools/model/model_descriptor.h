@@ -79,6 +79,7 @@ struct RoutedExpertsDescriptor {
   // Expert width is independent of the checkpoint's dense FFN metadata.
   uint64_t feed_forward_width = 0;
   uint64_t shared_feed_forward_width = 0;
+  uint64_t leading_dense_layers = 0;
 };
 
 struct ModelDescriptor {

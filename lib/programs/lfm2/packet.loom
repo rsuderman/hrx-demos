@@ -8,7 +8,7 @@ kernel.def @loomify.lfm2.validate_chunk(%rows: index, %capacity: index) {
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%rows0: index, %capacity0: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %capacity = index.assume %capacity0 [range(%capacity0, 1, 128000)] : index
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 131072)] : index
   %zero = index.constant 0 : offset
   %counts = buffer.view %count[%zero] : buffer -> view<3xi32>
   %source = buffer.view %epoch[%origin] : buffer -> view<5xi32>

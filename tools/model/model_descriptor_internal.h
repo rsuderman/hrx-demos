@@ -144,6 +144,8 @@ void BindHeadNorms(const Loader &, const ModelDescriptor &, LayerDescriptor &);
 void RejectHeadNorms(const Loader &, std::string_view architecture);
 const char *HeadNormTensorSuffix(std::string_view role);
 const char *Qwen3TensorSuffix(std::string_view role, bool is_layer);
+const char *Lfm2TensorSuffix(std::string_view role, bool is_layer);
+void BindLfm2Backbone(const Loader &, ModelDescriptor &);
 void BindQwen3AttentionLayers(const Loader &, ModelDescriptor &);
 } // namespace hrx::model::internal
 #endif

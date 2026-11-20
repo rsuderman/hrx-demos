@@ -1,0 +1,60 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Exactly one FFN hook for the shared LFM2 backbone.
+config.decl @lfm2.model.hidden_size : index
+
+config.decl @lfm2.model.rms_epsilon : f32
+
+config.decl @lfm2moe.model.leading_dense_layers : index
+
+func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
+
+command.decl @loomify.lfm2.dense_ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
+
+template.decl @llm.routing.sigmoid_bias_top4(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
+
+template.decl @llm.ffn.selected_experts(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer)
+
+command.def @loomify.lfm2.ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
+  %leading = config.get @lfm2moe.model.leading_dense_layers : index
+  %dense = index.cmp ult, %layer, %leading : index
+  scf.if %dense {
+    command.launch @loomify.lfm2.dense_ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
+  } else {
+    %hidden = config.get @lfm2.model.hidden_size : index
+    %epsilon = config.get @lfm2.model.rms_epsilon : f32
+    %F = index.constant 1536 : index
+    %X = index.constant 64 : index
+    %T = index.constant 4 : index
+    %word = index.constant 4 : offset
+    %zero = index.constant 0 : offset
+    %elements = index.mul %rows, %hidden : index
+    %bytes = index.scale %elements, %word : index, offset -> offset
+    %assignments = index.mul %rows, %T : index
+    %packet_bytes = index.scale %assignments, %word : index, offset -> offset
+    %normal = buffer.alloca<global> align(256) %bytes : buffer
+    %result = buffer.alloca<global> align(256) %bytes : buffer
+    %ids = buffer.alloca<global> align(256) %packet_bytes : buffer
+    %weights = buffer.alloca<global> align(256) %packet_bytes : buffer
+    %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
+    %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<64x2048xf32>
+    %bias = command.parameter %parameters, "blk.{}.exp_probs_b.bias"[%layer] : view<64xf32>
+    %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
+    %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
+    %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
+    kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+    %cv = buffer.view %count[%zero] : buffer -> view<3xi32>
+    %nv = buffer.view %normal[%zero] : buffer -> view<[%rows]x[%hidden]xf32>
+    %iv = buffer.view %ids[%zero] : buffer -> view<[%rows]x4xi32>
+    %wv = buffer.view %weights[%zero] : buffer -> view<[%rows]x4xf32>
+    template.apply<@llm.routing.sigmoid_bias_top4>(%rows, %hidden, %X, %T, %cv, %nv, %router, %bias, %iv, %wv) : (index, index, index, index, view<3xi32>, view<[%rows]x[%hidden]xf32>, view<64x2048xf32>, view<64xf32>, view<[%rows]x4xi32>, view<[%rows]x4xf32>)
+    template.apply<@llm.ffn.selected_experts>(%rows, %hidden, %F, %X, %T, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %ids, %weights, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+    kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %result, %residual) : [index, index](index, buffer, buffer, buffer)
+  }
+  command.return
+}

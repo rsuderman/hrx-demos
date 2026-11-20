@@ -68,6 +68,7 @@ iree_cc_library(
         "architectures/ffn_binding.h",
         "architectures/ordinary_decoder.cc",
         "architectures/ordinary_decoder.h",
+        "architectures/lfm2.h",
         "configuration_internal.h",
         "publication.cc",
         ":assembly_registry",
@@ -94,6 +95,7 @@ iree_cc_library(
     cxxopts = _CXXOPTS,
     visibility = [
         "//lib/architectures/lfm2:__pkg__",
+        "//lib/architectures/lfm2moe:__pkg__",
         "//lib/architectures/lfm3:__pkg__",
         "//lib/architectures/llama:__pkg__",
         "//lib/architectures/qwen2:__pkg__",

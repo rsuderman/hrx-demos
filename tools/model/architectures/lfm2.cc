@@ -3,7 +3,6 @@
 #include "tools/model/assembly_registry.h"
 #include "tools/model/model_descriptor_internal.h"
 namespace hrx::model::internal {
-namespace {
 const char *Lfm2TensorSuffix(std::string_view role, bool is_layer) {
   if (!is_layer)
     return role == "output_norm" ? "token_embd_norm.weight" : nullptr;
@@ -17,8 +16,7 @@ const char *Lfm2TensorSuffix(std::string_view role, bool is_layer) {
     return "shortconv.out_proj.weight";
   return HeadNormTensorSuffix(role);
 }
-void LoadLfm2(const Loader &l, ModelDescriptor &m) {
-  ReadDecoderDimensions(l, m, true);
+void BindLfm2Backbone(const Loader &l, ModelDescriptor &m) {
   ReadRope(l, m, l.Real("rope.freq_base"));
   l.Unsupported("attention.sliding_window");
   l.Unsupported("attention.sliding_window_pattern");
@@ -37,7 +35,6 @@ void LoadLfm2(const Loader &l, ModelDescriptor &m) {
     const auto e = m.embedding_width;
     l.Bind(m, layer.tensors, "input_norm", {e}, layer.index);
     l.Bind(m, layer.tensors, "ffn_norm", {e}, layer.index);
-    BindFeedForward(l, m, layer);
     if (!layer.kv_heads) {
       layer.kind = LayerKind::kShortConvolution;
       layer.convolution_ordinal = convolution++;
@@ -65,6 +62,13 @@ void LoadLfm2(const Loader &l, ModelDescriptor &m) {
     if (!bound)
       l.Fail("unsupported LFM2 tensor: " + tensor.name);
   }
+}
+namespace {
+void LoadLfm2(const Loader &l, ModelDescriptor &m) {
+  ReadDecoderDimensions(l, m, true);
+  for (auto &layer : m.layers)
+    BindFeedForward(l, m, layer);
+  BindLfm2Backbone(l, m);
 }
 } // namespace
 const ModelArchitecture kLfm2Architecture{"lfm2", LoadLfm2, Lfm2TensorSuffix};

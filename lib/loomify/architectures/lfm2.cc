@@ -1,19 +1,29 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/assembly_registry.h"
+#include "lib/loomify/architectures/lfm2.h"
 #include "lib/loomify/configuration_internal.h"
 namespace hrx::loomify_gguf::internal {
-bool EmitLfm2(const model::ModelDescriptor &m, const std::string &asset,
-              const ConfigurationSettings &s, ConfigurationFacts *out,
-              std::string *error) {
+bool EmitLfm2Backbone(const model::ModelDescriptor &m, const std::string &asset,
+                      const ConfigurationSettings &s, ConfigurationFacts *out,
+                      std::string *error) {
   if (!out || asset.empty())
     return Fail(error,
                 "configuration requires output and source asset identity");
+  const bool routed = m.family == "lfm2moe";
+  if ((routed && (!m.routed_experts || m.routed_experts->expert_count != 64 ||
+                  m.routed_experts->experts_per_token != 4 ||
+                  m.routed_experts->feed_forward_width != 1536 ||
+                  m.routed_experts->leading_dense_layers != 2 ||
+                  m.routed_experts->shared_feed_forward_width)) ||
+      (!routed && m.routed_experts))
+    return Fail(error, "unsupported LFM2 routed expert profile");
   const auto E = m.embedding_width, V = m.vocabulary_size, H = m.key_head_width;
-  if (m.family != "lfm2" || m.layers.empty() || m.layers.size() > 64 ||
-      E != 2048 || !V || V > 262144 || H != 64 || m.value_head_width != H ||
-      m.rope.width != H || m.ssm || !m.short_convolution ||
-      m.short_convolution->width != E || m.short_convolution->kernel != 3 ||
+  if ((m.family != "lfm2" && !routed) || m.layers.empty() ||
+      m.layers.size() > 64 || E != 2048 || !V || V > 262144 || H != 64 ||
+      m.value_head_width != H || m.rope.width != H || m.ssm ||
+      !m.short_convolution || m.short_convolution->width != E ||
+      m.short_convolution->kernel != 3 ||
       m.short_convolution->history_rows != 2 || m.rope.scaling_factor != 1 ||
       (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear") ||
       !PositiveF32(m.rms_epsilon) || !PositiveF32(m.rope.base) ||
@@ -40,7 +50,7 @@ bool EmitLfm2(const model::ModelDescriptor &m, const std::string &asset,
       !p.CanonicalProjection(m.globals, "output", E, V, {}, &output) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
-  std::vector<std::vector<uint64_t>> info, attention, ffn, conv;
+  std::vector<std::vector<uint64_t>> info, attention, ffn, conv, experts;
   uint64_t na = 0, nc = 0;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
@@ -51,13 +61,41 @@ bool EmitLfm2(const model::ModelDescriptor &m, const std::string &asset,
     for (const char *role : {"input_norm", "ffn_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, l.index))
         return false;
-    CanonicalProjectionFacts g, u, d;
-    if (!p.CanonicalProjection(l.tensors, "ffn_gate", E, F, l.index, &g) ||
-        !p.CanonicalProjection(l.tensors, "ffn_up", E, F, l.index, &u) ||
-        !p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d))
-      return false;
-    ffn.push_back({F, g.storage_tag, u.storage_tag, d.storage_tag,
-                   g.weight_bytes, u.weight_bytes, d.weight_bytes});
+    if (routed && i >= m.routed_experts->leading_dense_layers) {
+      const uint64_t X = 64, EF = 1536;
+      if (!p.Tensor(l.tensors, "expert_router", E, X, {0}, l.index, 2) ||
+          !p.Tensor(l.tensors, "expert_correction_bias", X, 1, {0}, l.index,
+                    1) ||
+          !p.TensorShape(l.tensors, "expert_gate", {E, EF, X}, {12, 13, 14, 8},
+                         l.index) ||
+          !p.TensorShape(l.tensors, "expert_up", {E, EF, X}, {12, 13, 14, 8},
+                         l.index) ||
+          !p.TensorShape(l.tensors, "expert_down", {EF, E, X},
+                         {12, 13, 14, 8, 6}, l.index))
+        return false;
+      const auto &g = *Role(l.tensors, "expert_gate");
+      const auto &u = *Role(l.tensors, "expert_up");
+      const auto &d = *Role(l.tensors, "expert_down");
+      experts.push_back({g.storage_type, u.storage_type, d.storage_type,
+                         g.byte_size, u.byte_size, d.byte_size});
+      ffn.push_back(std::vector<uint64_t>(7, 0));
+      for (const char *role : {"ffn_gate", "ffn_up", "ffn_down"})
+        if (Role(l.tensors, role))
+          return Fail(error, "unexpected dense LFM2MoE role");
+    } else {
+      CanonicalProjectionFacts g, u, d;
+      if (!p.CanonicalProjection(l.tensors, "ffn_gate", E, F, l.index, &g) ||
+          !p.CanonicalProjection(l.tensors, "ffn_up", E, F, l.index, &u) ||
+          !p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d))
+        return false;
+      ffn.push_back({F, g.storage_tag, u.storage_tag, d.storage_tag,
+                     g.weight_bytes, u.weight_bytes, d.weight_bytes});
+      experts.push_back(std::vector<uint64_t>(6, 0));
+      for (const char *role : {"expert_router", "expert_correction_bias",
+                               "expert_gate", "expert_up", "expert_down"})
+        if (Role(l.tensors, role))
+          return Fail(error, "unexpected routed LFM2 dense role");
+    }
     if (l.kind == model::LayerKind::kShortConvolution) {
       if (l.kv_heads || l.attention_ordinal || l.attention_window ||
           !l.convolution_ordinal || *l.convolution_ordinal != nc)
@@ -140,6 +178,11 @@ bool EmitLfm2(const model::ModelDescriptor &m, const std::string &asset,
   p.Lookup("loomify.config.layer_info", info);
   p.Lookup("loomify.config.layer_attention", attention);
   p.Lookup("loomify.config.layer_ffn", ffn);
+  if (routed) {
+    p.Index("lfm2moe.model.leading_dense_layers",
+            m.routed_experts->leading_dense_layers);
+    p.Lookup("loomify.config.layer_experts", experts);
+  }
   p.Lookup("loomify.config.layer_conv", conv);
   // Distinct checkpoint tensors must not overlap; the tied head shares one
   // identity already checked by Producer::Tensor.
@@ -157,5 +200,12 @@ bool EmitLfm2(const model::ModelDescriptor &m, const std::string &asset,
   if (error)
     error->clear();
   return true;
+}
+bool EmitLfm2(const model::ModelDescriptor &m, const std::string &asset,
+              const ConfigurationSettings &s, ConfigurationFacts *out,
+              std::string *error) {
+  if (m.family != "lfm2")
+    return Fail(error, "invalid dense LFM2 family");
+  return EmitLfm2Backbone(m, asset, s, out, error);
 }
 } // namespace hrx::loomify_gguf::internal
