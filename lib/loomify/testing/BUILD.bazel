@@ -325,6 +325,7 @@ cc_binary(
         "//lib/architectures/qwen3:implementation",
         "//lib/architectures/phi3:implementation",
         "//lib/architectures/mellum:implementation",
+        "//lib/architectures/muse-glimmer:implementation",
         "//lib/architectures/laguna:implementation",
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
@@ -488,3 +489,5 @@ iree_cc_library(
     ],
     deps = ["//tools/model:model_descriptor"],
 )
+
+exports_files(["muse_glimmer_configuration_test.cc"])

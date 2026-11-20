@@ -1,0 +1,50 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @muse-glimmer.model.post_epsilon : f32
+
+// Shared matrix SwiGLU sequence; callers bind actual GGUF facts and weights.
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.gated_matrix(%rows: index, %input_width: index, %output_width: index, %gt: index, %ut: index, %gb: index, %ub: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width$24: index) launch(%width$25: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows$29: index, %width$30: index) launch(%rows$31: index, %width$32: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+config.decl @muse-glimmer.model.hidden_size : index
+
+config.decl @muse-glimmer.model.rms_epsilon : f32
+
+func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+command.def @loomify.muse-glimmer.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %hidden = config.get @muse-glimmer.model.hidden_size : index
+  %epsilon = config.get @muse-glimmer.model.rms_epsilon : f32
+  %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+  %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
+  %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
+  %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
+  %word = index.constant 4 : offset
+  %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %normalized_elements = index.mul %rows, %hidden : index
+  %normalized_bytes = index.scale %normalized_elements, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %normalized_bytes : buffer
+  %gated_elements = index.mul %physical_rows, %ffn : index
+  %gated_bytes = index.scale %gated_elements, %word : index, offset -> offset
+  %gated = buffer.alloca<global> align(256) %gated_bytes : buffer
+  %projected_elements = index.mul %physical_rows, %hidden : index
+  %projected_bytes = index.scale %projected_elements, %word : index, offset -> offset
+  %projected = buffer.alloca<global> align(256) %projected_bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  template.apply<@llm.projection.gated_matrix>(%rows, %hidden, %ffn, %gt, %ut, %gb, %ub, %count, %normalized, %gate, %up, %gated) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %ffn, %hidden, %dt, %db, %count, %gated, %down, %projected) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+  %post = buffer.alloca<global> align(256) %projected_bytes : buffer
+  %postgamma = command.parameter %parameters, "blk.{}.post_ffw_norm.weight"[%layer] : view<[%hidden]xf32>
+  %posteps = config.get @muse-glimmer.model.post_epsilon : f32
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %posteps, %count, %projected, %postgamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.return
+}

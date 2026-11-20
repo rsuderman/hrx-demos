@@ -27,7 +27,7 @@ bool Ok(loomc_status_t status) {
 }
 } // namespace
 int main(int argc, char **argv) {
-  if (argc != 4) {
+  if (argc != 4 && argc != 5) {
     std::fprintf(stderr, "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY\n");
     return 1;
   }
@@ -42,13 +42,18 @@ int main(int argc, char **argv) {
   if (!model::ReadGgufCatalog(input.get(), &catalog, &error) ||
       !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
       (descriptor.family != "qwen3" && descriptor.family != "phi3" &&
-       descriptor.family != "mellum" && descriptor.family != "laguna")) {
+       descriptor.family != "mellum" && descriptor.family != "laguna" &&
+       descriptor.family != "muse-glimmer")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
+  const bool muse = descriptor.family == "muse-glimmer";
   const bool mellum = descriptor.family == "mellum";
   const bool laguna = descriptor.family == "laguna";
-  const uint64_t context_capacity = laguna ? 640 : mellum ? 1152 : 128;
+  const uint64_t context_capacity = muse     ? 2112
+                                    : laguna ? 640
+                                    : mellum ? 1152
+                                             : 128;
   ConfigurationFacts config;
   if (!DeriveConfiguration(descriptor, argv[2], {17, context_capacity}, &config,
                            &error)) {
@@ -96,6 +101,21 @@ int main(int argc, char **argv) {
              "validated.laguna.attention4", "validated.laguna.qk8",
              "validated.laguna.qk48",       "validated.laguna.window0",
              "validated.laguna.window1"};
+  if (muse)
+    roots = {"validated.muse-glimmer.layer2",
+             "validated.muse-glimmer.attention2",
+             "validated.muse-glimmer.ffn2",
+             "validated.muse-glimmer.layer3",
+             "validated.muse-glimmer.attention3",
+             "validated.muse-glimmer.ffn3",
+             "validated.muse-glimmer.layer4",
+             "validated.muse-glimmer.attention4",
+             "validated.muse-glimmer.ffn4"};
+  if (argc == 5) {
+    if (!muse || std::string(argv[4]) != "--stages")
+      return 1;
+    roots = {"validated.muse-glimmer.embedding", "validated.muse-glimmer.head"};
+  }
   const auto library = std::filesystem::path(argv[1]);
   auto product = (library / ("lib/architectures/" + descriptor.family +
                              "/layer_fixture.loombc"))
@@ -166,7 +186,7 @@ int main(int argc, char **argv) {
   layout << "],\"tensors\":[";
   bool first = true;
   for (const auto &tensor : catalog.tensors) {
-    if (!mellum && !laguna && tensor.name.rfind("blk.0.", 0) != 0 &&
+    if (!mellum && !laguna && !muse && tensor.name.rfind("blk.0.", 0) != 0 &&
         tensor.name != "rope_factors_short.weight")
       continue;
     if (!first)

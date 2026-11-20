@@ -1,0 +1,203 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @runner.muse-glimmer.prefill_token_count : index
+
+config.decl @muse-glimmer.model.hidden_size : index
+
+config.decl @muse-glimmer.model.rms_epsilon : f32
+
+kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows$7: index, %width$8: index) launch(%rows$9: index, %width$10: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+command.decl @loomify.muse-glimmer.layer(%layer: index, %phase: index, %rows: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
+
+command.decl @loomify.muse-glimmer.attention(%layer: index, %phase: index, %rows: index, %origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+command.decl @loomify.muse-glimmer.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+
+command.def @muse-glimmer.fixture.layer(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %phase = index.constant 0 : index
+  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
+  %origin = index.constant 12 : offset
+  %bytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.muse-glimmer.layer[%layer, %phase, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @muse-glimmer.fixture.ffn(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %phase = index.constant 0 : index
+  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
+  %origin = index.constant 12 : offset
+  %bytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.muse-glimmer.ffn[%layer, %phase, %rows](%parameters, %residual, %count) : [index, index, index](buffer, buffer, buffer)
+  command.return
+}
+
+command.def @muse-glimmer.fixture.attention(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %phase = index.constant 0 : index
+  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
+  %hidden = config.get @muse-glimmer.model.hidden_size : index
+  %epsilon = config.get @muse-glimmer.model.rms_epsilon : f32
+  %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %origin = index.constant 12 : offset
+  %bytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  %word = index.constant 4 : offset
+  %elements = index.mul %rows, %hidden : index
+  %normalized_bytes = index.scale %elements, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %normalized_bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  command.launch @loomify.muse-glimmer.attention[%layer, %phase, %rows, %origin](%parameters, %normalized, %residual, %count, %epoch, %map, %cache) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.layer2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 2 : index
+  command.launch @muse-glimmer.fixture.layer[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.attention2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 2 : index
+  command.launch @muse-glimmer.fixture.attention[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.ffn2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 2 : index
+  command.launch @muse-glimmer.fixture.ffn[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.layer3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 3 : index
+  command.launch @muse-glimmer.fixture.layer[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.attention3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 3 : index
+  command.launch @muse-glimmer.fixture.attention[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.ffn3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 3 : index
+  command.launch @muse-glimmer.fixture.ffn[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.layer4() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 4 : index
+  command.launch @muse-glimmer.fixture.layer[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.attention4() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 4 : index
+  command.launch @muse-glimmer.fixture.attention[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.muse-glimmer.ffn4() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %layer = index.constant 4 : index
+  command.launch @muse-glimmer.fixture.ffn[%layer](%parameters, %residual, %epoch, %map, %cache) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+config.decl @muse-glimmer.model.embedding_weight_bytes : index
+
+config.decl @muse-glimmer.model.embedding_tag : index
+
+config.decl @muse-glimmer.model.vocabulary_size : index
+
+config.decl @muse-glimmer.model.output_weight_bytes : index
+
+config.decl @muse-glimmer.model.output_tag : index
+
+kernel.decl @muse_glimmer.embedding_norm(%rows$142: index, %width$143: index) launch(%rows$144: index, %width$145: index, %epsilon: f32, %count: buffer, %input: buffer, %output: buffer)
+
+template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocab: index, %tag: index, %bytes: index, %origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
+
+command.def public @validated.muse-glimmer.embedding() launch(%parameters: buffer, %epoch: buffer, %ids: buffer, %raw: buffer, %output: buffer) {
+  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
+  %hidden = config.get @muse-glimmer.model.hidden_size : index
+  %vocab = config.get @muse-glimmer.model.vocabulary_size : index
+  %tag = config.get @muse-glimmer.model.embedding_tag : index
+  %bytes = config.get @muse-glimmer.model.embedding_weight_bytes : index
+  %epsilon = config.get @muse-glimmer.model.rms_epsilon : f32
+  %origin = index.constant 12 : offset
+  %zero = index.constant 0 : offset
+  %phase = index.constant 0 : index
+  %countbytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %countbytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  %weight = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+  %view = buffer.view %raw[%zero] : buffer -> view<[%rows]x[%hidden]xf32>
+  template.apply<@llm.embedding.ordinary_f32>(%rows, %hidden, %vocab, %tag, %bytes, %origin, %epoch, %count, %ids, %weight, %view) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%bytes]xi8>, view<[%rows]x[%hidden]xf32>)
+  kernel.launch @muse_glimmer.embedding_norm[%rows, %hidden](%rows, %hidden, %epsilon, %count, %raw, %output) : [index, index](index, index, f32, buffer, buffer, buffer)
+  command.return
+}
+
+func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
+
+template.decl @llm.projection.pack_input(%policy: index, %rows: index, %capacity: index, %width: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer)
+
+template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %width: index, %columns: index, %tag: index, %bytes: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %count: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)
+
+func.decl @muse_glimmer.score(%raw: f32) -> (f32)
+
+kernel.def @muse.fixture.scores(%vocab: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%vocab: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %in = buffer.view %input[%origin] : buffer -> view<[%vocab]xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<[%vocab]xf32>
+  scf.for %i = [%lane to %vocab step %step] {
+    %raw = view.load %in[%i] : view<[%vocab]xf32> -> f32
+    %value = func.call @muse_glimmer.score(%raw) : (f32) -> (f32)
+    view.store %value, %out[%i] : f32, view<[%vocab]xf32>
+  }
+  kernel.return
+}
+
+command.def public @validated.muse-glimmer.head() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %normalized: buffer, %logits: buffer, %scores: buffer) {
+  %capacity = config.get @runner.muse-glimmer.prefill_token_count : index
+  %hidden = config.get @muse-glimmer.model.hidden_size : index
+  %vocab = config.get @muse-glimmer.model.vocabulary_size : index
+  %tag = config.get @muse-glimmer.model.output_tag : index
+  %bytes = config.get @muse-glimmer.model.output_weight_bytes : index
+  %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
+  %weight = command.parameter %parameters, "output.weight" : view<[%bytes]xi8>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %descriptor = index.constant 12 : offset
+  %countbytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %countbytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%zero, %descriptor, %epoch, %count) : (index, offset, buffer, buffer)
+  template.apply<@llm.output.norm_last>(%capacity, %zero, %origin, %hidden, %count, %residual, %gamma, %normalized) : (index, index, offset, index, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %policy = func.call pure @llm.projection.policy(%zero, %tag) : (index, index) -> (index)
+  %groupsize = index.constant 128 : index
+  %packet = index.constant 144 : offset
+  %groups = index.div %hidden, %groupsize : index
+  %packedbytes = index.scale %groups, %packet : index, offset -> offset
+  %packed = buffer.alloca<global> align(256) %packedbytes : buffer
+  %fixed = scalar.constant 1 : i32
+  template.apply<@llm.projection.pack_input>(%policy, %one, %one, %hidden, %zero, %fixed, %origin, %normalized, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  template.apply<@llm.projection.project_prepared>(%policy, %one, %one, %hidden, %vocab, %tag, %bytes, %fixed, %origin, %count, %normalized, %packed, %weight, %logits) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  kernel.launch @muse.fixture.scores[%vocab](%vocab, %logits, %scores) : [index](index, buffer, buffer)
+  command.return
+}

@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "rows.loom",
+    "plain_qk.loom",
     "split_qkv.loom",
     "qkv_bias.loom",
 ])
@@ -13,6 +14,7 @@ filegroup(
     srcs = [
         "//lib/kernels/epoch:active_rows.loom",
         "rows.loom",
+        "plain_qk.loom",
         "split_qkv.loom",
         "qkv_bias.loom",
         "//lib/kernels/normalization:rmsnorm_row.loom",

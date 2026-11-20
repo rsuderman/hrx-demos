@@ -171,3 +171,44 @@ genrule(
     "text",
     "bc",
 ]]
+
+# Curated Smol S1 operation proof, independent of the Smol family/runtime state.
+[genrule(
+    name = "plain_qk_" + mode + "_fixtures",
+    srcs = ["plain_qk_fixtures.py"],
+    outs = ["plain_qk_" + mode + "_checks.loom"],
+    cmd = "python3 $(location plain_qk_fixtures.py) " + mode + " $@",
+) for mode in [
+    "rotate",
+    "bypass",
+    "invalid",
+    "cache",
+]]
+
+[loom_merge(
+    name = "plain_qk_provider_" + format,
+    testonly = True,
+    srcs = ["//lib/kernels/decoder:implementation_sources"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "plain_qk_" + mode + "_" + format + "_test",
+    srcs = [
+        ":plain_qk_" + mode + "_fixtures",
+        ":plain_qk_provider_" + format,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for mode in [
+    "rotate",
+    "bypass",
+    "invalid",
+    "cache",
+] for format in [
+    "text",
+    "bc",
+]]

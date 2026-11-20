@@ -1187,6 +1187,56 @@ TEST_F(TokenPolicyTest,
     EXPECT_FALSE(error.empty());
   }
 }
+TEST_F(TokenPolicyTest, MuseGlimmerSourceStopsKeepDeclaredEosAndTurnDistinct) {
+  // Relocated IDs4/6 deliberately differ from the actual
+  // checkpoint's200001/200008.
+  Open(false, true, false, "<|end_of_text|>", false, false, false, false, false,
+       "<|eot|>", false, true);
+  std::optional<PublicationTokenFacts> facts;
+  ASSERT_TRUE(DerivePublicationTokenFacts(file.get(), "muse-glimmer", text,
+                                          &facts, &error))
+      << error;
+  ASSERT_TRUE(facts);
+  ASSERT_EQ(facts->raw_stops.size(), 2u);
+  EXPECT_EQ(facts->raw_stops[0].id, 4);
+  EXPECT_EQ(facts->raw_stops[0].piece, "<|end_of_text|>");
+  EXPECT_EQ(facts->raw_stops[1].id, 6);
+  EXPECT_EQ(facts->raw_stops[1].piece, "<|eot|>");
+  EXPECT_EQ(facts->terminal_index, 1u);
+  EXPECT_EQ(facts->configuration_source,
+            "config.def @muse-glimmer.publication.end_text_id = 4 : i32\n"
+            "config.def @muse-glimmer.publication.end_turn_id = 6 : i32\n");
+  BoundTokenPolicy bound;
+  ASSERT_TRUE(BindAnalyzedFrame(file.get(), {"eos_token"}, {"<|eot|>\n"}, text,
+                                facts, {"<|eot|>"}, Json(), &bound, &error))
+      << error;
+  EXPECT_EQ(bound.terminal.id, 6);
+  EXPECT_EQ(bound.roles.at("tokenizer.ggml.eos_token_id").id, 4);
+}
+TEST_F(TokenPolicyTest,
+       MuseGlimmerSourceStopsRejectMissingAmbiguousAndWrongIdentity) {
+  for (int mutation = 0; mutation < 5; ++mutation) {
+    SCOPED_TRACE(mutation);
+    Open(false, true, false, "<|end_of_text|>", false, false, false, false,
+         false, mutation == 0 ? "" : "<|eot|>", mutation == 1, true);
+    if (mutation == 2)
+      text.token_pieces.erase(4);
+    if (mutation == 3)
+      for (auto &role : text.tokens)
+        if (role.source_key == "tokenizer.ggml.eos_token_id")
+          role.id = 3;
+    if (mutation == 4)
+      text.token_pieces[4] = "mismatched";
+    std::optional<PublicationTokenFacts> facts =
+        PublicationTokenFacts{{{77, "prior"}}, 0, "prior"};
+    EXPECT_FALSE(DerivePublicationTokenFacts(file.get(), "muse-glimmer", text,
+                                             &facts, &error));
+    ASSERT_TRUE(facts);
+    EXPECT_EQ(facts->raw_stops[0].id, 77);
+    EXPECT_EQ(facts->configuration_source, "prior");
+    EXPECT_FALSE(error.empty());
+  }
+}
 TEST_F(TokenPolicyTest, SingleSentenceEosAliasesExistingNumericalSlots) {
   // EOS is deliberately relocated to4; missing unrelated3-stop piece is legal.
   Open(true, true, false, "</s>");

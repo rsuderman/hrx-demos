@@ -19,6 +19,12 @@ def _identifier(value):
         if c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789":
             fail("invalid assembly identifier: " + value)
 
+def _loom_identity(value):
+    # Loom symbols and architecture metadata allow hyphens; C++ names do not.
+    _identifier(value.replace("-", "_"))
+    if value.startswith("-"):
+        fail("invalid assembly identity: " + value)
+
 def _label(value):
     if not value.startswith("//") or ":" not in value or "\\" in value:
         fail("invalid assembly source/product label: " + value)
@@ -72,7 +78,8 @@ def validate_assemblies(entries):
     products = {}
     stems = {}
     for entry in entries:
-        for value in [entry.family, entry.reader_symbol, entry.emitter_symbol, entry.resource_stem] + entry.required_operations:
+        _loom_identity(entry.family)
+        for value in [entry.reader_symbol, entry.emitter_symbol, entry.resource_stem] + entry.required_operations:
             _identifier(value)
         if entry.family in families:
             fail("duplicate assembly family: " + entry.family)

@@ -1,142 +1,11 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Existing shared NEOX value helper; family wrappers supply actual rotary facts.
-template.decl @llm.attention.rope_neox_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane0: index, %head_data: buffer) -> (f32)
+// Shared wide exp reduction; callers retain their exact power scaling and
+// finite-domain policy. The result represents polynomial * 2^power.
+template.decl @llm.attention.exp_reduced(%log_frequency: f32) -> (f64, i32)
 
-template.decl @llm.attention.rope_neox_factor_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %factor: f32, %head_data: buffer) -> (f32)
-
-template.def<@llm.attention.rope_neox_value> device @llm_attention_rope_neox_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %head_data: buffer) -> (f32) {
-  %unit_factor = scalar.constant 1.0 : f32
-  %value = template.apply<@llm.attention.rope_neox_factor_value>(%head_size, %rope_half, %rope_size, %log_frequency_step, %position, %lane, %unit_factor, %head_data) : (index, index, index, f32, i32, index, f32, buffer) -> (f32)
-  template.return %value : f32
-}
-
-template.def<@llm.attention.rope_neox_factor_value> device @llm_attention_rope_neox_factor_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane0: index, %factor: f32, %head_data: buffer) -> (f32) {
-  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %head_size)] : index
-  %c0_offset = index.constant 0 : offset
-  %head_view = buffer.view %head_data[%c0_offset] : buffer -> view<[%head_size]xf32>
-  %value = view.load %head_view[%lane] : view<[%head_size]xf32> -> f32
-  %rotates = index.cmp ult, %lane, %rope_size : index
-  %result = scf.if %rotates -> (f32) {
-    %is_low_half = index.cmp ult, %lane, %rope_half : index
-    %pair, %partner = scf.if %is_low_half -> (index, index) {
-      %high_lane = index.add %lane, %rope_half : index
-      scf.yield %lane, %high_lane : index, index
-    } else {
-      %low_lane = index.sub %lane, %rope_half : index
-      scf.yield %low_lane, %low_lane : index, index
-    }
-    // Full/partial NeoX callers provide rope_half=rope_size/2 and
-    // rope_size<=head_size. Expose that branch-local footprint to native proof.
-    %bounded_partner = index.assume %partner [range(%partner, 0, 255), lt(%partner, %head_size)] : index
-    %partner_value = view.load %head_view[%bounded_partner] : view<[%head_size]xf32> -> f32
-    %pair_i32 = index.cast %pair : index to i32
-    %pair_f32 = scalar.uitofp %pair_i32 : i32 to f32
-    %position_f32 = scalar.sitofp %position : i32 to f32
-    %log_frequency = scalar.mulf %pair_f32, %log_frequency_step : f32
-    // Native exp's base conversion can lose a frequency ULP, amplified by
-    // the position. Reduce by split ln(2), evaluate exp on [-ln(2)/2,ln(2)/2]
-    // with FMA, then scale by an exact normal power of two. Preserve native
-    // behavior outside this finite normal range, including NaN/Inf inputs.
-    %exp_lower = scalar.constant -80.0 : f32
-    %exp_upper = scalar.constant 80.0 : f32
-    %exp_above = scalar.cmpf oge, %log_frequency, %exp_lower : f32
-    %exp_below = scalar.cmpf ole, %log_frequency, %exp_upper : f32
-    %exp_regular = scalar.andi %exp_above, %exp_below : i1
-    %frequency = scf.if %exp_regular -> (f32) {
-      %log2e = scalar.constant 1.4426950408889634 : f32
-      %ln2_hi = scalar.constant 0.693145751953125 : f32
-      %ln2_lo = scalar.constant 1.428606765330187e-06 : f32
-      %exp_power0 = scalar.mulf %log_frequency, %log2e : f32
-      %exp_power = scalar.roundf %exp_power0 : f32
-      %exp_negative_power = scalar.negf %exp_power : f32
-      %exp_residual_hi = scalar.fmaf %exp_negative_power, %ln2_hi, %log_frequency : f32
-      %exp_residual = scalar.fmaf %exp_negative_power, %ln2_lo, %exp_residual_hi : f32
-      %exp_c9 = scalar.constant 2.7557319223985893e-06 : f32
-      %exp_c8 = scalar.constant 2.4801587301587302e-05 : f32
-      %exp_c7 = scalar.constant 0.00019841269841269841 : f32
-      %exp_c6 = scalar.constant 0.0013888888888888889 : f32
-      %exp_c5 = scalar.constant 0.0083333333333333332 : f32
-      %exp_c4 = scalar.constant 0.041666666666666664 : f32
-      %exp_c3 = scalar.constant 0.16666666666666666 : f32
-      %exp_c2 = scalar.constant 0.5 : f32
-      %exp_one = scalar.constant 1.0 : f32
-      %exp_p8 = scalar.fmaf %exp_c9, %exp_residual, %exp_c8 : f32
-      %exp_p7 = scalar.fmaf %exp_p8, %exp_residual, %exp_c7 : f32
-      %exp_p6 = scalar.fmaf %exp_p7, %exp_residual, %exp_c6 : f32
-      %exp_p5 = scalar.fmaf %exp_p6, %exp_residual, %exp_c5 : f32
-      %exp_p4 = scalar.fmaf %exp_p5, %exp_residual, %exp_c4 : f32
-      %exp_p3 = scalar.fmaf %exp_p4, %exp_residual, %exp_c3 : f32
-      %exp_p2 = scalar.fmaf %exp_p3, %exp_residual, %exp_c2 : f32
-      %exp_p1 = scalar.fmaf %exp_p2, %exp_residual, %exp_one : f32
-      %exp_p0 = scalar.fmaf %exp_p1, %exp_residual, %exp_one : f32
-      %exp_power_i32 = scalar.fptosi %exp_power : f32 to i32
-      %exp_bias = scalar.constant 127 : i32
-      %exp_shift = scalar.constant 23 : i32
-      %exp_biased = scalar.addi %exp_power_i32, %exp_bias : i32
-      %exp_bits = scalar.shli %exp_biased, %exp_shift : i32
-      %exp_scale = scalar.bitcast %exp_bits : i32 to f32
-      %exp_scaled = scalar.mulf %exp_p0, %exp_scale : f32
-      scf.yield %exp_scaled : f32
-    } else {
-      %exp_native = scalar.expf<afn> %log_frequency : f32
-      scf.yield %exp_native : f32
-    }
-    %unscaled_angle = scalar.mulf %position_f32, %frequency : f32
-    %angle = scalar.divf %unscaled_angle, %factor : f32
-    // Reduce radians before native approximate trig, as in adjacent RoPE.
-    // Split 2*pi and fused subtraction preserve the phase at large positions.
-    %inv_two_pi = scalar.constant 0.15915494309189535 : f32
-    %two_pi_high = scalar.constant 6.28125 : f32
-    %two_pi_mid = scalar.constant 0.001934051513671875 : f32
-    %two_pi_low = scalar.constant 1.2556659144769252e-06 : f32
-    %turns0 = scalar.mulf %angle, %inv_two_pi : f32
-    %turns = scalar.roundf %turns0 : f32
-    %negative_turns = scalar.negf %turns : f32
-    %after_high = scalar.fmaf %negative_turns, %two_pi_high, %angle : f32
-    %after_mid = scalar.fmaf %negative_turns, %two_pi_mid, %after_high : f32
-    %reduced_angle = scalar.fmaf %negative_turns, %two_pi_low, %after_mid : f32
-    %sine = scalar.sinf<afn> %reduced_angle : f32
-    %cosine = scalar.cosf<afn> %reduced_angle : f32
-    %own_cosine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %value, %cosine : f32
-    %partner_sine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %partner_value, %sine : f32
-    %rotated = scf.if %is_low_half -> (f32) {
-      %low = scalar.subf<reassoc|nnan|ninf|nsz> %own_cosine, %partner_sine : f32
-      scf.yield %low : f32
-    } else {
-      %high = scalar.addf<reassoc|nnan|ninf|nsz> %partner_sine, %own_cosine : f32
-      scf.yield %high : f32
-    }
-    scf.yield %rotated : f32
-  } else {
-    scf.yield %value : f32
-  }
-  template.return %result : f32
-}
-
-// YaRN consumes resolved correction endpoints and complete amplitude. It does
-// not apply a second log multiplier, and a partial tail never consumes A.
-template.decl @llm.attention.yarn_frequency_phase(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32, %low: f32, %high: f32) -> (f32, f32)
-
-template.decl @llm.attention.rope_neox_yarn_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %head_data: buffer) -> (f32)
-
-template.def<@llm.attention.yarn_frequency_phase> device @llm_attention_yarn_frequency_phase(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32, %low: f32, %high: f32) -> (f32, f32) {
-  %one = scalar.constant 1.0 : f32
-  %zero = scalar.constant 0.0 : f32
-  %epsilon = scalar.constant 0.001 : f32
-  %pair32 = index.cast %pair : index to i32
-  %j = scalar.uitofp %pair32 : i32 to f32
-  %inverse_factor = scalar.divf %one, %factor : f32
-  %spread = scalar.subf %one, %inverse_factor : f32
-  %width = scalar.subf %high, %low : f32
-  %denominator = scalar.maxnumf %width, %epsilon : f32
-  %distance = scalar.subf %j, %low : f32
-  %fraction = scalar.divf %distance, %denominator : f32
-  %lower = scalar.maxnumf %fraction, %zero : f32
-  %ramp = scalar.minnumf %lower, %one : f32
-  %correction = scalar.mulf %ramp, %spread : f32
-  %blend = scalar.subf %one, %correction : f32
-  %log_frequency = scalar.mulf %j, %log_frequency_step : f32
+template.def<@llm.attention.exp_reduced> device @llm_attention_exp_reduced(%log_frequency: f32) -> (f64, i32) {
   // Evaluate exp in a wider internal recipe, then round once to the
   // specified F32 exp result. A one-ULP exp error changes late-position phase.
   %exp_x = scalar.extf %log_frequency : f32 to f64
@@ -197,6 +66,125 @@ template.def<@llm.attention.yarn_frequency_phase> device @llm_attention_yarn_fre
   %exp_m0 = scalar.mulf %exp_p1, %exp_residual : f64
   %exp_p0 = scalar.addf %exp_m0, %exp_c0 : f64
   %exp_power_i32 = scalar.fptosi %exp_power : f64 to i32
+  template.return %exp_p0, %exp_power_i32 : f64, i32
+}
+
+template.decl @llm.attention.rope_frequency(%log_frequency: f32) -> (f32)
+
+template.def<@llm.attention.rope_frequency> device @llm_attention_rope_frequency(%log_frequency: f32) -> (f32) {
+  %exp_lower = scalar.constant -80.0 : f32
+  %exp_upper = scalar.constant 80.0 : f32
+  %exp_above = scalar.cmpf oge, %log_frequency, %exp_lower : f32
+  %exp_below = scalar.cmpf ole, %log_frequency, %exp_upper : f32
+  %exp_regular = scalar.andi %exp_above, %exp_below : i1
+  %frequency = scf.if %exp_regular -> (f32) {
+    %exp_p0, %exp_power_i32 = template.apply<@llm.attention.exp_reduced>(%log_frequency) : (f32) -> (f64, i32)
+    %exp_bias = scalar.constant 127 : i32
+    %exp_shift = scalar.constant 23 : i32
+    %exp_biased = scalar.addi %exp_power_i32, %exp_bias : i32
+    %exp_bits = scalar.shli %exp_biased, %exp_shift : i32
+    %exp_scale = scalar.bitcast %exp_bits : i32 to f32
+    %exp_scale_wide = scalar.extf %exp_scale : f32 to f64
+    %exp_wide = scalar.mulf %exp_p0, %exp_scale_wide : f64
+    %exp_scaled = scalar.fptrunc %exp_wide : f64 to f32
+    scf.yield %exp_scaled : f32
+  } else {
+    %exp_native = scalar.expf<afn> %log_frequency : f32
+    scf.yield %exp_native : f32
+  }
+  template.return %frequency : f32
+}
+
+template.decl @llm.attention.rope_neox_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane0: index, %head_data: buffer) -> (f32)
+
+template.decl @llm.attention.rope_neox_factor_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %factor: f32, %head_data: buffer) -> (f32)
+
+template.def<@llm.attention.rope_neox_value> device @llm_attention_rope_neox_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %head_data: buffer) -> (f32) {
+  %unit_factor = scalar.constant 1.0 : f32
+  %value = template.apply<@llm.attention.rope_neox_factor_value>(%head_size, %rope_half, %rope_size, %log_frequency_step, %position, %lane, %unit_factor, %head_data) : (index, index, index, f32, i32, index, f32, buffer) -> (f32)
+  template.return %value : f32
+}
+
+template.def<@llm.attention.rope_neox_factor_value> device @llm_attention_rope_neox_factor_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane0: index, %factor: f32, %head_data: buffer) -> (f32) {
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %head_size)] : index
+  %c0_offset = index.constant 0 : offset
+  %head_view = buffer.view %head_data[%c0_offset] : buffer -> view<[%head_size]xf32>
+  %value = view.load %head_view[%lane] : view<[%head_size]xf32> -> f32
+  %rotates = index.cmp ult, %lane, %rope_size : index
+  %result = scf.if %rotates -> (f32) {
+    %is_low_half = index.cmp ult, %lane, %rope_half : index
+    %pair, %partner = scf.if %is_low_half -> (index, index) {
+      %high_lane = index.add %lane, %rope_half : index
+      scf.yield %lane, %high_lane : index, index
+    } else {
+      %low_lane = index.sub %lane, %rope_half : index
+      scf.yield %low_lane, %low_lane : index, index
+    }
+    // Full/partial NeoX callers provide rope_half=rope_size/2 and
+    // rope_size<=head_size. Expose that branch-local footprint to native proof.
+    %bounded_partner = index.assume %partner [range(%partner, 0, 255), lt(%partner, %head_size)] : index
+    %partner_value = view.load %head_view[%bounded_partner] : view<[%head_size]xf32> -> f32
+    %pair_i32 = index.cast %pair : index to i32
+    %pair_f32 = scalar.uitofp %pair_i32 : i32 to f32
+    %position_f32 = scalar.sitofp %position : i32 to f32
+    %log_frequency = scalar.mulf %pair_f32, %log_frequency_step : f32
+    %frequency = template.apply<@llm.attention.rope_frequency>(%log_frequency) : (f32) -> (f32)
+    %unscaled_angle = scalar.mulf %position_f32, %frequency : f32
+    %angle = scalar.divf %unscaled_angle, %factor : f32
+    // Reduce radians before native approximate trig, as in adjacent RoPE.
+    // Split 2*pi and fused subtraction preserve the phase at large positions.
+    %inv_two_pi = scalar.constant 0.15915494309189535 : f32
+    %two_pi_high = scalar.constant 6.28125 : f32
+    %two_pi_mid = scalar.constant 0.001934051513671875 : f32
+    %two_pi_low = scalar.constant 1.2556659144769252e-06 : f32
+    %turns0 = scalar.mulf %angle, %inv_two_pi : f32
+    %turns = scalar.roundf %turns0 : f32
+    %negative_turns = scalar.negf %turns : f32
+    %after_high = scalar.fmaf %negative_turns, %two_pi_high, %angle : f32
+    %after_mid = scalar.fmaf %negative_turns, %two_pi_mid, %after_high : f32
+    %reduced_angle = scalar.fmaf %negative_turns, %two_pi_low, %after_mid : f32
+    %sine = scalar.sinf<afn> %reduced_angle : f32
+    %cosine = scalar.cosf<afn> %reduced_angle : f32
+    %own_cosine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %value, %cosine : f32
+    %partner_sine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %partner_value, %sine : f32
+    %rotated = scf.if %is_low_half -> (f32) {
+      %low = scalar.subf<reassoc|nnan|ninf|nsz> %own_cosine, %partner_sine : f32
+      scf.yield %low : f32
+    } else {
+      %high = scalar.addf<reassoc|nnan|ninf|nsz> %partner_sine, %own_cosine : f32
+      scf.yield %high : f32
+    }
+    scf.yield %rotated : f32
+  } else {
+    scf.yield %value : f32
+  }
+  template.return %result : f32
+}
+
+// YaRN consumes resolved correction endpoints and complete amplitude. It does
+// not apply a second log multiplier, and a partial tail never consumes A.
+template.decl @llm.attention.yarn_frequency_phase(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32, %low: f32, %high: f32) -> (f32, f32)
+
+template.decl @llm.attention.rope_neox_yarn_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %head_data: buffer) -> (f32)
+
+template.def<@llm.attention.yarn_frequency_phase> device @llm_attention_yarn_frequency_phase(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32, %low: f32, %high: f32) -> (f32, f32) {
+  %one = scalar.constant 1.0 : f32
+  %zero = scalar.constant 0.0 : f32
+  %epsilon = scalar.constant 0.001 : f32
+  %pair32 = index.cast %pair : index to i32
+  %j = scalar.uitofp %pair32 : i32 to f32
+  %inverse_factor = scalar.divf %one, %factor : f32
+  %spread = scalar.subf %one, %inverse_factor : f32
+  %width = scalar.subf %high, %low : f32
+  %denominator = scalar.maxnumf %width, %epsilon : f32
+  %distance = scalar.subf %j, %low : f32
+  %fraction = scalar.divf %distance, %denominator : f32
+  %lower = scalar.maxnumf %fraction, %zero : f32
+  %ramp = scalar.minnumf %lower, %one : f32
+  %correction = scalar.mulf %ramp, %spread : f32
+  %blend = scalar.subf %one, %correction : f32
+  %log_frequency = scalar.mulf %j, %log_frequency_step : f32
+  %exp_p0, %exp_power_i32 = template.apply<@llm.attention.exp_reduced>(%log_frequency) : (f32) -> (f64, i32)
   %exp_bias = scalar.constant 191 : i32
   %exp_shift = scalar.constant 23 : i32
   %exp_biased = scalar.addi %exp_power_i32, %exp_bias : i32

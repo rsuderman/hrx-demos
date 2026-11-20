@@ -1,0 +1,126 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Muse launch adapters; shared kernels own normalization/rotary/window math.
+template.decl @llm.rmsnorm.unweighted_row(%width: index, %divisor: f32, %rows: index, %row: index, %origin: offset, %half: i1, %epsilon: f32, %input: buffer, %output: buffer)
+
+template.decl @llm.attention.head_rms_value(%raw: f32, %divisor: f32, %epsilon: f32, %lane: index, %head: index, %weight: buffer) -> (f32)
+
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+kernel.def @muse_glimmer.embedding_norm(%rows0: index, %width0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %epsilon: f32, %count: buffer, %input: buffer, %output: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %width = index.assume %width0 [range(%width0, 1, 32768)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %origin = index.constant 0 : offset
+  scf.if %active {
+    %word = index.constant 4 : offset
+    %row_bytes = index.scale %width, %word : index, offset -> offset
+    %output_origin = index.scale %row, %row_bytes : index, offset -> offset
+    %width32 = index.cast %width : index to i32
+    %divisor = scalar.uitofp %width32 : i32 to f32
+    %half_output = scalar.constant false : i1
+    template.apply<@llm.rmsnorm.unweighted_row>(%width, %divisor, %rows, %row, %output_origin, %half_output, %epsilon, %input, %output) : (index, f32, index, index, offset, i1, f32, buffer, buffer)
+  } else {
+    %lane = kernel.workitem.id<x> : index
+    %step = index.constant 256 : index
+    %zero = scalar.constant 0.0 : f32
+    %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    scf.for %element = [%lane to %width step %step] {
+      view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.def @muse_glimmer.head_norm(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %head_size = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%head_size, %one, %one) : index
+} launch(%logical_capacity: index, %epsilon: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer) {
+  %head0 = kernel.workgroup.id<x> : index
+  %row0 = kernel.workgroup.id<y> : index
+  %heads = kernel.workgroup.count<x> : index
+  %rows = kernel.workgroup.count<y> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %h_value = kernel.workgroup.size<x> : index
+  %h = index.assume %h_value [range(%h_value, 32, 256), multiple_of(%h_value, 32)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
+  %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 262144)] : index
+  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  %origin = index.constant 0 : offset
+  %width = index.mul %heads, %h : index
+  %head_base = index.mul %head, %h : index
+  %element0 = index.add %head_base, %lane : index
+  %element = index.assume %element0 [lt(%element0, %width)] : index
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.if %valid {
+    %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
+    %h32 = index.cast %h : index to i32
+    %divisor = scalar.uitofp %h32 : i32 to f32
+    %normal = template.apply<@llm.attention.head_rms_value>(%raw, %divisor, %epsilon, %lane, %h, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
+    view.store %normal, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  } else {
+    %zero = scalar.constant 0.0 : f32
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @muse_glimmer.sigmoid(%rows0: index, %width0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %count: buffer, %input: buffer, %output: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %width = index.assume %width0 [range(%width0, 1, 32768)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %in = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.for %i = [%lane to %width step %step] {
+    %result = scf.if %active -> (f32) {
+      %x = view.load %in[%row, %i] : view<[%rows]x[%width]xf32> -> f32
+      %y = scalar.logisticf<afn> %x : f32
+      scf.yield %y : f32
+    } else {
+      %zero = scalar.constant 0.0 : f32
+      scf.yield %zero : f32
+    }
+    view.store %result, %out[%row, %i] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+func.def public inline @muse_glimmer.score(%raw: f32) -> (f32) {
+  %scale_over_cap = scalar.constant 0.0098058067262172706 : f32
+  %one = scalar.constant 1.0 : f32
+  %two = scalar.constant 2.0 : f32
+  %cap = scalar.constant 20.0 : f32
+  %x = scalar.mulf %raw, %scale_over_cap : f32
+  %twice = scalar.addf %x, %x : f32
+  %e = scalar.expf<afn> %twice : f32
+  %d = scalar.addf %e, %one : f32
+  %q = scalar.divf %two, %d : f32
+  %t = scalar.subf %one, %q : f32
+  %value = scalar.mulf %t, %cap : f32
+  func.return %value : f32
+}

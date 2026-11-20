@@ -134,10 +134,11 @@ def main():
         "mellum",
         "laguna",
         "flint",
+        "muse-glimmer",
     )
     qwen = family == "qwen35"
     gemma = family == "gemma3"
-    routed_window = family in ("mellum", "laguna")
+    routed_window = family in ("mellum", "laguna", "muse-glimmer")
     flint = family == "flint"
     windowed = gemma or routed_window or flint
     context = layout["context"]
@@ -157,7 +158,7 @@ def main():
                 (local_window + 127) // 64 * 64
                 if flint
                 else (
-                    local_window + 128
+                    local_window + (64 if family == "muse-glimmer" else 128)
                     if routed_window
                     else local_window + 64 if gemma else 64
                 )
@@ -168,7 +169,7 @@ def main():
     facts = {
         key: int(value)
         for key, value in re.findall(
-            r"config.def @([\w.]+) = (\d+) :",
+            r"config.def @([\w.-]+) = (\d+) :",
             (args.emitted / "configuration.loom").read_text(),
         )
     }
@@ -291,13 +292,20 @@ def main():
             assert layout["layer_rope_bases"] == [500000] * 28
             assert layout["rope_scaling_factor"] == 16
             assert plane_count == 56 and plane_token_bytes == 1024
-        else:
+        elif family == "laguna":
             assert layout["layer_windows"] == [512 if i % 4 else 0 for i in range(40)]
             assert layout["layer_rope_bases"] == [
                 10000 if i % 4 else 500000 for i in range(40)
             ]
             assert layout["rope_scaling_factor"] == 32
             assert plane_count == 80 and plane_token_bytes == 2048
+        else:
+            assert layout["layer_windows"] == [
+                2048 if i % 4 != 3 else 0 for i in range(52)
+            ]
+            assert layout["layer_rope_bases"] == [500000] * 52
+            assert layout["rope_scaling_factor"] == 1
+            assert plane_count == 104 and plane_token_bytes == 512
         record["window_validation"] = {
             "layer_windows": layout["layer_windows"],
             "layer_rope_bases": layout["layer_rope_bases"],
@@ -590,7 +598,7 @@ def main():
                     == residual[active_end:residual_bytes]
                 ), (form, name, "inactive residual")
             if (
-                family in ("qwen3", "phi3", "mellum", "laguna", "flint")
+                family in ("qwen3", "phi3", "mellum", "laguna", "flint", "muse-glimmer")
                 and not rejected
             ):
                 # The ordinary gather defines every inactive logical row as zero.

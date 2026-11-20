@@ -1,0 +1,76 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+kernel.decl @muse_glimmer.head_norm(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %origin: offset, %epoch: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows: index, %heads: index) launch(%capacity: index, %step: f32, %enabled: i1, %origin: offset, %epoch: buffer, %input: buffer, %output: buffer)
+
+config.decl @muse-glimmer.model.hidden_size : index
+
+config.decl @muse-glimmer.model.query_size : index
+
+config.decl @muse-glimmer.model.kv_size : index
+
+config.decl @muse-glimmer.model.query_heads : index
+
+config.decl @muse-glimmer.model.kv_heads : index
+
+config.decl @muse-glimmer.model.layer_count : index
+
+config.decl @muse-glimmer.model.rms_epsilon : f32
+
+config.decl @muse-glimmer.model.rope_log_step : f32
+
+func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
+
+config.decl @muse-glimmer.model.attention_scale : f32
+
+config.decl @muse-glimmer.attention.cache_capacity : index
+
+config.decl @muse-glimmer.attention.pool_capacity : index
+
+config.decl @muse-glimmer.attention.cache_base : offset
+
+config.decl @muse-glimmer.attention.map_origin : offset
+
+template.decl @muse-glimmer.matrix_attention(%layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
+
+template.def<@llm.decoder.prepare_qkv> @muse_glimmer_prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
+  %head = index.constant 128 : index
+  %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
+  %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
+  %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+  %zero = index.constant 0 : index
+  %enabled = index.cmp ne, %local, %zero : index
+  %word = index.constant 4 : offset
+  %qn = index.mul %rows, %qwidth : index
+  %qb = index.scale %qn, %word : index, offset -> offset
+  %kn = index.mul %rows, %kv : index
+  %kb = index.scale %kn, %word : index, offset -> offset
+  %qnormalized = buffer.alloca<global> align(256) %qb : buffer
+  %knormalized = buffer.alloca<global> align(256) %kb : buffer
+  kernel.launch @muse_glimmer.head_norm[%rows, %qh](%capacity, %epsilon, %control_origin, %epoch, %q, %qnorm, %qnormalized) : [index, index](index, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  kernel.launch @muse_glimmer.head_norm[%rows, %kh](%capacity, %epsilon, %control_origin, %epoch, %k, %knorm, %knormalized) : [index, index](index, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %rope_step, %enabled, %control_origin, %epoch, %qnormalized, %query) : [index, index](index, f32, i1, offset, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %rope_step, %enabled, %control_origin, %epoch, %knormalized, %key) : [index, index](index, f32, i1, offset, buffer, buffer, buffer)
+  template.return
+}
+
+command.def @loomify.muse-glimmer.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %hidden = config.get @muse-glimmer.model.hidden_size : index
+  %qwidth = config.get @muse-glimmer.model.query_size : index
+  %kv = config.get @muse-glimmer.model.kv_size : index
+  %qh = config.get @muse-glimmer.model.query_heads : index
+  %kh = config.get @muse-glimmer.model.kv_heads : index
+  %layers = config.get @muse-glimmer.model.layer_count : index
+  %capacity = config.get @muse-glimmer.attention.cache_capacity : index
+  %pool = config.get @muse-glimmer.attention.pool_capacity : index
+  %cache_base = config.get @muse-glimmer.attention.cache_base : offset
+  %map_origin = config.get @muse-glimmer.attention.map_origin : offset
+  %epsilon = config.get @muse-glimmer.model.rms_epsilon : f32
+  %rope_step = config.get @muse-glimmer.model.rope_log_step : f32
+  %scale = config.get @muse-glimmer.model.attention_scale : f32
+  template.apply<@muse-glimmer.matrix_attention>(%layer, %rows, %control_origin, %hidden, %qwidth, %kv, %qh, %kh, %layers, %capacity, %pool, %cache_base, %map_origin, %rope_step, %epsilon, %scale, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, offset, index, index, index, index, index, index, index, index, offset, offset, f32, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

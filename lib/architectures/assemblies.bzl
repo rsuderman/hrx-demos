@@ -6,6 +6,30 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 
 ASSEMBLIES = [
     ordinary_assembly(
+        family = "muse-glimmer",
+        publisher_symbol = "muse_glimmer_publish_epoch_id",
+        resource_stem = "MuseGlimmer",
+        reader_symbol = "kMuseGlimmerArchitecture",
+        emitter_symbol = "EmitMuseGlimmer",
+        publication = "text_and_turn",
+        context_limit = 131072,
+        required_operations = ["kScaledF16ProjectionV1"],
+        unsupported = "MuseGlimmer requires ordinary greedy stages and the supported dense profile",
+        architecture_srcs = [
+            "//lib/architectures/muse-glimmer:model.loom",
+            "//lib/programs/muse-glimmer:implementation_sources",
+        ],
+        implementation_srcs = [
+            "//lib/kernels/decoder:implementation_sources",
+            "//lib/programs/projection:packed_sources",
+            "//lib/programs/projection:prepared_rows_sources",
+            "//lib/programs/projection:matrix_sources",
+            "//lib/kernels/selection:greedy_argmax.loom",
+            "//lib/kernels/epoch:count.loom",
+            "//lib/kernels/publication:two_stops.loom",
+        ],
+    ),
+    ordinary_assembly(
         family = "flint",
         resource_stem = "Flint",
         reader_symbol = "kFlintArchitecture",

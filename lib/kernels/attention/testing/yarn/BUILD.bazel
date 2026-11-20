@@ -64,3 +64,18 @@ exports_files(
     ["fixtures.py"],
     visibility = ["//lib/programs/mistral3/testing:__pkg__"],
 )
+
+genrule(
+    name = "frequency_fixtures",
+    testonly = True,
+    srcs = ["frequency_fixtures.py"],
+    outs = ["frequency_checks.loom"],
+    cmd = "python3 $(location frequency_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "frequency",
+    checks = [":frequency_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "yarn_provider",
+)
