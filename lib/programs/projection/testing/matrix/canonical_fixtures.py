@@ -8,6 +8,10 @@ from pathlib import Path
 import struct
 import sys
 
+# Bazel declares this parent helper as a generator input.
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from fixture_config import fixture_config
+
 f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]
 f16 = lambda x: struct.unpack("<e", struct.pack("<e", x))[0]
 
@@ -88,23 +92,7 @@ def emit(destination):
     out.append(
         "template.decl @llm.projection.matrix(%T: index,%K: index,%N: index,%tag: index,%bytes: index,%count: buffer,%input: buffer,%weight: view<[%bytes]xi8>,%output: buffer)\n"
     )
-    for tag in (
-        "q4k",
-        "q5_0",
-        "q5k",
-        "q6k",
-        "q8_0",
-        "q4_0",
-        "q4_1",
-        "iq4_xs",
-        "iq4_nl",
-        "iq3_s",
-        "q3k",
-    ):
-        out.append(
-            f"config.def @ggml.linear_{tag}_q8_1_x4.token_capacity = 512 : index\nconfig.def @ggml.linear_{tag}_q8_1_x4.output_capacity = 262144 : index\n"
-        )
-    out.append("config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index\n")
+    out.append(fixture_config(tokens=512))
     # Both bounded T1 and T17 witnesses passed centrally before this expansion.
     cases = [
         (8, t, a, 256, n)

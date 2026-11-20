@@ -49,6 +49,16 @@ std::string Runfile(const std::string &relative) {
   return std::string(directory ? directory : ".") + "/" +
          (workspace ? workspace : "_main") + "/" + relative;
 }
+std::vector<std::string> FixtureFormats() {
+  std::ifstream stream(
+      Runfile("lib/programs/projection/testing/fixture_formats.txt"));
+  EXPECT_TRUE(stream);
+  std::vector<std::string> formats;
+  for (std::string format; stream >> format;)
+    formats.push_back(std::move(format));
+  EXPECT_FALSE(formats.empty());
+  return formats;
+}
 struct Input {
   const char *name;
   int policy = 1;
@@ -320,8 +330,7 @@ TEST_P(ProjectionMaterializationTest,
   if (input.prepared_dispatch)
     source
         << "template.decl @llm.projection.project_prepared(%policy:index,%rows:index,%capacity:index,%K:index,%N:index,%tag:index,%B:index,%fixed:i32,%origin:offset,%count:buffer,%raw:buffer,%packed:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
-  for (const char *format : {"q4k", "q5k", "q6k", "q8_0", "q5_0", "q4_0",
-                             "q4_1", "iq4_xs", "iq4_nl", "iq3_s", "q3k"})
+  for (const auto &format : FixtureFormats())
     source << "config.def @ggml.linear_" << format
            << "_q8_1_x4.token_capacity = 2048 : index\n"
            << "config.def @ggml.linear_" << format
@@ -523,8 +532,7 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
                  : probe.gate_up     ? gate_up_declaration
                  : probe.prepared    ? prepared_declaration
                                      : packed_declarations);
-      for (const char *format : {"q4k", "q5k", "q6k", "q5_0", "q8_0", "q4_0",
-                                 "q4_1", "iq4_xs", "iq4_nl", "iq3_s", "q3k"})
+      for (const auto &format : FixtureFormats())
         source << "config.def @ggml.linear_" << format
                << "_q8_1_x4.token_capacity = "
                << (probe.matrix || probe.qkv >= 4 ? 17 : 1) << " : index\n"

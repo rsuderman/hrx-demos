@@ -11,6 +11,14 @@ package(default_visibility = ["//visibility:private"])
 
 # These families have the same ordered provider closure. Keep the legacy
 # labels and basenames as copies for consumers that resolve their runfiles.
+genrule(
+    name = "wide_q6_config",
+    testonly = True,
+    srcs = ["//lib/programs/projection/testing:fixture_config.py"],
+    outs = ["wide_q6_config.loom"],
+    cmd = "python3 $(location //lib/programs/projection/testing:fixture_config.py) $@ --tokens=512",
+)
+
 [loom_merge(
     name = "matrix_provider_" + format,
     testonly = True,
@@ -54,6 +62,7 @@ package(default_visibility = ["//visibility:private"])
     srcs = [
         script,
         "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = [name + "_checks.loom"],
     cmd = "python3 $(location " + script + ") " + ("$@" if name == "classic" else "$(location canonical_fixtures.py) full $@"),
@@ -84,6 +93,7 @@ genrule(
     srcs = [
         "classic_fixtures.py",
         "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["classic_tiny_checks.loom"],
     cmd = "python3 $(location classic_fixtures.py) $@ --tiny",
@@ -109,6 +119,7 @@ genrule(
     srcs = [
         "iq4_xs_fixtures.py",
         "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["iq4_xs_tiny_checks.loom"],
     cmd = "python3 $(location iq4_xs_fixtures.py) $(location canonical_fixtures.py) tiny $@",
@@ -126,7 +137,10 @@ genrule(
     srcs = [],
     outs = ["checks.loom"],
     cmd = "python3 $(location fixtures.py) $@",
-    tools = ["fixtures.py"],
+    tools = [
+        "fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
 )
 
 loom_library(
@@ -223,7 +237,10 @@ genrule(
     srcs = [],
     outs = ["shared_preparation_checks.loom"],
     cmd = "python3 $(location shared_preparation_fixtures.py) $@",
-    tools = ["shared_preparation_fixtures.py"],
+    tools = [
+        "shared_preparation_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
 )
 
 [loom_merge(
@@ -258,7 +275,10 @@ genrule(
 genrule(
     name = "canonical_fixtures",
     testonly = True,
-    srcs = ["canonical_fixtures.py"],
+    srcs = [
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
     outs = ["canonical_checks.loom"],
     cmd = "python3 $(location canonical_fixtures.py) $@",
 )
@@ -297,6 +317,7 @@ genrule(
     srcs = [
         "policy_qkv_fixtures.py",
         "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["policy_qkv_checks.loom"],
     cmd = "python3 $(location policy_qkv_fixtures.py) $(location canonical_fixtures.py) full $@",
@@ -333,6 +354,7 @@ genrule(
     srcs = [
         name + "_fixtures.py",
         "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = [name + "_tiny_checks.loom"],
     cmd = "python3 $(location " + name + "_fixtures.py) $(location canonical_fixtures.py) tiny $@",
@@ -358,6 +380,7 @@ genrule(
     testonly = True,
     srcs = [
         "wide_q6_w1.loom",
+        ":wide_q6_config",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
         "//lib/programs/projection:matrix_sources",
@@ -376,6 +399,7 @@ genrule(
     srcs = [
         "wide_q6_fixtures.py",
         "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["wide_q6_" + mode + "_checks.loom"],
     cmd = "python3 $(location wide_q6_fixtures.py) $(location canonical_fixtures.py) " + mode + " $@",

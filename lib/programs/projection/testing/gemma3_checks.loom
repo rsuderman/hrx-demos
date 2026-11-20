@@ -17,28 +17,6 @@ template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %r
 
 template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-config.def @ggml.linear_q5_0_q8_1_x4.token_capacity = 8 : index
-
-config.def @ggml.linear_q5_0_q8_1_x4.output_capacity = 262144 : index
-
-config.def @ggml.linear_q8_0_q8_1_x4.token_capacity = 8 : index
-
-config.def @ggml.linear_q8_0_q8_1_x4.output_capacity = 262144 : index
-
-config.def @ggml.linear_q4k_q8_1_x4.token_capacity = 8 : index
-
-config.def @ggml.linear_q4k_q8_1_x4.output_capacity = 262144 : index
-
-config.def @ggml.linear_q5k_q8_1_x4.token_capacity = 8 : index
-
-config.def @ggml.linear_q5k_q8_1_x4.output_capacity = 262144 : index
-
-config.def @ggml.linear_q6k_q8_1_x4.token_capacity = 8 : index
-
-config.def @ggml.linear_q6k_q8_1_x4.output_capacity = 262144 : index
-
-config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index
-
 kernel.decl @ggml_quantize_q8_1_x4_f32(%rows: index, %width$36: index) launch(%capacity: index, %width$38: index, %input: buffer, %packed: buffer)
 
 kernel.decl @ggml_linear_q5_0_q8_1_x4(%rows: index, %width$42: index, %cols$43: index) launch(%capacity: index, %width$45: index, %cols$46: index, %packed: buffer, %weight: buffer, %output: buffer)
@@ -6411,27 +6389,3 @@ check.scenario @gemma3_q6_k1152_n49_r1_tie {
   }
   check.return
 }
-
-config.def @ggml.linear_q4_0_q8_1_x4.token_capacity = 512 : index
-
-config.def @ggml.linear_q4_0_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_q4_1_q8_1_x4.token_capacity = 512 : index
-
-config.def @ggml.linear_q4_1_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_iq4_xs_q8_1_x4.token_capacity = 512 : index
-
-config.def @ggml.linear_iq4_xs_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_iq4_nl_q8_1_x4.token_capacity = 512 : index
-
-config.def @ggml.linear_iq4_nl_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_iq3_s_q8_1_x4.token_capacity = 512 : index
-
-config.def @ggml.linear_iq3_s_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_q3k_q8_1_x4.token_capacity = 512 : index
-
-config.def @ggml.linear_q3k_q8_1_x4.output_capacity = 1 : index

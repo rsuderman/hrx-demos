@@ -5,25 +5,7 @@ template.decl @llm.projection.pack_input(%policy: index, %rows: index, %capacity
 
 template.decl @llm.projection.canonical_rows_prepacked(%rows: index, %capacity: index, %width: index, %heads: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 
-config.def @ggml.quantize_q8_1_x4.group_capacity = 16 : index
-
-config.def @ggml.linear_q4k_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q4k_q8_1_x4.output_capacity = 16 : index
-
 // Unused classic-Q4/IQ4 bounds complete the shared packed provider closure.
-config.def @ggml.linear_q4_0_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q4_0_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_q4_1_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q4_1_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_iq4_xs_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_iq4_xs_q8_1_x4.output_capacity = 1 : index
-
 func.def @gate.init(%input: buffer, %weight: buffer) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
@@ -142,32 +124,3 @@ check.scenario @q4_gate_2048_by_16 {
   }
   check.return
 }
-
-// Unused product bounds keep the owned complete provider closure explicit.
-config.def @ggml.linear_q5k_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q5k_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_q6k_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q6k_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_q8_0_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q8_0_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_q5_0_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q5_0_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_iq4_nl_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_iq4_nl_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_iq3_s_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_iq3_s_q8_1_x4.output_capacity = 1 : index
-
-config.def @ggml.linear_q3k_q8_1_x4.token_capacity = 1 : index
-
-config.def @ggml.linear_q3k_q8_1_x4.output_capacity = 1 : index

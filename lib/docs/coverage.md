@@ -185,6 +185,16 @@ including nonaligned T65. IQ4_NL's K128 path extends existing prefix preparation
 without changing scaled-F16's K256 minimum. These additions do not provide IQ
 embedding gathers or select new WMMA arithmetic.
 
+Test-only packed-projection format names and common capacity definitions live in
+[fixture_config.py](../programs/projection/testing/fixture_config.py). A new packed
+format adds its test default there once; ordinary Python generators import the
+same emitter, static checks link generated configuration, and native admission
+fixtures read the generated format list. Small fixture limits remain explicit
+BUILD/emitter overrides, and native negative cases retain their input-specific
+bounds. Link exactly one configuration owner: do not combine the generated
+provider with another fixture that already emits its definitions. These fixture
+bounds do not broaden any production operation or model admission contract.
+
 ## Composed programs and architecture-owned pieces
 
 The independent complete FFN path admits hidden widths128..32768 in multiples128,

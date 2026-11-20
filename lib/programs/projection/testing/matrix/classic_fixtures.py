@@ -12,7 +12,7 @@ from pathlib import Path
 import struct
 import sys
 
-from canonical_fixtures import bank, copy_body, f32, input_row
+from canonical_fixtures import bank, copy_body, f32, fixture_config, input_row
 
 
 def weights(tag, width, columns):
@@ -58,37 +58,16 @@ def packed_activations(values, width):
 
 def emit(destination, tiny=False):
     out = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+    out.append(
+        fixture_config(tokens=512, groups=None, formats=("q4_0", "q4_1"))
+        if tiny
+        else fixture_config(tokens=512)
+    )
     for name in ("q4_0", "q4_1"):
-        out.append(
-            f"config.def @ggml.linear_{name}_q8_1_x4.token_capacity = 512 : index\n"
-        )
-        out.append(
-            f"config.def @ggml.linear_{name}_q8_1_x4.output_capacity = 262144 : index\n"
-        )
         out.append(
             f"kernel.decl @ggml_linear_{name}_q8_1_x4(%T:index,%K:index,%N:index) launch(%T:index,%K:index,%N:index,%input:buffer,%weight:buffer,%output:buffer)\n"
         )
     if not tiny:
-        for name in (
-            "q4k",
-            "q5_0",
-            "q5k",
-            "q6k",
-            "q8_0",
-            "iq4_xs",
-            "iq4_nl",
-            "iq3_s",
-            "q3k",
-        ):
-            out.append(
-                f"config.def @ggml.linear_{name}_q8_1_x4.token_capacity = 512 : index\n"
-            )
-            out.append(
-                f"config.def @ggml.linear_{name}_q8_1_x4.output_capacity = 262144 : index\n"
-            )
-        out.append(
-            "config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index\n"
-        )
         out.append(
             "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n"
         )

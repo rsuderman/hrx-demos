@@ -6,32 +6,23 @@
 from pathlib import Path
 import sys
 
-text = ["""// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
-config.def @ggml.linear_q4k_q8_1_x4.token_capacity = 1 : index
-config.def @ggml.linear_q4k_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_q4_0_q8_1_x4.token_capacity = 512 : index
-config.def @ggml.linear_q4_0_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_q4_1_q8_1_x4.token_capacity = 512 : index
-config.def @ggml.linear_q4_1_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_iq4_xs_q8_1_x4.token_capacity = 512 : index
-config.def @ggml.linear_iq4_xs_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_iq4_nl_q8_1_x4.token_capacity = 512 : index
-config.def @ggml.linear_iq4_nl_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_iq3_s_q8_1_x4.token_capacity = 512 : index
-config.def @ggml.linear_iq3_s_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_q3k_q8_1_x4.token_capacity = 512 : index
-config.def @ggml.linear_q3k_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_q5_0_q8_1_x4.token_capacity = 1 : index
-config.def @ggml.linear_q5_0_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_q5k_q8_1_x4.token_capacity = 1 : index
-config.def @ggml.linear_q5k_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_q6k_q8_1_x4.token_capacity = 1 : index
-config.def @ggml.linear_q6k_q8_1_x4.output_capacity = 1 : index
-config.def @ggml.linear_q8_0_q8_1_x4.token_capacity = 1 : index
-config.def @ggml.linear_q8_0_q8_1_x4.output_capacity = 128256 : index
-config.def @ggml.quantize_q8_1_x4.group_capacity = 2 : index
-config.def @qwen38.greedy_argmax.output_capacity = 262208 : index
+from fixture_config import fixture_config
+
+text = [
+    "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+    fixture_config(
+        tokens=512,
+        outputs=1,
+        groups=2,
+        overrides={
+            "q4k": (1, 1),
+            "q5_0": (1, 1),
+            "q5k": (1, 1),
+            "q6k": (1, 1),
+            "q8_0": (1, 128256),
+        },
+    ),
+    """config.def @qwen38.greedy_argmax.output_capacity = 262208 : index
 kernel.decl @llm.decoder.output_norm_last(%T:index,%E:index) launch(%T:index,%E:index,%begin:index,%origin:offset,%epsilon:f32,%count:buffer,%input:buffer,%gamma:buffer,%output:buffer)
 template.decl @llm.output.norm_last(%T:index,%begin:index,%origin:offset,%E:index,%count:buffer,%input:buffer,%gamma:view<[%E]xf32>,%output:buffer)
 template.def<@llm.output.norm_last> @q8_head.norm_last(%T:index,%begin:index,%origin:offset,%E:index,%count:buffer,%input:buffer,%gamma:view<[%E]xf32>,%output:buffer) {
@@ -80,7 +71,8 @@ func.def @raw_head.set_row(%token:index,%code:i8,%weight:buffer) {
   scf.for %column = [%zero to %width step %one] { view.store %half,%w[%column] : f16,view<256xf16> }
   func.return
 }
-"""]
+""",
+]
 args = "%input:buffer,%count:buffer,%gamma:buffer,%table_a:buffer,%table_b:buffer,%normalized:buffer,%token_a:buffer,%token_b:buffer"
 cases = [(8, v, a, 0, 0) for v, a in ((256, 1), (256, 2), (128256, 1), (128256, 16))]
 cases += [

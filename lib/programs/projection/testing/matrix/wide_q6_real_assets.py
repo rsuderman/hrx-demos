@@ -243,22 +243,8 @@ kernel.decl @ggml_linear_q6k_q8_1_x4(%C:index,%K:index,%N:index) launch(%C:index
 kernel.decl @llm.projection.prepare_scaled_f16(%C:index,%P:index,%K:index) launch(%C:index,%P:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)
 kernel.decl @llm.platform.q6k_scaled_f16_store(%P:index,%K:index,%N:index) launch(%P:index,%K:index,%N:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)
 """
-            for fmt in (
-                "q4k",
-                "q5k",
-                "q6k",
-                "q8_0",
-                "q5_0",
-                "q4_0",
-                "q4_1",
-                "iq4_xs",
-                "iq4_nl",
-                "iq3_s",
-                "q3k",
-            ):
-                text += f"config.def @ggml.linear_{fmt}_q8_1_x4.token_capacity = 512 : index\nconfig.def @ggml.linear_{fmt}_q8_1_x4.output_capacity = 262144 : index\n"
-            text += f"""config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index
-command.def public @real_down_c{capacity}() launch(%count:buffer,%input:buffer,%weight:buffer,%output:buffer) {{
+            text += canonical_helpers.fixture_config(tokens=512)
+            text += f"""command.def public @real_down_c{capacity}() launch(%count:buffer,%input:buffer,%weight:buffer,%output:buffer) {{
   %C = index.constant {capacity} : index
   %K = index.constant {k} : index
   %N = index.constant {n} : index

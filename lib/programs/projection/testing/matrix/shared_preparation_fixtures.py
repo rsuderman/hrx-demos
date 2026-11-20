@@ -12,6 +12,10 @@ production decoder or saved model activations enter the host oracle.
 import sys
 from pathlib import Path
 
+# Bazel declares this parent helper as a generator input.
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from fixture_config import fixture_config
+
 QKV_ARGS = "%T:index,%K:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%qb:index,%kb:index,%vb:index,%count:buffer,%input:buffer,%qw:view<[%qb]xi8>,%kw:view<[%kb]xi8>,%vw:view<[%vb]xi8>,%q:buffer,%k:buffer,%v:buffer"
 
 
@@ -22,24 +26,7 @@ def emit():
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
         "template.decl @llm.projection.prepare_canonical_prefix(%T:index,%K:index,%count:buffer,%input:buffer,%packed:buffer)\n"
     )
-    for tag in (
-        "q4k",
-        "q5_0",
-        "q5k",
-        "q6k",
-        "q8_0",
-        "q4_0",
-        "q4_1",
-        "iq4_xs",
-        "iq4_nl",
-        "iq3_s",
-        "q3k",
-    ):
-        out.append(
-            f"config.def @ggml.linear_{tag}_q8_1_x4.token_capacity = 512 : index\n"
-            f"config.def @ggml.linear_{tag}_q8_1_x4.output_capacity = 256 : index\n"
-        )
-    out.append("config.def @ggml.quantize_q8_1_x4.group_capacity = 1024 : index\n")
+    out.append(fixture_config(tokens=512, outputs=256, groups=1024))
     cases = (
         (1, 0),
         (1, 1),

@@ -8,6 +8,10 @@ import struct
 import sys
 from pathlib import Path
 
+# Bazel declares this parent helper as a generator input.
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from fixture_config import fixture_config
+
 f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]
 f16 = lambda x: struct.unpack("<e", struct.pack("<e", x))[0]
 SCALES = (1 / 1024, 3 / 2048, -5 / 4096, 7 / 8192)
@@ -80,23 +84,7 @@ def emit():
     out.append(
         "template.decl @llm.projection.gated_matrix(%T: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)\n"
     )
-    for tag in (
-        "q4k",
-        "q5_0",
-        "q5k",
-        "q6k",
-        "q8_0",
-        "q4_0",
-        "q4_1",
-        "iq4_xs",
-        "iq4_nl",
-        "iq3_s",
-        "q3k",
-    ):
-        out.append(
-            f"config.def @ggml.linear_{tag}_q8_1_x4.token_capacity = 512 : index\nconfig.def @ggml.linear_{tag}_q8_1_x4.output_capacity = 262144 : index\n"
-        )
-    out.append("config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index\n")
+    out.append(fixture_config(tokens=512))
     cases = [
         ("q4_dyadic", 12, 256, 64, 17, True, False),
         ("q6_dyadic", 14, 256, 64, 17, True, False),

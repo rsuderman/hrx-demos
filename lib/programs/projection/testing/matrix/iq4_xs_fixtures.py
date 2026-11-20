@@ -258,23 +258,7 @@ def emit(h, mode, destination):
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     )
-    for tag in (
-        "q4k",
-        "q5_0",
-        "q5k",
-        "q6k",
-        "q8_0",
-        "iq4_xs",
-        "iq4_nl",
-        "iq3_s",
-        "q3k",
-        "q4_0",
-        "q4_1",
-    ):
-        out.append(
-            f"config.def @ggml.linear_{tag}_q8_1_x4.token_capacity = 512 : index\nconfig.def @ggml.linear_{tag}_q8_1_x4.output_capacity = 262144 : index\n"
-        )
-    out.append("config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index\n")
+    out.append(h.fixture_config(tokens=512))
     for rows, count, width, columns in cases:
         assert 0 <= count <= rows
         active = count

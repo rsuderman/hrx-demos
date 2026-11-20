@@ -5,11 +5,36 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks"
 
 package(default_visibility = ["//visibility:public"])
 
+# One test-only capacity authority; these flags preserve deliberate fixture limits.
+[genrule(
+    name = name,
+    testonly = True,
+    srcs = ["fixture_config.py"],
+    outs = ["generated_" + name + ".loom"],
+    cmd = "python3 $(location fixture_config.py) $@ " + flags,
+) for name, flags in [
+    ("fixture_config", ""),
+    ("gemma3_config", "--tokens=512 --outputs=1 --groups=524288 --override=q5_0:8:262144 --override=q8_0:8:262144 --override=q4k:8:262144 --override=q5k:8:262144 --override=q6k:8:262144"),
+    ("routed_rows_config", "--tokens=512 --outputs=1 --groups=8 --override=q4k:4:3 --override=q5k:4:3 --override=q6k:4:3 --override=q8_0:4:3 --override=q5_0:4:3"),
+    ("attention_gate_config", "--tokens=1 --outputs=1 --groups=16 --override=q4k:1:16"),
+    ("attention_gate_matrix_config", "--tokens=1 --outputs=1 --groups=340 --override=q4k:17:16"),
+    ("attention_gate_formats_config", "--tokens=1 --outputs=1 --groups=60 --override=q4k:3:16 --override=q5k:3:16 --override=q6k:3:16 --override=q8_0:3:16 --override=q5_0:3:16"),
+]]
+
+genrule(
+    name = "fixture_formats",
+    testonly = True,
+    srcs = ["fixture_config.py"],
+    outs = ["fixture_formats.txt"],
+    cmd = "python3 $(location fixture_config.py) $@ --formats-only",
+)
+
 genrule(
     name = "operations_checks",
     testonly = True,
     srcs = [
         "fixtures.py",
+        "fixture_config.py",
         "//lib/programs/projection:interface.loom",
     ],
     outs = ["generated_operations_checks.loom"],
@@ -22,6 +47,7 @@ cc_test(
     srcs = ["materialization_test.cc"],
     copts = ["-std=c++17"],
     data = [
+        ":fixture_formats",
         ":provider_bc",
         ":provider_text",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -61,13 +87,23 @@ loom_provider_checks(
 )
 
 exports_files([
-    "fixture_config.loom",
     "fixtures.py",
+    "fixture_config.py",
 ])
+
+# Preserve the existing provider label while generating its sole definition owner.
+alias(
+    name = "fixture_config.loom",
+    testonly = True,
+    actual = ":fixture_config",
+)
 
 loom_checks(
     name = "gemma3_operations",
-    checks = ["gemma3_checks.loom"],
+    checks = [
+        "gemma3_checks.loom",
+        ":gemma3_config",
+    ],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 )
@@ -97,7 +133,7 @@ loom_provider_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "f16_rows_provider",
     provider_srcs = [
-        ":fixture_config.loom",
+        ":fixture_config",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
     ],
@@ -105,7 +141,10 @@ loom_provider_checks(
 
 loom_checks(
     name = "routed_rows",
-    checks = ["routed_rows_checks.loom"],
+    checks = [
+        "routed_rows_checks.loom",
+        ":routed_rows_config",
+    ],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 )
@@ -113,7 +152,10 @@ loom_checks(
 genrule(
     name = "q8_head_fixtures",
     testonly = True,
-    srcs = ["q8_head_fixtures.py"],
+    srcs = [
+        "q8_head_fixtures.py",
+        "fixture_config.py",
+    ],
     outs = ["q8_head_checks.loom"],
     cmd = "python3 $(location q8_head_fixtures.py) $@",
 )
@@ -134,21 +176,30 @@ loom_provider_checks(
 
 loom_checks(
     name = "attention_gate",
-    checks = ["attention_gate_checks.loom"],
+    checks = [
+        "attention_gate_checks.loom",
+        ":attention_gate_config",
+    ],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 )
 
 loom_checks(
     name = "attention_gate_matrix",
-    checks = ["attention_gate_matrix_checks.loom"],
+    checks = [
+        "attention_gate_matrix_checks.loom",
+        ":attention_gate_matrix_config",
+    ],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 )
 
 loom_checks(
     name = "attention_gate_formats",
-    checks = ["attention_gate_formats_checks.loom"],
+    checks = [
+        "attention_gate_formats_checks.loom",
+        ":attention_gate_formats_config",
+    ],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 )
@@ -160,6 +211,7 @@ genrule(
     testonly = True,
     srcs = [
         "fixtures.py",
+        "fixture_config.py",
         "//lib/programs/projection:interface.loom",
     ],
     outs = ["generated_compatible_gated_checks.loom"],
