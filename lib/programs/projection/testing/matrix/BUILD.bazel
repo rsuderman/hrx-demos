@@ -46,6 +46,8 @@ genrule(
     "iq4_xs",
     "iq4_nl",
     "iq3_s",
+    "iq2_s",
+    "q5_1",
     "q3k",
     "iq4_xs_tiny",
     "iq4_nl_tiny",
@@ -62,6 +64,10 @@ genrule(
     srcs = [
         script,
         "canonical_fixtures.py",
+    ] + (["iq3_s_fixtures.py"] if name in [
+        "q5_1",
+        "iq2_s",
+    ] else []) + [
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = [name + "_checks.loom"],
@@ -71,6 +77,8 @@ genrule(
     ("iq4_xs", "iq4_xs_fixtures.py"),
     ("iq4_nl", "iq4_nl_fixtures.py"),
     ("iq3_s", "iq3_s_fixtures.py"),
+    ("iq2_s", "iq2_s_fixtures.py"),
+    ("q5_1", "q5_1_fixtures.py"),
     ("q3k", "q3k_fixtures.py"),
 ]]
 
@@ -84,6 +92,8 @@ genrule(
     "iq4_xs",
     "iq4_nl",
     "iq3_s",
+    "iq2_s",
+    "q5_1",
     "q3k",
 ]]
 
@@ -464,3 +474,31 @@ filegroup(
         ]
     ],
 )
+
+genrule(
+    name = "q51_iq2s_codec_fixtures",
+    testonly = True,
+    srcs = [
+        "q51_iq2s_codec_fixtures.py",
+        "q5_1_fixtures.py",
+        "iq2_s_fixtures.py",
+        "iq3_s_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["q51_iq2s_codec_checks.loom"],
+    cmd = "python3 $(location q51_iq2s_codec_fixtures.py) $(location canonical_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "q51_iq2s_codec",
+    checks = [":q51_iq2s_codec_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+)
+
+exports_files([
+    "canonical_fixtures.py",
+    "q5_1_fixtures.py",
+    "iq3_s_fixtures.py",
+])

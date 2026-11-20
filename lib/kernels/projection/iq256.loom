@@ -1,0 +1,38 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// IQ2_S and IQ3_S share the original IQ3 per-lane decoded-32 contraction.
+// Kernel-owned reduction/store remain in the launch region as required by Loom.
+func.decl @ggml_iq4_q8_values32(%input: buffer, %row: offset, %block: index) -> (vector<32xf32>)
+
+template.decl @ggml.iq256.values(%tag: index, %weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
+
+func.def inline @ggml_iq256_q8_1_x4_row_lane(%tag: index, %block_bytes: offset, %input_size: index, %weight_noalias: buffer, %weight_row: offset, %input_noalias: buffer, %input_row: offset, %lane_value: index) -> (f32) {
+  %width = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %lane = index.assume %lane_value [range(%lane_value, 0, 63)] : index
+  %zero = index.constant 0 : index
+  %eight = index.constant 8 : index
+  %thirty_two = index.constant 32 : index
+  %subgroup = target.subgroup.size : index
+  %groups = index.div %width, %thirty_two : index
+  %zero_f32 = scalar.constant 0.0 : f32
+  %sum = scf.for %base = [%zero to %groups step %subgroup](%acc = %zero_f32 : f32) -> (f32) {
+    %group0 = index.add %base, %lane : index
+    %live = index.cmp ult, %group0, %groups : index
+    %contribution = scf.if %live -> (f32) {
+      %group = index.assume %group0 [range(%group0, 0, 1023), lt(%group0, %groups)] : index
+      %block = index.div %group, %eight : index
+      %within = index.rem %group, %eight : index
+      %block_add = index.scale %block, %block_bytes : index, offset -> offset
+      %origin = index.add %weight_row, %block_add : offset
+      %w = template.apply<@ggml.iq256.values>(%tag, %weight_noalias, %origin, %within) : (index, buffer, offset, index) -> (vector<32xf32>)
+      %x = func.call @ggml_iq4_q8_values32(%input_noalias, %input_row, %group) : (buffer, offset, index) -> (vector<32xf32>)
+      %dot = vector.dotf<reassoc|contract> %w, %x, %zero_f32 : vector<32xf32>, vector<32xf32>, f32
+      scf.yield %dot : f32
+    } else {
+      scf.yield %zero_f32 : f32
+    }
+    %next = scalar.addf %acc, %contribution : f32
+    scf.yield %next : f32
+  }
+  func.return %sum : f32
+}

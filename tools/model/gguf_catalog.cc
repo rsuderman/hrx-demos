@@ -160,6 +160,8 @@ Encoding Storage(uint32_t type) {
     return {32, 20, "q4_1"};
   case 6:
     return {32, 22, "q5_0"};
+  case 7:
+    return {32, 24, "q5_1"};
   case 8:
     return {32, 34, "q8_0"};
   case 11:
@@ -174,6 +176,8 @@ Encoding Storage(uint32_t type) {
     return {32, 18, "iq4_NL"};
   case 21:
     return {256, 110, "iq3_S"};
+  case 22:
+    return {256, 82, "iq2_S"};
   case 23:
     return {256, 136, "iq4_XS"};
   case 41:

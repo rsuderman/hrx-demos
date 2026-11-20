@@ -18,21 +18,36 @@ filegroup(
     ),
 )
 
-_ROW_CODEC_SOURCES = [
+_ROW_CODECS = [
     "bf16_rows.loom",
     "f16_rows.loom",
     "q4k_rows.loom",
     "q5k_rows.loom",
+    "q5_1_rows.loom",
     "q6k_rows.loom",
     "q8_0_rows.loom",
     "q1_0_rows.loom",
     "//lib/kernels/projection:q1_0_codec.loom",
     "storage.loom",
+]
+
+filegroup(
+    name = "row_sources",
+    srcs = _ROW_CODECS,
+)
+
+_ROW_CODEC_SOURCES = [
+    ":row_sources",
     "//lib/kernels/projection:block32_sources",
     "//lib/kernels/projection:q4k.loom",
     "//lib/kernels/projection:q5k_codec.loom",
     "//lib/kernels/projection:qk_common.loom",
 ]
+
+filegroup(
+    name = "row_codec_sources",
+    srcs = _ROW_CODEC_SOURCES,
+)
 
 filegroup(
     name = "epoch_f32_sources",

@@ -36,11 +36,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def fixture(rows, width, columns, weight_bytes, paths, tag=1):
+def fixture(
+    rows, width, columns, weight_bytes, paths, tag=1, *, canonical=False, active=None
+):
     total = rows * columns
+    invoke = "template.apply<@llm.projection.project_prepared>(%policy,%R,%R,%K,%N,%tag,%B,%dynamic,%origin,%count,%input,%input,%w,%output) : (index,index,index,index,index,index,index,i32,offset,buffer,buffer,buffer,view<[%B]xi8>,buffer)"
+    if canonical:
+        assert active is not None and 0 <= active <= rows
+        invoke = "template.apply<@llm.projection.policy_rows>(%policy,%R,%K,%N,%tag,%B,%count,%input,%w,%output) : (index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)"
     text = f"""template.decl @llm.projection.project_prepared(%policy:index,%rows:index,%capacity:index,%K:index,%N:index,%tag:index,%B:index,%fixed:i32,%origin:offset,%count:buffer,%input:buffer,%packed:buffer,%weight:view<[%B]xi8>,%output:buffer)
 command.def @actual.raw_f16() launch(%input:buffer,%weights:buffer,%count:buffer,%output:buffer,%expected:buffer) {{
-  %policy = index.constant 2 : index
+  %policy = index.constant {1 if canonical else 2} : index
   %R = index.constant {rows} : index
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
@@ -49,7 +55,7 @@ command.def @actual.raw_f16() launch(%input:buffer,%weights:buffer,%count:buffer
   %origin = index.constant 0 : offset
   %dynamic = scalar.constant -1 : i32
   %w = buffer.view %weights[%origin] : buffer -> view<[%B]xi8>
-  template.apply<@llm.projection.project_prepared>(%policy,%R,%R,%K,%N,%tag,%B,%dynamic,%origin,%count,%input,%input,%w,%output) : (index,index,index,index,index,index,index,i32,offset,buffer,buffer,buffer,view<[%B]xi8>,buffer)
+  {invoke}
   command.return
 }}
 func.def @expected.raw_f16(%input:buffer,%weights:buffer,%count:buffer,%output:buffer,%expected:buffer) {{
@@ -84,6 +90,14 @@ check.scenario @actual_f16_weights {{
   %output_owner = check.generate.fill value(-888.0) : tensor<{total+8}xf32>
   %output = check.tensor.view %output_owner offset(16) : tensor<{total+8}xf32> -> tensor<{total}xf32>
 """
+    if canonical:
+        text = (
+            "template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n"
+            + text
+        )
+        text += f"  %output_prefix = check.tensor.view %output_owner offset(0) : tensor<{total+8}xf32> -> tensor<4xf32>\n  %output_suffix = check.tensor.view %output_owner offset({(total+4)*4}) : tensor<{total+8}xf32> -> tensor<4xf32>\n"
+        if active < rows:
+            text += f"  %inactive = check.tensor.view %output offset({active*columns*4}) : tensor<{total}xf32> -> tensor<{(rows-active)*columns}xf32>\n"
     kinds = (
         f"tensor<{rows*width}xf32>",
         f"tensor<{weight_bytes}xi8>",
@@ -104,7 +118,16 @@ check.scenario @actual_f16_weights {{
         ("expected", f"tensor<{total}xf32>"),
     )
     for name, kind in owners:
-        text += f"   check.expect.bitwise actual(%{name}) expected(%{name}) : {kind}\n"
+        if canonical and name == "output_owner":
+            text += f"   check.expect.approximate actual(%{name}) expected(%{name}) atol(0.0001) rtol(0.0005) nan(same) : {kind},{kind}\n"
+        else:
+            text += (
+                f"   check.expect.bitwise actual(%{name}) expected(%{name}) : {kind}\n"
+            )
+    if canonical:
+        text += "   check.expect.bitwise actual(%output_prefix) expected(%output_prefix) : tensor<4xf32>\n   check.expect.bitwise actual(%output_suffix) expected(%output_suffix) : tensor<4xf32>\n"
+        if active < rows:
+            text += f"   check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(rows-active)*columns}xf32>\n"
     return text + "  }\n }\n check.return\n}\n"
 
 

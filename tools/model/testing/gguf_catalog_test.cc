@@ -386,6 +386,20 @@ TEST(GgufCatalog, Q5ZeroBlockExtentsAreDistinctFromQ5K) {
   EXPECT_FALSE(EncodedTensorByteSize(6, 32, UINT64_MAX, &bytes));
   EXPECT_EQ(bytes, 99);
 }
+TEST(GgufCatalog, Q5AffineAndIQ2SmallStorageRetainExactBlockExtents) {
+  uint64_t bytes = 99;
+  ASSERT_TRUE(EncodedTensorByteSize(7, 640, 262144, &bytes));
+  EXPECT_EQ(bytes, 125829120u);
+  ASSERT_TRUE(EncodedTensorByteSize(22, 2048, 640, &bytes));
+  EXPECT_EQ(bytes, 419840u);
+  for (const auto tag : {7u, 22u}) {
+    bytes = 99;
+    EXPECT_FALSE(EncodedTensorByteSize(tag, 33, 1, &bytes));
+    EXPECT_EQ(bytes, 99u);
+    EXPECT_FALSE(EncodedTensorByteSize(tag, 32768, UINT64_MAX, &bytes));
+    EXPECT_EQ(bytes, 99u);
+  }
+}
 } // namespace
 } // namespace hrx::model
 

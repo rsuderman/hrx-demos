@@ -128,7 +128,19 @@ def audit(h):
     return records
 
 
-def emit(h, mode, destination):
+def emit(
+    h,
+    mode,
+    destination,
+    *,
+    format_name="iq3_s",
+    weight_tag=21,
+    weight_factory=weights,
+    input_factory=inputs,
+    cases_override=None,
+    atol=0.00002,
+    rtol=0.00002,
+):
     if mode == "audit":
         Path(destination).write_text(json.dumps(audit(h), indent=2) + "\n")
         return
@@ -147,19 +159,42 @@ def emit(h, mode, destination):
             (17, 17, 512, 7),
             (65, 17, 256, 7),
         ]
+    if cases_override is not None:
+        cases = cases_override
     out = ["// Copyright 2026 The HRX Authors\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     )
     out.append(h.fixture_config(tokens=512))
-    for rows, active, width, columns in cases:
-        name = f"iq3_s_t{rows}_a{active}_k{width}_n{columns}"
+    for case in cases:
+        rows, requested_active, width, columns = case[:4]
+        exact = len(case) == 5 and case[4]
+        active = requested_active if 0 <= requested_active <= rows else 0
+        name = f"{format_name}_t{rows}_a{requested_active}_k{width}_n{columns}"
+        if exact:
+            name += "_exact_last_coefficient"
         padded = rows if rows <= 16 else (rows + 63) // 64 * 64
-        encoded, logical = weights(h, width, columns)
+        encoded, logical = weight_factory(h, width, columns)
         original = [
-            inputs(h, r, width) if r < active else [math.nan] * width
+            input_factory(h, r, width) if r < active else [math.nan] * width
             for r in range(rows)
         ]
+        if exact:
+            original = [
+                (
+                    [
+                        (
+                            (127 / 128 if row % 2 == 0 else -127 / 128)
+                            if k == width - 1
+                            else 0.0
+                        )
+                        for k in range(width)
+                    ]
+                    if row < active
+                    else [math.nan] * width
+                )
+                for row in range(rows)
+            ]
         rounded = [
             canonical(h, row) if r < active else [] for r, row in enumerate(original)
         ]
@@ -205,12 +240,17 @@ def emit(h, mode, destination):
             if size:
                 tail_views += f"    %{label} = check.tensor.view %output offset({start*4}) : tensor<{padded*columns}xf32> -> tensor<{size}xf32>\n"
                 tail_checks += f"      check.expect.bitwise actual(%{label}) expected(%{label}) : tensor<{size}xf32>\n"
+        output_check = (
+            f"check.expect.bitwise actual(%owner) expected(%owner) : tensor<{padded*columns+8}xf32>"
+            if exact
+            else f"check.expect.approximate actual(%owner) expected(%owner) atol({atol}) rtol({rtol}) nan(same) : tensor<{padded*columns+8}xf32>,tensor<{padded*columns+8}xf32>"
+        )
         out.append(
             f"""command.def @{name}.actual() launch(%count:buffer,%input:buffer,%weight:buffer,%output:buffer) {{
   %T = index.constant {rows} : index
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
-  %tag = index.constant 21 : index
+  %tag = index.constant {weight_tag} : index
   %bytes = index.constant {wb} : index
   %origin = index.constant 0 : offset
   %w = buffer.view %weight[%origin] : buffer -> view<[%bytes]xi8>
@@ -219,7 +259,7 @@ def emit(h, mode, destination):
 }}
 check.scenario @{name}.witness {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
-    %count_owner = check.generate.fill value({active}) : tensor<11xi32>
+    %count_owner = check.generate.fill value({requested_active}) : tensor<11xi32>
     %count = check.tensor.view %count_owner offset(16) : tensor<11xi32> -> tensor<3xi32>
     %input_owner = check.generate.fill value(-777.0) : tensor<{rows*width+8}xf32>
     %input = check.tensor.view %input_owner offset(16) : tensor<{rows*width+8}xf32> -> tensor<{rows*width}xf32>
@@ -231,7 +271,7 @@ check.scenario @{name}.witness {{
     %prefix = check.tensor.view %owner offset(0) : tensor<{padded*columns+8}xf32> -> tensor<4xf32>
     %suffix = check.tensor.view %owner offset({(padded*columns+4)*4}) : tensor<{padded*columns+8}xf32> -> tensor<4xf32>
 {tail_views}    check.compare<@{name}.actual,@{name}.expected>(%count,%input,%weight,%output) : (tensor<3xi32>,tensor<{rows*width}xf32>,tensor<{wb}xi8>,tensor<{padded*columns}xf32>) -> () {{
-      check.expect.approximate actual(%owner) expected(%owner) atol(0.00002) rtol(0.00002) nan(same) : tensor<{padded*columns+8}xf32>,tensor<{padded*columns+8}xf32>
+      {output_check}
       check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<4xf32>
       check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<4xf32>
       check.expect.bitwise actual(%count_owner) expected(%count_owner) : tensor<11xi32>

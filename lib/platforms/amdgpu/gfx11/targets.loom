@@ -19,6 +19,8 @@ amdgpu.target<gfx11-generic> @llm.platform.projection.q4k.compatible.wave32 {sub
 
 amdgpu.target<gfx11-generic> @llm.platform.projection.q5_0.wave32 {subgroup_size = 32}
 
+amdgpu.target<gfx11-generic> @llm.platform.projection.q5_1.wave32 {subgroup_size = 32}
+
 amdgpu.target<gfx11-generic> @llm.platform.projection.q4_0.wave32 {subgroup_size = 32}
 
 amdgpu.target<gfx11-generic> @llm.platform.projection.q4_1.wave32 {subgroup_size = 32}
@@ -38,6 +40,8 @@ amdgpu.target<gfx11-generic> @llm.platform.projection.scaled_f16.wave32 {subgrou
 amdgpu.target<gfx11-generic> @llm.platform.projection.iq4_nl.wave32 {subgroup_size = 32}
 
 amdgpu.target<gfx11-generic> @llm.platform.projection.iq3_s.wave32 {subgroup_size = 32}
+
+amdgpu.target<gfx11-generic> @llm.platform.projection.iq2_s.wave32 {subgroup_size = 32}
 
 amdgpu.target<gfx11-generic> @llm.platform.projection.q3k.wave32 {subgroup_size = 32}
 

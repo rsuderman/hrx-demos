@@ -177,3 +177,24 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "f16_gather_provider",
 )
+
+genrule(
+    name = "q5_1_gather_fixtures",
+    testonly = True,
+    srcs = [
+        "q5_1_gather_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing/matrix:q5_1_fixtures.py",
+        "//lib/programs/projection/testing/matrix:iq3_s_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["q5_1_gather_checks.loom"],
+    cmd = "python3 $(location q5_1_gather_fixtures.py) $(location //lib/programs/projection/testing/matrix:canonical_fixtures.py) $(location //lib/programs/projection/testing/matrix:q5_1_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "q5_1_gather",
+    checks = [":q5_1_gather_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "f16_gather_provider",
+)

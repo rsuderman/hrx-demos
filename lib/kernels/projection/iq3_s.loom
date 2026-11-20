@@ -163,6 +163,15 @@ func.def inline @ggml_iq3_s_values(%w: buffer, %origin: offset, %group: index) -
   func.return %values : vector<32xf32>
 }
 
+template.decl @ggml.iq256.values(%tag: index, %weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
+
+template.def<@ggml.iq256.values> device @ggml_iq3_s_group(%tag: index, %weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>) where [eq(%tag, 21)] {
+  %values = func.call @ggml_iq3_s_values(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xf32>)
+  template.return %values : vector<32xf32>
+}
+
+func.decl @ggml_iq256_q8_1_x4_row_lane(%tag: index, %block_bytes: offset, %input_size: index, %weight_noalias: buffer, %weight_row: offset, %input_noalias: buffer, %input_row: offset, %lane_value: index) -> (f32)
+
 config.decl @ggml.linear_iq3_s_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
 
 config.decl @ggml.linear_iq3_s_q8_1_x4.output_capacity : %value: index where [range(%value, 1, 262144)]
@@ -205,6 +214,7 @@ kernel.def target(@llm.platform.projection.iq3_s.wave32) export("ggml_linear_iq3
   %tile_base = index.mul %tile, %channels_per_group : index
   %channel = index.add %tile_base, %wave : index
   %valid = index.cmp ult, %channel, %columns : index
+  %tag = index.constant 21 : index
   %block_bytes = index.constant 110 : offset
   %packed_bytes = index.constant 144 : offset
   %superblocks = index.div %width, %c256 : index
@@ -216,25 +226,7 @@ kernel.def target(@llm.platform.projection.iq3_s.wave32) export("ggml_linear_iq3
   %groups = index.div %width, %thirty_two : index
   %zero_f32 = scalar.constant 0.0 : f32
   %partial = scf.if %valid -> (f32) {
-    %sum = scf.for %base = [%zero to %groups step %subgroup](%acc = %zero_f32 : f32) -> (f32) {
-      %group0 = index.add %base, %lane : index
-      %live = index.cmp ult, %group0, %groups : index
-      %contribution = scf.if %live -> (f32) {
-        %group = index.assume %group0 [range(%group0, 0, 1023), lt(%group0, %groups)] : index
-        %block = index.div %group, %eight : index
-        %within = index.rem %group, %eight : index
-        %block_add = index.scale %block, %block_bytes : index, offset -> offset
-        %origin = index.add %weight_row, %block_add : offset
-        %w = func.call @ggml_iq3_s_values(%weight_noalias, %origin, %within) : (buffer, offset, index) -> (vector<32xf32>)
-        %x = func.call @ggml_iq4_q8_values32(%input_noalias, %input_row, %group) : (buffer, offset, index) -> (vector<32xf32>)
-        %dot = vector.dotf<reassoc|contract> %w, %x, %zero_f32 : vector<32xf32>, vector<32xf32>, f32
-        scf.yield %dot : f32
-      } else {
-        scf.yield %zero_f32 : f32
-      }
-      %next = scalar.addf %acc, %contribution : f32
-      scf.yield %next : f32
-    }
+    %sum = func.call @ggml_iq256_q8_1_x4_row_lane(%tag, %block_bytes, %width, %weight_noalias, %weight_row, %input_noalias, %input_row, %lane) : (index, offset, index, buffer, offset, buffer, offset, index) -> (f32)
     scf.yield %sum : f32
   } else {
     scf.yield %zero_f32 : f32

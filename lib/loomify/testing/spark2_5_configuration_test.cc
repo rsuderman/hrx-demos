@@ -385,7 +385,7 @@ TEST(SparkConfiguration, AttentionGateRetainsPerLayerF32AndQ4Facts) {
     auto bad = m;
     auto &t = gate(bad);
     if (mutation == 0) {
-      t.storage_type = 7; // Q5_1 has no maintained gate encoding.
+      t.storage_type = 9; // Q8_1 has no maintained stored gate encoding.
       uint64_t bytes;
       ASSERT_FALSE(model::EncodedTensorByteSize(t.storage_type,
                                                 m.embedding_width, 16, &bytes));
@@ -409,7 +409,7 @@ TEST(SparkConfiguration, AttentionGateRetainsPerLayerF32AndQ4Facts) {
 
 TEST(SparkConfiguration,
      AttentionGateUsesExistingProjectionFormatsAndCapacities) {
-  for (uint32_t tag : {0u, 1u, 2u, 6u, 8u, 12u, 13u, 14u}) {
+  for (uint32_t tag : {0u, 1u, 2u, 6u, 7u, 8u, 12u, 13u, 14u}) {
     SCOPED_TRACE(tag);
     auto c = testing::Spark25Catalog(2560, 3, 16, 4, 10240, true);
     model::ModelDescriptor m;
@@ -455,12 +455,14 @@ TEST(SparkConfiguration,
     ASSERT_NE(bound, facts.parameters.end());
     EXPECT_EQ(bound->tensor.storage_type, tag);
     const uint64_t block_values =
-        tag == 0 || tag == 1 ? 1
-                             : (tag == 2 || tag == 6 || tag == 8 ? 32 : 256);
+        tag == 0 || tag == 1
+            ? 1
+            : (tag == 2 || tag == 6 || tag == 7 || tag == 8 ? 32 : 256);
     const uint64_t block_bytes = tag == 0    ? 4
                                  : tag == 1  ? 2
                                  : tag == 2  ? 18
                                  : tag == 6  ? 22
+                                 : tag == 7  ? 24
                                  : tag == 8  ? 34
                                  : tag == 12 ? 144
                                  : tag == 13 ? 176
@@ -481,6 +483,7 @@ TEST(SparkConfiguration,
     if (tag != 0 && tag != 1 && tag != 12) {
       const std::string encoding = tag == 2    ? "q4_0"
                                    : tag == 6  ? "q5_0"
+                                   : tag == 7  ? "q5_1"
                                    : tag == 8  ? "q8_0"
                                    : tag == 13 ? "q5k"
                                                : "q6k";

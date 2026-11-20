@@ -71,6 +71,61 @@ TEST(Gemma3Configuration,
   EXPECT_FALSE(f.source.empty());
   EXPECT_EQ(output->tensor.storage_type, 8);
 }
+TEST(Gemma3Configuration,
+     ActualSmallMixedCheckpointPreservesAllFormatsAndTiedRoot) {
+  const char *path = std::getenv("LOOMIFY_TEST_GEMMA270_GGUF");
+  if (!path || !*path)
+    GTEST_SKIP() << "LOOMIFY_TEST_GEMMA270_GGUF not supplied";
+  model::GgufCatalog catalog;
+  model::ModelDescriptor descriptor;
+  ConfigurationFacts facts;
+  std::string error;
+  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
+                                                     std::fclose);
+  ASSERT_TRUE(file);
+  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &catalog, &error)) << error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+      << error;
+  ASSERT_TRUE(DeriveConfiguration(descriptor, path, {17, 512}, &facts, &error))
+      << error;
+  EXPECT_EQ(catalog.tensors.size(), 236u);
+  EXPECT_EQ(descriptor.embedding_width, 640u);
+  EXPECT_EQ(descriptor.vocabulary_size, 262144u);
+  EXPECT_EQ(descriptor.layers.size(), 18u);
+  EXPECT_TRUE(descriptor.output_tied_to_embedding);
+  EXPECT_EQ(facts.parameters.size(), 237u);
+  size_t small_down = 0, other_down = 0, roots = 0;
+  for (const auto &p : facts.parameters) {
+    uint64_t bytes = 0;
+    ASSERT_TRUE(model::EncodedTensorByteSize(
+        p.tensor.storage_type, p.tensor.normalized_extents[0],
+        p.tensor.normalized_extents[1], &bytes));
+    EXPECT_EQ(p.tensor.byte_size, bytes) << p.tensor.name;
+    if (p.role == "token_embedding" || p.role == "output") {
+      EXPECT_EQ(p.tensor.name, "token_embd.weight");
+      EXPECT_EQ(p.tensor.storage_type, 7u);
+      EXPECT_EQ(p.tensor.byte_size, 125829120u);
+      ++roots;
+    }
+    if (p.role == "ffn_down") {
+      EXPECT_TRUE(p.tensor.storage_type == 21 || p.tensor.storage_type == 22);
+      small_down += p.tensor.storage_type == 22;
+      other_down += p.tensor.storage_type == 21;
+    }
+  }
+  EXPECT_EQ(roots, 2u);
+  EXPECT_GT(small_down, 0u);
+  EXPECT_GT(other_down, 0u);
+  EXPECT_EQ(small_down + other_down, 18u);
+  EXPECT_NE(facts.source.find("@gemma3.model.embedding_weight_tag = 7"),
+            std::string::npos);
+  EXPECT_NE(
+      facts.source.find("@ggml.linear_q5_1_q8_1_x4.output_capacity = 262144"),
+      std::string::npos);
+  EXPECT_NE(
+      facts.source.find("@ggml.linear_iq2_s_q8_1_x4.output_capacity = 640"),
+      std::string::npos);
+}
 TEST(Gemma3Configuration, RawBFloatModelRetainsActualRolesAndTiedRoot) {
   auto catalog = testing::gemma3::LargeCatalog(30);
   model::ModelDescriptor descriptor;

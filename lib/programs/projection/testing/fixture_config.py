@@ -14,6 +14,7 @@ from pathlib import Path
 FORMATS = (
     "q4k",
     "q5_0",
+    "q5_1",
     "q5k",
     "q6k",
     "q8_0",
@@ -22,6 +23,7 @@ FORMATS = (
     "iq4_xs",
     "iq4_nl",
     "iq3_s",
+    "iq2_s",
     "q3k",
     "q1_0",
 )

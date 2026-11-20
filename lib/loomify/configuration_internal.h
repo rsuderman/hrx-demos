@@ -86,6 +86,7 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
   case 12:
   case 13:
   case 21:
+  case 22:
   case 23:
     block = 256;
     maximum = 32768;
@@ -97,6 +98,7 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
   case 2:
   case 3:
   case 6:
+  case 7:
   case 8:
   case 20:
   case 41:
@@ -125,19 +127,21 @@ inline bool CheckOrdinaryEmbedding(const model::TensorRecord &tensor,
                                    uint64_t hidden, uint64_t vocabulary,
                                    OrdinaryEmbeddingFacts *facts,
                                    std::string *error) {
-  const uint64_t block = tensor.storage_type == 30   ? 1
-                         : tensor.storage_type == 8  ? 32
-                         : tensor.storage_type == 41 ? 128
-                                                     : 256;
+  const uint64_t block =
+      tensor.storage_type == 30                                ? 1
+      : (tensor.storage_type == 7 || tensor.storage_type == 8) ? 32
+      : tensor.storage_type == 41                              ? 128
+                                                               : 256;
   const uint64_t vocabulary_limit = tensor.storage_type == 8 ||
                                             tensor.storage_type == 14 ||
                                             tensor.storage_type == 30
                                         ? 262208
                                         : 262144;
   if (!facts ||
-      (tensor.storage_type != 8 && tensor.storage_type != 12 &&
-       tensor.storage_type != 13 && tensor.storage_type != 14 &&
-       tensor.storage_type != 30 && tensor.storage_type != 41) ||
+      (tensor.storage_type != 7 && tensor.storage_type != 8 &&
+       tensor.storage_type != 12 && tensor.storage_type != 13 &&
+       tensor.storage_type != 14 && tensor.storage_type != 30 &&
+       tensor.storage_type != 41) ||
       (tensor.storage_type == 30 && hidden % 32) ||
       hidden < (tensor.storage_type == 30 ? 32 : block) || hidden > 32768 ||
       hidden % block || !vocabulary || vocabulary > vocabulary_limit)
@@ -172,6 +176,7 @@ struct Producer {
              {2, "ggml.linear_q4_0_q8_1_x4."},
              {3, "ggml.linear_q4_1_q8_1_x4."},
              {6, "ggml.linear_q5_0_q8_1_x4."},
+             {7, "ggml.linear_q5_1_q8_1_x4."},
              {12, "ggml.linear_q4k_q8_1_x4."},
              {13, "ggml.linear_q5k_q8_1_x4."},
              {14, "ggml.linear_q6k_q8_1_x4."},
@@ -180,6 +185,7 @@ struct Producer {
              {20, "ggml.linear_iq4_nl_q8_1_x4."},
              {41, "ggml.linear_q1_0_q8_1_x4."},
              {21, "ggml.linear_iq3_s_q8_1_x4."},
+             {22, "ggml.linear_iq2_s_q8_1_x4."},
              {11, "ggml.linear_q3k_q8_1_x4."}}) {
       // The operation owns format support. This only sizes the reused product
       // from its actual tensor consumers; unused products receive a minimal

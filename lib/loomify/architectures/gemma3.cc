@@ -26,8 +26,8 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
   OrdinaryEmbeddingFacts embedding;
   CanonicalProjectionFacts output;
   if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding) ||
-      (embedding.storage_tag != 8 && embedding.storage_tag != 14 &&
-       embedding.storage_tag != 30) ||
+      (embedding.storage_tag != 7 && embedding.storage_tag != 8 &&
+       embedding.storage_tag != 14 && embedding.storage_tag != 30) ||
       !p.CanonicalProjection(m.globals, "output", E, V, std::nullopt,
                              &output) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}))
@@ -69,9 +69,11 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
              {"ffn_down", F, E}}) {
       CanonicalProjectionFacts projection;
       const auto *tensor = Role(l.tensors, std::get<0>(shape));
-      if (!tensor || (tensor->storage_type != 6 && tensor->storage_type != 8 &&
-                      tensor->storage_type != 12 &&
-                      tensor->storage_type != 14 && tensor->storage_type != 30))
+      if (!tensor ||
+          (tensor->storage_type != 6 && tensor->storage_type != 8 &&
+           tensor->storage_type != 12 && tensor->storage_type != 14 &&
+           tensor->storage_type != 20 && tensor->storage_type != 21 &&
+           tensor->storage_type != 22 && tensor->storage_type != 30))
         return Fail(error, "unsupported Gemma3 projection encoding");
       if (!p.CanonicalProjection(l.tensors, std::get<0>(shape),
                                  std::get<1>(shape), std::get<2>(shape),
