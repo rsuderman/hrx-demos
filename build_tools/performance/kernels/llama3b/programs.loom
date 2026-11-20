@@ -1,0 +1,76 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Only the complete residual/RMS/pack/fused-Q4 boundary and its checked oracle.
+kernel.decl @llm.projection.q4k_compat_swiglu(%rows: index, %width$14: index, %cols$15: index) launch(%capacity: index, %width$17: index, %cols$18: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %packed: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+kernel.decl @ggml_quantize_q8_1_x4_qk_compat_f32(%rows: index, %width$38: index) launch(%capacity: index, %width$40: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer)
+
+kernel.decl @llm_ffn_residual_add_f32_prefill_active(%rows: index, %width$97: index) launch(%width$98: index, %capacity: index, %begin: index, %origin: offset, %count: buffer, %lhs: buffer, %rhs: buffer, %output: buffer)
+
+kernel.decl @llama32_rmsnorm_active_f32(%rows: index) launch(%capacity: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+// Same whole residual/RMS/packing/fused-gate cut in baseline and treatment.
+// Scratch is per replay; no arm receives prepacked activations.
+command.def public @compatible_gated.complete_cut() launch(%count: buffer, %lhs: buffer, %rhs: buffer, %gamma: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %rows = index.constant 128 : index
+  %width = index.constant 3072 : index
+  %columns = index.constant 8192 : index
+  %begin = index.constant 0 : index
+  %count_origin = index.constant 8 : offset
+  %dynamic = scalar.constant -1 : i32
+  %hidden_bytes = index.constant 1572864 : offset
+  %packed_bytes = index.constant 442368 : offset
+  %residual = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %normalized = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+  kernel.launch @llm_ffn_residual_add_f32_prefill_active[%rows, %width](%width, %rows, %begin, %count_origin, %count, %lhs, %rhs, %residual) : [index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @llama32_rmsnorm_active_f32[%rows](%rows, %begin, %count_origin, %count, %residual, %gamma, %normalized) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @ggml_quantize_q8_1_x4_qk_compat_f32[%rows, %width](%rows, %width, %begin, %dynamic, %count_origin, %count, %normalized, %packed) : [index, index](index, index, index, i32, offset, buffer, buffer, buffer)
+  kernel.launch @llm.projection.q4k_compat_swiglu[%rows, %width, %columns](%rows, %width, %columns, %begin, %dynamic, %count_origin, %count, %packed, %gate, %up, %output) : [index, index, index](index, index, index, index, i32, offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// Independent uniform dense anchor: residual is exactly one, gamma one,
+// epsilon1e-5. RMS output's Q8 metadata rounds to d=half(1/127), s=32;
+// codes remain127. Q4 code3, scale=(column%4+1)/2, minimum1/4.
+// No production packed/weight decode or projection helper is called here.
+func.def public @compatible_gated.complete_cut_reference(%count: buffer, %lhs: buffer, %rhs: buffer, %gamma: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %columns = index.constant 8192 : index
+  %origin = index.constant 0 : offset
+  %count_origin = index.constant 8 : offset
+  %counts = buffer.view %count[%count_origin] : buffer -> view<1xi32>
+  %count32 = view.load %counts[0] : view<1xi32> -> i32
+  %active0 = index.cast %count32 : i32 to index
+  // This reference is used only by the explicitly seeded 19/128-row cases.
+  %active = index.assume %active0 [range(%active0, 0, 128)] : index
+  %out = buffer.view %output[%origin] : buffer -> view<128x8192xf32>
+  %k = scalar.constant 3072.0 : f32
+  %qd = scalar.constant 0.99993896484375 : f32
+  %three = scalar.constant 3.0 : f32
+  %half = scalar.constant 0.5 : f32
+  %minimum = scalar.constant 0.25 : f32
+  scf.for %r = [%zero to %active step %one] {
+    scf.for %c = [%zero to %columns step %one] {
+      %mod = index.rem %c, %four : index
+      %factor_index = index.add %mod, %one : index
+      %factor32 = index.cast %factor_index : index to i32
+      %factor = scalar.uitofp %factor32 : i32 to f32
+      %gd = scalar.mulf %factor, %half : f32
+      %gcode = scalar.mulf %gd, %three : f32
+      %ucode = scalar.mulf %factor, %three : f32
+      %gpositive = scalar.mulf %qd, %gcode : f32
+      %upositive = scalar.mulf %qd, %ucode : f32
+      %gvalue = scalar.subf %gpositive, %minimum : f32
+      %uvalue = scalar.subf %upositive, %minimum : f32
+      %g = scalar.mulf %k, %gvalue : f32
+      %u = scalar.mulf %k, %uvalue : f32
+      %activated = scalar.siluf<afn> %g : f32
+      %result = scalar.mulf<nnan|ninf|nsz> %activated, %u : f32
+      view.store %result, %out[%r, %c] : f32, view<128x8192xf32>
+    }
+  }
+  func.return
+}

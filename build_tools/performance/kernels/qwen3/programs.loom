@@ -1,0 +1,68 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Component control only: one active row in the same physical 128-row bank.
+// The existing attention kernel owns all attention arithmetic and KV routing.
+kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %query_heads: index, %key_heads$2: index) launch(%key_heads$3: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+// Exactly rows 1..127, including every head and lane; row0 is written by
+// attention. This complete clear is inside the measured candidate subject.
+kernel.def @decoder.padding.clear_inactive() {
+  %blocks = index.constant 254 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%blocks, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%output: buffer) {
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %tile = index.constant 1024 : index
+  %step = index.constant 256 : index
+  %first = index.constant 2048 : index
+  %four = index.constant 4 : index
+  %zero_index = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %zero = scalar.constant 0.0 : f32
+  %base0 = index.mul %group, %tile : index
+  %base1 = index.add %base0, %lane : index
+  %base = index.add %base1, %first : index
+  %out = buffer.view %output[%origin] : buffer -> view<262144xf32>
+  scf.for %i = [%zero_index to %four step %one] {
+    %offset = index.mul %i, %step : index
+    %element = index.add %base, %offset : index
+    view.store %zero, %out[%element] : f32, view<262144xf32>
+  }
+  kernel.return
+}
+
+command.def public @decoder.padding.baseline() launch(%epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %rows = index.constant 128 : index
+  %qh = index.constant 16 : index
+  %kh = index.constant 8 : index
+  %layer = index.constant 1 : index
+  %layers = index.constant 2 : index
+  %capacity = index.constant 256 : index
+  %pool = index.constant 256 : index
+  %scale = scalar.constant 0.088388346135616302 : f32
+  %cache_base = index.constant 16 : offset
+  %control_origin = index.constant 12 : offset
+  %map_origin = index.constant 8 : offset
+  kernel.launch @llm.decoder.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @decoder.padding.compact() launch(%epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %rows = index.constant 1 : index
+  %qh = index.constant 16 : index
+  %kh = index.constant 8 : index
+  %layer = index.constant 1 : index
+  %layers = index.constant 2 : index
+  %capacity = index.constant 256 : index
+  %pool = index.constant 256 : index
+  %scale = scalar.constant 0.088388346135616302 : f32
+  %cache_base = index.constant 16 : offset
+  %control_origin = index.constant 12 : offset
+  %map_origin = index.constant 8 : offset
+  kernel.launch @decoder.padding.clear_inactive(%output) : (buffer)
+  kernel.launch @llm.decoder.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

@@ -1,0 +1,27 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "checks",
+    testonly = True,
+    srcs = ["fixtures.py"],
+    outs = ["checks.loom"],
+    cmd = "python3 $(location fixtures.py) $@",
+)
+
+[loom_merge(
+    name = "module_" + format,
+    testonly = True,
+    srcs = [
+        ":checks",
+        "programs.loom",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]

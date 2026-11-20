@@ -51,3 +51,4 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/loomify-tests"
           export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
           "$RUNNER_TEMP/loomify-tests/bin/python" -m unittest discover -s build_tools -p '*_test.py'
+          "$RUNNER_TEMP/loomify-tests/bin/python" -m unittest discover -s build_tools/performance -p '*_test.py'

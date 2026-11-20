@@ -1,0 +1,39 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "prefill_fixture",
+    testonly = True,
+    srcs = [
+        "fixture.py",
+        "//lib/kernels/qwen/testing/common:fixture_helpers.py",
+    ],
+    outs = ["prefill_checks.loom"],
+    cmd = "python3 $(location fixture.py) $@ --helper $(location //lib/kernels/qwen/testing/common:fixture_helpers.py)",
+)
+
+# Merge each definition owner once. This keeps production canonical packing,
+# allocation and the actual multirow eligibility branch inside the subject.
+_PROVIDERS = [
+    "//lib/platforms/amdgpu/gfx11:targets.loom",
+    "//lib/kernels/qwen:ffn/children.loom",
+    "//lib/programs/ffn:gate_up_sources",
+    "//lib/programs/projection:packed_sources",
+]
+
+loom_merge(
+    name = "provider_text",
+    testonly = True,
+    srcs = _PROVIDERS,
+    output_format = "text",
+)
+
+loom_merge(
+    name = "prefill_text",
+    testonly = True,
+    srcs = [":prefill_fixture"] + _PROVIDERS,
+    output_format = "text",
+)

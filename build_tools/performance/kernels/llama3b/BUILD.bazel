@@ -1,0 +1,34 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "checks",
+    testonly = True,
+    srcs = ["fixture_recipe.py"],
+    outs = ["checks.loom"],
+    cmd = "python3 $(location fixture_recipe.py) $@",
+)
+
+[loom_merge(
+    name = "module_" + format,
+    testonly = True,
+    srcs = [
+        ":checks",
+        "programs.loom",
+        "//lib/kernels/elementwise:ffn_launches.loom",
+        "//lib/kernels/elementwise:residual_row.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/kernels/llama:ffn/ffn.loom",
+        "//lib/kernels/llama:norm/norm.loom",
+        "//lib/kernels/normalization:rmsnorm_row.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
