@@ -198,7 +198,8 @@ protected:
             bool chatml = false, std::string terminal = {}, bool gemma = false,
             bool qwen3 = false, bool qwen2 = false, bool plain = false,
             bool duplicate_stop = false, std::string extra_piece = {},
-            bool duplicate_terminal = false, bool missing_end_text = false) {
+            bool duplicate_terminal = false, bool missing_end_text = false,
+            bool im_end_eos = false) {
     pieces = {"a",
               "<|begin_of_text|>",
               missing_end_text ? "other_end_text" : "<|end_of_text|>",
@@ -214,7 +215,7 @@ protected:
                 "<unk>",
                 "<start_of_turn>",
                 missing_stop ? "other" : "<end_of_turn>"};
-    if (qwen3 || qwen2)
+    if (qwen3 || qwen2 || im_end_eos)
       pieces = {
           "a",       "<|im_start|>", missing_stop ? "other" : "<|endoftext|>",
           "<think>", "<|im_end|>",   "</think>"};
@@ -245,11 +246,11 @@ protected:
                                   : gemma ? "gemma3"
                                           : "llama");
     field("tokenizer.ggml.model", gemma ? "llama" : "gpt2");
-    field("tokenizer.ggml.pre", plain              ? "dbrx"
-                                : (qwen3 || qwen2) ? "qwen2"
-                                : gemma            ? "default"
-                                : chatml           ? "qwen35"
-                                                   : "llama-bpe");
+    field("tokenizer.ggml.pre", plain                   ? "dbrx"
+                                : (qwen3 || qwen2)      ? "qwen2"
+                                : (gemma || im_end_eos) ? "default"
+                                : chatml                ? "qwen35"
+                                                        : "llama-bpe");
     String(bytes, "tokenizer.ggml.tokens");
     Number(bytes, 9, 4);
     Number(bytes, 8, 4);
@@ -986,6 +987,56 @@ TEST_F(TokenPolicyTest,
   EXPECT_FALSE(
       DerivePublicationTokenFacts(file.get(), "llama", text, &facts, &error));
   EXPECT_EQ(facts->configuration_source, "prior");
+}
+TEST_F(TokenPolicyTest, ChatmlEosAliasesTurnSlotWithoutAddingSourceStop) {
+  Open(false, true, false, {}, false, false, false, false, false, {}, false,
+       false, true);
+  std::optional<PublicationTokenFacts> facts;
+  ASSERT_TRUE(
+      DerivePublicationTokenFacts(file.get(), "llama", text, &facts, &error))
+      << error;
+  ASSERT_TRUE(facts);
+  ASSERT_EQ(facts->raw_stops.size(), 3u);
+  EXPECT_EQ(facts->raw_stops[0].id, 2);
+  EXPECT_EQ(facts->raw_stops[0].piece, "<|endoftext|>");
+  for (size_t slot : {1u, 2u}) {
+    EXPECT_EQ(facts->raw_stops[slot].id, 4);
+    EXPECT_EQ(facts->raw_stops[slot].piece, "<|im_end|>");
+  }
+  EXPECT_EQ(facts->terminal_index, 1u);
+  EXPECT_EQ(facts->configuration_source,
+            "config.def @llama.publication.end_text_id = 2 : i32\n"
+            "config.def @llama.publication.end_message_id = 4 : i32\n"
+            "config.def @llama.publication.end_turn_id = 4 : i32\n");
+  BoundTokenPolicy bound;
+  ASSERT_TRUE(BindAnalyzedFrame(file.get(), {"eos_token"}, {"<|im_end|>\n"},
+                                text, facts, {"<|im_start|>", "<|im_end|>"},
+                                Json(), &bound, &error))
+      << error;
+  EXPECT_EQ(bound.terminal.id, 4);
+  EXPECT_EQ(bound.terminal.piece, "<|im_end|>");
+  EXPECT_EQ(bound.roles.at("tokenizer.ggml.eos_token_id").id, 4);
+}
+TEST_F(TokenPolicyTest, ChatmlEosRejectsMissingOrAmbiguousSourceIdentities) {
+  for (int mutation = 0; mutation < 5; ++mutation) {
+    SCOPED_TRACE(mutation);
+    Open(mutation == 0, true, false, {}, false, false, false, false,
+         mutation == 1, {}, mutation == 2, false, true);
+    if (mutation == 3)
+      text.token_pieces.erase(4);
+    if (mutation == 4)
+      for (auto &role : text.tokens)
+        if (role.source_key == "tokenizer.ggml.eos_token_id")
+          role.id = 3;
+    std::optional<PublicationTokenFacts> facts =
+        PublicationTokenFacts{{{77, "prior"}}, 0, "prior"};
+    EXPECT_FALSE(
+        DerivePublicationTokenFacts(file.get(), "llama", text, &facts, &error));
+    ASSERT_TRUE(facts);
+    EXPECT_EQ(facts->raw_stops[0].id, 77);
+    EXPECT_EQ(facts->configuration_source, "prior");
+    EXPECT_FALSE(error.empty());
+  }
 }
 TEST_F(TokenPolicyTest, SingleSentenceEosAliasesExistingNumericalSlots) {
   // EOS is deliberately relocated to4; missing unrelated3-stop piece is legal.

@@ -43,6 +43,12 @@ bool SelectSourceProfile(PublicationLayout layout,
       *profile = {{"<|end_of_text|>", "<|eom_id|>", "<|eot_id|>"}, 2, 2, true};
       return true;
     }
+    if (identity.piece == "<|im_end|>") {
+      // ChatML has text and message stops. Alias the message identity into
+      // the spare turn slot without introducing another source stop token.
+      *profile = {{"<|endoftext|>", "<|im_end|>", "<|im_end|>"}, 1, 1};
+      return true;
+    }
     if (identity.piece == "<|endofturn|>") {
       *profile = {{"<|endoftext|>", "<|im_end|>", "<|endofturn|>"}, 1, 2};
       return true;
