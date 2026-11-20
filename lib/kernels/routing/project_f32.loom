@@ -3,7 +3,7 @@
 // Shared finite F32 router projection; public operations admit exact profiles.
 // Caller supplies invocation-local logits, active guard and following barrier.
 func.def public inline @llm.routing.project_f32(%tokens: index, %token: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %lg: buffer) {
-  %width = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 256)] : index
+  %width = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 32)] : index
   %wave_id = kernel.subgroup.id : index
   %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
   %lane_id = kernel.subgroup.lane.id : index
@@ -15,7 +15,7 @@ func.def public inline @llm.routing.project_f32(%tokens: index, %token: index, %
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
   %cHG = index.div %width, %c32 : index
-  %cE = index.assume %experts_arg [range(%experts_arg, 64, 256), multiple_of(%experts_arg, 64)] : index
+  %cE = index.assume %experts_arg [range(%experts_arg, 32, 256), multiple_of(%experts_arg, 32)] : index
   %zero_f = scalar.constant 0.0 : f32
   %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x[%cHG]x32xf32>
   %w_view = buffer.view %w[%zero] : buffer -> view<[%cE]x[%cHG]x32xf32>

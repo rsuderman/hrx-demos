@@ -44,14 +44,18 @@ TEST(SigmoidMaterialization, FiniteTypedProfiles) {
         nullptr, loomc_allocator_system(), &raw_workspace)));
     Owner<loomc_workspace_t, loomc_workspace_release> workspace(
         raw_workspace, loomc_workspace_release);
-    for (int policy = 0; policy < 3; ++policy) {
+    for (int policy = 0; policy < 4; ++policy) {
       const bool bias = policy != 1;
       const std::string entry = policy == 0   ? "sigmoid_bias_top4"
                                 : policy == 1 ? "sigmoid_top6"
-                                              : "sigmoid_bias_top8";
-      const int X = policy == 0 ? 64 : 256, T = policy == 0   ? 4
-                                                : policy == 1 ? 6
-                                                              : 8;
+                                : policy == 2 ? "sigmoid_bias_top8"
+                                              : "softmax_bias_top4";
+      const int X = policy == 3   ? 32
+                    : policy == 0 ? 64
+                                  : 256,
+                T = (policy == 0 || policy == 3) ? 4
+                    : policy == 1                ? 6
+                                                 : 8;
       for (const auto &kind :
            {"valid1",       "valid17",      "valid512",    "capacity0",
             "capacity513",  "wrong_D",      "wrong_X",     "wrong_T",
@@ -71,7 +75,7 @@ TEST(SigmoidMaterialization, FiniteTypedProfiles) {
                 : k == "capacity0"   ? 0
                 : k == "capacity513" ? 513
                                      : 1;
-        int D = k == "wrong_D" ? 1024 : 2048;
+        int D = k == "wrong_D" ? 1024 : policy == 3 ? 2880 : 2048;
         int experts = k == "wrong_X" ? (X == 64 ? 256 : 64) : X;
         int topk = k == "wrong_T" ? T + 1 : T;
         std::vector<std::pair<std::string, std::string>> views = {

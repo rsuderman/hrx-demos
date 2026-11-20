@@ -90,10 +90,11 @@ filegroup(
     name = "routed_selection_sources",
     srcs = [
         "routed_selection.loom",
-        "//lib/kernels/routing:project_f32.loom",
-        "//lib/kernels/routing:sigmoid_topk.loom",
-        "//lib/kernels/routing:selected_weights.loom",
         "//lib/kernels/experts:common.loom",
+        "//lib/kernels/routing:project_f32.loom",
+        "//lib/kernels/routing:selected_weights.loom",
+        "//lib/kernels/routing:sigmoid_topk.loom",
+        "//lib/kernels/routing:softmax_top4.loom",
     ],
 )
 

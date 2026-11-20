@@ -389,8 +389,8 @@ _G2A_CASES = [
     testonly = True,
     srcs = [
         "sigmoid.loom",
-        "//lib/programs/ffn:routed_selection_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:routed_selection_sources",
     ],
     output_format = format,
 ) for format in [
@@ -627,10 +627,10 @@ _SEEDED_CASES = [
     testonly = True,
     srcs = [
         "sigmoid.loom",
-        "//lib/programs/ffn:routed_selection_sources",
-        "//lib/programs/ffn:routed_selection_encoded.loom",
         "//lib/kernels/projection:f32_rows.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:routed_selection_encoded.loom",
+        "//lib/programs/ffn:routed_selection_sources",
     ],
     output_format = format,
 ) for format in [
@@ -667,3 +667,48 @@ cc_test(
         "@hrx_system//loom/binding/c/target/amdgpu",
     ],
 )
+
+[loom_merge(
+    name = "softmax_provider_" + form,
+    testonly = True,
+    srcs = [
+        "softmax.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:routed_selection_sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "softmax_" + mode + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "softmax_fixtures.py",
+        "fixtures.py",
+        "real_weight_fixtures.py",
+    ],
+    outs = ["softmax_" + mode + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location softmax_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ " + mode + " " + str(capacity),
+) for mode in [
+    "fixed",
+    "projected",
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_checks(
+    name = "softmax_" + mode + "_c" + str(capacity),
+    checks = [":softmax_" + mode + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "softmax_provider",
+) for mode in [
+    "fixed",
+    "projected",
+] for capacity in [
+    1,
+    17,
+]]

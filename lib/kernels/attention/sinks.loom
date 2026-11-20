@@ -5,15 +5,7 @@ func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %or
 
 template.decl @llm.attention.row_padded_window_sink_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %sink: f32)
 
-kernel.def @llm.attention.attend_sink_h128(%C: index, %heads: index) {
-  %rows = index.assume %C [range(%C, 1, 512)] : index
-  %groups = index.assume %heads [range(%heads, 1, 128)] : index
-  %one = index.constant 1 : index
-  %threads = index.constant 128 : index
-  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer) {
-  %H = index.constant 128 : index
-
+func.def inline @llm.attention.attend_sink_body(%H: index, %C: index, %heads: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer) {
   %r = kernel.workgroup.id<y> : index
   %g = kernel.workgroup.id<x> : index
   %l = kernel.workitem.id<x> : index
@@ -42,6 +34,30 @@ kernel.def @llm.attention.attend_sink_h128(%C: index, %heads: index) {
     %zero = scalar.constant 0.0 : f32
     view.store %zero, %out[%element] : f32, view<[%qwidth]xf32>
   }
+  func.return
+}
+
+kernel.def @llm.attention.attend_sink_h64(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer) {
+  %H = index.constant 64 : index
+  func.call @llm.attention.attend_sink_body(%H, %C, %heads, %kh, %capacity, %window, %pool, %scale, %stride, %key_origin, %value_origin, %map_origin, %control_origin, %query_origin, %output_origin, %sink_origin, %control, %map, %query, %cache, %sinks, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.attention.attend_sink_h128(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer) {
+  %H = index.constant 128 : index
+  func.call @llm.attention.attend_sink_body(%H, %C, %heads, %kh, %capacity, %window, %pool, %scale, %stride, %key_origin, %value_origin, %map_origin, %control_origin, %query_origin, %output_origin, %sink_origin, %control, %map, %query, %cache, %sinks, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 

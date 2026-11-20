@@ -158,9 +158,21 @@ PROFILES = (
 )
 
 
-def attention(h, raw, destination, profile, C, sink_mode=False):
+def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
     H, QH, KH, M, window = (
-        (128, 32, 4, 512, 513 if profile else 0) if sink_mode else PROFILES[profile]
+        (
+            (
+                64,
+                64 if profile < 2 else 8,
+                8 if profile < 2 else 1,
+                512,
+                128 if profile % 2 else 0,
+            )
+            if sink_head == 64
+            else (128, 32, 4, 512, 513 if profile else 0)
+        )
+        if sink_mode
+        else PROFILES[profile]
     )
     P = capacity = 1088
     pages = 17
@@ -180,15 +192,19 @@ def attention(h, raw, destination, profile, C, sink_mode=False):
     if sink_mode:
         args += ["sinks"]
         o.add(
-            "kernel.decl @llm.attention.attend_sink_h128(%C:index,%heads:index) launch(%C:index,%heads:index,%KH:index,%capacity:index,%window:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%so:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%sinks:buffer,%output:buffer)"
+            f"kernel.decl @llm.attention.attend_sink_h{H}(%C:index,%heads:index) launch(%C:index,%heads:index,%KH:index,%capacity:index,%window:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%so:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%sinks:buffer,%output:buffer)"
         )
-    scale = h.F(1 / math.sqrt(128)) if sink_mode else 1.0
+    scale = h.F(1 / math.sqrt(H)) if sink_mode else 1.0
     sink_values = [(-16.0, 0.0, 4.0, 64.0)[head % 4] for head in range(QH)]
     cases = (
         [
             (1, p)
             for p in (
-                (0, 63, 64, 511, 512, 513, 514, -1, 1088)
+                (
+                    (0, 1, 127, 128, 129, 511, 512, -1, 1088)
+                    if sink_head == 64
+                    else (0, 63, 64, 511, 512, 513, 514, -1, 1088)
+                )
                 if sink_mode
                 else (0, 1, 63, 64, 1023, 1024, 1025, -1, 1088)
             )
@@ -306,7 +322,7 @@ def attention(h, raw, destination, profile, C, sink_mode=False):
                 before, _ = body.split("  kernel.launch", 1)
                 body = (
                     before
-                    + f"  %scale = scalar.constant {scale} : f32\n  %so = index.constant 16 : offset\n  kernel.launch @llm.attention.attend_sink_h128[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%scale,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%so,%control,%map,%query,%cache,%sinks,%output) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)"
+                    + f"  %scale = scalar.constant {scale} : f32\n  %so = index.constant 16 : offset\n  kernel.launch @llm.attention.attend_sink_h{H}[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%scale,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%so,%control,%map,%query,%cache,%sinks,%output) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)"
                 )
             o.command(name + ".actual", args, body)
             fill = struct.unpack("<i", struct.pack("<2e", -777.0, -777.0))[0]
@@ -327,6 +343,175 @@ def attention(h, raw, destination, profile, C, sink_mode=False):
                 repeat=3 if C == 17 else 1,
             )
     Path(destination).write_text("".join(o.lines))
+
+
+def sink_lifecycle(h, raw, destination, window):
+    """Actual H64 cache publication -> attention -> append -> dirty reset."""
+    C, QH, KH, H, P = 17, 8, 1, 64, 192
+    stride, ko, vo = 128, 64, 64 + P * 128
+    cachebytes = vo + P * 128 + 16
+    sinks = [-16.0, 0.0, 4.0, 64.0] * 2
+    args = [
+        "control",
+        "map",
+        "key",
+        "prefill",
+        "append",
+        "reset",
+        "query",
+        "sinks",
+        "cache",
+        "initial_out",
+        "append_out",
+        "reset_out",
+    ]
+    out = h.Emit()
+    out.add("""kernel.def @sink.fixture_control() {
+  %one=index.constant 1:index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%one,%one,%one):index
+} launch(%active:i32,%position:i32,%control:buffer) {
+  %origin=index.constant 0:offset
+  %view=buffer.view %control[%origin]:buffer -> view<5xi32>
+  view.store %active,%view[0]:i32,view<5xi32>
+  view.store %position,%view[1]:i32,view<5xi32>
+  kernel.return
+}""")
+    out.add(
+        "kernel.decl @llm.decoder.publish_kv_h64(%C:index,%KH:index) launch(%layer:index,%layers:index,%capacity:index,%pool:index,%base:offset,%co:offset,%mo:offset,%control:buffer,%map:buffer,%key:buffer,%value:buffer,%cache:buffer)"
+    )
+    out.add(
+        "kernel.decl @llm.attention.attend_sink_h64(%C:index,%QH:index) launch(%C:index,%QH:index,%KH:index,%capacity:index,%window:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%so:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%sinks:buffer,%output:buffer)"
+    )
+    name = f"sink_h64_lifecycle_w{window}"
+    values = [[h.H(1 + row / 8 + lane / 128) for lane in range(H)] for row in range(C)]
+    append = [h.H(10 + lane / 128) for lane in range(H)]
+    reset = [h.H(-7 + lane / 128) for lane in range(H)]
+    expected_initial = []
+    for row in range(C):
+        start = max(0, row - window + 1) if window else 0
+        for head in range(QH):
+            expected_initial += [
+                h.F(
+                    math.fsum(values[i][lane] for i in range(start, row + 1))
+                    / (row - start + 1 + math.exp(sinks[head]))
+                )
+                for lane in range(H)
+            ]
+    expected_append = []
+    expected_reset = []
+    for head in range(QH):
+        expected_append += [
+            h.F(
+                (math.fsum(v[lane] for v in values) + append[lane])
+                / (C + 1 + math.exp(sinks[head]))
+            )
+            for lane in range(H)
+        ]
+        expected_reset += [
+            h.F(reset[lane] / (1 + math.exp(sinks[head]))) for lane in range(H)
+        ]
+    expected_append += [0.0] * ((C - 1) * QH * H)
+    expected_reset += [0.0] * ((C - 1) * QH * H)
+    init = {
+        "prefill": packed([v for row in values for v in row]),
+        "append": packed(append + [0.0] * ((C - 1) * H)),
+        "reset": packed(reset + [0.0] * ((C - 1) * H)),
+        "sinks": packed(sinks),
+    }
+    for key, data in init.items():
+        copy(h, raw, out, name + ".init_" + key, data)
+    for key, data in (
+        ("initial_out", expected_initial),
+        ("append_out", expected_append),
+        ("reset_out", expected_reset),
+    ):
+        copy(h, raw, out, name + ".expected_" + key, packed(data))
+    final_cache = bytearray(struct.pack("<2e", -777, -777) * (cachebytes // 4))
+    for row in range(C + 1):
+        for lane in range(H):
+            struct.pack_into("<e", final_cache, ko + row * stride + lane * 2, 0.0)
+            struct.pack_into(
+                "<e",
+                final_cache,
+                vo + row * stride + lane * 2,
+                (
+                    reset[lane]
+                    if row == 0
+                    else append[lane] if row == C else values[row][lane]
+                ),
+            )
+    copy(h, raw, out, name + ".expected_cache", bytes(final_cache))
+    for stage, active, position in (
+        ("initial", C, 0),
+        ("append", 1, C),
+        ("reset", 1, 0),
+    ):
+        out.func(name + ".control_" + stage, ["control"])
+        out.view("control", 5, "i32")
+        for j, value in enumerate((active, position, 31, 37, 41)):
+            out.put("control", j, value, 5, "i32")
+        out.end()
+    out.func(name + ".init", args)
+    out.add(f"  func.call @{name}.control_initial(%control):(buffer)")
+    for key in init:
+        out.add(f"  func.call @{name}.init_{key}(%{key}):(buffer)")
+    out.end()
+    out.func(name + ".expected", args)
+    for key in ("initial_out", "append_out", "reset_out", "cache"):
+        out.add(f"  func.call @{name}.expected_{key}(%{key}):(buffer)")
+    out.add(f"  func.call @{name}.control_reset(%control):(buffer)")
+    out.end()
+    body = f"""  %C=index.constant {C}:index
+  %QH=index.constant {QH}:index
+  %KH=index.constant {KH}:index
+  %capacity=index.constant {P}:index
+  %window=index.constant {window}:index
+  %pool=index.constant 0:index
+  %layer=index.constant 0:index
+  %layers=index.constant 1:index
+  %origin=index.constant 0:offset
+  %stride=index.constant {stride}:offset
+  %ko=index.constant {ko}:offset
+  %vo=index.constant {vo}:offset
+  %scale=scalar.constant 0.125:f32
+"""
+    for stage, value, key in (
+        ("initial", "prefill", "initial_out"),
+        ("append", "append", "append_out"),
+        ("reset", "reset", "reset_out"),
+    ):
+        active, position = (
+            (C, 0) if stage == "initial" else (1, C) if stage == "append" else (1, 0)
+        )
+        body += f"  %active_{stage}=scalar.constant {active}:i32\n  %position_{stage}=scalar.constant {position}:i32\n  kernel.launch @sink.fixture_control[](%active_{stage},%position_{stage},%control):[](i32,i32,buffer)\n"
+        body += f"  kernel.launch @llm.decoder.publish_kv_h64[%C,%KH](%layer,%layers,%capacity,%pool,%ko,%origin,%origin,%control,%map,%key,%{value},%cache):[index,index](index,index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+        body += f"  kernel.launch @llm.attention.attend_sink_h64[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%scale,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%origin,%control,%map,%query,%cache,%sinks,%{key}):[index,index](index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+    out.command(name + ".actual", args, body)
+    fill = struct.unpack("<i", struct.pack("<2e", -777, -777))[0]
+    tensors = [
+        ("control", 5, "i32", 99),
+        ("map", 3, "i32", 99),
+        ("key", C * KH * H, "f32", 0.0),
+        ("prefill", C * KH * H, "f32", 0.0),
+        ("append", C * KH * H, "f32", 0.0),
+        ("reset", C * KH * H, "f32", 0.0),
+        ("query", C * QH * H, "f32", 0.5),
+        ("sinks", QH, "f32", 0.0),
+        ("cache", cachebytes // 4, "i32", fill),
+    ] + [
+        (key, C * QH * H, "f32", 99.0)
+        for key in ("initial_out", "append_out", "reset_out")
+    ]
+    out.scenario(
+        name,
+        tensors,
+        args,
+        approx={
+            key: (2e-5, 2e-5) for key in ("initial_out", "append_out", "reset_out")
+        },
+        repeat=3,
+    )
+    Path(destination).write_text("".join(out.lines))
 
 
 def publication(h, raw, destination, profile, C):
@@ -471,6 +656,10 @@ def main():
         attention(h, raw, destination, int(H), int(C))
     elif kind == "sink":
         attention(h, raw, destination, int(H), int(C), sink_mode=True)
+    elif kind == "sink64":
+        attention(h, raw, destination, int(H), int(C), sink_mode=True, sink_head=64)
+    elif kind == "sink_lifecycle":
+        sink_lifecycle(h, raw, destination, int(H))
     elif kind == "publication":
         publication(h, raw, destination, int(H), int(C))
     else:

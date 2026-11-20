@@ -6,6 +6,7 @@ exports_files([
     "project_f32.loom",
     "sigmoid_topk.loom",
     "softmax_top8.loom",
+    "softmax_top4.loom",
     "weighted_top8.loom",
     "selected_weights.loom",
 ])
@@ -14,9 +15,10 @@ filegroup(
     name = "all_sources",
     srcs = [
         "project_f32.loom",
+        "selected_weights.loom",
         "sigmoid_topk.loom",
+        "softmax_top4.loom",
         "softmax_top8.loom",
         "weighted_top8.loom",
-        "selected_weights.loom",
     ],
 )

@@ -1,0 +1,50 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Test-only input staging calls the actual production selection seam.
+func.decl @llm.routing.softmax_bias_select4(%C: index, %row: index, %logits: buffer, %bias: buffer, %ids: buffer, %weights: buffer)
+
+func.decl @llm.experts.active(%C: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+target.decl @llm.platform.experts.wave32
+
+kernel.def target(@llm.platform.experts.wave32) @routed.fixed_softmax4(%tokens: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %row = kernel.workgroup.id<x> : index
+  %token = index.assume %row [lt(%row, %tokens)] : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  %experts = index.constant 32 : index
+  %topk = index.constant 4 : index
+  scf.if %active {
+    %bytes = index.constant 128 : offset
+    %lg = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %thread = kernel.workitem.id<x> : index
+    %copy = index.cmp ult, %thread, %experts : index
+    scf.if %copy {
+      %origin = index.constant 0 : offset
+      %source = buffer.view %x[%origin] : buffer -> view<[%tokens]x32xf32>
+      %local = buffer.view %lg[%origin] : buffer -> view<32xf32>
+      %value = view.load %source[%token, %thread] : view<[%tokens]x32xf32> -> f32
+      view.store %value, %local[%thread] : f32, view<32xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    func.call @llm.routing.softmax_bias_select4(%tokens, %token, %lg, %bias, %ids, %wts) : (index, index, buffer, buffer, buffer, buffer)
+  } else {
+    %thread = kernel.workitem.id<x> : index
+    %writer = index.cmp ult, %thread, %topk : index
+    scf.if %writer {
+      %origin = index.constant 0 : offset
+      %id_view = buffer.view %ids[%origin] : buffer -> view<[%tokens]x4xi32>
+      %wt_view = buffer.view %wts[%origin] : buffer -> view<[%tokens]x4xf32>
+      %id_zero = scalar.constant 0 : i32
+      %wt_zero = scalar.constant 0.0 : f32
+      view.store %id_zero, %id_view[%token, %thread] : i32, view<[%tokens]x4xi32>
+      view.store %wt_zero, %wt_view[%token, %thread] : f32, view<[%tokens]x4xf32>
+    }
+  }
+  kernel.return
+}
