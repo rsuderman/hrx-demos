@@ -529,6 +529,35 @@ this numerical checkpoint.
 
 ## Qualification boundaries
 
+### Text-only QwenVL decoder profiles
+
+[Qwen2VL](../loomify/architectures/qwen2vl.cc) and
+[Qwen3VL](../loomify/architectures/qwen3vl.cc) retain their actual GGUF families,
+M-RoPE sections, interleaving and deepstack metadata. Thin model/publication
+wrappers reuse the complete Qwen2 biased-QKV or Qwen3 weighted-head-RMS sequence;
+common binders and numerical mappers retain independent query, hidden and output
+weight geometry. There is no copied attention loop or model-specific text renderer.
+
+For ordinary text, every M-RoPE coordinate equals the monotonically increasing
+text position, the media delta is zero and no deepstack feature is supplied.
+The existing ordinary rotary implementation therefore applies. Independent
+[four-axis preparation fixtures](../kernels/decoder/testing/text_mrope_fixtures.py)
+exercise contiguous and interleaved sections, including the fourth-axis fallback,
+and distinguish unequal coordinates. Media content parts remain rejected;
+literal media-marker strings are ordinary text, not media requests.
+
+The exact cached Qwen2.5-VL-7B-Instruct and Qwen3-VL-4B/8B-Instruct checkpoints
+have SOURCE/bytecode original-template/full-ID and output-framing checks,
+actual selected-layer independent numerical comparisons, full-model state
+append/reset/ownership checks, and bounded Serve generation/dependent decode.
+The 4B checkpoint ties its Q6_K output to the embedding; the 7B and 8B checkpoints
+retain independent Q6_K output weights. State checks use context64; the
+preparation and Serve witnesses use context256. These are text-only, finite
+qualification results, not full-media, maximum-context accuracy or throughput
+claims. An inherited Qwen2 H128 rotary discrepancy at position4082 remains
+outside that finite result; its original stricter-budget failure is retained
+for separate attention qualification. Numerical tolerances were not widened.
+
 ### Numerical coverage extensions
 
 The Llama composition keeps hidden, query and KV widths independent. Its

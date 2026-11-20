@@ -4,6 +4,24 @@
 #include "lib/loomify/architectures/ffn_binding.h"
 
 namespace hrx::loomify_gguf::internal {
+bool ValidateTextOnlyVisionFacts(const model::ModelDescriptor &m,
+                                 bool interleaved, std::string *error) {
+  if (!m.vision_language ||
+      m.vision_language->interleaved_rope != interleaved ||
+      m.vision_language->deepstack_layers > m.layers.size() ||
+      (!interleaved && m.vision_language->deepstack_layers))
+    return Fail(error, "unsupported text-only VL source profile");
+  uint64_t total = 0;
+  for (const auto section : m.vision_language->rope_sections) {
+    if (section > 64)
+      return Fail(error, "invalid text-only M-RoPE section extent");
+    total += section;
+  }
+  if (total != 64 || m.key_head_width != 128 || m.value_head_width != 128 ||
+      m.rope.width != 128)
+    return Fail(error, "unsupported text-only M-RoPE head/section geometry");
+  return true;
+}
 bool BindOrdinaryAttentionMatrices(Producer &p, const model::LayerDescriptor &l,
                                    uint64_t E, uint64_t Q, uint64_t KV,
                                    ConfigRows &attention) {

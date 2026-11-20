@@ -97,6 +97,7 @@ def main():
     f32, f16 = fixture.f32, fixture.f16
     geometry = json.loads((args.emitted / "layout.json").read_text())
     phi = geometry.get("family") == "phi3"
+    biased_qkv = geometry.get("family") in ("qwen2", "qwen2vl")
     if phi:
         phi_oracle = module(
             "phi_staged_oracle",
@@ -294,6 +295,11 @@ def main():
             q, k, v = (
                 matrix(normalized, suffix) for suffix in ("attn_q", "attn_k", "attn_v")
             )
+        if biased_qkv:
+            for rows, suffix in [(q, "attn_q"), (k, "attn_k"), (v, "attn_v")]:
+                bias = floats(weights["blk.0." + suffix + ".bias"])
+                for row in rows:
+                    row[:] = [f32(x + b) for x, b in zip(row, bias)]
         rotated_q, rotated_k = [], []
         for rows, heads, suffix, output in [
             (q, qh, "attn_q_norm", rotated_q),
@@ -304,7 +310,7 @@ def main():
                 for head in range(heads):
                     normalized_head = (
                         values[head * h : (head + 1) * h]
-                        if phi
+                        if phi or biased_qkv
                         else golden.rms(
                             values[head * h : (head + 1) * h],
                             gamma(suffix),
@@ -486,7 +492,11 @@ def main():
             == (
                 {"ffn0": 3, "attention0": 4, "layer0": 7}
                 if phi
-                else {"ffn0": 4, "attention0": 7, "layer0": 11}
+                else (
+                    {"ffn0": 4, "attention0": 8, "layer0": 12}
+                    if biased_qkv
+                    else {"ffn0": 4, "attention0": 7, "layer0": 11}
+                )
             )[root.rsplit(".", 1)[1]]
         ), bindings
         banks[key] = fd, size, bindings
@@ -505,7 +515,7 @@ def main():
         epoch = bytes(epoch)
         root = (
             "validated."
-            + ("phi3" if phi else "qwen3")
+            + ("phi3" if phi else "qwen2" if biased_qkv else "qwen3")
             + "."
             + ("layer0" if case in ("layer", "poison", "decode") else case + "0")
         )

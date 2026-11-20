@@ -147,5 +147,9 @@ const char *Qwen3TensorSuffix(std::string_view role, bool is_layer);
 const char *Lfm2TensorSuffix(std::string_view role, bool is_layer);
 void BindLfm2Backbone(const Loader &, ModelDescriptor &);
 void BindQwen3AttentionLayers(const Loader &, ModelDescriptor &);
+const char *Qwen2TensorSuffix(std::string_view role, bool is_layer);
+void BindQwen2AttentionLayers(const Loader &, ModelDescriptor &);
+void ReadVisionLanguageTextFacts(const Loader &, ModelDescriptor &,
+                                 bool interleaved);
 } // namespace hrx::model::internal
 #endif

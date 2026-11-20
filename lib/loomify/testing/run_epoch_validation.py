@@ -135,6 +135,8 @@ def main():
         "laguna",
         "flint",
         "muse-glimmer",
+        "qwen2vl",
+        "qwen3vl",
     )
     qwen = family == "qwen35"
     gemma = family == "gemma3"
@@ -186,7 +188,11 @@ def main():
         plane_token_bytes = facts["qwen.model.kv_plane_token_bytes"]
         gdn_end = state_begin + facts["qwen.model.gdn_state_bytes"]
     else:
-        prefix = "qwen3" if flint else "gemma3" if gemma else family
+        prefix = (
+            "qwen3"
+            if flint or family == "qwen3vl"
+            else "qwen2" if family == "qwen2vl" else "gemma3" if gemma else family
+        )
         state_begin = kv_begin = facts[prefix + ".attention.cache_base"]
         state_bytes = (
             kv_begin
@@ -201,7 +207,10 @@ def main():
         eos = (
             facts["flint.publication.eos_id"]
             if flint
-            else facts[prefix + ".publication.end_turn_id"]
+            else facts[
+                (family if family in ("qwen2vl", "qwen3vl") else prefix)
+                + ".publication.end_turn_id"
+            ]
         )
         vocabulary = facts[prefix + ".model.vocabulary_size"]
         plane_count = 2 * facts[prefix + ".model.layer_count"]
@@ -598,7 +607,17 @@ def main():
                     == residual[active_end:residual_bytes]
                 ), (form, name, "inactive residual")
             if (
-                family in ("qwen3", "phi3", "mellum", "laguna", "flint", "muse-glimmer")
+                family
+                in (
+                    "qwen3",
+                    "phi3",
+                    "mellum",
+                    "laguna",
+                    "flint",
+                    "muse-glimmer",
+                    "qwen2vl",
+                    "qwen3vl",
+                )
                 and not rejected
             ):
                 # The ordinary gather defines every inactive logical row as zero.

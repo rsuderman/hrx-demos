@@ -3,7 +3,6 @@
 #include "tools/model/model_descriptor_internal.h"
 #include "tools/model/assembly_registry.h"
 namespace hrx::model::internal {
-namespace {
 const char *Qwen2TensorSuffix(std::string_view role, bool is_layer) {
   if (!is_layer)
     return nullptr;
@@ -18,16 +17,7 @@ const char *Qwen2TensorSuffix(std::string_view role, bool is_layer) {
     return "attn_v.bias";
   return nullptr;
 }
-void LoadQwen2(const Loader &l, ModelDescriptor &m) {
-  RejectHeadNorms(l, "Qwen2");
-  l.Unsupported("attention.sliding_window");
-  ReadDecoderDimensions(l, m);
-  if (m.rope.width != m.key_head_width)
-    l.Fail("invalid RoPE width");
-  ReadRope(l, m, l.Real("rope.freq_base", 10000));
-  if (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear")
-    l.Fail("unsupported Qwen2 RoPE scaling: " + m.rope.scaling_kind);
-  BindGlobals(l, m);
+void BindQwen2AttentionLayers(const Loader &l, ModelDescriptor &m) {
   for (auto &d : m.layers) {
     d.attention_ordinal = d.index;
     const auto q = Product(m.key_head_width, d.query_heads);
@@ -40,6 +30,19 @@ void LoadQwen2(const Loader &l, ModelDescriptor &m) {
     l.Bind(m, d.tensors, "key_bias", {kv}, d.index);
     l.Bind(m, d.tensors, "value_bias", {kv}, d.index);
   }
+}
+namespace {
+void LoadQwen2(const Loader &l, ModelDescriptor &m) {
+  RejectHeadNorms(l, "Qwen2");
+  l.Unsupported("attention.sliding_window");
+  ReadDecoderDimensions(l, m);
+  if (m.rope.width != m.key_head_width)
+    l.Fail("invalid RoPE width");
+  ReadRope(l, m, l.Real("rope.freq_base", 10000));
+  if (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear")
+    l.Fail("unsupported Qwen2 RoPE scaling: " + m.rope.scaling_kind);
+  BindGlobals(l, m);
+  BindQwen2AttentionLayers(l, m);
 }
 } // namespace
 const ModelArchitecture kQwen2Architecture{"qwen2", LoadQwen2,

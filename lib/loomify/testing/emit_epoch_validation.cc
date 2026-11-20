@@ -40,7 +40,8 @@ int main(int argc, char **argv) {
       descriptor.family != "gemma3" && descriptor.family != "qwen3" &&
       descriptor.family != "phi3" && descriptor.family != "mellum" &&
       descriptor.family != "laguna" && descriptor.family != "flint" &&
-      descriptor.family != "muse-glimmer")
+      descriptor.family != "muse-glimmer" && descriptor.family != "qwen2vl" &&
+      descriptor.family != "qwen3vl")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];

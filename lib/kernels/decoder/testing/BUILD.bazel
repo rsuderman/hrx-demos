@@ -3,7 +3,7 @@ load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
 load("//build_tools:loom_merge.bzl", "loom_merge")
-load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -211,4 +211,45 @@ genrule(
 ] for format in [
     "text",
     "bc",
+]]
+
+[genrule(
+    name = "text_mrope_" + profile + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "text_mrope_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+        "//lib/kernels/attention/testing/h512:fixtures.py",
+    ],
+    outs = ["text_mrope_" + profile + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location text_mrope_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location //lib/kernels/attention/testing/h512:fixtures.py) $@ " + profile + " " + str(capacity),
+) for profile in [
+    "qwen2",
+    "qwen3",
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_merge(
+    name = "text_mrope_provider_" + format,
+    testonly = True,
+    srcs = ["//lib/kernels/decoder:implementation_sources"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = "text_mrope_" + profile + "_c" + str(capacity),
+    checks = [":text_mrope_" + profile + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "text_mrope_provider",
+) for profile in [
+    "qwen2",
+    "qwen3",
+] for capacity in [
+    1,
+    17,
 ]]

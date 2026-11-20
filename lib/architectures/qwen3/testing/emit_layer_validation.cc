@@ -43,7 +43,7 @@ int main(int argc, char **argv) {
       !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
       (descriptor.family != "qwen3" && descriptor.family != "phi3" &&
        descriptor.family != "mellum" && descriptor.family != "laguna" &&
-       descriptor.family != "muse-glimmer")) {
+       descriptor.family != "muse-glimmer" && descriptor.family != "qwen3vl")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -117,7 +117,9 @@ int main(int argc, char **argv) {
     roots = {"validated.muse-glimmer.embedding", "validated.muse-glimmer.head"};
   }
   const auto library = std::filesystem::path(argv[1]);
-  auto product = (library / ("lib/architectures/" + descriptor.family +
+  const std::string numeric_family =
+      descriptor.family == "qwen3vl" ? "qwen3" : descriptor.family;
+  auto product = (library / ("lib/architectures/" + numeric_family +
                              "/layer_fixture.loombc"))
                      .string();
   loomc_module_t *module = nullptr;

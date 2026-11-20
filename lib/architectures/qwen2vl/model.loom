@@ -1,0 +1,27 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Text-only public family; ordinary private backbone keeps its existing ABI.
+command.decl @loomify.qwen2.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
+
+command.def @loomify.qwen2vl.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer) {
+  command.launch @loomify.qwen2.model(%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @qwen2vl.publication.end_text_id : i32
+
+config.decl @qwen2vl.publication.end_turn_id : i32
+
+template.decl @llm.publication.epoch_two_stops(%first: i32, %second: i32, %epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
+
+kernel.def @qwen2vl_publish_epoch_id() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer) {
+  %first = config.get @qwen2vl.publication.end_text_id : i32
+  %second = config.get @qwen2vl.publication.end_turn_id : i32
+  template.apply<@llm.publication.epoch_two_stops>(%first, %second, %epoch, %selected_ids, %output_ids) : (i32, i32, buffer, buffer, buffer)
+  kernel.return
+}

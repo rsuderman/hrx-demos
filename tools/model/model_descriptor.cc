@@ -92,6 +92,32 @@ void ReadDecoderDimensions(const Loader &l, ModelDescriptor &m,
       l.Fail(std::string("unsupported MoE/MTP feature: ") + l.prefix + key);
   ReadDecoderGeometry(l, m, allow_zero_kv, allow_auxiliary_tail);
 }
+void ReadVisionLanguageTextFacts(const Loader &l, ModelDescriptor &m,
+                                 bool interleaved) {
+  const auto *field = l.Field("rope.dimension_sections");
+  if (!field || field->source_type != 9)
+    l.Fail("text-only M-RoPE requires four section entries");
+  const auto sections = l.Dimensions("rope.dimension_sections", 4, {}, true);
+  if (m.key_head_width != 128 || m.value_head_width != 128 ||
+      m.rope.width != 128)
+    l.Fail("unsupported text-only M-RoPE head geometry");
+  VisionLanguageDescriptor facts;
+  uint64_t total = 0;
+  for (size_t i = 0; i < 4; ++i) {
+    if (sections[i] > 64)
+      l.Fail("invalid text-only M-RoPE section extent");
+    facts.rope_sections[i] = sections[i];
+    total += sections[i];
+  }
+  if (total != 64)
+    l.Fail("invalid text-only M-RoPE section total");
+  facts.interleaved_rope = interleaved;
+  facts.deepstack_layers = l.Int("n_deepstack_layers", 0, false);
+  if (facts.deepstack_layers > m.layers.size() ||
+      (!interleaved && facts.deepstack_layers))
+    l.Fail("unsupported text-only deepstack metadata");
+  m.vision_language = facts;
+}
 void ReadRope(const Loader &l, ModelDescriptor &m, double base) {
   m.rope.base = base;
   m.rope.scaling_kind = l.String("rope.scaling.type", "linear");

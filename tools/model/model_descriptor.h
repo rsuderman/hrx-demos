@@ -85,8 +85,16 @@ struct RoutedExpertsDescriptor {
   uint64_t leading_dense_layers = 0;
 };
 
+struct VisionLanguageDescriptor {
+  std::array<uint64_t, 4> rope_sections{};
+  bool interleaved_rope = false;
+  uint64_t deepstack_layers = 0;
+};
+
 struct ModelDescriptor {
   std::string family;
+  // Source facts retained even when the selected assembly admits text only.
+  std::optional<VisionLanguageDescriptor> vision_language;
   std::string name;
 
   uint64_t embedding_width = 0;

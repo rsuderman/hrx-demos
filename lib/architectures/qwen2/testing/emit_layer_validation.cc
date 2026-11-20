@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
   model::GgufCatalog catalog;
   if (!model::ReadGgufCatalog(input.get(), &catalog, &error) ||
       !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
-      descriptor.family != "qwen2") {
+      (descriptor.family != "qwen2" && descriptor.family != "qwen2vl")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -81,6 +81,9 @@ int main(int argc, char **argv) {
       "validated.qwen2.attention0", "validated.qwen2.layer1",
       "validated.qwen2.layer2",     "validated.qwen2.layer4",
       "validated.qwen2.layer5"};
+  const bool text_vl = descriptor.family == "qwen2vl";
+  if (text_vl)
+    roots.resize(3);
   const auto library = std::filesystem::path(argv[1]);
   auto product =
       (library / "lib/architectures/qwen2/layer_fixture.loombc").string();
@@ -115,8 +118,9 @@ int main(int argc, char **argv) {
              kvheads = descriptor.layers.front().kv_heads;
   const auto kv = kvheads * head;
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
-  layout << "{\"rows\":" << tokens << ",\"layers\":" << layers
-         << ",\"pool\":" << pool << ",\"cache_base\":" << base
+  layout << "{\"family\":\"" << descriptor.family << "\",\"rows\":" << tokens
+         << ",\"layers\":" << layers << ",\"pool\":" << pool
+         << ",\"cache_base\":" << base
          << ",\"map_origin\":2048,\"cache_bytes\":"
          << base + 4 * layers * pool * kv
          << ",\"map_bytes\":2056,\"hidden\":" << hidden << ",\"head\":" << head
@@ -129,7 +133,7 @@ int main(int argc, char **argv) {
          << ",\"tensors\":[";
   bool first = true;
   for (const auto &tensor : catalog.tensors) {
-    if (tensor.name.rfind("blk.", 0) != 0)
+    if (tensor.name.rfind(text_vl ? "blk.0." : "blk.", 0) != 0)
       continue;
     if (!first)
       layout << ",";

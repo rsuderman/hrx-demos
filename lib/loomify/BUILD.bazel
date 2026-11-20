@@ -731,3 +731,24 @@ cc_test(
     ("muse_glimmer_configuration_test", False),
     ("muse_glimmer_real_assets_test", True),
 ]]
+
+[cc_test(
+    name = name,
+    size = "small",
+    srcs = ["//lib/loomify/testing:qwenvl_configuration_test.cc"],
+    copts = _CXXOPTS,
+    defines = ["LOOMIFY_QWENVL_REAL_ASSETS=1"] if real else [],
+    tags = ["manual"] if real else [],
+    deps = [
+        ":configuration",
+        "//lib/loomify/testing:qwen2_fixture",
+        "//lib/loomify/testing:qwen3_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+) for name, real in [
+    ("qwenvl_configuration_test", False),
+    ("qwenvl_real_assets_test", True),
+]]
