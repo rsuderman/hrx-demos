@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
   if (descriptor.family != "llama" && descriptor.family != "qwen35" &&
       descriptor.family != "gemma3" && descriptor.family != "qwen3" &&
       descriptor.family != "phi3" && descriptor.family != "mellum" &&
-      descriptor.family != "laguna")
+      descriptor.family != "laguna" && descriptor.family != "flint")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];
@@ -53,6 +53,12 @@ int main(int argc, char **argv) {
     // Cross the actual local boundary and retain one full extra page.
     settings.context_capacity =
         window + (descriptor.family == "mellum" ? 128 : 64);
+  }
+  if (descriptor.family == "flint") {
+    uint64_t window = 0;
+    for (const auto &layer : descriptor.layers)
+      window = std::max(window, layer.attention_window);
+    settings.context_capacity = (window + 64 + 63) / 64 * 64;
   }
   if (argc == 6) {
     auto read = [](const char *text, uint64_t *value) {
@@ -121,7 +127,7 @@ int main(int argc, char **argv) {
   if (const auto *decode = configuration->specialized_decode_root())
     layout << ",\"decode_root\":\"" << decode << "\"";
   if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
-      descriptor.family == "laguna") {
+      descriptor.family == "laguna" || descriptor.family == "flint") {
     layout << ",\"layer_windows\":[";
     for (size_t i = 0; i < descriptor.layers.size(); ++i)
       layout << (i ? "," : "") << descriptor.layers[i].attention_window;

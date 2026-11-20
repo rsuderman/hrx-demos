@@ -76,8 +76,9 @@ def intervals(h, logits, probabilities, ids, scale):
     return pb, wb
 
 
-def emit(h, raw, destination, policy, mode, capacity, actual=None):
+def emit(h, raw, destination, policy, mode, capacity, actual=None, encoded_bf16=False):
     X, T, biased, scale = PROFILES[policy]
+    assert not encoded_bf16 or (policy == "flint" and mode == "projected")
     C = capacity
     assert 1 <= C <= 512 and mode in ("fixed", "projected")
 
@@ -115,6 +116,13 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
     out.add(
         f"template.decl @llm.routing.{entry}(%C:index,%D:index,%X:index,%T:index,%count:view<3xi32>,%input:view<[%C]x[%D]xf32>,%router:view<[%X]x[%D]xf32>{biasdecl},%ids:view<[%C]x[%T]xi32>,%weights:view<[%C]x[%T]xf32>)"
     )
+    if encoded_bf16:
+        out.add(
+            "template.decl @llm.routing.sigmoid_top6_encoded(%C:index,%D:index,%X:index,%T:index,%tag:index,%bytes:index,%count:view<3xi32>,%input:view<[%C]x[%D]xf32>,%router:view<[%bytes]xi8>,%ids:view<[%C]x[%T]xi32>,%weights:view<[%C]x[%T]xf32>)"
+        )
+        out.add(
+            "kernel.decl @llm.projection.bf16_rows_kernel(%rows:index) launch(%K:index,%N:index,%fixed:i32,%origin:offset,%count:buffer,%input:buffer,%weight:buffer,%output:buffer)"
+        )
     args = [
         "x",
         "router",
@@ -126,6 +134,8 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
         "probabilities",
         "scores",
     ]
+    if encoded_bf16:
+        args += ["encoded_router", "encoded_logits"]
     if mode == "projected":
         args += [
             "probability_bounds",
@@ -152,6 +162,20 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
                     for e in range(X):
                         rank = (e - group * (T + 3)) % X
                         matrix[e][group] = h.F(3.5 - 0.4 * rank) if rank <= T else -3.5
+                if encoded_bf16:
+                    matrix = [
+                        [
+                            struct.unpack(
+                                "<f",
+                                struct.pack(
+                                    "<I",
+                                    struct.unpack("<I", packed([v]))[0] & 0xFFFF0000,
+                                ),
+                            )[0]
+                            for v in row
+                        ]
+                        for row in matrix
+                    ]
                 router_chunks = [
                     (4 * 2048 * e, packed(row)) for e, row in enumerate(matrix)
                 ]
@@ -215,6 +239,22 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
                     probability_bounds=[(0, packed(pb))],
                     weight_bounds=[(0, packed(wb))],
                 )
+            if encoded_bf16:
+                # Exact BF16 truncation is admitted only for already-representable
+                # logical coefficients; actual callers supply widened BF16 rows.
+                encoded_chunks = []
+                for offset, data in router_chunks:
+                    words = struct.unpack("<" + "I" * (len(data) // 4), data)
+                    assert all(word & 0xFFFF == 0 for word in words)
+                    encoded_chunks.append(
+                        (
+                            offset // 2,
+                            struct.pack(
+                                "<" + "H" * len(words), *(word >> 16 for word in words)
+                            ),
+                        )
+                    )
+                init["encoded_router"] = encoded_chunks
             expected = {
                 "ids": packed(ids, "i"),
                 "weights": packed(weights),
@@ -222,6 +262,8 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
                 "probabilities": packed(probabilities),
                 "scores": packed(scores),
             }
+            if encoded_bf16:
+                expected["encoded_logits"] = packed(logits)
             if mode == "fixed":
                 expected.pop("logits")
             else:
@@ -273,6 +315,16 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
   kernel.launch @routed.within_intervals[%NP](%NP,%probabilities,%probability_bounds,%probability_flags) : [index](index,buffer,buffer,buffer)
   kernel.launch @routed.within_intervals[%NW](%NW,%weights,%weight_bounds,%weight_flags) : [index](index,buffer,buffer,buffer)"""
                 )
+            if encoded_bf16:
+                old = f"  template.apply<@llm.routing.{entry}>(%C,%D,%X,%T,%cv,%xv,%rv{biasargs},%iv,%wv) : (index,index,index,index,view<3xi32>,view<[%C]x[%D]xf32>,view<[%X]x[%D]xf32>{biastype},view<[%C]x[%T]xi32>,view<[%C]x[%T]xf32>)"
+                new = """  %tag = index.constant 30 : index
+  %bytes = index.constant 1048576 : index
+  %erv = buffer.view %encoded_router[%origin] : buffer -> view<[%bytes]xi8>
+  template.apply<@llm.routing.sigmoid_top6_encoded>(%C,%D,%X,%T,%tag,%bytes,%cv,%xv,%erv,%iv,%wv) : (index,index,index,index,index,index,view<3xi32>,view<[%C]x[%D]xf32>,view<[%bytes]xi8>,view<[%C]x[%T]xi32>,view<[%C]x[%T]xf32>)
+  %dynamic = scalar.constant -1 : i32
+  kernel.launch @llm.projection.bf16_rows_kernel[%C](%D,%X,%dynamic,%origin,%count,%x,%encoded_router,%encoded_logits) : [index](index,index,i32,offset,buffer,buffer,buffer,buffer)"""
+                assert old in body
+                body = body.replace(old, new)
             out.command(name + ".actual", args, body)
             tensors = [
                 ("x", C * (X if mode == "fixed" else 2048), "f32", "0.0"),
@@ -285,6 +337,11 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
                 ("probabilities", C * X, "f32", "99.0"),
                 ("scores", C * X, "f32", "99.0"),
             ]
+            if encoded_bf16:
+                tensors += [
+                    ("encoded_router", X * 2048 // 2, "f32", "0.0"),
+                    ("encoded_logits", C * X, "f32", "0.0"),
+                ]
             outputs = ["ids", "weights", "probabilities", "scores"]
             if mode == "projected":
                 tensors += [
@@ -304,6 +361,7 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None):
                         "probabilities": (2e-5, 1e-4),
                         "scores": (2e-5, 1e-4),
                         "logits": (1e-4, 5e-4),
+                        **({"encoded_logits": (1e-4, 5e-4)} if encoded_bf16 else {}),
                     }
                     if mode == "projected"
                     else {
@@ -355,7 +413,15 @@ def main():
     if mode == "clamp":
         emit_clamp(h, destination)
     else:
-        emit(h, load(real, "routing_rodata"), destination, policy, mode, int(capacity))
+        emit(
+            h,
+            load(real, "routing_rodata"),
+            destination,
+            policy,
+            "projected" if mode == "projected_bf16" else mode,
+            int(capacity),
+            encoded_bf16=mode == "projected_bf16",
+        )
 
 
 if __name__ == "__main__":

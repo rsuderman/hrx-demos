@@ -1,0 +1,27 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Physical router storage selects existing projection/selection operations.
+kernel.decl @llm.routing.sigmoid_top6_kernel(%C$0: index) launch(%C$1: index, %input: buffer, %router: buffer, %count: buffer, %ids: buffer, %weights: buffer)
+
+kernel.decl @llm.routing.sigmoid_top6_from_logits_kernel(%C$7: index) launch(%C$8: index, %logits: buffer, %count: buffer, %ids: buffer, %weights: buffer)
+
+kernel.decl @llm.projection.bf16_rows_kernel(%rows: index) launch(%K: index, %N: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+template.decl @llm.routing.sigmoid_top6_encoded(%C: index, %D: index, %X: index, %T: index, %tag: index, %bytes: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%bytes]xi8>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
+
+template.def<@llm.routing.sigmoid_top6_encoded> @llm_routing_sigmoid_top6_encoded_f32(%C: index, %D: index, %X: index, %T: index, %tag: index, %bytes: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%bytes]xi8>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [range(%C, 1, 512), eq(%D, 2048), eq(%X, 256), eq(%T, 6), eq(%tag, 0), eq(%bytes, 2097152)] {
+  kernel.launch @llm.routing.sigmoid_top6_kernel[%C](%C, %input, %router, %count, %ids, %weights) : [index](index, view<[%C]x[%D]xf32>, view<[%bytes]xi8>, view<3xi32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>)
+  template.return
+}
+
+template.def<@llm.routing.sigmoid_top6_encoded> @llm_routing_sigmoid_top6_encoded_bf16(%C: index, %D: index, %X: index, %T: index, %tag: index, %bytes: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%bytes]xi8>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [range(%C, 1, 512), eq(%D, 2048), eq(%X, 256), eq(%T, 6), eq(%tag, 30), eq(%bytes, 1048576)] {
+  %word = index.constant 4 : offset
+  %elements = index.mul %C, %X : index
+  %storage = index.scale %elements, %word : index, offset -> offset
+  %logits = buffer.alloca<global> align(256) %storage : buffer
+  %dynamic = scalar.constant -1 : i32
+  %origin = index.constant 0 : offset
+  kernel.launch @llm.projection.bf16_rows_kernel[%C](%D, %X, %dynamic, %origin, %count, %input, %router, %logits) : [index](index, index, i32, offset, view<3xi32>, view<[%C]x[%D]xf32>, view<[%bytes]xi8>, buffer)
+  kernel.launch @llm.routing.sigmoid_top6_from_logits_kernel[%C](%C, %logits, %count, %ids, %weights) : [index](index, buffer, view<3xi32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>)
+  template.return
+}

@@ -573,3 +573,77 @@ _G2C_CASES = [
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 ) for name, _ in _G2C_CASES]
+
+# Shared-branch output seeds the same ordered expert combination.
+_SEEDED_CASES = [
+    ("combine_t4_c1", "seeded_combine 1 --g2b-top4"),
+    ("combine_t4_c17", "seeded_combine 17 --g2b-top4"),
+    ("combine_t6_c1", "seeded_combine 1 --g2b-top6"),
+    ("combine_t6_c17", "seeded_combine 17 --g2b-top6"),
+    ("combine_t8_c1", "seeded_combine 1"),
+    ("combine_t8_c17", "seeded_combine 17"),
+    ("composition_q4_c1", "composition 1 12 12 12 --g2b-top6 --seeded"),
+    ("composition_q4_c17", "composition 17 12 12 12 --g2b-top6 --seeded"),
+    ("composition_q8_c1", "composition 1 8 8 8 --g2b-top6 --seeded"),
+    ("composition_q8_c17", "composition 17 8 8 8 --g2b-top6 --seeded"),
+    ("composition_mixed_c1", "composition 1 12 14 8 --g2b-top6 --seeded"),
+]
+
+[genrule(
+    name = "seeded_" + name + "_fixtures",
+    testonly = True,
+    srcs = [
+        "geometry_fixtures.py",
+        "fixtures.py",
+    ],
+    outs = ["seeded_" + name + "_checks.loom"],
+    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
+) for name, arguments in _SEEDED_CASES]
+
+[loom_checks(
+    name = "seeded_" + name,
+    checks = [":seeded_" + name + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for name, arguments in _SEEDED_CASES]
+
+# BF16 physical router storage reuses the independent sigmoid oracle.
+[genrule(
+    name = "sigmoid_bf16_c" + str(capacity) + "_fixtures",
+    srcs = [
+        "fixtures.py",
+        "real_weight_fixtures.py",
+        "sigmoid_fixtures.py",
+    ],
+    outs = ["sigmoid_bf16_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ flint projected_bf16 " + str(capacity),
+) for capacity in [
+    1,
+    17,
+]]
+
+[loom_merge(
+    name = "sigmoid_bf16_provider_" + format,
+    testonly = True,
+    srcs = [
+        "sigmoid.loom",
+        "//lib/programs/ffn:routed_selection_sources",
+        "//lib/programs/ffn:routed_selection_encoded.loom",
+        "//lib/kernels/projection:f32_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = "sigmoid_bf16_c" + str(capacity),
+    checks = [":sigmoid_bf16_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sigmoid_bf16_provider",
+) for capacity in [
+    1,
+    17,
+]]

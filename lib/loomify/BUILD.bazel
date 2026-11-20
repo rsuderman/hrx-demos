@@ -696,3 +696,18 @@ iree_cc_library(
     ("laguna_configuration_test", False),
     ("laguna_real_assets_test", True),
 ]]
+
+cc_test(
+    name = "flint_configuration_test",
+    size = "small",
+    srcs = ["//lib/loomify/testing:flint_configuration_test.cc"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":configuration",
+        "//lib/loomify/testing:flint_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

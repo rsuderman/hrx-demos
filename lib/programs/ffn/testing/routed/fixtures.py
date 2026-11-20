@@ -526,18 +526,31 @@ def selected_slot_weight(slot, fanout):
     )
 
 
-def emit_combine(out):
+def emit_combine(out, seeded=False):
     model_width = out.model_width
     fanout = out.fanout
+    symbol = "weighted_topk_seeded" if seeded else "weighted_topk"
+    seed_decl = ", %seed: buffer" if seeded else ""
+    seed_operand = ", %seed" if seeded else ""
+    seed_type = ", buffer" if seeded else ""
     out.add(
-        "kernel.decl @llm.routing.weighted_topk(%C: index, %D: index, %T: index) launch(%C0: index, %D0: index, %T0: index, %count: buffer, %ys: buffer, %weights: buffer, %out: buffer)"
+        f"kernel.decl @llm.routing.{symbol}(%C: index, %D: index, %T: index) launch(%C0: index, %D0: index, %T0: index, %count: buffer, %ys: buffer, %weights: buffer, %out: buffer{seed_decl})"
     )
     for c in CAPACITIES:
         for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
             name = f'combine_c{c}_a{a if a >= 0 else "negative"}'
-            args = ["ys", "weights", "count", "out"]
+            args = ["ys", "weights", "count", "out"] + (["seed"] if seeded else [])
             out.func(name + ".init", args)
             count_init(out, a)
+            if seeded:
+                out.zero("seed", c * model_width)
+                for t in range(c):
+                    for ch, value in [
+                        (0, 1048576.0),
+                        (1, -1048576.0),
+                        (model_width - 1, 1 / 17),
+                    ]:
+                        out.put("seed", t * model_width + ch, value, c * model_width)
             out.view("ys", c * fanout * model_width)
             out.view("weights", c * fanout)
             for t in range(c):
@@ -561,13 +574,18 @@ def emit_combine(out):
                 name + ".actual",
                 args,
                 f"""  %C = index.constant {c} : index
-  kernel.launch @llm.routing.weighted_topk[%C, %profile_D, %profile_T](%C, %profile_D, %profile_T, %count, %ys, %weights, %out) : [index,index,index](index,index,index, buffer, buffer, buffer, buffer)""",
+  kernel.launch @llm.routing.{symbol}[%C, %profile_D, %profile_T](%C, %profile_D, %profile_T, %count, %ys, %weights, %out{seed_operand}) : [index,index,index](index,index,index, buffer, buffer, buffer, buffer{seed_type})""",
             )
             out.func(name + ".expected", args)
             out.zero("out", c * model_width)
             for t in range(a if 0 <= a <= c else 0):
                 for ch in (0, 1, (model_width - 1)):
-                    expected = 0.0
+                    initial = (
+                        (1048576.0 if ch == 0 else -1048576.0 if ch == 1 else F(1 / 17))
+                        if seeded
+                        else 0.0
+                    )
+                    expected = initial
                     for k in range(fanout):
                         y = F(
                             ([16, 1 / 17, -16, -1 / 31, 0.5, -0.25, 0.125, -0.0625][k])
@@ -575,7 +593,17 @@ def emit_combine(out):
                             * (1 + t % 2)
                         )
                         expected = fmadd(selected_slot_weight(k, fanout), y, expected)
-                    ideal = math.fsum(
+                    if seeded and fanout == 6 and t == 0 and ch == 0:
+                        separate = 0.0
+                        for k in range(fanout):
+                            y = F([16, 1 / 17, -16, -1 / 31, 0.5, -0.25][k])
+                            separate = fmadd(
+                                selected_slot_weight(k, fanout), y, separate
+                            )
+                        assert expected != F(
+                            initial + separate
+                        ), "seed order witness collapsed"
+                    ideal = initial + math.fsum(
                         selected_slot_weight(k, fanout)
                         * F(
                             ([16, 1 / 17, -16, -1 / 31, 0.5, -0.25, 0.125, -0.0625][k])
@@ -594,6 +622,7 @@ def emit_combine(out):
                     ("weights", c * fanout, "f32", "0.0"),
                     ("count", 3, "i32", 99),
                     ("out", c * model_width, "f32", "77.0"),
+                    *([("seed", c * model_width, "f32", "99.0")] if seeded else []),
                 ],
                 ["out"],
             )
@@ -1622,11 +1651,24 @@ def emit_formats_down(out, tag, c=1, hidden=768, experts=128, invalid_ids=False)
 
 
 def emit_formats_composition(
-    out, gate_tag, up_tag, down_tag, c=1, expert_width=768, experts=128, selected=False
+    out,
+    gate_tag,
+    up_tag,
+    down_tag,
+    c=1,
+    expert_width=768,
+    experts=128,
+    selected=False,
+    seeded=False,
 ):
     model_width = out.model_width
     fanout = out.fanout
     assert selected or fanout == 8
+    assert not seeded or selected
+    suffix = "_seeded" if seeded else ""
+    seed_formal = ",%seed:buffer" if seeded else ""
+    seed_operand = ",%seed" if seeded else ""
+    seed_type = ",buffer" if seeded else ""
     packets = selected_ids(c, experts, fanout)
     slot_weights = [
         F(v) for v in (0.5, -0.25, 0.0, 0.375, 0.125, -0.125, 0.0625, 0.25)[:fanout]
@@ -1664,7 +1706,7 @@ def emit_formats_composition(
         middle=selected,
     )
     out.add(
-        "template.decl @llm.ffn.selected_experts(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)"
+        f"template.decl @llm.ffn.selected_experts{suffix}(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer{seed_formal})"
         if selected
         else "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)"
     )
@@ -1676,11 +1718,17 @@ def emit_formats_composition(
         ["x"]
         + (["ids", "weights"] if selected else ["router"])
         + ["gate", "up", "down", "count", "out"]
+        + (["seed"] if seeded else [])
     )
     for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
         name = f'format_composition_{gate_tag}_{up_tag}_{down_tag}_c{c}_a{a if a >= 0 else "negative"}'
         out.func(name + ".init", args)
         count_init(out, a)
+        if seeded:
+            out.zero("seed", c * model_width)
+            for t in range(c):
+                for ch, value in [(0, 0.125), (1, -0.25), (model_width - 1, 0.5)]:
+                    out.put("seed", t * model_width + ch, value, c * model_width)
         out.zero("x", c * model_width)
         if selected:
             out.view("ids", c * fanout, "i32")
@@ -1732,7 +1780,7 @@ def emit_formats_composition(
   %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
 """
         if selected:
-            body += "  template.apply<@llm.ffn.selected_experts>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)"
+            body += f"  template.apply<@llm.ffn.selected_experts{suffix}>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%out{seed_operand}) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer{seed_type})"
         else:
             body += f"  %rv = buffer.view %router[%origin] : buffer -> view<{experts}x{model_width}xf32>\n  template.apply<@llm.ffn.direct_routed>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<{experts}x{model_width}xf32>,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)"
         out.command(name + ".actual", args, body)
@@ -1759,7 +1807,9 @@ def emit_formats_composition(
                 for expert in ids
             ]
             for ch in (0, 1, (model_width - 1)):
-                result = 0.0
+                result = (
+                    (0.125 if ch == 0 else -0.25 if ch == 1 else 0.5) if seeded else 0.0
+                )
                 for k, expert in enumerate(ids):
                     value = dot(down_tag, expert, ch, hidden[k])
                     assert abs(value) <= 16, value
@@ -1783,6 +1833,7 @@ def emit_formats_composition(
                 ("down", db, "i8", 0),
                 ("count", 3, "i32", 99),
                 ("out", c * model_width, "f32", "99.0"),
+                *([("seed", c * model_width, "f32", "99.0")] if seeded else []),
             ],
             ["out"],
             approx={"out": (1e-3, 3e-3)},

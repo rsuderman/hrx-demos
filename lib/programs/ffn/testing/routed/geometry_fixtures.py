@@ -19,6 +19,9 @@ def main():
     )
     if g2b:
         arguments.remove(g2b)
+    seeded = "--seeded" in arguments
+    if seeded:
+        arguments.remove("--seeded")
     g2c = "--g2c" in arguments
     if g2c:
         arguments.remove("--g2c")
@@ -53,6 +56,10 @@ def main():
         assert not tags
         h.CAPACITIES = (c,)
         h.emit_combine(out)
+    elif stage == "seeded_combine":
+        assert not tags
+        h.CAPACITIES = (c,)
+        h.emit_combine(out, seeded=True)
     elif stage == "pair":
         assert len(tags) == 2
         h.emit_formats_pair(out, *tags, c=c, expert_width=hidden, experts=experts)
@@ -67,7 +74,13 @@ def main():
     elif stage == "composition":
         assert len(tags) == 3
         h.emit_formats_composition(
-            out, *tags, c=c, expert_width=hidden, experts=experts, selected=bool(g2b)
+            out,
+            *tags,
+            c=c,
+            expert_width=hidden,
+            experts=experts,
+            selected=bool(g2b) or seeded,
+            seeded=seeded,
         )
     else:
         raise ValueError(stage)

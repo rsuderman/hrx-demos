@@ -1,0 +1,74 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+[loom_merge(
+    name = "provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/attention:sinks.loom",
+        "//lib/kernels/attention/testing/h512:programs.loom",
+        "//lib/programs/decoder:padded_attention_sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "window" + str(window) + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "//lib/kernels/attention/testing/h512:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["window" + str(window) + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ sink " + str(window) + " " + str(capacity),
+) for window in [
+    0,
+    1,
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_checks(
+    name = "window" + str(window) + "_c" + str(capacity),
+    checks = [":window" + str(window) + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for window in [
+    0,
+    1,
+] for capacity in [
+    1,
+    17,
+]]
+
+[genrule(
+    name = "prepare_h128_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "//lib/kernels/attention/testing/h512:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["prepare_h128_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare 128 " + str(capacity),
+) for capacity in [
+    1,
+    17,
+]]
+
+[loom_checks(
+    name = "prepare_h128_c" + str(capacity),
+    checks = [":prepare_h128_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for capacity in [
+    1,
+    17,
+]]

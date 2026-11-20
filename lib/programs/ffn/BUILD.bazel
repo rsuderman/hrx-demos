@@ -5,6 +5,8 @@ load("//build_tools:loom_merge.bzl", "loom_merge")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["routed_selection_encoded.loom"])
+
 exports_files([
     "interface.loom",
     "ffn.loom",

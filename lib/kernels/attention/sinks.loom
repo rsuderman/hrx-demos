@@ -1,0 +1,62 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Denominator-only learned per-query-head sinks; no extra KV/cache position.
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+template.decl @llm.attention.row_padded_window_sink_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %sink: f32)
+
+kernel.def @llm.attention.attend_sink_h128(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer) {
+  %H = index.constant 128 : index
+
+  %r = kernel.workgroup.id<y> : index
+  %g = kernel.workgroup.id<x> : index
+  %l = kernel.workitem.id<x> : index
+  %row = index.assume %r [range(%r, 0, 511), lt(%r, %C)] : index
+  %head = index.assume %g [range(%g, 0, 127), lt(%g, %heads)] : index
+  %lane = index.assume %l [range(%l, 0, 511), lt(%l, %H)] : index
+  %valid, %position = func.call @llm.decoder.position(%row, %C, %capacity, %control_origin, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  %qwidth = index.mul %heads, %H : index
+  %kvwidth = index.mul %kh, %H : index
+  %word = index.constant 4 : offset
+  %row_elements = index.mul %row, %qwidth : index
+  %row_bytes = index.scale %row_elements, %word : index, offset -> offset
+  %qo = index.add %query_origin, %row_bytes : offset
+  %oo = index.add %output_origin, %row_bytes : offset
+  scf.if %valid {
+    %p32 = index.cast %position : index to i32
+    %no_gate = scalar.constant false : i1
+    %sink_view = buffer.view %sinks[%sink_origin] : buffer -> view<[%heads]xf32>
+    %sink = view.load %sink_view[%head] : view<[%heads]xf32> -> f32
+    template.apply<@llm.attention.row_padded_window_sink_f32>(%heads, %kh, %H, %qwidth, %kvwidth, %stride, %capacity, %window, %pool, %map_origin, %qo, %oo, %key_origin, %value_origin, %map, %scale, %p32, %head, %lane, %no_gate, %query, %query, %cache, %cache, %output, %sink) : (index, index, index, index, index, offset, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer, f32)
+  } else {
+    %out = buffer.view %output[%oo] : buffer -> view<[%qwidth]xf32>
+    %start = index.mul %head, %H : index
+    %element0 = index.add %start, %lane : index
+    %element = index.assume %element0 [lt(%element0, %qwidth)] : index
+    %zero = scalar.constant 0.0 : f32
+    view.store %zero, %out[%element] : f32, view<[%qwidth]xf32>
+  }
+  kernel.return
+}
+
+// H128 full-head normalization shares the existing preparation body. pairs=0
+// is exact NoPE; pairs=64 rotates the complete normalized NeoX head.
+func.decl @llm.attention.prepare_qk_padded_body(%C: index, %heads: index, %H: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.def @llm.attention.prepare_qk_padded_h128(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+  %H = index.constant 128 : index
+  func.call @llm.attention.prepare_qk_padded_body(%C, %heads, %H, %capacity, %pairs, %step, %epsilon, %control_origin, %input_origin, %output_origin, %control, %input, %gamma, %output) : (index, index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}

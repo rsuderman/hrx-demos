@@ -192,3 +192,46 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.sigmoid_bias_top8_k
   }
   kernel.return
 }
+
+// Separate existing raw projection from unchanged score/selection arithmetic.
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.sigmoid_top6_from_logits_kernel(%tokens: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %logits: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %row = kernel.workgroup.id<x> : index
+  %token = index.assume %row [lt(%row, %tokens)] : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  %experts = index.constant 256 : index
+  %topk = index.constant 6 : index
+  scf.if %active {
+    %bytes = index.constant 1024 : offset
+    %lg = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %origin = index.constant 0 : offset
+    %thread0 = kernel.workitem.id<x> : index
+    %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+    %input = buffer.view %logits[%origin] : buffer -> view<[%tokens]x256xf32>
+    %local = buffer.view %lg[%origin] : buffer -> view<256xf32>
+    %value = view.load %input[%token, %thread] : view<[%tokens]x256xf32> -> f32
+    view.store %value, %local[%thread] : f32, view<256xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %scale = scalar.constant 1.0 : f32
+    %biased = scalar.constant false : i1
+    func.call @llm.routing.sigmoid_select(%tokens, %token, %experts, %topk, %scale, %biased, %lg, %lg, %ids, %wts) : (index, index, index, index, f32, i1, buffer, buffer, buffer, buffer)
+  } else {
+    %thread = kernel.workitem.id<x> : index
+    %writer = index.cmp ult, %thread, %topk : index
+    scf.if %writer {
+      %origin = index.constant 0 : offset
+      %id_view = buffer.view %ids[%origin] : buffer -> view<[%tokens]x6xi32>
+      %wt_view = buffer.view %wts[%origin] : buffer -> view<[%tokens]x6xf32>
+      %id_zero = scalar.constant 0 : i32
+      %wt_zero = scalar.constant 0.0 : f32
+      view.store %id_zero, %id_view[%token, %thread] : i32, view<[%tokens]x6xi32>
+      view.store %wt_zero, %wt_view[%token, %thread] : f32, view<[%tokens]x6xf32>
+    }
+  }
+  kernel.return
+}

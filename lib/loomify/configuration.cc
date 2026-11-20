@@ -17,7 +17,8 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
     return Fail(error,
                 "configuration requires output and source asset identity");
   if (m.routed_experts && m.family != "qwen3moe" && m.family != "qwen35moe" &&
-      m.family != "mellum" && m.family != "lfm2moe" && m.family != "laguna")
+      m.family != "mellum" && m.family != "lfm2moe" && m.family != "laguna" &&
+      m.family != "flint")
     return Fail(error, "unsupported routed experts for model family");
   const auto *architecture = SelectArchitecture(m.family);
   if (!architecture)

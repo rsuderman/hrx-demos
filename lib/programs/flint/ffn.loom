@@ -1,0 +1,96 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Shared branch seeds the six ordered expert FMAs; no copied expert sequence.
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.gated_matrix(%rows: index, %input_width: index, %output_width: index, %gt: index, %ut: index, %gb: index, %ub: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width$24: index) launch(%width$25: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows$29: index, %width$30: index) launch(%rows$31: index, %width$32: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+template.decl @llm.ffn.matrix_swiglu(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
+
+template.decl @llm.ffn.selected_experts_seeded(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer, %seed: buffer)
+
+template.decl @llm.routing.sigmoid_top6_encoded(%C: index, %D: index, %X: index, %T: index, %tag: index, %bytes: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%bytes]xi8>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
+
+config.decl @qwen3.model.hidden_size : index
+
+config.decl @qwen3.model.rms_epsilon : f32
+
+config.decl @flint.model.leading_dense_layers : index
+
+config.decl @flint.model.expert_count : index
+
+config.decl @flint.model.expert_width : index
+
+config.decl @flint.model.experts_per_token : index
+
+func.decl pure @loomify.config.flint_dense_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+func.decl pure @loomify.config.flint_shared_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+func.decl pure @loomify.config.flint_experts(%layer: index) -> (index, index, index, index, index, index)
+
+func.decl pure @loomify.config.flint_router(%layer: index) -> (index, index)
+
+command.def @loomify.qwen3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %hidden = config.get @qwen3.model.hidden_size : index
+  %epsilon = config.get @qwen3.model.rms_epsilon : f32
+  %leading = config.get @flint.model.leading_dense_layers : index
+  %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %dense = index.cmp ult, %layer, %leading : index
+  scf.if %dense {
+    %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.flint_dense_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+    %g = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
+    %u = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
+    %d = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
+    template.apply<@llm.ffn.matrix_swiglu>(%rows, %hidden, %ffn, %epsilon, %gt, %ut, %dt, %gb, %ub, %db, %residual, %count, %gamma, %g, %u, %d) : (index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>)
+  } else {
+    %local = index.sub %layer, %leading : index
+    %experts = config.get @flint.model.expert_count : index
+    %expert_width = config.get @flint.model.expert_width : index
+    %top = config.get @flint.model.experts_per_token : index
+    %shared, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.flint_shared_ffn(%local) : (index) -> (index, index, index, index, index, index, index)
+    %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.flint_experts(%local) : (index) -> (index, index, index, index, index, index)
+    %rt, %rb = func.call pure @loomify.config.flint_router(%local) : (index) -> (index, index)
+    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%rb]xi8>
+    %sg = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
+    %su = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
+    %sd = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
+    %g = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
+    %u = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
+    %d = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
+    %word = index.constant 4 : offset
+    %normal_elements = index.mul %rows, %hidden : index
+    %normal_bytes = index.scale %normal_elements, %word : index, offset -> offset
+    %normal = buffer.alloca<global> align(256) %normal_bytes : buffer
+    %routed = buffer.alloca<global> align(256) %normal_bytes : buffer
+    %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+    %shared_elements = index.mul %physical_rows, %shared : index
+    %shared_bytes = index.scale %shared_elements, %word : index, offset -> offset
+    %activated = buffer.alloca<global> align(256) %shared_bytes : buffer
+    %output_elements = index.mul %physical_rows, %hidden : index
+    %output_bytes = index.scale %output_elements, %word : index, offset -> offset
+    %shared_output = buffer.alloca<global> align(256) %output_bytes : buffer
+    %packet_elements = index.mul %rows, %top : index
+    %packet_bytes = index.scale %packet_elements, %word : index, offset -> offset
+    %ids = buffer.alloca<global> align(256) %packet_bytes : buffer
+    %weights = buffer.alloca<global> align(256) %packet_bytes : buffer
+    kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+    template.apply<@llm.projection.gated_matrix>(%rows, %hidden, %shared, %sgt, %sut, %sgb, %sub, %count, %normal, %sg, %su, %activated) : (index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, buffer)
+    template.apply<@llm.projection.matrix>(%rows, %shared, %hidden, %sdt, %sdb, %count, %activated, %sd, %shared_output) : (index, index, index, index, index, buffer, buffer, view<[%sdb]xi8>, buffer)
+    %zero = index.constant 0 : offset
+    %count_view = buffer.view %count[%zero] : buffer -> view<3xi32>
+    %normal_view = buffer.view %normal[%zero] : buffer -> view<[%rows]x[%hidden]xf32>
+    %ids_view = buffer.view %ids[%zero] : buffer -> view<[%rows]x[%top]xi32>
+    %weights_view = buffer.view %weights[%zero] : buffer -> view<[%rows]x[%top]xf32>
+    template.apply<@llm.routing.sigmoid_top6_encoded>(%rows, %hidden, %experts, %top, %rt, %rb, %count_view, %normal_view, %router, %ids_view, %weights_view) : (index, index, index, index, index, index, view<3xi32>, view<[%rows]x[%hidden]xf32>, view<[%rb]xi8>, view<[%rows]x[%top]xi32>, view<[%rows]x[%top]xf32>)
+    template.apply<@llm.ffn.selected_experts_seeded>(%rows, %hidden, %expert_width, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %ids, %weights, %g, %u, %d, %routed, %shared_output) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer, buffer)
+    kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %routed, %residual) : [index, index](index, buffer, buffer, buffer)
+  }
+  command.return
+}

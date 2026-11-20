@@ -27,12 +27,10 @@ bool SelectSourceProfile(PublicationLayout layout,
     return Fail(error, "publication requires declared EOS identity");
   switch (layout) {
   case PublicationLayout::kEos:
-    if (identity.piece == u8"<｜end▁of▁sentence｜>" ||
-        identity.piece == "</s>") {
-      *profile = {{identity.piece}, 0, 0};
-      return true;
-    }
-    break;
+    // A single stop is defined by its declared role, not its spelling.
+    // ResolveSourceProfile still verifies the unique raw vocabulary identity.
+    *profile = {{identity.piece}, 0, 0};
+    return true;
   case PublicationLayout::kThreeStops:
     // A declared single sentence EOS occupies all three existing numerical
     // slots. The kernel ORs these comparisons, so aliases add no stop IDs.

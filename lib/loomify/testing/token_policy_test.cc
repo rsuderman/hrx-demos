@@ -863,8 +863,15 @@ TEST_F(TokenPolicyTest,
             "config.def @mistral3.publication.eos_id = 4 : i32\n");
   for (int invalid = 0; invalid < 4; ++invalid) {
     facts->configuration_source = "preserved";
-    if (invalid == 0)
+    if (invalid == 0) {
       Open(false, true, false, "unknown");
+      text.tokens.erase(std::remove_if(text.tokens.begin(), text.tokens.end(),
+                                       [](const auto &token) {
+                                         return token.source_key ==
+                                                "tokenizer.ggml.eos_token_id";
+                                       }),
+                        text.tokens.end());
+    }
     if (invalid == 1)
       Open(false, true, false, "</s>", false, false, false, false, false, {},
            true);
@@ -873,6 +880,7 @@ TEST_F(TokenPolicyTest,
       for (auto &t : text.tokens)
         if (t.source_key == "tokenizer.ggml.eos_token_id")
           t.id = 3;
+      text.token_pieces[3] = "</s>";
     }
     if (invalid == 3) {
       Open(false, true, false, "unknown");
@@ -882,6 +890,25 @@ TEST_F(TokenPolicyTest,
         file.get(), PublicationLayout::kEos, "mistral3", text, &facts, &error))
         << invalid;
     EXPECT_EQ(facts->configuration_source, "preserved");
+  }
+}
+TEST_F(TokenPolicyTest,
+       SingleStopUsesDeclaredIdentityWithoutSpellingWhitelist) {
+  for (const auto &piece :
+       {"<|end_of_text|>", "<custom_eos>", "arbitrary-terminal"}) {
+    // Relocate to4 and remove the unrelated default end-text piece at2.
+    Open(false, true, false, piece, false, false, false, false, false, {},
+         false, true);
+    std::optional<PublicationTokenFacts> facts;
+    ASSERT_TRUE(internal::DeriveSourcePublication(
+        file.get(), PublicationLayout::kEos, "model", text, &facts, &error))
+        << error;
+    ASSERT_TRUE(facts);
+    ASSERT_EQ(facts->raw_stops.size(), 1u);
+    EXPECT_EQ(facts->raw_stops.front().id, 4);
+    EXPECT_EQ(facts->raw_stops.front().piece, piece);
+    EXPECT_EQ(facts->configuration_source,
+              "config.def @model.publication.eos_id = 4 : i32\n");
   }
 }
 TEST_F(TokenPolicyTest, SparkSingleStopUsesRelocatedDeclaredEosOnly) {
@@ -899,6 +926,7 @@ TEST_F(TokenPolicyTest, SparkSingleStopUsesRelocatedDeclaredEosOnly) {
             "config.def @spark2_5.publication.eos_id = 4 : i32\n");
   facts->configuration_source = "prior";
   Open(false, true, false, "unknown");
+  text.token_pieces.erase(4);
   EXPECT_FALSE(internal::DeriveSourcePublication(
       file.get(), PublicationLayout::kEos, "spark2_5", text, &facts, &error));
   EXPECT_EQ(facts->configuration_source, "prior");

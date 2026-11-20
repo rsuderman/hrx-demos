@@ -125,11 +125,21 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
     family = layout["family"]
-    assert family in ("llama", "qwen35", "gemma3", "qwen3", "phi3", "mellum", "laguna")
+    assert family in (
+        "llama",
+        "qwen35",
+        "gemma3",
+        "qwen3",
+        "phi3",
+        "mellum",
+        "laguna",
+        "flint",
+    )
     qwen = family == "qwen35"
     gemma = family == "gemma3"
     routed_window = family in ("mellum", "laguna")
-    windowed = gemma or routed_window
+    flint = family == "flint"
+    windowed = gemma or routed_window or flint
     context = layout["context"]
     local_window = max(layout["layer_windows"]) if windowed else 0
     assert context % 64 == 0
@@ -144,9 +154,13 @@ def main():
             if family == "phi3"
             else context
             == (
-                local_window + 128
-                if routed_window
-                else local_window + 64 if gemma else 64
+                (local_window + 127) // 64 * 64
+                if flint
+                else (
+                    local_window + 128
+                    if routed_window
+                    else local_window + 64 if gemma else 64
+                )
             )
         )
         assert not args.decode_root
@@ -171,7 +185,7 @@ def main():
         plane_token_bytes = facts["qwen.model.kv_plane_token_bytes"]
         gdn_end = state_begin + facts["qwen.model.gdn_state_bytes"]
     else:
-        prefix = "gemma3" if gemma else family
+        prefix = "qwen3" if flint else "gemma3" if gemma else family
         state_begin = kv_begin = facts[prefix + ".attention.cache_base"]
         state_bytes = (
             kv_begin
@@ -183,7 +197,11 @@ def main():
         residual_bytes = 8 * hidden * 4
         metadata_bytes = 2064
         map_origin = facts[prefix + ".attention.map_origin"]
-        eos = facts[prefix + ".publication.end_turn_id"]
+        eos = (
+            facts["flint.publication.eos_id"]
+            if flint
+            else facts[prefix + ".publication.end_turn_id"]
+        )
         vocabulary = facts[prefix + ".model.vocabulary_size"]
         plane_count = 2 * facts[prefix + ".model.layer_count"]
         plane_token_bytes = 2 * facts[prefix + ".model.kv_size"]
@@ -288,6 +306,16 @@ def main():
             "global_rotary_factor": layout["rope_scaling_factor"],
             "numerical_oracle": "separate owned H128 wrapper/shared window oracle; this gate proves actual model routing/state",
             "criteria": f"P{local_window-1}/N3 then dependent P{local_window+2}/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset",
+        }
+
+    if flint:
+        assert len(layout["layer_windows"]) == facts["qwen3.model.layer_count"]
+        assert local_window == 513 and 0 in layout["layer_windows"]
+        assert all(window in (0, local_window) for window in layout["layer_windows"])
+        record["window_validation"] = {
+            "layer_windows": layout["layer_windows"],
+            "numerical_oracle": "separate shared sink/window scalar oracle; this gate proves full-model state equivalence/ownership",
+            "criteria": f"P{local_window - 1}/N3 then dependent P{local_window + 2}/N1; excluded local KV invariance, included lower-edge and global-prefix sensitivity",
         }
 
     def publish():
@@ -561,7 +589,10 @@ def main():
                     actual[1][active_end:residual_bytes]
                     == residual[active_end:residual_bytes]
                 ), (form, name, "inactive residual")
-            if family in ("qwen3", "phi3", "mellum", "laguna") and not rejected:
+            if (
+                family in ("qwen3", "phi3", "mellum", "laguna", "flint")
+                and not rejected
+            ):
                 # The ordinary gather defines every inactive logical row as zero.
                 active_end = (active_begin + len(tokens)) * hidden * 4
                 assert actual[1][active_end:residual_bytes] == bytes(

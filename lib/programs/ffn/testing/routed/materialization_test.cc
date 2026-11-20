@@ -54,6 +54,7 @@ struct Case {
   int topk = 8;
   bool selected = false;
   int assignment_delta = 0;
+  bool seeded = false;
 };
 int64_t WeightBytes(int tag) {
   // Independent fixed-profile wire extents: 128 * 2048 * 768 values.
@@ -591,6 +592,34 @@ std::vector<Case> Cases() {
       c.name += std::to_string(tag);
       cases.push_back(c);
     }
+  Case seeded{"seeded_top6"};
+  seeded.selected = seeded.seeded = true;
+  seeded.experts = 256;
+  seeded.topk = 6;
+  seeded.expert_width = 512;
+  seeded.gate_bytes = seeded.up_bytes = seeded.down_bytes = 150994944;
+  for (int capacity : {1, 17}) {
+    auto c = seeded;
+    c.capacity = capacity;
+    c.name += "_c" + std::to_string(capacity);
+    cases.push_back(c);
+  }
+  for (int change = 0; change < 5; ++change) {
+    auto c = seeded;
+    c.name += "_bad" + std::to_string(change);
+    c.expected = false;
+    if (change == 0)
+      c.capacity = 0;
+    if (change == 1)
+      c.capacity = 513;
+    if (change == 2)
+      c.gate_bytes += 1;
+    if (change == 3)
+      c.gate_tag = 6;
+    if (change == 4)
+      c.topk = 5;
+    cases.push_back(c);
+  }
   return cases;
 }
 TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
@@ -629,17 +658,22 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
       const std::string gate_shape =
           input.bad_gate_rank ? "128x884736xi8" : "[%GB]xi8";
       std::ostringstream source;
+      const std::string selected =
+          input.seeded ? "selected_experts_seeded" : "selected_experts";
       if (input.matmul)
         source
             << "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%E:index,%A:index,%I:index,%tag:index,%B:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)\n";
       else if (input.selected)
         source
-            << "template.decl @llm.ffn.selected_experts(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
+            << "template.decl @llm.ffn." << selected
+            << "(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer"
+            << (input.seeded ? ",%seed:buffer" : "") << ")\n";
       else
         source
             << "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
       source
-          << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer,%ids:buffer,%weights:buffer) {\n"
+          << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer,%ids:buffer,%weights:buffer"
+          << (input.seeded ? ",%seed:buffer" : "") << ") {\n"
           << "  %C = index.constant " << input.capacity << " : index\n"
           << "  %D = index.constant " << input.hidden << " : index\n"
           << "  %F = index.constant " << input.expert_width << " : index\n"
@@ -672,8 +706,12 @@ TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
             << "  template.apply<@llm.experts.indexed_matmul>(%R,%K,%N,%E,%A,%I,%DT,%DB,%count,%router,%x,%dv,%out) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)\n";
       } else if (input.selected) {
         source
-            << "  template.apply<@llm.ffn.selected_experts>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<"
-            << gate_shape << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer)\n";
+            << "  template.apply<@llm.ffn." << selected
+            << ">(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%out"
+            << (input.seeded ? ",%seed" : "")
+            << ") : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<"
+            << gate_shape << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer"
+            << (input.seeded ? ",buffer" : "") << ")\n";
       } else {
         source
             << "  template.apply<@llm.ffn.direct_routed>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<"

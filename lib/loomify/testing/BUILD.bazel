@@ -56,6 +56,7 @@ exports_files(
         "emit_tensor_facts.cc",
         "reflect_parameters.cc",
         "gemma3_configuration_test.cc",
+        "flint_configuration_test.cc",
         "configuration_test.cc",
         "numerical_builder_test.cc",
         "configuration_fixture.h",
@@ -317,6 +318,8 @@ cc_binary(
     srcs = ["emit_epoch_validation.cc"],
     copts = _CXXOPTS,
     data = [
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
+        "//lib/architectures/flint:implementation",
         "//lib/architectures/llama:implementation",
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen3:implementation",
@@ -471,5 +474,17 @@ iree_cc_library(
     testonly = True,
     hdrs = ["laguna_fixture.h"],
     visibility = ["//visibility:public"],
+    deps = ["//tools/model:model_descriptor"],
+)
+
+iree_cc_library(
+    name = "flint_fixture",
+    testonly = True,
+    hdrs = ["flint_fixture.h"],
+    cxxopts = _CXXOPTS,
+    visibility = [
+        "//lib/loomify:__pkg__",
+        "//lib/architectures/flint:__pkg__",
+    ],
     deps = ["//tools/model:model_descriptor"],
 )

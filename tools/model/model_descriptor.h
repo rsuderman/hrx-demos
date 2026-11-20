@@ -36,6 +36,8 @@ struct LayerDescriptor {
   double rope_base = 10000;
   // Zero inherits the model rotary width; otherwise the effective layer width.
   uint64_t rope_width = 0;
+  // NoPE layers still retain Q/K normalization and ordinary cache semantics.
+  bool rope_enabled = true;
   std::vector<TensorBinding> tensors;
 };
 
@@ -79,6 +81,7 @@ struct RoutedExpertsDescriptor {
   // Expert width is independent of the checkpoint's dense FFN metadata.
   uint64_t feed_forward_width = 0;
   uint64_t shared_feed_forward_width = 0;
+  uint64_t shared_expert_count = 0;
   uint64_t leading_dense_layers = 0;
 };
 

@@ -5,6 +5,11 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks"
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files([
+    "fixtures.py",
+    "programs.loom",
+])
+
 [genrule(
     name = "prepare_h" + str(head) + "_c" + str(capacity) + "_fixtures",
     testonly = True,

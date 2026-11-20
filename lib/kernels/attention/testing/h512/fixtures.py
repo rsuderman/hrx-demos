@@ -54,7 +54,7 @@ def copy(h, raw, out, symbol, data):
 
 
 def prepare(h, raw, destination, H, C):
-    assert H in (256, 512) and C in (1, 17, 512)
+    assert H in (128, 256, 512) and C in (1, 17, 512)
     heads = 2
     context = 262144
     epsilon = h.F(1e-6)
@@ -75,7 +75,7 @@ def prepare(h, raw, destination, H, C):
         for mode in ((0,) if C == 512 else (0, 1, 2)):
             pairs = 64 if H == 512 else H // 2
             if mode == 2:
-                pairs = max(1, pairs // 2)
+                pairs = 0 if H == 128 else max(1, pairs // 2)
             valid = (
                 max(0, min(A, C, context - position))
                 if 0 <= A <= C and 0 <= position < context
@@ -158,8 +158,10 @@ PROFILES = (
 )
 
 
-def attention(h, raw, destination, profile, C):
-    H, QH, KH, M, window = PROFILES[profile]
+def attention(h, raw, destination, profile, C, sink_mode=False):
+    H, QH, KH, M, window = (
+        (128, 32, 4, 512, 513 if profile else 0) if sink_mode else PROFILES[profile]
+    )
     P = capacity = 1088
     pages = 17
     stride = 2 * M
@@ -171,11 +173,26 @@ def attention(h, raw, destination, profile, C):
     o.add(
         "func.decl @h512.fixture_cache(%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
     )
-    o.add(
-        f"kernel.decl @llm.attention.attend_padded_h{H}(%C:index,%heads:index) launch(%C:index,%heads:index,%KH:index,%capacity:index,%window:index,%pool:index,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
-    )
+    if not sink_mode:
+        o.add(
+            f"kernel.decl @llm.attention.attend_padded_h{H}(%C:index,%heads:index) launch(%C:index,%heads:index,%KH:index,%capacity:index,%window:index,%pool:index,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+        )
+    if sink_mode:
+        args += ["sinks"]
+        o.add(
+            "kernel.decl @llm.attention.attend_sink_h128(%C:index,%heads:index) launch(%C:index,%heads:index,%KH:index,%capacity:index,%window:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%so:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%sinks:buffer,%output:buffer)"
+        )
+    scale = h.F(1 / math.sqrt(128)) if sink_mode else 1.0
+    sink_values = [(-16.0, 0.0, 4.0, 64.0)[head % 4] for head in range(QH)]
     cases = (
-        [(1, p) for p in (0, 1, 63, 64, 1023, 1024, 1025, -1, 1088)]
+        [
+            (1, p)
+            for p in (
+                (0, 63, 64, 511, 512, 513, 514, -1, 1088)
+                if sink_mode
+                else (0, 1, 63, 64, 1023, 1024, 1025, -1, 1088)
+            )
+        ]
         if C == 1
         else [(a, 63) for a in (0, 9, 17, -1, 18)] + [(17, 1080)]
     )
@@ -186,12 +203,16 @@ def attention(h, raw, destination, profile, C):
             else 0
         )
         for paged in (False, True):
-            name = f'attention_g{profile}_c{C}_a{valid}_count{A if A>=0 else "negative"}_p{position if position>=0 else "negative"}_paged{int(paged)}'
+            name = f'{"sink" if sink_mode else "attention"}_g{profile}_c{C}_a{valid}_count{A if A>=0 else "negative"}_p{position if position>=0 else "negative"}_paged{int(paged)}'
             query = [0.0] * (C * QH * H)
             expected = [0.0] * (C * QH * H)
             for row in range(C):
                 for head in range(QH):
-                    q = h.F(0.25 * (1 + (head + row) % 3))
+                    q = (
+                        0.0
+                        if sink_mode and head % 4 == 1
+                        else h.F(0.25 * (1 + (head + row) % 3))
+                    )
                     query[(row * QH + head) * H + H - 1] = (
                         q if row < valid else float("nan")
                     )
@@ -206,10 +227,12 @@ def attention(h, raw, destination, profile, C):
                         h.H((token % 7 - 3) / 16 + kh / 32)
                         for token in range(start, pos + 1)
                     ]
-                    scores = [h.F(q * key) for key in keys]
-                    maximum = max(scores)
+                    scores = [h.F(h.F(q * key) * scale) for key in keys]
+                    maximum = max([*scores, sink_values[head]] if sink_mode else scores)
                     weights = [math.exp(score - maximum) for score in scores]
-                    total = math.fsum(weights)
+                    total = math.fsum(weights) + (
+                        math.exp(sink_values[head] - maximum) if sink_mode else 0
+                    )
                     components = []
                     for lane in range(11):
                         values = [
@@ -235,8 +258,22 @@ def attention(h, raw, destination, profile, C):
                         expected[(row * QH + head) * H + lane] = components[lane % 11]
             copy(h, raw, o, name + ".init_query", packed(query))
             copy(h, raw, o, name + ".expected_output", packed(expected))
+            if sink_mode:
+                copy(
+                    h,
+                    raw,
+                    o,
+                    name + ".init_sinks",
+                    packed(
+                        [99.0] * 4
+                        + (sink_values if valid else [float("nan")] * QH)
+                        + [99.0] * 4
+                    ),
+                )
             o.func(name + ".init", args)
             o.add(f"  func.call @{name}.init_query(%query) : (buffer)")
+            if sink_mode:
+                o.add(f"  func.call @{name}.init_sinks(%sinks) : (buffer)")
             o.view("control", 5, "i32")
             for j, value in enumerate([A, position, 31, 37, 41]):
                 o.put("control", j, value, 5, "i32")
@@ -254,10 +291,7 @@ def attention(h, raw, destination, profile, C):
             o.func(name + ".expected", args)
             o.add(f"  func.call @{name}.expected_output(%output) : (buffer)")
             o.end()
-            o.command(
-                name + ".actual",
-                args,
-                f"""  %C = index.constant {C} : index
+            body = f"""  %C = index.constant {C} : index
   %QH = index.constant {QH} : index
   %KH = index.constant {KH} : index
   %capacity = index.constant {capacity} : index
@@ -267,8 +301,14 @@ def attention(h, raw, destination, profile, C):
   %ko = index.constant {ko} : offset
   %vo = index.constant {vo} : offset
   %origin = index.constant 0 : offset
-  kernel.launch @llm.attention.attend_padded_h{H}[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%control,%map,%query,%cache,%output) : [index,index](index,index,index,index,index,index,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)""",
-            )
+  kernel.launch @llm.attention.attend_padded_h{H}[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%control,%map,%query,%cache,%output) : [index,index](index,index,index,index,index,index,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"""
+            if sink_mode:
+                before, _ = body.split("  kernel.launch", 1)
+                body = (
+                    before
+                    + f"  %scale = scalar.constant {scale} : f32\n  %so = index.constant 16 : offset\n  kernel.launch @llm.attention.attend_sink_h128[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%scale,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%so,%control,%map,%query,%cache,%sinks,%output) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)"
+                )
+            o.command(name + ".actual", args, body)
             fill = struct.unpack("<i", struct.pack("<2e", -777.0, -777.0))[0]
             tensors = [
                 ("control", 5, "i32", 99),
@@ -277,6 +317,8 @@ def attention(h, raw, destination, profile, C):
                 ("map", pages, "i32", 99),
                 ("output", C * QH * H, "f32", "99.0"),
             ]
+            if sink_mode:
+                tensors.append(("sinks", QH + 8, "f32", "99.0"))
             o.scenario(
                 name,
                 tensors,
@@ -427,6 +469,8 @@ def main():
         prepare(h, raw, destination, int(H), int(C))
     elif kind == "attention":
         attention(h, raw, destination, int(H), int(C))
+    elif kind == "sink":
+        attention(h, raw, destination, int(H), int(C), sink_mode=True)
     elif kind == "publication":
         publication(h, raw, destination, int(H), int(C))
     else:
