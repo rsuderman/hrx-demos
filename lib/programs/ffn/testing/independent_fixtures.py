@@ -14,26 +14,18 @@ h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 h.out.clear()
 h.emit("// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n")
-for tag, name in (
-    (2, "q4_0"),
-    (3, "q4_1"),
-    (6, "q5_0"),
-    (8, "q8_0"),
-    (12, "q4k"),
-    (13, "q5k"),
-    (14, "q6k"),
-    (23, "iq4_xs"),
-    (20, "iq4_nl"),
-    (21, "iq3_s"),
-    (11, "q3k"),
-):
-    h.emit(
-        f"config.def @ggml.linear_{name}_q8_1_x4.token_capacity = 512 : index\nconfig.def @ggml.linear_{name}_q8_1_x4.output_capacity = 262144 : index\n"
-    )
-h.emit("config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index\n")
+capacity_spec = importlib.util.spec_from_file_location(
+    "projection_fixture_config",
+    Path(__file__).resolve().parents[2] / "projection/testing/fixture_config.py",
+)
+capacity_defaults = importlib.util.module_from_spec(capacity_spec)
+capacity_spec.loader.exec_module(capacity_defaults)
+h.emit(capacity_defaults.fixture_config(tokens=512, outputs=262144, groups=524288))
 
 
 def extent(tag, width, columns):
+    if tag == 41:
+        return width // 128 * columns * 18
     if tag == 1:
         return width * columns * 2
     return (
@@ -61,6 +53,35 @@ def weight_body(tag, width, role, buffer, label, up_divisor=8187):
   %half_{label} = scalar.fptrunc %value_{label} : f32 to f16
   %width_{label} = index.constant {width} : index
   scf.for %k_{label} = [%zero to %width_{label} step %one] {{ view.store %half_{label},%w_{label}[%k_{label}] : f16,view<{width}xf16> }}
+"""
+    if tag == 41:
+        factor = "%inverse_channel" if role == "up" else "%channel_factor"
+        return f"""  %blocks_{label} = index.constant {width//128} : index
+  %stride_{label} = index.constant 18 : offset
+  %rowbytes_{label} = index.constant {width//128*18} : offset
+  %row_{label} = index.scale %channel,%rowbytes_{label} : index,offset -> offset
+  %factor32_{label} = index.cast {factor} : index to i32
+  %factor_{label} = scalar.uitofp %factor32_{label} : i32 to f32
+  %divisor_{label} = scalar.constant {divisor}.0 : f32
+  %d32_{label} = scalar.divf %factor_{label},%divisor_{label} : f32
+  %d16_{label} = scalar.fptrunc %d32_{label} : f32 to f16
+  %base32_{label} = scalar.extf %d16_{label} : f16 to f32
+  %three_{label} = scalar.constant 3.0 : f32
+  %scaled_{label} = scalar.mulf %base32_{label},%three_{label} : f32
+  %scale_{label} = scalar.fptrunc %scaled_{label} : f32 to f16
+  %two_{label} = index.constant 2 : index
+  %eighteen_{label} = index.constant 18 : index
+  %ones_{label} = scalar.constant -1 : i8
+  scf.for %b_{label} = [%zero to %blocks_{label} step %one] {{
+    %add_{label} = index.scale %b_{label},%stride_{label} : index,offset -> offset
+    %at_{label} = index.add %row_{label},%add_{label} : offset
+    %scaleview_{label} = buffer.view %{buffer}[%at_{label}] : buffer -> view<1xf16>
+    view.store %scale_{label},%scaleview_{label}[0] : f16,view<1xf16>
+    %bytes_{label} = buffer.view %{buffer}[%at_{label}] : buffer -> view<18xi8>
+    scf.for %j_{label} = [%two_{label} to %eighteen_{label} step %one] {{
+      view.store %ones_{label},%bytes_{label}[%j_{label}] : i8,view<18xi8>
+    }}
+  }}
 """
     if tag in (12, 13, 14):
         body = h.weight_body(tag, width, role, buffer, label)
@@ -125,6 +146,8 @@ def coefficient(tag, role, channel, selected_policy, active, up_divisor=8187):
         return h.f16(factor * 3 / (8192 if role == "up" else 4096))
     d = h.f16(h.f32(factor / (up_divisor if role == "up" else 4093)))
     combined = h.f32(3 * d)
+    if tag == 41:
+        return h.f16(combined)
     # Only retained Q4 MMQ rounds the combined weight scale to half.
     return (
         h.f16(combined)
@@ -271,6 +294,13 @@ def classic():
         (0, (1, 1, 1)),
         (1, (1, 8, 1)),
     ]
+    if mode == "q1":
+        tuples = [
+            (0, (41, 12, 14)),
+            (1, (12, 41, 14)),
+            (1, (12, 13, 41)),
+            (1, (41, 41, 41)),
+        ]
     if mode == "classic_q4":
         tuples = [(0, (2, 2, 2)), (0, (2, 2, 3)), (1, (3, 2, 3))]
     for profile, tags in tuples:
@@ -736,7 +766,7 @@ check.scenario @{name}.witness {{
             h.emit("    }\n  }\n  check.return\n}\n")
 
 
-if mode in ("classic", "classic_q4"):
+if mode in ("classic", "classic_q4", "q1"):
     classic()
 elif mode == "live_qwen":
     live_qwen()

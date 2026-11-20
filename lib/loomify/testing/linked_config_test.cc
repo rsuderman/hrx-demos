@@ -281,8 +281,9 @@ protected:
   }
   std::string MatrixRoot(int rows, int columns = 256) {
     std::ostringstream s;
-    for (const auto *format : {"q4k", "q5k", "q6k", "q8_0", "q5_0", "q4_0",
-                               "q4_1", "iq4_xs", "iq4_nl", "iq3_s", "q3k"})
+    for (const auto *format :
+         {"q4k", "q5k", "q6k", "q8_0", "q5_0", "q4_0", "q4_1", "iq4_xs",
+          "iq4_nl", "iq3_s", "q3k", "q1_0"})
       s << "config.def @ggml.linear_" << format
         << "_q8_1_x4.token_capacity = 512 : index\n"
         << "config.def @ggml.linear_" << format

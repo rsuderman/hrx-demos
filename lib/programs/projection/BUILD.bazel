@@ -30,6 +30,8 @@ filegroup(
         "//lib/kernels/projection:f32_rows.loom",
         "//lib/kernels/projection:iq4_xs.loom",
         "//lib/kernels/projection:iq4_nl.loom",
+        "//lib/kernels/projection:q1_0.loom",
+        "//lib/kernels/projection:q1_0_codec.loom",
         "//lib/kernels/projection:iq3_s.loom",
         "//lib/kernels/projection:q3k.loom",
         "//lib/kernels/projection:q4k.loom",

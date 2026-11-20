@@ -7,10 +7,10 @@ namespace hrx::loomify_gguf::internal {
 bool BindOrdinaryAttentionMatrices(Producer &p, const model::LayerDescriptor &l,
                                    uint64_t E, uint64_t Q, uint64_t KV,
                                    ConfigRows &attention) {
-  if (!p.Tensor(l.tensors, "query", E, Q, {2, 3, 6, 8, 12, 14}, l.index) ||
-      !p.Tensor(l.tensors, "key", E, KV, {2, 3, 6, 8, 12, 14}, l.index) ||
-      !p.Tensor(l.tensors, "value", E, KV, {2, 3, 6, 8, 12, 14}, l.index) ||
-      !p.Tensor(l.tensors, "attention_output", Q, E, {2, 3, 6, 8, 12, 14},
+  if (!p.Tensor(l.tensors, "query", E, Q, {2, 3, 6, 8, 12, 14, 41}, l.index) ||
+      !p.Tensor(l.tensors, "key", E, KV, {2, 3, 6, 8, 12, 14, 41}, l.index) ||
+      !p.Tensor(l.tensors, "value", E, KV, {2, 3, 6, 8, 12, 14, 41}, l.index) ||
+      !p.Tensor(l.tensors, "attention_output", Q, E, {2, 3, 6, 8, 12, 14, 41},
                 l.index))
     return false;
   const auto &q = *Role(l.tensors, "query"), &k = *Role(l.tensors, "key"),
@@ -38,7 +38,7 @@ bool BindOrdinaryDecoderMatrices(Producer &p, const model::LayerDescriptor &l,
                                  uint64_t E, uint64_t Q, uint64_t KV,
                                  ConfigRows &attention, ConfigRows &ffn) {
   return BindOrdinaryAttentionMatrices(p, l, E, Q, KV, attention) &&
-         BindFfnProjections(p, l, E, {2, 3, 12, 14}, ffn);
+         BindFfnProjections(p, l, E, {2, 3, 12, 14, 41}, ffn);
 }
 void EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
                                   const ConfigurationSettings &s,

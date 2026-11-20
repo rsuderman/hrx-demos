@@ -60,7 +60,7 @@ std::vector<std::string> FixtureFormats() {
   return formats;
 }
 struct Input {
-  const char *name;
+  std::string name;
   int policy = 1;
   int tag = 12;
   int width = 768;
@@ -305,6 +305,61 @@ std::vector<Input> Inputs() {
       paired.fixed_count = 1;
     cases.push_back(paired);
   }
+  for (int rows : {1, 8, 16, 17, 512}) {
+    Input v;
+    v.name = "q1_capacity_" + std::to_string(rows);
+    v.tag = 41;
+    v.width = 128;
+    v.rows = rows;
+    v.capacity = rows;
+    v.bytes = 882;
+    cases.push_back(v);
+    v.name += "_prepared";
+    v.prepared_dispatch = true;
+    cases.push_back(v);
+    v.prepared_dispatch = false;
+    v.matrix_route = true;
+    v.name += "_matrix";
+    cases.push_back(v);
+  }
+  for (auto mutation : {0, 1, 2, 3, 4, 5}) {
+    Input v;
+    v.name = "q1_rejection_" + std::to_string(mutation);
+    v.tag = 41;
+    v.width = 128;
+    v.bytes = 882;
+    v.expected = false;
+    if (mutation == 0)
+      --v.bytes;
+    if (mutation == 1)
+      ++v.bytes;
+    if (mutation == 2)
+      v.policy = 0;
+    if (mutation == 3)
+      v.policy = 2;
+    if (mutation == 4)
+      v.width = 64;
+    if (mutation == 5)
+      v.tag = 40;
+    cases.push_back(v);
+  }
+  {
+    Input v;
+    v.name = "q1_maximum_K";
+    v.tag = 41;
+    v.width = 32768;
+    v.bytes = 225792;
+    cases.push_back(v);
+  }
+  {
+    Input v;
+    v.name = "q1_full_vocabulary";
+    v.tag = 41;
+    v.width = 128;
+    v.columns = 262144;
+    v.bytes = 4718592;
+    cases.push_back(v);
+  }
   return cases;
 }
 using Case = std::tuple<Input, bool>;
@@ -445,7 +500,8 @@ TEST_P(ProjectionMaterializationTest,
     EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_scaled_f16["),
               std::string::npos);
   }
-  if (succeeded && (input.tag == 20 || input.tag == 21 || input.tag == 11)) {
+  if (succeeded && (input.tag == 20 || input.tag == 21 || input.tag == 11 ||
+                    input.tag == 41)) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(
         module.get(), nullptr, loomc_allocator_system(), &raw_text);
@@ -456,7 +512,7 @@ TEST_P(ProjectionMaterializationTest,
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
     for (const auto &[tag, name] : std::vector<std::pair<int, const char *>>{
-             {20, "iq4_nl"}, {21, "iq3_s"}, {11, "q3k"}}) {
+             {20, "iq4_nl"}, {21, "iq3_s"}, {11, "q3k"}, {41, "q1_0"}}) {
       const auto launch =
           std::string("kernel.launch @ggml_linear_") + name + "_q8_1_x4[";
       EXPECT_EQ(text.find(launch) != std::string::npos, input.tag == tag)

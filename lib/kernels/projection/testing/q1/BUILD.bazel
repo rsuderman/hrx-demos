@@ -1,0 +1,71 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+genrule(
+    name = "codec_checks",
+    testonly = True,
+    srcs = ["fixtures.py"],
+    outs = ["codec_checks.loom"],
+    cmd = "python3 $(location fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "codec",
+    checks = [":codec_checks"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "codec_provider",
+    provider_srcs = [
+        "//lib/kernels/projection:q1_0_codec.loom",
+        "//lib/kernels/embedding:q1_0_rows.loom",
+    ],
+)
+
+genrule(
+    name = "contraction_checks",
+    testonly = True,
+    srcs = ["contraction_fixtures.py"],
+    outs = ["contraction_checks.loom"],
+    cmd = "python3 $(location contraction_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "contraction",
+    checks = [":contraction_checks"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "contraction_provider",
+    provider_srcs = [
+        "//lib/kernels/projection:q1_0_codec.loom",
+        "//lib/kernels/projection:q1_0.loom",
+        "//lib/kernels/projection:iq4_xs.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
+        "//lib/kernels/quantization:q8_1_x4_canonical.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+)
+
+genrule(
+    name = "wrapper_checks",
+    testonly = True,
+    srcs = [
+        "wrapper_fixtures.py",
+        "contraction_fixtures.py",
+    ],
+    outs = ["wrapper_checks.loom"],
+    cmd = "python3 $(location wrapper_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "wrapper",
+    checks = [
+        ":wrapper_checks",
+        "//lib/programs/projection/testing:fixture_config",
+    ],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "wrapper_provider",
+    provider_srcs = [
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+)

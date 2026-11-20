@@ -47,6 +47,8 @@ struct Input {
 };
 // Fixture byte sizes, not a production admission table.
 int Bytes(int tag, int input, int output) {
+  if (tag == 41)
+    return input / 128 * output * 18;
   if (tag == 6)
     return input / 32 * output * 22;
   if (tag == 8)
@@ -93,6 +95,22 @@ std::vector<Input> Inputs() {
         v.down_tag = down;
         v.rows = rows;
         v.phase = rows == 1 ? 1 : 0;
+        result.push_back(v);
+      }
+    }
+  }
+  for (int rows : {1, 8, 16, 17}) {
+    for (int profile : {0, 1}) {
+      for (int operand : {0, 1, 2, 3}) {
+        Input v;
+        v.name = "q1_mixed_" + std::to_string(rows) + "_" +
+                 std::to_string(profile) + "_" + std::to_string(operand);
+        v.rows = rows;
+        v.phase = rows == 1 ? 1 : 0;
+        v.profile = profile;
+        v.gate_tag = operand == 0 || operand == 3 ? 41 : 12;
+        v.up_tag = operand == 1 || operand == 3 ? 41 : 12;
+        v.down_tag = operand == 2 || operand == 3 ? 41 : 14;
         result.push_back(v);
       }
     }
@@ -186,21 +204,13 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
   ASSERT_TRUE(interface);
   std::ostringstream source;
   source << interface.rdbuf();
-  for (const char *format : {"q4k", "q5k", "q6k", "q8_0", "q4_0", "q4_1",
-                             "iq4_xs", "iq4_nl", "iq3_s", "q3k"})
-    source << "config.def @ggml.linear_" << format
-           << "_q8_1_x4.token_capacity = 512 : index\n"
-           << "config.def @ggml.linear_" << format
-           << "_q8_1_x4.output_capacity = 262144 : index\n";
-  // Each independently encoded operand contributes its own provider capacity.
-  source
-      << "config.def @ggml.linear_q5_0_q8_1_x4.token_capacity = 512 : index\n"
-      << "config.def @ggml.linear_q5_0_q8_1_x4.output_capacity = 262144 : index\n";
-  source
-      << "config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index\n"
-      << "config.def @" << family << ".model.hidden_size = " << v.hidden
-      << " : index\n"
-      << "config.def @" << family << ".model.rms_epsilon = 0.000001 : f32\n";
+  std::ifstream capacities(Runfile(
+      "lib/programs/projection/testing/generated_ffn_capability_config.loom"));
+  ASSERT_TRUE(capacities);
+  source << capacities.rdbuf();
+  source << "config.def @" << family << ".model.hidden_size = " << v.hidden
+         << " : index\n"
+         << "config.def @" << family << ".model.rms_epsilon = 0.000001 : f32\n";
   if (!compatible_provider)
     source << "config.def @qwen.model.hidden_divisor = " << v.hidden
            << ".0 : f32\n";

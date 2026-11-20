@@ -1,0 +1,32 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Exact raw Q1_0 gather shares the owned decoder, never activation packing.
+func.decl @ggml_q1_0_values32(%weight: buffer, %origin: offset, %quarter: index) -> (vector<32xf32>)
+
+template.decl @llm.token_embedding_q1_0_f32.row(%hidden: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
+
+template.def<@llm.token_embedding_q1_0_f32.row> device @llm_token_embedding_q1_0_f32_row(%hidden: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer) where [range(%hidden, 128, 32768), multiple_of(%hidden, 128)] {
+  %thread = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %four = index.constant 4 : index
+  %group_width = index.constant 32 : index
+  %block_width = index.constant 128 : index
+  %block_bytes = index.constant 18 : offset
+  %blocks = index.div %hidden, %block_width : index
+  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
+  %token_index = index.cast %token : i32 to index
+  %row_origin = index.scale %token_index, %row_bytes : index, offset -> offset
+  %groups = index.div %hidden, %group_width : index
+  %weight_noalias, %output_noalias = buffer.assume.noalias %weight, %output : buffer, buffer
+  %out = buffer.view %output_noalias[%output_origin] : buffer -> view<[%hidden]xf32>
+  scf.for %group = [%thread to %groups step %threads] {
+    %block = index.div %group, %four : index
+    %quarter = index.rem %group, %four : index
+    %add = index.scale %block, %block_bytes : index, offset -> offset
+    %origin = index.add %row_origin, %add : offset
+    %values = func.call @ggml_q1_0_values32(%weight_noalias, %origin, %quarter) : (buffer, offset, index) -> (vector<32xf32>)
+    %column = index.mul %group, %group_width : index
+    vector.store %values, %out[%column] : vector<32xf32>, view<[%hidden]xf32>
+  }
+  template.return
+}

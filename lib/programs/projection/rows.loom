@@ -83,6 +83,12 @@ template.def<@llm.projection.project_prepared> @llm_projection_rows_bf16(%policy
   template.return
 }
 
+template.def<@llm.projection.project_prepared> @llm_projection_rows_q1_0(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 1), eq(%tag, 41), range(%rows, 1, 512), range(%capacity, 1, 512), le(%rows, %capacity)] {
+  %zero = index.constant 0 : index
+  template.apply<@llm.projection.project_packed>(%policy, %tag, %rows, %capacity, %input_width, %output_width, %weight_bytes, %zero, %fixed_count, %count_origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  template.return
+}
+
 template.def<@llm.projection.project_prepared> @llm_projection_rows_quantized(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%policy, 0, 1), range(%tag, 2, 23), range(%rows, 1, 512), range(%capacity, 1, 512), le(%rows, %capacity)] {
   %zero = index.constant 0 : index
   template.apply<@llm.projection.project_packed>(%policy, %tag, %rows, %capacity, %input_width, %output_width, %weight_bytes, %zero, %fixed_count, %count_origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)

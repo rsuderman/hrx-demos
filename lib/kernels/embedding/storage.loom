@@ -23,6 +23,11 @@ template.def<@llm.embedding.block_bytes> @llm_embedding_q6k_bytes(%tag: index) -
   template.return %bytes : index
 }
 
+template.def<@llm.embedding.block_bytes> @llm_embedding_q1_bytes(%tag: index) -> (index) where [eq(%tag, 41)] {
+  %bytes = index.constant 18 : index
+  template.return %bytes : index
+}
+
 template.decl @llm.embedding.bounded_extent(%value: index, %limit: index)
 
 template.def<@llm.embedding.bounded_extent> @llm_embedding_bounded_extent(%value: index, %limit: index) where [le(%value, %limit)] {
@@ -55,6 +60,10 @@ template.def<@llm.embedding.row_geometry> @llm_embedding_k_geometry(%hidden: ind
   template.return
 }
 
+template.def<@llm.embedding.row_geometry> @llm_embedding_q1_geometry(%hidden: index, %tag: index) where [eq(%tag, 41), range(%hidden, 128, 32768), multiple_of(%hidden, 128)] {
+  template.return
+}
+
 template.def<@llm.embedding.table_contract> @llm_embedding_table_contract(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index) where [range(%rows, 1, 2048), ge(%hidden, 32), range(%vocabulary, 1, 2147483648)] {
   template.apply<@llm.embedding.row_geometry>(%hidden, %tag) : (index, index)
   %maximum = index.constant 9223372036854775807 : index
@@ -82,7 +91,11 @@ template.def<@llm.embedding.table_contract> @llm_embedding_table_contract(%rows:
     }
     %small_block = index.constant 32 : index
     %large_block = index.constant 256 : index
-    %block_values = scf.select %q8, %small_block, %large_block : index
+    %q1_tag = index.constant 41 : index
+    %q1 = index.cmp eq, %tag, %q1_tag : index
+    %q1_block = index.constant 128 : index
+    %other_values = scf.select %q8, %small_block, %large_block : index
+    %block_values = scf.select %q1, %q1_block, %other_values : index
     %block_bytes = template.apply<@llm.embedding.block_bytes>(%tag) : (index) -> (index)
     %blocks = index.div %hidden, %block_values : index
     %block_limit = index.div %maximum, %block_bytes : index
@@ -111,50 +124,59 @@ template.decl @llm.token_embedding_f16_f32.row(%hidden: index, %token: i32, %out
 
 template.decl @llm.token_embedding_bf16_f32.row(%hidden: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
 
+template.decl @llm.token_embedding_q1_0_f32.row(%hidden: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
+
 template.decl @llm.embedding.decode_f32_row(%hidden: index, %tag: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
 
 template.def<@llm.embedding.decode_f32_row> device @llm_embedding_decode_f32_row(%hidden: index, %tag: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer) {
-  %bf16_tag = index.constant 30 : index
-  %bf16 = index.cmp eq, %tag, %bf16_tag : index
-  scf.if %bf16 {
-    %bf16_hidden = index.assume %hidden [range(%hidden, 32, 32768)] : index
-    template.apply<@llm.token_embedding_bf16_f32.row>(%bf16_hidden, %token, %output_origin, %weight, %output) : (index, i32, offset, buffer, buffer)
+  %q1_tag = index.constant 41 : index
+  %q1 = index.cmp eq, %tag, %q1_tag : index
+  scf.if %q1 {
+    %q1_hidden = index.assume %hidden [range(%hidden, 128, 32768), multiple_of(%hidden, 128)] : index
+    template.apply<@llm.token_embedding_q1_0_f32.row>(%q1_hidden, %token, %output_origin, %weight, %output) : (index, i32, offset, buffer, buffer)
   } else {
-    %f16_tag = index.constant 1 : index
-    %f16 = index.cmp eq, %tag, %f16_tag : index
-    scf.if %f16 {
-      %f16_hidden = index.assume %hidden [range(%hidden, 32, 32768)] : index
-      template.apply<@llm.token_embedding_f16_f32.row>(%f16_hidden, %token, %output_origin, %weight, %output) : (index, i32, offset, buffer, buffer)
+    %bf16_tag = index.constant 30 : index
+    %bf16 = index.cmp eq, %tag, %bf16_tag : index
+    scf.if %bf16 {
+      %bf16_hidden = index.assume %hidden [range(%hidden, 32, 32768)] : index
+      template.apply<@llm.token_embedding_bf16_f32.row>(%bf16_hidden, %token, %output_origin, %weight, %output) : (index, i32, offset, buffer, buffer)
     } else {
-      %q8_tag = index.constant 8 : index
-      %q8 = index.cmp eq, %tag, %q8_tag : index
-      scf.if %q8 {
-        // The command table contract admits this geometry. Epoch kernels forward
-        // hidden as a runtime argument, so retain its facts for the device template.
-        %q8_hidden = index.assume %hidden [range(%hidden, 32, 32768), multiple_of(%hidden, 32)] : index
-        %scale = scalar.constant 1.0 : f32
-        template.apply<@llm.token_embedding_q8_0_f32.row>(%q8_hidden, %token, %output_origin, %scale, %weight, %output) : (index, i32, offset, f32, buffer, buffer)
+      %f16_tag = index.constant 1 : index
+      %f16 = index.cmp eq, %tag, %f16_tag : index
+      scf.if %f16 {
+        %f16_hidden = index.assume %hidden [range(%hidden, 32, 32768)] : index
+        template.apply<@llm.token_embedding_f16_f32.row>(%f16_hidden, %token, %output_origin, %weight, %output) : (index, i32, offset, buffer, buffer)
       } else {
-        %k_hidden = index.assume %hidden [ge(%hidden, 256), multiple_of(%hidden, 256)] : index
-        %q4_tag = index.constant 12 : index
-        %q5_tag = index.constant 13 : index
-        %q4 = index.cmp eq, %tag, %q4_tag : index
-        %q5 = index.cmp eq, %tag, %q5_tag : index
-        %q4_bytes = index.constant 144 : index
-        %q5_bytes = index.constant 176 : index
-        %q6_bytes = index.constant 210 : index
-        %other_bytes = scf.select %q5, %q5_bytes, %q6_bytes : index
-        %block_bytes = scf.select %q4, %q4_bytes, %other_bytes : index
-        %block_values = index.constant 256 : index
-        %blocks = index.div %k_hidden, %block_values : index
-        %row_bytes = index.mul %blocks, %block_bytes : index
-        scf.if %q4 {
-          template.apply<@llm.token_embedding_q4k_f32.row>(%k_hidden, %row_bytes, %token, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+        %q8_tag = index.constant 8 : index
+        %q8 = index.cmp eq, %tag, %q8_tag : index
+        scf.if %q8 {
+          // The command table contract admits this geometry. Epoch kernels forward
+          // hidden as a runtime argument, so retain its facts for the device template.
+          %q8_hidden = index.assume %hidden [range(%hidden, 32, 32768), multiple_of(%hidden, 32)] : index
+          %scale = scalar.constant 1.0 : f32
+          template.apply<@llm.token_embedding_q8_0_f32.row>(%q8_hidden, %token, %output_origin, %scale, %weight, %output) : (index, i32, offset, f32, buffer, buffer)
         } else {
-          scf.if %q5 {
-            template.apply<@llm.token_embedding_q5k_f32.row>(%k_hidden, %row_bytes, %token, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+          %k_hidden = index.assume %hidden [ge(%hidden, 256), multiple_of(%hidden, 256)] : index
+          %q4_tag = index.constant 12 : index
+          %q5_tag = index.constant 13 : index
+          %q4 = index.cmp eq, %tag, %q4_tag : index
+          %q5 = index.cmp eq, %tag, %q5_tag : index
+          %q4_bytes = index.constant 144 : index
+          %q5_bytes = index.constant 176 : index
+          %q6_bytes = index.constant 210 : index
+          %other_bytes = scf.select %q5, %q5_bytes, %q6_bytes : index
+          %block_bytes = scf.select %q4, %q4_bytes, %other_bytes : index
+          %block_values = index.constant 256 : index
+          %blocks = index.div %k_hidden, %block_values : index
+          %row_bytes = index.mul %blocks, %block_bytes : index
+          scf.if %q4 {
+            template.apply<@llm.token_embedding_q4k_f32.row>(%k_hidden, %row_bytes, %token, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
           } else {
-            template.apply<@llm.token_embedding_q6k_f32.row>(%k_hidden, %row_bytes, %token, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+            scf.if %q5 {
+              template.apply<@llm.token_embedding_q5k_f32.row>(%k_hidden, %row_bytes, %token, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+            } else {
+              template.apply<@llm.token_embedding_q6k_f32.row>(%k_hidden, %row_bytes, %token, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+            }
           }
         }
       }

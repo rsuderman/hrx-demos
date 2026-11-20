@@ -316,6 +316,7 @@ cc_binary(
     data = [
         "//lib/architectures/llama:implementation",
         "//lib/architectures/qwen35:implementation",
+        "//lib/architectures/qwen3:implementation",
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",

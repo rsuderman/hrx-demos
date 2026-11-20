@@ -112,6 +112,7 @@ int main(int argc, char **argv) {
          << ",\"epsilon\":" << std::setprecision(17) << descriptor.rms_epsilon
          << ",\"rope_log_step\":"
          << float(-2 * std::log(descriptor.rope.base) / head)
+         << ",\"rope_kind\":\"" << descriptor.rope.scaling_kind << "\""
          << ",\"rope_factor\":" << descriptor.rope.scaling_factor
          << ",\"rope_low\":" << descriptor.rope.yarn_low
          << ",\"rope_high\":" << descriptor.rope.yarn_high

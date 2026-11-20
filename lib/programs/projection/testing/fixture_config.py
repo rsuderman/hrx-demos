@@ -23,6 +23,7 @@ FORMATS = (
     "iq4_nl",
     "iq3_s",
     "q3k",
+    "q1_0",
 )
 
 

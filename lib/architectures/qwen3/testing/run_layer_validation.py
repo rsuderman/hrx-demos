@@ -98,13 +98,43 @@ def main():
     geometry = json.loads((args.emitted / "layout.json").read_text())
     t, e, h = (geometry[k] for k in ("rows", "hidden", "head"))
     qh, kh = geometry["query_heads"], geometry["kv_heads"]
+    yarn_profile = None
+    if geometry.get("rope_kind") == "yarn":
+        yarn = module(
+            "qwen3_layer_yarn",
+            source / "lib/kernels/attention/testing/yarn/fixtures.py",
+        )
+        yarn_facts = dict(
+            low=geometry["rope_low"],
+            high=geometry["rope_high"],
+            amplitude=geometry["rope_amplitude"],
+            factor=geometry["rope_factor"],
+            step=geometry["rope_log_step"],
+        )
+        candidates = [
+            p
+            for p in yarn.PROFILES
+            if p.kind == "yarn" and p.head == h and yarn.facts(p) == yarn_facts
+        ]
+        assert (
+            len(candidates) == 1
+        ), "actual YaRN facts need an independent selected profile"
+        yarn_profile = candidates[0]
+
     kv = kh * h
-    assert (t, e, h, qh, kh) == (17, 1024, 128, 16, 8)
+    assert (
+        t == 17
+        and e > 0
+        and e % 256 == 0
+        and h == 128
+        and qh >= kh > 0
+        and qh % kh == 0
+    )
     env = dict(os.environ, PYTHONNOUSERSITE="1", PARAMETER_GGUF=str(args.gguf))
     record = {
         "status": "running",
         "geometry": geometry,
-        "oracle": "independent raw GGUF staged-F16 decode, F64 dot/softmax with explicit F32/F16 boundaries",
+        "oracle": "independent raw GGUF decode; tag41 canonical Q8 half-scale reconstruction, other tags staged-F16; F64 dot/softmax and explicit F32/F16 boundaries. Existing layer engineering budgets unchanged, separate from Q1 contraction gamma128 bound.",
         "helpers": {
             str(p.relative_to(source)): digest(p.read_bytes())
             for p in (helper / "fixtures.py", helper / "goldens.py")
@@ -132,6 +162,53 @@ def main():
     def matrix(inputs, suffix):
         name = "blk.0." + suffix + ".weight"
         fact = tensors[name]
+        if fact["tag"] == 41:
+            if name not in decoded:
+                wire = weights[name]
+                assert fact["input"] % 128 == 0
+                stride = fact["input"] // 128 * 18
+                assert len(wire) == stride * fact["output"]
+                values = []
+                for row in range(fact["output"]):
+                    logical = array.array("f")
+                    for block in range(fact["input"] // 128):
+                        origin = row * stride + block * 18
+                        scale = struct.unpack_from("<e", wire, origin)[0]
+                        logical.extend(
+                            (
+                                scale
+                                if wire[origin + 2 + j // 8] & (1 << (j % 8))
+                                else -scale
+                            )
+                            for j in range(128)
+                        )
+                    values.append(logical)
+                decoded[name] = values
+            prepared = []
+            for row in inputs:
+                values = []
+                for start in range(0, len(row), 32):
+                    group = row[start : start + 32]
+                    maximum = max(abs(float(x)) for x in group)
+                    scale = f32(maximum / 127)
+                    inverse = f32(1 / scale) if scale else 0.0
+                    stored = f16(scale)
+                    for x in group:
+                        scaled = f32(float(x) * inverse)
+                        code = (
+                            math.floor(scaled + 0.5)
+                            if scaled >= 0
+                            else math.ceil(scaled - 0.5)
+                        )
+                        values.append(f32(code * stored))
+                prepared.append(values)
+            return [
+                [
+                    f32(math.fsum(float(x) * w for x, w in zip(xs, ws)))
+                    for ws in decoded[name]
+                ]
+                for xs in prepared
+            ]
         if name not in decoded:
             print("decode", name, flush=True)
             decoded[name] = [
@@ -197,15 +274,19 @@ def main():
             for row, values in enumerate(rows):
                 prepared = []
                 for head in range(heads):
-                    prepared += golden.neox(
-                        golden.rms(
-                            values[head * h : (head + 1) * h],
-                            gamma(suffix),
-                            geometry["epsilon"],
-                        ),
-                        base + row,
-                        geometry["rope_log_step"],
+                    normalized_head = golden.rms(
+                        values[head * h : (head + 1) * h],
+                        gamma(suffix),
+                        geometry["epsilon"],
                     )
+                    if yarn_profile is not None:
+                        prepared += yarn.rotate(
+                            normalized_head, base + row, yarn_profile, yarn_facts
+                        )[0]
+                    else:
+                        prepared += golden.neox(
+                            normalized_head, base + row, geometry["rope_log_step"]
+                        )
                 output.append(prepared)
         cache = bytearray(before)
         for row, (keys, values) in enumerate(zip(rotated_k, v)):
@@ -413,6 +494,9 @@ check.scenario @independent_layer {{
                 "--library=" + str(path),
                 "--case=@independent_layer",
                 "--device=amdgpu",
+                "--capture-output-root=" + str(capture.resolve()),
+                "--capture-argument=1",
+                "--capture-argument=4",
             ]
             start = time.monotonic()
             with (
@@ -422,7 +506,7 @@ check.scenario @independent_layer {{
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 result = subprocess.run(
                     command,
-                    env=dict(env, LOOM_FFN_CAPTURE_DIR=str(capture)),
+                    env=env,
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     pass_fds=(fd,),

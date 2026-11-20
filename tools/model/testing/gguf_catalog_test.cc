@@ -118,11 +118,11 @@ TEST(GgufCatalog, FirstModelEncodingsRetainRankIdentityAndSparseStorageSpans) {
     uint64_t bytes;
   };
   const Case cases[] = {
-      {0, "f32", 2048},    {1, "f16", 1024},  {2, "q4_0", 288},
-      {3, "q4_1", 320},    {6, "q5_0", 352},  {8, "q8_0", 544},
-      {12, "q4_K", 288},   {13, "q5_K", 352}, {14, "q6_K", 420},
-      {23, "iq4_XS", 272}, {11, "q3_K", 220}, {20, "iq4_NL", 288},
-      {21, "iq3_S", 220},  {30, "bf16", 1024}};
+      {0, "f32", 2048},    {1, "f16", 1024},   {2, "q4_0", 288},
+      {3, "q4_1", 320},    {6, "q5_0", 352},   {8, "q8_0", 544},
+      {12, "q4_K", 288},   {13, "q5_K", 352},  {14, "q6_K", 420},
+      {23, "iq4_XS", 272}, {11, "q3_K", 220},  {20, "iq4_NL", 288},
+      {21, "iq3_S", 220},  {30, "bf16", 1024}, {41, "q1_0", 72}};
   for (const auto &test : cases) {
     SCOPED_TRACE(test.name);
     const uint64_t relative = uint64_t{1} << 32;
@@ -388,3 +388,14 @@ TEST(GgufCatalog, Q5ZeroBlockExtentsAreDistinctFromQ5K) {
 }
 } // namespace
 } // namespace hrx::model
+
+TEST(GgufCatalog, Q1ExactBlocksAndOverflow) {
+  uint64_t bytes = 999;
+  ASSERT_TRUE(hrx::model::EncodedTensorByteSize(41, 128, 1, &bytes));
+  EXPECT_EQ(bytes, 18u);
+  ASSERT_TRUE(hrx::model::EncodedTensorByteSize(41, 32768, 262144, &bytes));
+  EXPECT_EQ(bytes, 1207959552u);
+  EXPECT_FALSE(hrx::model::EncodedTensorByteSize(41, 127, 1, &bytes));
+  EXPECT_FALSE(hrx::model::EncodedTensorByteSize(41, UINT64_MAX, 2, &bytes));
+  EXPECT_FALSE(hrx::model::EncodedTensorByteSize(41, 128, UINT64_MAX, &bytes));
+}

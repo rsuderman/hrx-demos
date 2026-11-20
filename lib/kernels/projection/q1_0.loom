@@ -1,0 +1,96 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Owned Q1_0 decoder under the existing canonical subgroup-per-output schedule.
+// Activation packet traversal, dot contraction permissions and reduction match
+// IQ4_NL; Q1_0 has one 18-byte weight block per128 values, not per32 values.
+func.decl @ggml_q1_0_values32(%weight: buffer, %origin: offset, %quarter: index) -> (vector<32xf32>)
+
+func.decl @ggml_iq4_q8_values32(%input: buffer, %row: offset, %block: index) -> (vector<32xf32>)
+
+config.decl @ggml.linear_q1_0_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
+
+config.decl @ggml.linear_q1_0_q8_1_x4.output_capacity : %value: index where [range(%value, 1, 262144)]
+
+target.decl @llm.platform.projection.q1_0.wave32
+
+kernel.def target(@llm.platform.projection.q1_0.wave32) export("ggml_linear_q1_0_q8_1_x4") @ggml_linear_q1_0_q8_1_x4(%token_count: index, %input_size: index, %output_size: index) {
+  %tokens = index.assume %token_count [range(%token_count, 1, 2048)] : index
+  %columns = index.assume %output_size [range(%output_size, 1, 262144)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %subgroup = target.subgroup.size : index
+  %channels_per_group = index.div %threads, %subgroup : index
+  %tail = index.sub %channels_per_group, %one : index
+  %padded = index.add %columns, %tail : index
+  %tiles = index.div %padded, %channels_per_group : index
+  kernel.launch.config workgroups(%tiles, %tokens, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%token_count: index, %input_size: index, %output_size: index, %input: buffer, %weight: buffer, %output: buffer) {
+  %input_noalias, %weight_noalias, %output_noalias = buffer.assume.noalias %input, %weight, %output : buffer, buffer, buffer
+  %token_capacity = config.get @ggml.linear_q1_0_q8_1_x4.token_capacity : index
+  %output_capacity = config.get @ggml.linear_q1_0_q8_1_x4.output_capacity : index
+  %tokens = index.assume %token_count [range(%token_count, 1, 2048), le(%token_count, %token_capacity)] : index
+  %width = index.assume %input_size [range(%input_size, 128, 32768), multiple_of(%input_size, 128)] : index
+  %columns = index.assume %output_size [range(%output_size, 1, 262144), le(%output_size, %output_capacity)] : index
+  %token0 = kernel.workgroup.id<y> : index
+  %token = index.assume %token0 [lt(%token0, %tokens)] : index
+  %tile = kernel.workgroup.id<x> : index
+  %wave = kernel.subgroup.id : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 63)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %thirty_two = index.constant 32 : index
+  %c128 = index.constant 128 : index
+  %threads = index.constant 256 : index
+  %subgroup = target.subgroup.size : index
+  %channels_per_group = index.div %threads, %subgroup : index
+  %tile_base = index.mul %tile, %channels_per_group : index
+  %channel = index.add %tile_base, %wave : index
+  %valid = index.cmp ult, %channel, %columns : index
+  %block_bytes = index.constant 18 : offset
+  %packed_bytes = index.constant 144 : offset
+  %superblocks = index.div %width, %c128 : index
+  %weight_row_bytes = index.scale %superblocks, %block_bytes : index, offset -> offset
+  %weight_row = index.scale %channel, %weight_row_bytes : index, offset -> offset
+  %packets = index.div %width, %c128 : index
+  %input_row_bytes = index.scale %packets, %packed_bytes : index, offset -> offset
+  %input_row = index.scale %token, %input_row_bytes : index, offset -> offset
+  %groups = index.div %width, %thirty_two : index
+  %zero_f32 = scalar.constant 0.0 : f32
+  %partial = scf.if %valid -> (f32) {
+    %sum = scf.for %base = [%zero to %groups step %subgroup](%acc = %zero_f32 : f32) -> (f32) {
+      %group0 = index.add %base, %lane : index
+      %live = index.cmp ult, %group0, %groups : index
+      %contribution = scf.if %live -> (f32) {
+        %group = index.assume %group0 [range(%group0, 0, 1023), lt(%group0, %groups)] : index
+        %four = index.constant 4 : index
+        %block = index.div %group, %four : index
+        %quarter = index.rem %group, %four : index
+        %block_add = index.scale %block, %block_bytes : index, offset -> offset
+        %origin = index.add %weight_row, %block_add : offset
+        %w = func.call @ggml_q1_0_values32(%weight_noalias, %origin, %quarter) : (buffer, offset, index) -> (vector<32xf32>)
+        %x = func.call @ggml_iq4_q8_values32(%input_noalias, %input_row, %group) : (buffer, offset, index) -> (vector<32xf32>)
+        %dot = vector.dotf<reassoc|contract> %w, %x, %zero_f32 : vector<32xf32>, vector<32xf32>, f32
+        scf.yield %dot : f32
+      } else {
+        scf.yield %zero_f32 : f32
+      }
+      %next = scalar.addf %acc, %contribution : f32
+      scf.yield %next : f32
+    }
+    scf.yield %sum : f32
+  } else {
+    scf.yield %zero_f32 : f32
+  }
+  %value = kernel.subgroup.reduce<addf> %partial : f32
+  %first = index.cmp eq, %lane, %zero : index
+  scf.if %valid {
+    scf.if %first {
+      %bounded_channel = index.assume %channel [lt(%channel, %columns)] : index
+      %origin = index.constant 0 : offset
+      %view = buffer.view %output_noalias[%origin] : buffer -> view<[%tokens]x[%columns]xf32>
+      view.store %value, %view[%token, %bounded_channel] : f32, view<[%tokens]x[%columns]xf32>
+    }
+  }
+  kernel.return
+}

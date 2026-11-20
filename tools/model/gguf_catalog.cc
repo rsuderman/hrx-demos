@@ -176,6 +176,8 @@ Encoding Storage(uint32_t type) {
     return {256, 110, "iq3_S"};
   case 23:
     return {256, 136, "iq4_XS"};
+  case 41:
+    return {128, 18, "q1_0"};
   default:
     throw std::runtime_error("unsupported GGUF tensor encoding");
   }

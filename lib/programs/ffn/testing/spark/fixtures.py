@@ -7,30 +7,18 @@ import importlib.util
 import sys
 from pathlib import Path
 
-helper, destination = sys.argv[1:]
+helper, capacity_helper, destination = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("fixture_helpers", helper)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 h.out.clear()
 h.emit("// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n")
-for tag in (2, 3, 6, 8, 11, 12, 13, 14, 20, 21, 23):
-    name = {
-        2: "q4_0",
-        3: "q4_1",
-        23: "iq4_xs",
-        20: "iq4_nl",
-        21: "iq3_s",
-        11: "q3k",
-        6: "q5_0",
-        8: "q8_0",
-        12: "q4k",
-        13: "q5k",
-        14: "q6k",
-    }[tag]
-    h.emit(
-        f"config.def @ggml.linear_{name}_q8_1_x4.token_capacity = 3 : index\nconfig.def @ggml.linear_{name}_q8_1_x4.output_capacity = 10240 : index\n"
-    )
-h.emit("config.def @ggml.quantize_q8_1_x4.group_capacity = 240 : index\n")
+capacity_spec = importlib.util.spec_from_file_location(
+    "fixture_config", capacity_helper
+)
+capacity = importlib.util.module_from_spec(capacity_spec)
+capacity_spec.loader.exec_module(capacity)
+h.emit(capacity.fixture_config(tokens=3, outputs=10240, groups=240))
 h.emit(
     "template.decl @llm.ffn.canonical_swiglu(%rows: index, %hidden: index, %ffn: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)\n"
 )

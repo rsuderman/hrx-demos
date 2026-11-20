@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
   }
   const auto &descriptor = builder->descriptor();
   if (descriptor.family != "llama" && descriptor.family != "qwen35" &&
-      descriptor.family != "gemma3")
+      descriptor.family != "gemma3" && descriptor.family != "qwen3")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];

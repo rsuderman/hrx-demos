@@ -99,6 +99,7 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
   case 6:
   case 8:
   case 20:
+  case 41:
     block = 128;
     maximum = 32768;
     break;
@@ -124,9 +125,10 @@ inline bool CheckOrdinaryEmbedding(const model::TensorRecord &tensor,
                                    uint64_t hidden, uint64_t vocabulary,
                                    OrdinaryEmbeddingFacts *facts,
                                    std::string *error) {
-  const uint64_t block = tensor.storage_type == 30  ? 1
-                         : tensor.storage_type == 8 ? 32
-                                                    : 256;
+  const uint64_t block = tensor.storage_type == 30   ? 1
+                         : tensor.storage_type == 8  ? 32
+                         : tensor.storage_type == 41 ? 128
+                                                     : 256;
   const uint64_t vocabulary_limit = tensor.storage_type == 8 ||
                                             tensor.storage_type == 14 ||
                                             tensor.storage_type == 30
@@ -135,7 +137,7 @@ inline bool CheckOrdinaryEmbedding(const model::TensorRecord &tensor,
   if (!facts ||
       (tensor.storage_type != 8 && tensor.storage_type != 12 &&
        tensor.storage_type != 13 && tensor.storage_type != 14 &&
-       tensor.storage_type != 30) ||
+       tensor.storage_type != 30 && tensor.storage_type != 41) ||
       (tensor.storage_type == 30 && hidden % 32) ||
       hidden < (tensor.storage_type == 30 ? 32 : block) || hidden > 32768 ||
       hidden % block || !vocabulary || vocabulary > vocabulary_limit)
@@ -176,6 +178,7 @@ struct Producer {
              {8, "ggml.linear_q8_0_q8_1_x4."},
              {23, "ggml.linear_iq4_xs_q8_1_x4."},
              {20, "ggml.linear_iq4_nl_q8_1_x4."},
+             {41, "ggml.linear_q1_0_q8_1_x4."},
              {21, "ggml.linear_iq3_s_q8_1_x4."},
              {11, "ggml.linear_q3k_q8_1_x4."}}) {
       // The operation owns format support. This only sizes the reused product

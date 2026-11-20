@@ -39,7 +39,7 @@ bool EmitQwen3(const model::ModelDescriptor &m, const std::string &asset,
   p.error = error;
   OrdinaryEmbeddingFacts embedding;
   if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding) ||
-      !p.Tensor(m.globals, "output", E, V, {14}) ||
+      !p.Tensor(m.globals, "output", E, V, {14, 41}) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
   p.Projection(*Role(m.globals, "output"), E, V);

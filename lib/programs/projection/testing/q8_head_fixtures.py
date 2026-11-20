@@ -20,6 +20,7 @@ text = [
             "q5k": (1, 1),
             "q6k": (1, 1),
             "q8_0": (1, 128256),
+            "q1_0": (1, 262144),
         },
     ),
     """config.def @qwen38.greedy_argmax.output_capacity = 262208 : index
@@ -88,6 +89,32 @@ func.def @bf16_head.set_row(%token:index,%code:i8,%weight:buffer) {
 }
 """,
 ]
+text.append("""func.def @q1_head.set_row(%token:index,%code:i8,%weight:buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %sixteen = index.constant 16 : index
+  %rowbytes = index.constant 36 : offset
+  %blockbytes = index.constant 18 : offset
+  %payload_add = index.constant 2 : offset
+  %row = index.scale %token,%rowbytes : index,offset -> offset
+  %code32 = scalar.sitofp %code : i8 to f32
+  %unit = scalar.constant 0.25 : f32
+  %value = scalar.mulf %code32,%unit : f32
+  %half = scalar.fptrunc %value : f32 to f16
+  %bits = scalar.constant -1 : i8
+  scf.for %block = [%zero to %two step %one] {
+    %add = index.scale %block,%blockbytes : index,offset -> offset
+    %origin = index.add %row,%add : offset
+    %payload = index.add %origin,%payload_add : offset
+    %scale = buffer.view %weight[%origin] : buffer -> view<1xf16>
+    %codes = buffer.view %weight[%payload] : buffer -> view<16xi8>
+    view.store %half,%scale[0] : f16,view<1xf16>
+    scf.for %i = [%zero to %sixteen step %one] { view.store %bits,%codes[%i] : i8,view<16xi8> }
+  }
+  func.return
+}
+""")
 args = "%input:buffer,%count:buffer,%gamma:buffer,%table_a:buffer,%table_b:buffer,%normalized:buffer,%token_a:buffer,%token_b:buffer"
 cases = [(8, v, a, 0, 0) for v, a in ((256, 1), (256, 2), (128256, 1), (128256, 16))]
 cases += [
@@ -101,8 +128,17 @@ cases += [
     (30, 262208, 1, 0, 0),
     (30, 257, 2, 3, 16),
 ]
+cases += [
+    (41, 257, 1, 0, 0),
+    (41, 257, 16, 0, 0),
+    (41, 151669, 1, 0, 0),
+    (41, 257, 2, 3, 16),
+]
 cases = [(*case, False) for case in cases]
 cases.append((30, 262208, 1, 0, 0, True))
+cases.append((41, 262144, 1, 0, 0, True))
+# Q1 score gap >=64*xhat; largest absolute sum <=704*xhat.
+# gamma128*704 + half an ulp is <0.006, far below the unique-row gap.
 for tag, vocab, active, begin, count_origin, unique_last in cases:
     name = f"head_tag{tag}_v{vocab}_a{active}"
     if begin or count_origin:
@@ -110,8 +146,15 @@ for tag, vocab, active, begin, count_origin, unique_last in cases:
     if unique_last:
         name += "_last_unique"
     count_words = count_origin // 4 + 3
-    size, elements = vocab * (512 if tag in (1, 30) else 272), 17 * 256
-    setter = "bf16_head" if tag == 30 else "raw_head" if tag == 1 else "q8_head"
+    size, elements = (
+        vocab * (512 if tag in (1, 30) else 36 if tag == 41 else 272),
+        17 * 256,
+    )
+    setter = (
+        "q1_head"
+        if tag == 41
+        else "bf16_head" if tag == 30 else "raw_head" if tag == 1 else "q8_head"
+    )
     policy = 2 if tag in (1, 30) else 1
     sign = 1 if (begin + active) % 2 else -1
     winner_a, winner_b = (vocab - 2, vocab - 4) if sign > 0 else (41, 53)

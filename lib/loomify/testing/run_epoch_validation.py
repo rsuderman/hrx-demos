@@ -125,7 +125,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
     family = layout["family"]
-    assert family in ("llama", "qwen35", "gemma3")
+    assert family in ("llama", "qwen35", "gemma3", "qwen3")
     qwen = family == "qwen35"
     gemma = family == "gemma3"
     context = layout["context"]
@@ -159,7 +159,7 @@ def main():
         plane_token_bytes = facts["qwen.model.kv_plane_token_bytes"]
         gdn_end = state_begin + facts["qwen.model.gdn_state_bytes"]
     else:
-        prefix = "gemma3" if gemma else "llama"
+        prefix = "gemma3" if gemma else family
         state_begin = kv_begin = facts[prefix + ".attention.cache_base"]
         state_bytes = (
             kv_begin
@@ -200,7 +200,7 @@ def main():
     root = (
         "generated.qwen_epoch"
         if qwen
-        else "generated.gemma3_epoch" if gemma else "generated.llama_epoch"
+        else "generated.gemma3_epoch" if gemma else f"generated.{family}_epoch"
     )
     env = dict(os.environ, PYTHONNOUSERSITE="1", PARAMETER_GGUF=str(args.gguf))
     record = {
@@ -507,6 +507,12 @@ def main():
                     actual[1][active_end:residual_bytes]
                     == residual[active_end:residual_bytes]
                 ), (form, name, "inactive residual")
+            if family == "qwen3":
+                # The ordinary gather defines every inactive logical row as zero.
+                active_end = (active_begin + len(tokens)) * hidden * 4
+                assert actual[1][active_end:residual_bytes] == bytes(
+                    residual_bytes - active_end
+                )
             selected_id = actual[6][slot * 4 : slot * 4 + 4] if selected else None
             if selected:
                 assert 0 <= struct.unpack("<i", selected_id)[0] < vocabulary

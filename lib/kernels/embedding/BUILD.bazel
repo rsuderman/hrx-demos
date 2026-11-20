@@ -25,6 +25,8 @@ _ROW_CODEC_SOURCES = [
     "q5k_rows.loom",
     "q6k_rows.loom",
     "q8_0_rows.loom",
+    "q1_0_rows.loom",
+    "//lib/kernels/projection:q1_0_codec.loom",
     "storage.loom",
     "//lib/kernels/projection:block32_sources",
     "//lib/kernels/projection:q4k.loom",

@@ -43,6 +43,16 @@ struct Input {
 };
 std::vector<Input> Inputs() {
   return {
+      {"q1_minimum", "gather", 1, 128, 1, 41, 18},
+      {"q1_adjacent", "gather", 3, 256, 3, 41, 108},
+      {"q1_maximum", "gather", 512, 32768, 2147483648LL, 41, 9895604649984LL},
+      {"q1_ordinary", "ordinary", 3, 256, 3, 41, 108},
+      {"q1_epoch", "epoch", 513, 256, 3, 41, 108},
+      {"q1_short", "gather", 3, 256, 3, 41, 107, false},
+      {"q1_long", "gather", 3, 256, 3, 41, 109, false},
+      {"q1_misaligned", "gather", 3, 129, 3, 41, 54, false},
+      {"q1_below", "gather", 1, 64, 1, 41, 18, false},
+      {"q1_overflow", "gather", 1, 32768, 9223372036854775807LL, 41, 0, false},
       {"dense_odd33"},
       {"bf16_dense_odd33", "gather", 3, 33, 3, 30, 198},
       {"bf16_dense_odd257", "gather", 3, 257, 3, 30, 1542},

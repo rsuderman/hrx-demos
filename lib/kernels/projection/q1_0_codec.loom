@@ -1,0 +1,35 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// GGUF Q1_0/tag41: F16 scale followed by 128 consecutive low-bit-first signs.
+// Layout: llama.cpp dace2471, ggml-common.h block_q1_0 / dequantize_row_q1_0.
+// This owned decoder has no llama.cpp dependency or activation-packing policy.
+func.def inline @ggml_q1_0_values32(%weight: buffer, %origin: offset, %quarter0: index) -> (vector<32xf32>) {
+  %quarter = index.assume %quarter0 [range(%quarter0, 0, 3)] : index
+  %two = index.constant 2 : offset
+  %four = index.constant 4 : offset
+  %add = index.scale %quarter, %four : index, offset -> offset
+  %payload_base = index.add %origin, %two : offset
+  %payload_origin = index.add %payload_base, %add : offset
+  %scale_view = buffer.view %weight[%origin] : buffer -> view<1xf16>
+  %payload_view = buffer.view %weight[%payload_origin] : buffer -> view<4xi8>
+  %half = view.load %scale_view[0] : view<1xf16> -> f16
+  %scale = scalar.extf %half : f16 to f32
+  %payload = vector.load %payload_view[0] : view<4xi8> -> vector<4xi8>
+  %word_vector = vector.bitcast %payload : vector<4xi8> to vector<1xi32>
+  %word = vector.extract %word_vector[0] : vector<1xi32> -> i32
+  %words = vector.splat %word : vector<32xi32>
+  %zero = scalar.constant 0 : i32
+  %step = scalar.constant 1 : i32
+  %indices = vector.iota %zero step %step : vector<32xi32>
+  %shifted = vector.shrui %words, %indices : vector<32xi32>
+  %ones = vector.splati 1 : vector<32xi32>
+  %bits = vector.andi %shifted, %ones : vector<32xi32>
+  %negative = vector.xori %bits, %ones : vector<32xi32>
+  %sign_shift = vector.splati 31 : vector<32xi32>
+  %signs = vector.shli %negative, %sign_shift : vector<32xi32>
+  %scale_bits = scalar.bitcast %scale : f32 to i32
+  %scales = vector.splat %scale_bits : vector<32xi32>
+  %signed = vector.xori %scales, %signs : vector<32xi32>
+  %values = vector.bitcast %signed : vector<32xi32> to vector<32xf32>
+  func.return %values : vector<32xf32>
+}

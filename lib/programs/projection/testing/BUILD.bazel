@@ -14,6 +14,7 @@ package(default_visibility = ["//visibility:public"])
     cmd = "python3 $(location fixture_config.py) $@ " + flags,
 ) for name, flags in [
     ("fixture_config", ""),
+    ("ffn_capability_config", "--tokens=512 --outputs=262144 --groups=524288"),
     ("gemma3_config", "--tokens=512 --outputs=1 --groups=524288 --override=q5_0:8:262144 --override=q8_0:8:262144 --override=q4k:8:262144 --override=q5k:8:262144 --override=q6k:8:262144"),
     ("routed_rows_config", "--tokens=512 --outputs=1 --groups=8 --override=q4k:4:3 --override=q5k:4:3 --override=q6k:4:3 --override=q8_0:4:3 --override=q5_0:4:3"),
     ("attention_gate_config", "--tokens=1 --outputs=1 --groups=16 --override=q4k:1:16"),
