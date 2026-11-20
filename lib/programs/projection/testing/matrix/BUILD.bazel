@@ -522,3 +522,41 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "matrix_provider",
 )
+
+genrule(
+    name = "canonical_tail_fixtures",
+    testonly = True,
+    srcs = [
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["canonical_tail_checks.loom"],
+    cmd = "python3 $(location canonical_fixtures.py) $@ tails",
+)
+
+[loom_merge(
+    name = "canonical_tail_" + format,
+    testonly = True,
+    srcs = [
+        ":canonical_tail_fixtures",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "canonical_tail_" + format + "_test",
+    srcs = [":canonical_tail_" + format],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for format in [
+    "text",
+    "bc",
+]]

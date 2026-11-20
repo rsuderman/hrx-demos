@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/motifs/ggml/quantize_q8_1_x4.loom; independently maintained by Loomify.
 
+// Physical x4 rows are independently padded; logical weight widths stay exact.
+func.def public pure inline @ggml.q8_1_x4.groups_per_row(%width: index) -> (index) where [range(%width, 128, 32768), multiple_of(%width, 32)] {
+  %last = index.constant 127 : index
+  %packet = index.constant 128 : index
+  %rounded = index.add %width, %last : index
+  %groups = index.div %rounded, %packet : index
+  func.return %groups : index
+}
+
 template.decl @ggml.quantize_q8_1_x4.group_body_policy(%native_estimate: i1, %mmq_estimate: i1, %publish_output: i1, %group_count0: index, %group0: index, %input: buffer, %output: buffer)
 
 template.decl @ggml.q8_1_x4.word(%q8_input: buffer, %row_byte_base: offset, %q8_block: index, %word_in_block: index) -> (vector<4xi8>, f32)

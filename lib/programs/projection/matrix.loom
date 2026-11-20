@@ -2,6 +2,8 @@ template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_
 
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
+
 // Shared operation composition. The selected platform owns matrix schedules.
 // The short-row route is shared policy, distinct from backend row alignment.
 config.decl @llm.platform.projection.scaled_f16.row_alignment : %alignment: index where [range(%alignment, 1, 512)]
@@ -121,10 +123,9 @@ template.def<@llm.projection.matrix> @llm_projection_matrix(%capacity: index, %i
   } else {
     %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
     scf.if %small {
-      %elements = index.mul %capacity, %input_width : index
-      %block = index.constant 128 : index
+      %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
       %packet = index.constant 144 : offset
-      %groups = index.div %elements, %block : index
+      %groups = index.mul %capacity, %per_row : index
       %packed_bytes = index.scale %groups, %packet : index, offset -> offset
       %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
       template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %input_width, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
@@ -170,10 +171,9 @@ template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv(%capacity: i
   scf.if %all_scaled {
     %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
     scf.if %small {
-      %elements = index.mul %capacity, %input_width : index
-      %block = index.constant 128 : index
+      %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
       %packet = index.constant 144 : offset
-      %groups = index.div %elements, %block : index
+      %groups = index.mul %capacity, %per_row : index
       %packed_bytes = index.scale %groups, %packet : index, offset -> offset
       %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
       template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %input_width, %count, %input, %packed) : (index, index, buffer, buffer, buffer)

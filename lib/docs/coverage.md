@@ -168,8 +168,12 @@ config capacities still apply. Model/FFN wrappers may impose narrower bounds.
 The shared matrix operation also accepts Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q5_K, IQ4_XS,
 IQ4_NL, IQ3_S, IQ2_S and Q3_K through the
 existing canonical packed projection at every capacity1..512. This route does
-not use a new WMMA implementation. Input preparation accepts block128 widths;
-each selected weight codec still enforces its own block geometry. Only logical
+not use a new WMMA implementation. Q5_0/Q8_0 also accept logical widths divisible
+by32: canonical activation rows use independently zero-padded128-value packets,
+while weight traversal and encoded row bytes retain the exact logical width.
+One shared physical-group helper owns ceil(K/128) allocation and row strides;
+the aligned path and quantizer arithmetic are unchanged. Other selected weight
+codecs retain their own block and packet constraints. Only logical
 rows `[0,T)` are written, with inactive rows zero; callers still allocate
 `matrix_output_rows(T)` rows and must not consume the untouched padded tail.
 Q4_K/Q6_K retain their existing short-row and scaled-F16 routes. QKV operands

@@ -1,6 +1,9 @@
 // Copyright 2026 The HRX Authors
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+
+func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
+
 // Common output ownership for signed block32 projections. Format entrypoints
 // supply their fixed decoding tag, encoded row stride and capacity configuration.
 func.decl @ggml_block32_q8_1_x4_row_lane(%weight_tag: index, %input_size: index, %weight: buffer, %weight_row_byte_base: offset, %q8_input: buffer, %q8_row_byte_base: offset, %lane: index) -> (f32)
@@ -20,7 +23,7 @@ func.def pure inline @ggml_block32_q8_1_x4_output_tiles(%output_size: index, %su
 func.def inline @ggml_block32_q8_1_x4_project(%weight_tag: index, %weight_row_bytes: offset, %token_capacity: index, %output_capacity: index, %token_count: index, %input_size: index, %output_size: index, %q8_input: buffer, %weight: buffer, %output: buffer) {
   %q8_noalias, %weight_noalias, %output_noalias = buffer.assume.noalias %q8_input, %weight, %output : buffer, buffer, buffer
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 2048), le(%token_count, %token_capacity)] : index
-  %bounded_input_size = index.assume %input_size [range(%input_size, 128, 32768), multiple_of(%input_size, 128)] : index
+  %bounded_input_size = index.assume %input_size [range(%input_size, 128, 32768), multiple_of(%input_size, 32)] : index
   %bounded_output_size = index.assume %output_size [range(%output_size, 1, 262208), le(%output_size, %output_capacity)] : index
   %token0 = kernel.workgroup.id<y> : index
   %token = index.assume %token0 [lt(%token0, %bounded_token_count)] : index
@@ -34,12 +37,11 @@ func.def inline @ggml_block32_q8_1_x4_project(%weight_tag: index, %weight_row_by
   %channel0 = index.add %tile_channel_base, %subgroup : index
   %valid_channel = index.cmp ult, %channel0, %bounded_output_size : index
   %c0 = index.constant 0 : index
-  %c128 = index.constant 128 : index
   %c144_bytes = index.constant 144 : offset
   %safe_channel0 = scf.select %valid_channel, %channel0, %c0 : index
   %safe_channel = index.assume %safe_channel0 [lt(%safe_channel0, %output_capacity)] : index
   %weight_row_byte_base = index.scale %safe_channel, %weight_row_bytes : index, offset -> offset
-  %q8_group_count = index.div %bounded_input_size, %c128 : index
+  %q8_group_count = func.call pure @ggml.q8_1_x4.groups_per_row(%bounded_input_size) : (index) -> (index)
   %q8_row_bytes = index.scale %q8_group_count, %c144_bytes : index, offset -> offset
   %q8_row_byte_base = index.scale %token, %q8_row_bytes : index, offset -> offset
   %lane_acc = scf.if %valid_channel -> (f32) {

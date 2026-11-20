@@ -92,7 +92,7 @@ kernel.def @llm.projection.prepare_f32_prefix(%capacity: index, %input_width: in
   kernel.launch.config workgroups(%capacity, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %width_arg: index, %count: buffer, %input: buffer, %output: buffer) {
   %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
-  %width = index.assume %width_arg [range(%width_arg, 128, 32768), multiple_of(%width_arg, 128)] : index
+  %width = index.assume %width_arg [range(%width_arg, 128, 32768), multiple_of(%width_arg, 32)] : index
   %row_id = kernel.workgroup.id<x> : index
   %row = index.assume %row_id [lt(%row_id, %capacity)] : index
   %lane = kernel.workitem.id<x> : index
@@ -115,6 +115,39 @@ kernel.def @llm.projection.prepare_f32_prefix(%capacity: index, %input_width: in
       scf.yield %zero_f32 : f32
     }
     view.store %value, %destination[%row, %bounded] : f32, view<[%capacity]x[%width]xf32>
+  }
+  kernel.return
+}
+
+// Canonical x4 tail adapter: copy exact logical rows and define only their pads.
+// Inputs here already meet the packer's existing defined-inactive-row contract.
+kernel.def @llm.projection.pad_f32_rows(%rows0: index, %width0: index, %padded0: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows0, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %padded0: index, %input: buffer, %output: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 2048)] : index
+  %width = index.assume %width0 [range(%width0, 128, 32768), multiple_of(%width0, 32)] : index
+  %padded = index.assume %padded0 [range(%padded0, 128, 32768), multiple_of(%padded0, 128), ge(%padded0, %width)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %zero = scalar.constant 0.0 : f32
+  %destination = buffer.view %output[%origin] : buffer -> view<[%rows]x[%padded]xf32>
+  scf.for %column0 = [%lane to %padded step %step] {
+    %column = index.assume %column0 [lt(%column0, %padded)] : index
+    %logical = index.cmp ult, %column, %width : index
+    %value = scf.if %logical -> (f32) {
+      %bounded = index.assume %column [lt(%column, %width)] : index
+      %source = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+      %loaded = view.load %source[%row, %bounded] : view<[%rows]x[%width]xf32> -> f32
+      scf.yield %loaded : f32
+    } else {
+      scf.yield %zero : f32
+    }
+    view.store %value, %destination[%row, %column] : f32, view<[%rows]x[%padded]xf32>
   }
   kernel.return
 }

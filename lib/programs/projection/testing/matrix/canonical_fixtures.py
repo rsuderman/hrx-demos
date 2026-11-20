@@ -87,7 +87,7 @@ def copy_body(source, destination, size, kind):
 """
 
 
-def emit(destination):
+def emit(destination, tails=False):
     out = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         "template.decl @llm.projection.matrix(%T: index,%K: index,%N: index,%tag: index,%bytes: index,%count: buffer,%input: buffer,%weight: view<[%bytes]xi8>,%output: buffer)\n"
@@ -113,6 +113,13 @@ def emit(destination):
         for tag in (6, 13)
         for t, a in ((1, 1), (17, 0), (17, 1), (17, 17), (64, 1))
     ]
+    if tails:
+        cases = [
+            (tag, t, a, k, 3)
+            for tag in (6, 8)
+            for k in (160, 224, 2880)
+            for t, a in ((1, 1), (17, 0), (17, 1), (17, 17))
+        ]
     for tag, rows, active, width, columns in cases:
         name = f"canonical_q{tag}_t{rows}_a{active}_k{width}_n{columns}"
         padded = rows if rows <= 16 else (rows + 63) // 64 * 64
@@ -121,6 +128,16 @@ def emit(destination):
             input_row(row, width) if row < active else [math.nan] * width
             for row in range(rows)
         ]
+        if tails:
+            # Exact-dyadic nonzero prefix and real tail expose logical truncation.
+            inputs = [
+                (
+                    [v if k < 32 or k >= width - 64 else 0.0 for k, v in enumerate(row)]
+                    if ri < active
+                    else row
+                )
+                for ri, row in enumerate(inputs)
+            ]
         anchors = [
             (
                 f32(math.fsum(x * w for x, w in zip(inputs[row], channel)))
@@ -130,6 +147,40 @@ def emit(destination):
             for row in range(rows)
             for channel in logical
         ]
+        if tails and active:
+            boundary = width // 128 * 128
+            for row in range(active):
+                dropped = [
+                    f32(
+                        math.fsum(
+                            x * w
+                            for x, w in zip(inputs[row][:boundary], channel[:boundary])
+                        )
+                    )
+                    for channel in logical
+                ]
+                assert any(
+                    abs(value - anchors[row * columns + column])
+                    > 1e-5 + 1e-5 * abs(anchors[row * columns + column])
+                    for column, value in enumerate(dropped)
+                )
+            if active > 1:
+                padded_k = (width + 127) // 128 * 128
+                decoded = [
+                    value
+                    for row in inputs[:active]
+                    for value in row + [0.0] * (padded_k - width)
+                ]
+                old_stride = width // 128 * 128
+                wrong = decoded[old_stride : old_stride + width]
+                assert any(
+                    abs(
+                        f32(math.fsum(x * w for x, w in zip(wrong, channel)))
+                        - anchors[columns + col]
+                    )
+                    > 1e-5 + 1e-5 * abs(anchors[columns + col])
+                    for col, channel in enumerate(logical)
+                )
         wb = len(weight)
         tail_views, tail_checks = "", ""
         for tail, start, size in (
@@ -199,8 +250,67 @@ check.scenario @{name}.witness {{
 }}
 """
         )
+    if tails:
+        out += padding_cases()
     Path(destination).write_text("".join(out))
 
 
+def padding_cases():
+    # Directly test the production adapter, since matmul ignores padded lanes.
+    out = [
+        "kernel.decl @llm.projection.pad_f32_rows(%T:index,%K:index,%P:index) launch(%T:index,%K:index,%P:index,%input:buffer,%output:buffer)\n"
+    ]
+    for rows in (1, 17):
+        for width in (160, 224, 2880):
+            padded = (width + 127) // 128 * 128
+            name = f"pad_rows_t{rows}_k{width}"
+            inputs = [input_row(row, width) for row in range(rows)]
+            expected = [v for row in inputs for v in row + [0.0] * (padded - width)]
+            out += [
+                bank(
+                    name + ".input",
+                    struct.pack(
+                        "<" + "f" * (rows * width), *(v for row in inputs for v in row)
+                    ),
+                ),
+                bank(name + ".gold", struct.pack("<" + "f" * len(expected), *expected)),
+            ]
+            out.append(
+                f"func.def @{name}.init(%input:buffer) {{\n"
+                + copy_body(name + ".input", "input", rows * width, "f32")
+                + "  func.return\n}\n"
+            )
+            out.append(
+                f"func.def @{name}.expected(%input:buffer,%output:buffer) {{\n"
+                + copy_body(name + ".gold", "output", rows * padded, "f32")
+                + "  func.return\n}\n"
+            )
+            out.append(
+                f"""command.def @{name}.actual() launch(%input:buffer,%output:buffer) {{
+  %T=index.constant {rows}:index
+  %K=index.constant {width}:index
+  %P=index.constant {padded}:index
+  kernel.launch @llm.projection.pad_f32_rows[%T,%K,%P](%T,%K,%P,%input,%output):[index,index,index](index,index,index,buffer,buffer)
+  command.return
+}}
+check.scenario @{name}.witness {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %source=check.generate.fill value(-777.0):tensor<{rows*width+8}xf32>
+    %input=check.tensor.view %source offset(16):tensor<{rows*width+8}xf32> -> tensor<{rows*width}xf32>
+    %destination=check.generate.fill value(-99.0):tensor<{rows*padded+8}xf32>
+    %output=check.tensor.view %destination offset(16):tensor<{rows*padded+8}xf32> -> tensor<{rows*padded}xf32>
+    check.generate<@{name}.init>(%input):(tensor<{rows*width}xf32>) -> ()
+    check.compare<@{name}.actual,@{name}.expected>(%input,%output):(tensor<{rows*width}xf32>,tensor<{rows*padded}xf32>) -> () {{
+      check.expect.bitwise actual(%destination) expected(%destination):tensor<{rows*padded+8}xf32>
+      check.expect.bitwise actual(%source) expected(%source):tensor<{rows*width+8}xf32>
+    }}
+  }}
+  check.return
+}}
+"""
+            )
+    return out
+
+
 if __name__ == "__main__":
-    emit(sys.argv[1])
+    emit(sys.argv[1], tails=len(sys.argv) > 2 and sys.argv[2] == "tails")

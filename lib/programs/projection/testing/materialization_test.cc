@@ -154,7 +154,9 @@ std::vector<Input> Inputs() {
        false, 256},
       {"bad_q5_0_weight_bytes", 1, 6, 1152, 1, 4, 202751, 524288, 262144, false,
        256},
-      {"bad_q5_0_alignment", 1, 6, 1120, 1, 4, 37730, 524288, 262144, false},
+      {"canonical_q5_0_tail_k1120", 1, 6, 1120, 1, 4, 37730},
+      {"bad_q5_0_block_alignment", 1, 6, 1119, 1, 4, 37730, 524288, 262144,
+       false},
       {"bad_q5_0_width", 1, 6, 32896, 1, 4, 1108184, 524288, 262144, false},
       {"bad_q5_0_capacity", 1, 6, 1152, 4, 1, 202752, 524288, 262144, false,
        256},
@@ -177,6 +179,57 @@ std::vector<Input> Inputs() {
       {"packed_f32_ornith_rejected", 1, 0, 4096, 17, 512, 524288, 524288,
        262144, false, 32},
   };
+  for (int tag : {6, 8}) {
+    for (int rows : {1, 17}) {
+      Input tail;
+      tail.name = "canonical_tail_q" + std::to_string(tag) + "_t" +
+                  std::to_string(rows);
+      tail.tag = tag;
+      tail.width = 2880;
+      tail.rows = tail.capacity = rows;
+      tail.columns = 3;
+      tail.bytes = 90 * (tag == 6 ? 22 : 34) * tail.columns;
+      tail.group_capacity = rows * 23;
+      cases.push_back(tail);
+      if (rows == 1) {
+        auto partial = tail;
+        partial.name += "_partial_capacity";
+        partial.capacity = 17;
+        partial.group_capacity = 17 * 23;
+        cases.push_back(partial);
+      }
+      auto bad_capacity = tail;
+      bad_capacity.name += "_short_pack";
+      --bad_capacity.group_capacity;
+      bad_capacity.expected = false;
+      cases.push_back(bad_capacity);
+      auto bad_weight = tail;
+      bad_weight.name += "_short_weight";
+      --bad_weight.bytes;
+      bad_weight.expected = false;
+      cases.push_back(bad_weight);
+      auto bad_block = tail;
+      bad_block.name += "_bad_block";
+      ++bad_block.width;
+      bad_block.expected = false;
+      cases.push_back(bad_block);
+      tail.matrix_route = true;
+      tail.name += "_matrix";
+      cases.push_back(tail);
+      tail.matrix_route = false;
+      tail.prepared_dispatch = true;
+      tail.name += "_prepared";
+      cases.push_back(tail);
+    }
+  }
+  for (int tag : {12, 14}) {
+    Input bad;
+    bad.name = "k256_codec_rejects_k2880";
+    bad.tag = tag;
+    bad.width = 2880;
+    bad.expected = false;
+    cases.push_back(bad);
+  }
   for (int policy : {0, 1}) {
     for (int width : {17408, 17664, 21504, 22016, 27648}) {
       Input input;
@@ -616,9 +669,11 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
       int up_tag;
       int qkv = 0;
       int matrix = 0;
+      bool tail = false;
     };
     for (const auto &probe :
          {Probe{"packed_only", false, false, false, 14},
+          Probe{"qkv_canonical_tail", true, false, false, 14, 0, 0, true},
           Probe{"prepared", true, false, false, 14},
           Probe{"gate_up_mixed", false, true, false, 14},
           Probe{"gate_up_fused", false, true, false, 12},
@@ -637,7 +692,8 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
           Probe{"matrix_gate_up", true, true, false, 14, 0, 2}}) {
       SCOPED_TRACE(probe.name);
       std::ostringstream source;
-      source << (probe.qkv >= 8      ? matrix_qkv_declaration
+      source << (probe.tail          ? qkv_declaration
+                 : probe.qkv >= 8    ? matrix_qkv_declaration
                  : probe.matrix == 2 ? matrix_gate_up_declaration
                  : probe.matrix == 1 ? matrix_declaration
                  : probe.qkv         ? qkv_declaration
@@ -647,24 +703,42 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
       for (const auto &format : FixtureFormats())
         source << "config.def @ggml.linear_" << format
                << "_q8_1_x4.token_capacity = "
-               << (probe.matrix || probe.qkv >= 4 ? 17 : 1) << " : index\n"
+               << (probe.tail || probe.matrix || probe.qkv >= 4 ? 17 : 1)
+               << " : index\n"
                << "config.def @ggml.linear_" << format
-               << "_q8_1_x4.output_capacity = 256 : index\n";
+               << "_q8_1_x4.output_capacity = " << (probe.tail ? 4096 : 256)
+               << " : index\n";
       source
-          << "config.def @ggml.quantize_q8_1_x4.group_capacity = 34 : index\n"
+          << "config.def @ggml.quantize_q8_1_x4.group_capacity = "
+          << (probe.tail ? 391 : 34) << " : index\n"
           << "command.def public @component.root() launch(%count: buffer, %input: buffer, %packed: buffer, %weights: buffer, %up: buffer, %output: buffer, %vweights: buffer, %koutput: buffer, %voutput: buffer) {\n"
           << "  %one = index.constant 1 : index\n"
           << "  %zero = index.constant 0 : index\n"
           << "  %origin = index.constant 0 : offset\n"
           << "  %fixed = scalar.constant -1 : i32\n"
-          << "  %K = index.constant 256 : index\n"
+          << "  %K = index.constant " << (probe.tail ? 2880 : 256)
+          << " : index\n"
           << "  %N = index.constant 256 : index\n"
           << "  %tag = index.constant " << (probe.gate_up ? 12 : 8)
           << " : index\n"
           << "  %B = index.constant " << (probe.gate_up ? 36864 : 69632)
           << " : index\n"
           << "  %weight = buffer.view %weights[%origin] : buffer -> view<[%B]xi8>\n";
-      if (probe.matrix) {
+      if (probe.tail) {
+        source
+            << "  %rows = index.constant 17 : index\n"
+            << "  %Q = index.constant 4096 : index\n"
+            << "  %KV = index.constant 512 : index\n"
+            << "  %qt = index.constant 6 : index\n"
+            << "  %vt = index.constant 8 : index\n"
+            << "  %QB = index.constant 8110080 : index\n"
+            << "  %KB = index.constant 1013760 : index\n"
+            << "  %VB = index.constant 1566720 : index\n"
+            << "  %qw = buffer.view %weights[%origin] : buffer -> view<[%QB]xi8>\n"
+            << "  %kw = buffer.view %up[%origin] : buffer -> view<[%KB]xi8>\n"
+            << "  %vw = buffer.view %vweights[%origin] : buffer -> view<[%VB]xi8>\n"
+            << "  template.apply<@llm.projection.policy_qkv>(%one,%rows,%K,%Q,%KV,%qt,%qt,%vt,%QB,%KB,%VB,%count,%input,%qw,%kw,%vw,%output,%koutput,%voutput) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%QB]xi8>,view<[%KB]xi8>,view<[%VB]xi8>,buffer,buffer,buffer)\n";
+      } else if (probe.matrix) {
         source
             << "  %rows = index.constant 17 : index\n"
             << "  %mt = index.constant 12 : index\n"
@@ -681,7 +755,7 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
       } else if (probe.qkv) {
         const bool iq = probe.qkv >= 4;
         const bool canonical =
-            probe.qkv == 2 || probe.qkv == 5 || probe.qkv == 7;
+            probe.tail || probe.qkv == 2 || probe.qkv == 5 || probe.qkv == 7;
         const int qt = probe.qkv == 1 || iq ? 12 : 8;
         const int qb = qt == 12 ? 36864 : 69632;
         source
@@ -742,7 +816,7 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
       Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                          loomc_module_release);
       EXPECT_EQ(succeeded, !probe.omit_dependency) << error;
-      if (succeeded && probe.qkv) {
+      if (succeeded && (probe.qkv || probe.tail)) {
         loomc_source_t *raw_printed = nullptr;
         status = loomc_module_serialize_text_to_source(
             module.get(), nullptr, loomc_allocator_system(), &raw_printed);
@@ -761,7 +835,7 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
           return n;
         };
         const bool canonical =
-            probe.qkv == 2 || probe.qkv == 5 || probe.qkv == 7;
+            probe.tail || probe.qkv == 2 || probe.qkv == 5 || probe.qkv == 7;
         EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_qk_compat_f32["),
                   canonical || probe.qkv >= 8 ? 0u : 1u)
             << text;
@@ -775,6 +849,14 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
                   : probe.qkv == 1 ? 0u
                                    : 1u)
             << text;
+        if (probe.tail) {
+          EXPECT_EQ(count("kernel.launch @llm.projection.pad_f32_rows["), 1u)
+              << text;
+          EXPECT_EQ(count("kernel.launch @ggml_linear_q5_0_q8_1_x4["), 2u)
+              << text;
+          EXPECT_EQ(count("kernel.launch @ggml_linear_q8_0_q8_1_x4["), 1u)
+              << text;
+        }
         if (probe.qkv >= 4)
           EXPECT_EQ(count("kernel.launch @ggml_linear_iq4_xs_q8_1_x4["), 1u)
               << text;
