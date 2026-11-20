@@ -560,6 +560,7 @@ cc_test(
     defines = ["LOOMIFY_QWEN3MOE_REAL_ASSETS=1"],
     tags = ["manual"],
     deps = [
+        ":gguf_numerical_builder",
         ":configuration",
         "//lib/loomify/testing:qwen3moe_fixture",
         "//tools/model:gguf_catalog",

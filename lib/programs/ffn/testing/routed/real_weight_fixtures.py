@@ -93,6 +93,7 @@ class Actual:
         require(
             self.stat.st_size == facts["file_size"], "source size differs from facts"
         )
+        self.sources = {}
         records = facts["tensors"]
         if isinstance(records, list):
             require(
@@ -119,11 +120,12 @@ class Actual:
                 and all(type(v) is int and v > 0 for v in record["dims"]),
                 f"invalid dimensions: {name}",
             )
+            _, source_stat = self.source_for(record)
             require(
                 1 <= record["rank"] <= 4
                 and record["offset"] >= 0
                 and record["bytes"] > 0
-                and record["offset"] + record["bytes"] <= self.stat.st_size,
+                and record["offset"] + record["bytes"] <= source_stat.st_size,
                 f"invalid range/rank: {name}",
             )
             match = re.fullmatch(r"blk\.(\d+)\.ffn_down_exps\.weight", name)
@@ -225,6 +227,34 @@ class Actual:
         )
         return record
 
+    def source_for(self, record):
+        # Local offsets belong to the original member. Single-file facts retain
+        # their existing top-level source/size fallback unchanged.
+        path = Path(record.get("source_asset", self.source))
+        expected_size = record.get("file_size", self.facts["file_size"])
+        if path not in self.sources:
+            self.sources[path] = path.stat()
+        snapshot = self.sources[path]
+        require(snapshot.st_size == expected_size, "member size differs from facts")
+        return path, snapshot
+
+    def verify_sources(self):
+        for path, snapshot in self.sources.items():
+            current = path.stat()
+            require(
+                all(
+                    getattr(current, key) == getattr(snapshot, key)
+                    for key in (
+                        "st_dev",
+                        "st_ino",
+                        "st_size",
+                        "st_mtime_ns",
+                        "st_ctime_ns",
+                    )
+                ),
+                "immutable source member changed during reads",
+            )
+
     def read(self, record, relative, size, row_ids):
         require(
             type(relative) is int
@@ -234,13 +264,16 @@ class Actual:
             and relative + size <= record["bytes"],
             "requested range outside tensor",
         )
-        with self.source.open("rb") as source:
+        source_path, _ = self.source_for(record)
+        with source_path.open("rb") as source:
             source.seek(record["offset"] + relative)
             data = source.read(size)
         require(len(data) == size, "short actual-weight read")
         self.ranges.append(
             {
                 "name": record["name"],
+                "source_asset": str(source_path),
+                "source_member": record.get("source_member", 0),
                 "relative_offset": relative,
                 "offset": record["offset"] + relative,
                 "bytes": size,
@@ -809,22 +842,22 @@ def emit_direct_composition(a, o):
     return "".join(out.lines)
 
 
-def emit_composition(a, o):
+def emit_composition(a, o, capacity=1):
     h, out = a.h, a.h.Emit()
     out.add(RMS)
     tensors = [
-        ("residual", 2048, "f32", "77.0"),
+        ("residual", capacity * 2048, "f32", "77.0"),
         ("gamma", 2048, "f32", "0.0"),
         ("router", 262144, "f32", "0.0"),
         ("count", 3, "i32", 0),
     ] + weight_tensors(a)
-    name = "real_composition"
+    name = "real_composition" + (f"_c{capacity}" if capacity != 1 else "")
     initialize(
         h,
         out,
         name,
         tensors,
-        {"residual": o["residual"], "gamma": o["gamma"]},
+        {"residual": o["residual"] * capacity, "gamma": o["gamma"]},
         {"router": [(0, o["router_bytes"])]}
         | {key: o[key + "_chunks"] for key in ("gate", "up", "down")},
     )
@@ -832,7 +865,7 @@ def emit_composition(a, o):
     out.command(
         name + ".actual",
         args,
-        f"""  %C = index.constant 1 : index
+        f"""  %C = index.constant {capacity} : index
   %E = index.constant 2048 : index
   %eps = scalar.constant {h.F(1e-6)!r} : f32
   %q4 = index.constant 12 : index
@@ -848,14 +881,23 @@ def emit_composition(a, o):
   template.apply<@llm.ffn.rms_routed>(%C,%E,%eps,%q4,%q4,%dt,%GB,%GB,%DB,%residual,%count,%nv,%rv,%gv,%uv,%dv) : (index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<128x2048xf32>,view<[%GB]xi8>,view<[%GB]xi8>,view<[%DB]xi8>)""",
     )
     out.func(name + ".expected", args)
-    values(out, "residual", enumerate(o["final"]), 2048)
+    values(
+        out,
+        "residual",
+        enumerate(o["final"] + o["residual"] * (capacity - 1)),
+        capacity * 2048,
+    )
     out.end()
-    scenario(h, out, name, tensors, ["residual"], exact={"residual": [(2, 2045)]})
+    exact = [(2, 2045)]
+    if capacity > 1:
+        exact.append((2048, (capacity - 1) * 2048))
+    scenario(h, out, name, tensors, ["residual"], exact={"residual": exact})
     # Reuse the same immutable rodata and production invocation for inactive
     # and invalid counts; every residual bit must remain the initialized value.
     arguments = ",".join("%" + key for key in args)
     types = ",".join("buffer" for _ in args)
-    for active in (0, -1, 2):
+    for active in ((0, -1, 2) if capacity == 1 else (0, -1, capacity + 1, capacity)):
+        full = active == capacity
         inactive = name + ("_negative" if active < 0 else f"_count{active}")
         out.func(inactive + ".init", args)
         out.add(f"  func.call @{name}.init({arguments}) : ({types})")
@@ -867,10 +909,15 @@ def emit_composition(a, o):
             f"  command.launch @{name}.actual({arguments}) : ({types})",
         )
         out.func(inactive + ".expected", args)
+        if full:
+            values(out, "residual", enumerate(o["final"] * capacity), capacity * 2048)
         out.end()
-        scenario(
-            h, out, inactive, tensors, ["residual"], exact={"residual": [(0, 2048)]}
+        spans = (
+            [(row * 2048 + 2, 2045) for row in range(capacity)]
+            if full
+            else [(0, capacity * 2048)]
         )
+        scenario(h, out, inactive, tensors, ["residual"], exact={"residual": spans})
     return "".join(out.lines)
 
 
@@ -927,19 +974,17 @@ def main():
     helpers = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helpers)
     facts_bytes = Path(facts_path).read_bytes()
-    actual = Actual(helpers, json.loads(facts_bytes), int(tag))
+    facts = json.loads(facts_bytes)
+    actual = Actual(helpers, facts, int(tag))
     observed = oracle(actual)
-    final_stat = actual.source.stat()
-    require(
-        all(
-            getattr(final_stat, key) == getattr(actual.stat, key)
-            for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        ),
-        "immutable source changed during reads",
-    )
+    actual.verify_sources()
     report = {
         "source_asset": str(actual.source),
         "file_size": actual.stat.st_size,
+        "source_members": [
+            {"source_asset": str(path), "file_size": snapshot.st_size}
+            for path, snapshot in actual.sources.items()
+        ],
         "facts_sha256": hashlib.sha256(facts_bytes).hexdigest(),
         "layer": actual.layer,
         "down_tag": actual.tag,
@@ -1032,6 +1077,18 @@ def main():
             else {"head.loom": emit_head(actual, observed)}
         ),
     }
+    if facts.get("witness_capacity") is not None:
+        require(
+            not actual.shared_operation and facts["witness_capacity"] == 3,
+            "batched actual RMS-routed witness requires capacity 3",
+        )
+        modules["composition-batched.loom"] = emit_composition(actual, observed, 3)
+        report["composition_row_coverage"] = {
+            "capacity": 3,
+            "active": [0, 1, 3],
+            "invalid": [-1, 4],
+            "oracle": "same frozen independent row repeated; inactive rows and output guards bitwise",
+        }
     if actual.shared_operation:
         report["coverage"] = (
             f"Shared {'caller-selected' if actual.preselected else 'router-selected'}{actual.fanout} full{actual.hidden} gate-up experts/down channels0,1,{actual.width-1}/composition; synthetic independent input; no family norm/sharedFFN/sequence/head/model claim"

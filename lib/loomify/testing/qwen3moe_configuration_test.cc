@@ -4,6 +4,12 @@
 #include "lib/loomify/testing/qwen3moe_fixture.h"
 #include "tools/model/gguf_catalog.h"
 #include "gtest/gtest.h"
+#ifdef LOOMIFY_QWEN3MOE_REAL_ASSETS
+#include "lib/loomify/gguf_model_builder.h"
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
+#endif
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -15,8 +21,7 @@
 
 namespace hrx::loomify_gguf {
 namespace {
-model::TensorBinding &Binding(model::ModelDescriptor &m,
-                              const std::string &role) {
+template <class Model> auto &Binding(Model &m, const std::string &role) {
   auto &bindings = m.layers.front().tensors;
   auto found = std::find_if(bindings.begin(), bindings.end(),
                             [&](const auto &b) { return b.role == role; });
@@ -32,6 +37,7 @@ void ExpectPreserved(const model::GgufCatalog &catalog,
     EXPECT_TRUE(names.insert(p.tensor.name).second) << p.tensor.name;
     const auto *t = model::FindTensor(catalog, p.tensor.name);
     ASSERT_NE(t, nullptr) << p.tensor.name;
+    EXPECT_EQ(p.tensor.source_member, t->source_member);
     EXPECT_EQ(p.tensor.rank, t->rank);
     EXPECT_EQ(p.tensor.normalized_extents, t->normalized_extents);
     EXPECT_EQ(p.tensor.absolute_offset, t->absolute_offset);
@@ -300,35 +306,22 @@ TEST(Qwen3MoeConfiguration,
 }
 #endif
 #ifdef LOOMIFY_QWEN3MOE_REAL_ASSETS
-void CheckActualHeader(const char *env, bool q8, uint64_t dense_width) {
-  SCOPED_TRACE(env);
-  const char *path = std::getenv(env);
-  ASSERT_NE(path, nullptr) << "explicit immutable GGUF fixture required: "
-                           << env;
-  ASSERT_NE(*path, '\0') << env;
-  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
-                                                     std::fclose);
-  ASSERT_TRUE(file) << path;
-  ASSERT_EQ(std::setvbuf(file.get(), nullptr, _IONBF, 0), 0);
-  model::GgufCatalog c;
-  model::ModelDescriptor m;
-  ConfigurationFacts facts;
-  std::string error;
-  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &c, &error)) << error;
+void CheckActualFacts(const model::GgufCatalog &c,
+                      const model::ModelDescriptor &m,
+                      const ConfigurationFacts &facts, bool q8,
+                      uint64_t dense_width, uint64_t context,
+                      double rope_base) {
   ASSERT_EQ(c.architecture, "qwen3moe");
   ASSERT_EQ(c.tensors.size(), 579u);
-  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
   ASSERT_EQ(m.layers.size(), 48u);
   EXPECT_EQ(m.embedding_width, 2048u);
   EXPECT_EQ(m.vocabulary_size, 151936u);
-  EXPECT_EQ(m.training_context, 262144u);
+  EXPECT_EQ(m.training_context, context);
   EXPECT_EQ(m.key_head_width, 128u);
   EXPECT_EQ(m.value_head_width, 128u);
-  EXPECT_EQ(m.rope.base, 1e7);
+  EXPECT_EQ(m.rope.base, rope_base);
   EXPECT_NEAR(m.rms_epsilon, 1e-6, 1e-12);
   EXPECT_FALSE(m.output_tied_to_embedding);
-  ASSERT_TRUE(DeriveConfiguration(m, path, {128, 512}, &facts, &error))
-      << error;
   ExpectConfiguration(m, facts, q8 ? 8 : 14);
   ExpectPreserved(c, facts);
   EXPECT_EQ(Binding(m, "expert_router").tensor.byte_size, 1048576u);
@@ -376,6 +369,82 @@ void CheckActualHeader(const char *env, bool q8, uint64_t dense_width) {
     if (g.role == "output")
       EXPECT_EQ(g.tensor.storage_type, q8 ? 8u : 14u);
   }
+}
+void CheckActualHeader(const char *env, bool q8, uint64_t dense_width) {
+  SCOPED_TRACE(env);
+  const char *path = std::getenv(env);
+  ASSERT_NE(path, nullptr) << "explicit immutable GGUF fixture required: "
+                           << env;
+  ASSERT_NE(*path, '\0') << env;
+  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
+                                                     std::fclose);
+  ASSERT_TRUE(file) << path;
+  ASSERT_EQ(std::setvbuf(file.get(), nullptr, _IONBF, 0), 0);
+  model::GgufCatalog c;
+  std::string error;
+  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &c, &error)) << error;
+  model::ModelDescriptor m;
+  ConfigurationFacts facts;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_TRUE(DeriveConfiguration(m, path, {128, 512}, &facts, &error))
+      << error;
+  CheckActualFacts(c, m, facts, q8, dense_width, 262144, 1e7);
+}
+TEST(Qwen3MoeConfigurationRealAssets, LegacySplitSetOwnsAll579Bindings) {
+  const char *directory = std::getenv("HRX_QWEN3MOE_LEGACY_DIR");
+  ASSERT_TRUE(directory && *directory)
+      << "explicit immutable legacy split directory required";
+  std::vector<std::string> paths;
+  std::vector<std::unique_ptr<FILE, decltype(&std::fclose)>> files;
+  std::vector<FILE *> borrowed;
+  for (unsigned i = 1; i <= 20; ++i) {
+    std::ostringstream name;
+    name << "qwen3-30b-a3b-q4_k_m-" << std::setfill('0') << std::setw(5) << i
+         << "-of-00020.gguf";
+    paths.push_back((std::filesystem::path(directory) / name.str()).string());
+    files.emplace_back(std::fopen(paths.back().c_str(), "rb"), &std::fclose);
+    ASSERT_TRUE(files.back()) << paths.back();
+    ASSERT_EQ(std::setvbuf(files.back().get(), nullptr, _IONBF, 0), 0);
+    borrowed.push_back(files.back().get());
+  }
+  model::GgufCatalogSet set;
+  std::string error;
+  ASSERT_TRUE(model::ReadGgufCatalogSet(borrowed, &set, &error)) << error;
+  std::unique_ptr<GgufModelBuilder> builder;
+  ASSERT_TRUE(GgufModelBuilder::OpenSplit(paths, &builder, &error)) << error;
+  const auto &m = builder->descriptor();
+  ConfigurationSettings settings{17, 512, paths};
+  ConfigurationFacts facts;
+  ASSERT_TRUE(DeriveConfiguration(m, paths[0], settings, &facts, &error))
+      << error;
+  CheckActualFacts(set.merged, m, facts, false, 6144, 40960, 1e6);
+  std::array<unsigned, 20> members{};
+  std::array<std::string, 20> digests{};
+  for (const auto &p : facts.parameters) {
+    const auto &t = p.tensor;
+    ASSERT_LT(t.source_member, paths.size());
+    EXPECT_EQ(p.source_asset,
+              std::filesystem::canonical(paths[t.source_member]).string());
+    EXPECT_EQ(p.source_asset, t.source_asset);
+    EXPECT_EQ(t.source_header_sha256.size(), 64u);
+    auto &digest = digests[t.source_member];
+    if (digest.empty())
+      digest = t.source_header_sha256;
+    EXPECT_EQ(digest, t.source_header_sha256);
+    const auto &member = set.members[t.source_member];
+    EXPECT_LE(t.absolute_offset + t.byte_size, member.file_size);
+    ++members[t.source_member];
+  }
+  for (size_t i = 0; i < members.size(); ++i)
+    EXPECT_EQ(members[i], set.members[i].tensors.size());
+  GgufBuildOptions options;
+  options.prefill_capacity = 17;
+  std::unique_ptr<GgufConfiguration> configured;
+  ASSERT_TRUE(builder->ConfigureNumerical(options, &configured, &error))
+      << error;
+  EXPECT_FALSE(configured->has_package_configuration());
+  EXPECT_NE(configured->configuration_source().find("@source_append"),
+            std::string::npos);
 }
 TEST(Qwen3MoeConfigurationRealAssets, Instruct2507HeaderAndAll579Bindings) {
   CheckActualHeader("HRX_QWEN3MOE_GGUF", false, 6144);

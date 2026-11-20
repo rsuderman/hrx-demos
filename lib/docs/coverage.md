@@ -440,7 +440,17 @@ the ordinary dense FFN metadata does not determine expert width. The
 cover the bounded model composition. Actual-weight checks sample selected
 expert intermediates and Q6_K/Q8_0 head rows; they do not establish full-model
 accuracy. The 2507 checkpoint has SOURCE/bytecode package and bounded Serve
-coverage. Both Coder publications have numerical facts/binding coverage but
+coverage. The original 20-shard Qwen3-30B-A3B Q4_K_M checkpoint also has
+public SOURCE and true-control-bytecode package and bounded AMD Serve coverage.
+Its 579 tensors across all 20 members retain local source ranges; all 48 layers
+preserve the original context40960 and RoPE base1e6. Exact original-template
+full-ID controls, selected actual Q4_K/Q6_K expert/router/RMS/residual/head
+witnesses and repeated-row C3 zero/partial/full-count guards pass in both forms.
+The Serve witness uses T17/C512, four generated tokens, chunked prompts longer
+than17, dependent decode, complete-history follow-up, reset/replay, accounting
+and public shutdown. This qualifies that exact split checkpoint, without a
+full-model accuracy, diverse-batch, throughput or shipping-wheel claim.
+Both Coder publications have numerical facts/binding coverage but
 remain blocked at their original chat-template export; they are not qualified
 full-model additions. The shared head consumes the generated physical output
 tag and existing policy selector: Q6_K retains compatible policy0 and Q8_0 uses
