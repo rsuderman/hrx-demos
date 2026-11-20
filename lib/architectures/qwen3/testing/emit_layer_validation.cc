@@ -42,12 +42,13 @@ int main(int argc, char **argv) {
   if (!model::ReadGgufCatalog(input.get(), &catalog, &error) ||
       !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
       (descriptor.family != "qwen3" && descriptor.family != "phi3" &&
-       descriptor.family != "mellum")) {
+       descriptor.family != "mellum" && descriptor.family != "laguna")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
   const bool mellum = descriptor.family == "mellum";
-  const uint64_t context_capacity = mellum ? 1152 : 128;
+  const bool laguna = descriptor.family == "laguna";
+  const uint64_t context_capacity = laguna ? 640 : mellum ? 1152 : 128;
   ConfigurationFacts config;
   if (!DeriveConfiguration(descriptor, argv[2], {17, context_capacity}, &config,
                            &error)) {
@@ -87,6 +88,14 @@ int main(int argc, char **argv) {
              "validated.mellum.attention7", "validated.mellum.layer27",
              "validated.mellum.ffn27",      "validated.mellum.attention27",
              "validated.mellum.window0",    "validated.mellum.window3"};
+  if (laguna)
+    roots = {"validated.laguna.layer0",     "validated.laguna.ffn0",
+             "validated.laguna.attention0", "validated.laguna.layer1",
+             "validated.laguna.ffn1",       "validated.laguna.attention1",
+             "validated.laguna.layer4",     "validated.laguna.ffn4",
+             "validated.laguna.attention4", "validated.laguna.qk8",
+             "validated.laguna.qk48",       "validated.laguna.window0",
+             "validated.laguna.window1"};
   const auto library = std::filesystem::path(argv[1]);
   auto product = (library / ("lib/architectures/" + descriptor.family +
                              "/layer_fixture.loombc"))
@@ -148,10 +157,16 @@ int main(int argc, char **argv) {
       layout << ",";
     layout << descriptor.layers[i].attention_window;
   }
+  layout << "],\"layer_query_heads\":[";
+  for (size_t i = 0; i < descriptor.layers.size(); ++i) {
+    if (i)
+      layout << ",";
+    layout << descriptor.layers[i].query_heads;
+  }
   layout << "],\"tensors\":[";
   bool first = true;
   for (const auto &tensor : catalog.tensors) {
-    if (!mellum && tensor.name.rfind("blk.0.", 0) != 0 &&
+    if (!mellum && !laguna && tensor.name.rfind("blk.0.", 0) != 0 &&
         tensor.name != "rope_factors_short.weight")
       continue;
     if (!first)
@@ -166,6 +181,35 @@ int main(int argc, char **argv) {
   }
   layout << "]}\n";
   ok = bool(layout) && ok;
+  if (laguna) {
+    loomc_module_t *routing = nullptr;
+    const auto route_product =
+        (library / "lib/architectures/laguna/routing_fixture.loombc").string();
+    if (!LinkConfiguredProducts(
+            context, workspace, config.source,
+            {route_product,
+             (library / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+             (library /
+              "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+                 .string()},
+            {"validated.laguna.route1", "validated.laguna.route4"}, true,
+            &routing, &error)) {
+      std::fprintf(stderr, "%s\n", error.c_str());
+      return 1;
+    }
+    for (auto format :
+         {LOOMC_SOURCE_FORMAT_TEXT, LOOMC_SOURCE_FORMAT_BYTECODE}) {
+      loomc_module_serialize_options_t serialize{};
+      serialize.format = format;
+      auto path = std::string(argv[3]) + "/configured_routes" +
+                  (format == LOOMC_SOURCE_FORMAT_TEXT ? ".loom" : ".loombc");
+      ok = Ok(loomc_module_serialize_to_path(
+               routing, &serialize, loomc_make_cstring_view(path.c_str()),
+               loomc_allocator_system())) &&
+           ok;
+    }
+    loomc_module_release(routing);
+  }
   loomc_module_release(module);
   loomc_workspace_release(workspace);
   loomc_context_release(context);

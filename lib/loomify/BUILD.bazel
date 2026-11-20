@@ -102,6 +102,7 @@ iree_cc_library(
         "//lib/architectures/qwen3:__pkg__",
         "//lib/architectures/phi3:__pkg__",
         "//lib/architectures/mellum:__pkg__",
+        "//lib/architectures/laguna:__pkg__",
         "//lib/architectures/qwen3moe:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
         "//lib/architectures/qwen35moe:__pkg__",
@@ -674,4 +675,24 @@ iree_cc_library(
 ) for name, real in [
     ("mellum_configuration_test", False),
     ("mellum_real_assets_test", True),
+]]
+
+[cc_test(
+    name = name,
+    size = "small",
+    srcs = ["//lib/loomify/testing:laguna_configuration_test.cc"],
+    copts = _CXXOPTS,
+    defines = ["LOOMIFY_LAGUNA_REAL_ASSETS=1"] if real else [],
+    tags = ["manual"] if real else [],
+    deps = [
+        ":configuration",
+        "//lib/loomify/testing:laguna_fixture",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+) for name, real in [
+    ("laguna_configuration_test", False),
+    ("laguna_real_assets_test", True),
 ]]

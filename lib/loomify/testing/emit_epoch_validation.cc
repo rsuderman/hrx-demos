@@ -38,13 +38,15 @@ int main(int argc, char **argv) {
   const auto &descriptor = builder->descriptor();
   if (descriptor.family != "llama" && descriptor.family != "qwen35" &&
       descriptor.family != "gemma3" && descriptor.family != "qwen3" &&
-      descriptor.family != "phi3" && descriptor.family != "mellum")
+      descriptor.family != "phi3" && descriptor.family != "mellum" &&
+      descriptor.family != "laguna")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];
   settings.prefill_capacity = 8;
   settings.context_capacity = 64;
-  if (descriptor.family == "gemma3" || descriptor.family == "mellum") {
+  if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
+      descriptor.family == "laguna") {
     uint64_t window = 0;
     for (const auto &layer : descriptor.layers)
       window = std::max(window, layer.attention_window);
@@ -118,7 +120,8 @@ int main(int argc, char **argv) {
          << ",\"hidden\":" << descriptor.embedding_width;
   if (const auto *decode = configuration->specialized_decode_root())
     layout << ",\"decode_root\":\"" << decode << "\"";
-  if (descriptor.family == "gemma3" || descriptor.family == "mellum") {
+  if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
+      descriptor.family == "laguna") {
     layout << ",\"layer_windows\":[";
     for (size_t i = 0; i < descriptor.layers.size(); ++i)
       layout << (i ? "," : "") << descriptor.layers[i].attention_window;

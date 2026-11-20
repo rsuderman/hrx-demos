@@ -366,7 +366,7 @@ full token IDs. Similar marker strings alone do not prove compatibility.
 | Logical model descriptor | [model_descriptor.h](../../tools/model/model_descriptor.h), [shared reader](../../tools/model/model_descriptor.cc), [family loaders](../../tools/model/architectures), [tensor-name helper](../../tools/model/tensor_names.h) | Llama, Qwen3, Qwen2, Qwen35, Gemma3, LFM3 and Spark role/shape/layer/state mapping; family loaders own metadata/layout differences, while loading and configuration share role-to-checkpoint-name spelling; logical admission is separate from numerical/provider support. Gemma effective local-window/global RoPE metadata is required and retained; Spark retains fused QKV and per-layer effective rotary widths, with zero inheriting the model width; other family restrictions remain explicit. [Tests](../../tools/model/testing/model_descriptor_test.cc). |
 | Generated configuration/bindings | [configuration.h](../loomify/configuration.h), [common producer](../loomify/configuration_internal.h), [family mappers](../loomify/architectures) | Numeric facts, named tensor bindings and pure layer data lookups for supported families. The common producer retains constructed-descriptor name/shape/encoding/range checks. Checked canonical projection and ordinary embedding facts own format-specific bounds and exact bytes; transactional binding retains role/name/rank/extents/ranges and rejects overlap before publication. Ordinary Llama/Gemma3/Qwen3/Qwen2/LFM3/Spark preparation uses one shared typed fact writer; numerical configuration symbols remain family-owned. Token/prefill capacities remain<=512; logical context capacity is separate. Gemma window/state witnesses derive context from the local window plus64 (576 for1B and1088 for12B); package context remains an explicit generation setting; family restrictions remain explicit. [Tests](../loomify/testing/configuration_test.cc). |
 | Architecture selection | [architectures.h](../loomify/architectures.h), [finite assembly entries](../architectures/assemblies.bzl), [resource BUILD inventory](../serving/BUILD.bazel) | Each entry selects explicit implementation/preparation/execution products, its data-only configuration mapper, fixed numerical publication-slot layout and existing context limit (Llama131072; others262144). Qwen3 and Qwen2 require the selected scaled-F16 projection product; Qwen35 requires H256 prefill. Geometry/encoding admission stays in the mapper and native providers. `architecture_selection` owns these policies; configuration/token-policy facades depend on it, while generic native linking depends only on `architecture_types`. |
-| Source publication facts | [publication.h](../loomify/publication.h), [source profiles and slot emitter](../loomify/publication.cc) | Numerical architecture selects only fixed publication-slot layout/config prefix. Central known source profiles resolve declared EOS and unique requested pieces through one bounded GGUF vocabulary scan; separate layout emission preserves exact ordered config slots and commits owned facts transactionally. Llama3 and plain ChatML share the three-slot kernel but have distinct source profiles/canonical terminal indices. The Llama header profile may alias an absent EOM slot to the resolved EOT only after a complete successful scan; end-of-text, EOT, declared EOS and every marker required by the actual template remain mandatory. Present EOM retains its own identity; Qwen2/Qwen3 use text+turn slots, Gemma uses role-bound EOS+turn slots, Spark uses one declared-EOS slot without fabricated secondary stops, and Qwen35 is host-managed with no FILE/vocabulary requirement. Unspecified/invalid layouts reject. No recognized chat-template, external/native tokenizer or full vocabulary retention is required for numerical-only generation; package binding independently verifies every raw identity and canonical terminal. [Token-policy tests](../loomify/testing/token_policy_test.cc) cover layouts, source errors, duplicate vocabulary, canonical EOS distinction and output preservation; [public builder tests](../loomify/testing/public_builder_test.cc) retain sparse numerical-only and unsupported-template construction. |
+| Source publication facts | [publication.h](../loomify/publication.h), [source profiles and slot emitter](../loomify/publication.cc) | Numerical architecture selects only fixed publication-slot layout/config prefix. Central known source profiles resolve declared EOS and unique requested pieces through one bounded GGUF vocabulary scan; separate layout emission preserves exact ordered config slots and commits owned facts transactionally. Llama3 and plain ChatML share the three-slot kernel but have distinct source profiles/canonical terminal indices. The Llama header profile may alias an absent EOM slot to the resolved EOT only after a complete successful scan; end-of-text, EOT, declared EOS and every marker required by the actual template remain mandatory. Present EOM retains its own identity; Qwen2/Qwen3 use text+turn slots, Laguna resolves declared `〈|EOS|〉` and canonical `</assistant>` into the existing text+turn slots with distinct EOS/terminal indices; Gemma uses role-bound EOS+turn slots, Spark uses one declared-EOS slot without fabricated secondary stops, and Qwen35 is host-managed with no FILE/vocabulary requirement. Unspecified/invalid layouts reject. No recognized chat-template, external/native tokenizer or full vocabulary retention is required for numerical-only generation; package binding independently verifies every raw identity and canonical terminal. [Token-policy tests](../loomify/testing/token_policy_test.cc) cover layouts, source errors, duplicate vocabulary, canonical EOS distinction and output preservation; [public builder tests](../loomify/testing/public_builder_test.cc) retain sparse numerical-only and unsupported-template construction. |
 | Builder / native link / materialization | [Public API](../loomify/gguf_model_builder.h), [linking](../loomify/linking.cc), [maintained passes](../loomify/materialize.loom) | Open -> Configure -> BuildModule/WriteModule or WritePackage. Configuration can be inspected before product loading; numerical-only generation is independent of chat/tokenizer admission. [Builder tests](../loomify/testing/public_builder_test.cc). |
 | Package writer / converter | [package.cc](../loomify/package.cc), [CLI](../../tools/loomify-gguf/main.cc), [guide](gguf-export.md) | Five-file source/BC Serve package, external GGUF/tokenizer references, safe new-directory publication. Use the existing path for a new family. [Package tests](../loomify/testing/package_test.cc). |
 
@@ -456,6 +456,37 @@ controls and ordinary SOURCE/bytecode Serve are qualified separately from
 numerical components; unsupported custom tool-result content parts remain a
 native host admission boundary. These checks do not establish broad model
 accuracy, performance, media support or a different device backend.
+
+Laguna XS uses its [reader](../../tools/model/architectures/laguna.cc),
+[mapper](../loomify/architectures/laguna.cc) and authored
+[family sequence](../architectures/laguna/model.loom). Per-layer facts preserve
+E2048/H128/KV8 with global QH48/partialR64/YaRN32 and local
+QH64/fullR128/plain rotary/window512. Weighted Q/K head RMS covers all128
+channels; the partial global tail is normalized without rotary amplification.
+Its thin [rotary](../programs/laguna/rotary.loom) and
+[softplus head-gate window](../programs/laguna/window.loom) adapters call shared
+RMS/rotary/window math. Q8 gate logits come from the same normalized rows as
+QKV; their per-head softplus multiplies attention before Q6_K output projection.
+The leading dense F8192/Q4_K layer precedes routed F512/256-expert/top8 layers.
+Those call existing corrected-sigmoid selection and selected experts, alongside
+always-on shared F512/Q8_0 SwiGLU; there is no learned shared scalar gate.
+Correction bias ranks sigmoid probabilities while combination uses unbiased
+selected probabilities normalized then multiplied by2.5. Both branches sum
+before one actual residual update. Native
+[facts tests](../loomify/testing/laguna_configuration_test.cc) check original
+ranks/ranges and malformed profiles; test-only
+[layer/adapter](../architectures/laguna/testing/layer_roots.loom) and
+[frozen-input route](../architectures/laguna/testing/routing_roots.loom) roots
+expose the corresponding bounded numerical seams. Routing readback for frozen
+inputs is separate from internal whole-layer routing. The shared state helper
+selects the actual first local layer for its inclusion witness, preserving
+full pooled history for global layers. Public packages retain original template
+and tokenizer identities; component availability does not imply broad accuracy,
+performance, media, drafting or alternate-backend qualification. Laguna's
+current checkpoint qualifies numerical composition and original-template
+controls; full Serve remains unqualified because an ordinary long prompt reaches
+the pinned native tokenizer's retained-byte finalization failure. Shortening
+that request or replacing the supplied tokenizer is not qualification of it.
 
 ## Qualification boundaries
 

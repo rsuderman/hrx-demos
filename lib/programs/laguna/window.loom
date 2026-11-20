@@ -1,0 +1,80 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// H128 softplus head gate/window scheduling only; shared row_window_f32 owns attention math.
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+func.decl pure @loomify.config.layer_info(%layer: index) -> (index, index, index, index)
+
+template.decl @llm.attention.row_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %scale: f32, %position: i32, %head: index, %lane: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
+
+kernel.def @laguna.attention_rows_h128(%rows0: index, %query_heads0: index, %kv_heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %query_heads0 [range(%query_heads0, 1, 128)] : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%kv_heads0: index, %layer0: index, %layers: index, %logical_capacity: index, %pool_capacity: index, %attention_scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer) {
+  %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layers)] : index
+  %pool = index.assume %pool_capacity [range(%pool_capacity, 0, 4194304), multiple_of(%pool_capacity, 64)] : index
+  %qheads0 = kernel.workgroup.count<x> : index
+  %qheads = index.assume %qheads0 [range(%qheads0, 1, 128)] : index
+  %rows0 = kernel.workgroup.count<y> : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %h = index.constant 128 : index
+  %kheads = index.assume %kv_heads0 [range(%kv_heads0, 1, 128)] : index
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %qheads)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 262144)] : index
+  %valid, %position0 = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  %qwidth = index.mul %qheads, %h : index
+  scf.if %valid {
+    %position = index.assume %position0 [range(%position0, 0, 262143), lt(%position0, %capacity)] : index
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    %two = index.constant 2 : index
+    %half_bytes = index.constant 2 : offset
+    %pooled = index.cmp ne, %pool, %zero : index
+    %physical_capacity0 = scf.select %pooled, %pool, %capacity : index
+    %physical_capacity = index.assume %physical_capacity0 [range(%physical_capacity0, 1, 4194304)] : index
+    %kv = index.mul %kheads, %h : index
+    %row_bytes = index.scale %kv, %half_bytes : index, offset -> offset
+    %stride = index.scale %physical_capacity, %row_bytes : index, offset -> offset
+    %key_plane = index.mul %layer, %two : index
+    %value_plane = index.add %key_plane, %one : index
+    %key_add = index.scale %key_plane, %stride : index, offset -> offset
+    %value_add = index.scale %value_plane, %stride : index, offset -> offset
+    %key_origin = index.add %cache_base, %key_add : offset
+    %value_origin = index.add %cache_base, %value_add : offset
+    %word = index.constant 4 : offset
+    %query_bytes = index.scale %qwidth, %word : index, offset -> offset
+    %query_origin = index.scale %row, %query_bytes : index, offset -> offset
+    %position32 = index.cast %position : index to i32
+    %no_gate = scalar.constant false : i1
+    %layer_qh, %layer_qwidth, %window, %local = func.call pure @loomify.config.layer_info(%layer) : (index) -> (index, index, index, index)
+    template.apply<@llm.attention.row_window_f32>(%qheads, %kheads, %h, %qwidth, %kv, %capacity, %window, %pool, %map_origin, %query_origin, %query_origin, %key_origin, %value_origin, %map, %attention_scale, %position32, %head, %lane, %no_gate, %query, %query, %cache, %cache, %output) : (index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+    %origin = index.constant 0 : offset
+    %gates = buffer.view %gate_logits[%origin] : buffer -> view<[%rows]x[%qheads]xf32>
+    %logit = view.load %gates[%row, %head] : view<[%rows]x[%qheads]xf32> -> f32
+    %gate = scalar.softplusf<afn> %logit : f32
+    %base = index.mul %head, %h : index
+    %element0 = index.add %base, %lane : index
+    %element = index.assume %element0 [lt(%element0, %qwidth)] : index
+    %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%qwidth]xf32>
+    %plain = view.load %out[%row, %element] : view<[%rows]x[%qwidth]xf32> -> f32
+    %gated = scalar.mulf %plain, %gate : f32
+    view.store %gated, %out[%row, %element] : f32, view<[%rows]x[%qwidth]xf32>
+  } else {
+    %origin = index.constant 0 : offset
+    %base = index.mul %head, %h : index
+    %element0 = index.add %base, %lane : index
+    %element = index.assume %element0 [range(%element0, 0, 16383), lt(%element0, %qwidth)] : index
+    %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%qwidth]xf32>
+    %zero = scalar.constant 0.0 : f32
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%qwidth]xf32>
+  }
+  kernel.return
+}

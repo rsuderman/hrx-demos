@@ -322,6 +322,7 @@ cc_binary(
         "//lib/architectures/qwen3:implementation",
         "//lib/architectures/phi3:implementation",
         "//lib/architectures/mellum:implementation",
+        "//lib/architectures/laguna:implementation",
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
@@ -461,4 +462,14 @@ cc_test(
         "//tools/model:model_descriptor",
         "@googletest//:gtest_main",
     ],
+)
+
+exports_files(["laguna_configuration_test.cc"])
+
+iree_cc_library(
+    name = "laguna_fixture",
+    testonly = True,
+    hdrs = ["laguna_fixture.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//tools/model:model_descriptor"],
 )

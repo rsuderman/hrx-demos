@@ -56,6 +56,10 @@ bool SelectSourceProfile(PublicationLayout layout,
     }
     break;
   case PublicationLayout::kTextAndTurn:
+    if (identity.piece == u8"〈|EOS|〉") {
+      *profile = {{identity.piece, "</assistant>"}, 1, 0};
+      return true;
+    }
     if (identity.piece == "<|end|>") {
       *profile = {{"<|endoftext|>", "<|end|>"}, 1, 1};
       return true;

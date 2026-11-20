@@ -1,0 +1,33 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @runner.laguna.prefill_token_count : index
+
+template.decl @llm.routing.sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
+
+command.def @laguna.fixture.route(%layer: index) launch(%parameters: buffer, %input: buffer, %count: buffer, %ids: buffer, %weights: buffer) {
+  %rows = config.get @runner.laguna.prefill_token_count : index
+  %hidden = index.constant 2048 : index
+  %experts = index.constant 256 : index
+  %top = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %count_view = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %input_view = buffer.view %input[%origin] : buffer -> view<[%rows]x2048xf32>
+  %ids_view = buffer.view %ids[%origin] : buffer -> view<[%rows]x8xi32>
+  %weights_view = buffer.view %weights[%origin] : buffer -> view<[%rows]x8xf32>
+  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<256x2048xf32>
+  %bias = command.parameter %parameters, "blk.{}.exp_probs_b.bias"[%layer] : view<256xf32>
+  template.apply<@llm.routing.sigmoid_bias_top8>(%rows, %hidden, %experts, %top, %count_view, %input_view, %router, %bias, %ids_view, %weights_view) : (index, index, index, index, view<3xi32>, view<[%rows]x2048xf32>, view<256x2048xf32>, view<256xf32>, view<[%rows]x8xi32>, view<[%rows]x8xf32>)
+  command.return
+}
+
+command.def public @validated.laguna.route1() launch(%parameters: buffer, %input: buffer, %count: buffer, %ids: buffer, %weights: buffer) {
+  %layer = index.constant 1 : index
+  command.launch @laguna.fixture.route[%layer](%parameters, %input, %count, %ids, %weights) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.laguna.route4() launch(%parameters: buffer, %input: buffer, %count: buffer, %ids: buffer, %weights: buffer) {
+  %layer = index.constant 4 : index
+  command.launch @laguna.fixture.route[%layer](%parameters, %input, %count, %ids, %weights) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

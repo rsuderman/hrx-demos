@@ -125,11 +125,11 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
     family = layout["family"]
-    assert family in ("llama", "qwen35", "gemma3", "qwen3", "phi3", "mellum")
+    assert family in ("llama", "qwen35", "gemma3", "qwen3", "phi3", "mellum", "laguna")
     qwen = family == "qwen35"
     gemma = family == "gemma3"
-    mellum = family == "mellum"
-    windowed = gemma or mellum
+    routed_window = family in ("mellum", "laguna")
+    windowed = gemma or routed_window
     context = layout["context"]
     local_window = max(layout["layer_windows"]) if windowed else 0
     assert context % 64 == 0
@@ -143,7 +143,11 @@ def main():
             context in (64, 4096)
             if family == "phi3"
             else context
-            == (local_window + 128 if mellum else local_window + 64 if gemma else 64)
+            == (
+                local_window + 128
+                if routed_window
+                else local_window + 64 if gemma else 64
+            )
         )
         assert not args.decode_root
     hidden = layout["hidden"]
@@ -187,7 +191,7 @@ def main():
     assert vocabulary > 400
     page_count = context // 64
     page_map = [
-        ((page + 3) % page_count if args.specialized_qwen or mellum else page)
+        ((page + 3) % page_count if args.specialized_qwen or routed_window else page)
         for page in range(page_count)
     ]
 
@@ -261,19 +265,29 @@ def main():
             "criteria": f"P{local_window - 1}/N3 then dependent P{local_window + 2}/N1; excluded local KV invariance and included lower-edge sensitivity",
         }
 
-    if mellum:
-        assert layout["layer_windows"] == [1024 if i % 4 != 3 else 0 for i in range(28)]
-        assert layout["layer_rope_bases"] == [500000] * 28
-        assert layout["rope_scaling_factor"] == 16
-        assert plane_count == 56 and plane_token_bytes == 1024
+    if routed_window:
+        if family == "mellum":
+            assert layout["layer_windows"] == [
+                1024 if i % 4 != 3 else 0 for i in range(28)
+            ]
+            assert layout["layer_rope_bases"] == [500000] * 28
+            assert layout["rope_scaling_factor"] == 16
+            assert plane_count == 56 and plane_token_bytes == 1024
+        else:
+            assert layout["layer_windows"] == [512 if i % 4 else 0 for i in range(40)]
+            assert layout["layer_rope_bases"] == [
+                10000 if i % 4 else 500000 for i in range(40)
+            ]
+            assert layout["rope_scaling_factor"] == 32
+            assert plane_count == 80 and plane_token_bytes == 2048
         record["window_validation"] = {
             "layer_windows": layout["layer_windows"],
             "layer_rope_bases": layout["layer_rope_bases"],
             "page_map": page_map,
             "local_rotary_factor": 1,
-            "global_rotary_factor": 16,
+            "global_rotary_factor": layout["rope_scaling_factor"],
             "numerical_oracle": "separate owned H128 wrapper/shared window oracle; this gate proves actual model routing/state",
-            "criteria": "P1023/N3 then dependent P1026/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset",
+            "criteria": f"P{local_window-1}/N3 then dependent P{local_window+2}/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset",
         }
 
     def publish():
@@ -547,7 +561,7 @@ def main():
                     actual[1][active_end:residual_bytes]
                     == residual[active_end:residual_bytes]
                 ), (form, name, "inactive residual")
-            if family in ("qwen3", "phi3", "mellum") and not rejected:
+            if family in ("qwen3", "phi3", "mellum", "laguna") and not rejected:
                 # The ordinary gather defines every inactive logical row as zero.
                 active_end = (active_begin + len(tokens)) * hidden * 4
                 assert actual[1][active_end:residual_bytes] == bytes(
@@ -832,7 +846,14 @@ def main():
             # Position3 is the included lower edge. Change only the first local
             # layer's V row so full-model sensitivity has one unambiguous cause.
             included = bytearray(window_state)
-            offset = kv_begin + (context + physical_position(3)) * plane_token_bytes
+            first_local = next(
+                i for i, width in enumerate(layout["layer_windows"]) if width
+            )
+            offset = (
+                kv_begin
+                + ((2 * first_local + 1) * context + physical_position(3))
+                * plane_token_bytes
+            )
             included[offset : offset + plane_token_bytes] = struct.pack(
                 "<" + "e" * width, *([8.0] * width)
             )
@@ -881,7 +902,7 @@ def main():
                 }
             )
             publish()
-            if mellum:
+            if routed_window:
                 fresh, _ = run("fresh_origin", 0, 0, 0, [100, 200, 300], initial_state)
                 reset, _ = run(
                     "dirty_reset_after_window", 0, 0, 0, [100, 200, 300], window_state
