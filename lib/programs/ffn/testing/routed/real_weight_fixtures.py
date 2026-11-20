@@ -44,14 +44,27 @@ class Actual:
     def __init__(self, helpers, facts, tag):
         self.h = helpers
         self.facts = facts
-        require(tag in (12, 14), "DOWN_TAG must be 12 or 14")
+        geometry = facts.get("expert_geometry")
+        self.geometry_only = geometry is not None
         require(
-            facts["architecture"] in ("qwen3moe", "qwen35moe"),
+            not self.geometry_only or geometry == [2304, 896, 64, 8],
+            "unsupported exact expert geometry",
+        )
+        self.width = 2304 if self.geometry_only else 2048
+        require(
+            tag in ((8, 6) if self.geometry_only else (12, 14)),
+            "unsupported finite-profile down tag",
+        )
+        require(
+            self.geometry_only or facts["architecture"] in ("qwen3moe", "qwen35moe"),
             "unsupported routed witness architecture",
         )
         self.g1 = facts["architecture"] == "qwen35moe"
+        self.shared_operation = self.g1 or self.geometry_only
         require(not self.g1 or tag == 12, "G1 cached witness has Q4 down")
-        self.hidden, self.experts = (512, 256) if self.g1 else (768, 128)
+        self.hidden, self.experts = (
+            (896, 64) if self.geometry_only else (512, 256) if self.g1 else (768, 128)
+        )
         self.source = Path(facts["source_asset"])
         self.stat = self.source.stat()
         require(
@@ -94,33 +107,65 @@ class Actual:
             if match and record["tag"] == tag:
                 candidates.append(int(match[1]))
         require(candidates, f"no actual layer with expert_down tag {tag}")
-        self.layer = min(candidates)
+        self.layer = facts.get("witness_layer", min(candidates))
+        require(
+            self.layer in candidates,
+            "requested witness layer has incompatible down tag",
+        )
         prefix = f"blk.{self.layer}."
-        self.norm = self.record(
-            prefix + ("post_attention_norm.weight" if self.g1 else "ffn_norm.weight"),
-            0,
-            [2048],
-            "norm",
+        self.norm = (
+            None
+            if self.geometry_only
+            else self.record(
+                prefix
+                + ("post_attention_norm.weight" if self.g1 else "ffn_norm.weight"),
+                0,
+                [self.width],
+                "norm",
+            )
         )
         self.router = self.record(
-            prefix + "ffn_gate_inp.weight", 0, [2048, self.experts], "router"
+            prefix + "ffn_gate_inp.weight", 0, [self.width, self.experts], "router"
         )
         self.gate = self.record(
             prefix + "ffn_gate_exps.weight",
-            12,
-            [2048, self.hidden, self.experts],
+            (
+                self.records[prefix + "ffn_gate_exps.weight"]["tag"]
+                if self.geometry_only
+                else 12
+            ),
+            [self.width, self.hidden, self.experts],
             "gate",
         )
         self.up = self.record(
-            prefix + "ffn_up_exps.weight", 12, [2048, self.hidden, self.experts], "up"
+            prefix + "ffn_up_exps.weight",
+            (
+                self.records[prefix + "ffn_up_exps.weight"]["tag"]
+                if self.geometry_only
+                else 12
+            ),
+            [self.width, self.hidden, self.experts],
+            "up",
         )
         self.down = self.record(
             prefix + "ffn_down_exps.weight",
             tag,
-            [self.hidden, 2048, self.experts],
+            [self.hidden, self.width, self.experts],
             "down",
         )
-        self.output_norm = self.record("output_norm.weight", 0, [2048], "output_norm")
+        if self.geometry_only:
+            require(
+                self.gate["tag"] in self.h.GATE_TAGS
+                and self.up["tag"] in self.h.GATE_TAGS,
+                "unsupported actual gate/up tag",
+            )
+            self.output_norm = self.output = None
+            self.vocabulary = 0
+            self.head_tag = None
+            return
+        self.output_norm = self.record(
+            "output_norm.weight", 0, [self.width], "output_norm"
+        )
         output = self.records["output.weight"]
         require(output["tag"] in (8, 14), "actual output must be Q8_0 or Q6_K")
         self.vocabulary = output["dims"][1]
@@ -237,17 +282,26 @@ def rms(h, values, gamma):
 
 def oracle(actual):
     h = actual.h
-    residual = [h.F(0.001 * ((ch % 17) - 8)) for ch in range(2048)]
-    gamma, norm_bytes = ([1.0] * 2048, b"") if actual.g1 else actual.floats(actual.norm)
+    residual = [h.F(0.001 * ((ch % 17) - 8)) for ch in range(actual.width)]
+    gamma, norm_bytes = (
+        ([1.0] * actual.width, b"")
+        if actual.shared_operation
+        else actual.floats(actual.norm)
+    )
     router, router_bytes = actual.floats(actual.router)
     # G1 proves the shared numerical operation, not Qwen35 family norm order.
     normalized = (
-        [h.F(((ch % 17) - 8) / 8) for ch in range(2048)]
-        if actual.g1
+        [h.F(((ch % 17) - 8) / 8) for ch in range(actual.width)]
+        if actual.shared_operation
         else rms(h, residual, gamma)
     )
     logits = [
-        h.F(math.fsum(normalized[ch] * router[e * 2048 + ch] for ch in range(2048)))
+        h.F(
+            math.fsum(
+                normalized[ch] * router[e * actual.width + ch]
+                for ch in range(actual.width)
+            )
+        )
         for e in range(actual.experts)
     ]
     exponentials = [math.exp(value - max(logits)) for value in logits]
@@ -268,26 +322,38 @@ def oracle(actual):
     packed_input = actual.quantize(normalized)
     gate_values, up_values, hidden, down_values = [], [], [], []
     gate_chunks, up_chunks, down_chunks = [], [], []
-    row_bytes = 2048 // 256 * 144
+    gate_tag, up_tag = actual.gate["tag"], actual.up["tag"]
+    gate_row_bytes = actual.width // h.BLOCKS[gate_tag][0] * h.BLOCKS[gate_tag][1]
+    up_row_bytes = actual.width // h.BLOCKS[up_tag][0] * h.BLOCKS[up_tag][1]
     down_row_bytes = actual.hidden // h.BLOCKS[actual.tag][0] * h.BLOCKS[actual.tag][1]
     for expert in ids:
-        origin = expert * actual.hidden * row_bytes
+        gate_origin = expert * actual.hidden * gate_row_bytes
+        up_origin = expert * actual.hidden * up_row_bytes
         gate_data = actual.read(
-            actual.gate, origin, actual.hidden * row_bytes, [expert, "all_hidden"]
+            actual.gate,
+            gate_origin,
+            actual.hidden * gate_row_bytes,
+            [expert, "all_hidden"],
         )
         up_data = actual.read(
-            actual.up, origin, actual.hidden * row_bytes, [expert, "all_hidden"]
+            actual.up, up_origin, actual.hidden * up_row_bytes, [expert, "all_hidden"]
         )
-        gate_chunks.append((origin, gate_data))
-        up_chunks.append((origin, up_data))
+        gate_chunks.append((gate_origin, gate_data))
+        up_chunks.append((up_origin, up_data))
         g = [
             actual.dot(
-                gate_data[ch * row_bytes : (ch + 1) * row_bytes], 12, packed_input
+                gate_data[ch * gate_row_bytes : (ch + 1) * gate_row_bytes],
+                gate_tag,
+                packed_input,
             )
             for ch in range(actual.hidden)
         ]
         u = [
-            actual.dot(up_data[ch * row_bytes : (ch + 1) * row_bytes], 12, packed_input)
+            actual.dot(
+                up_data[ch * up_row_bytes : (ch + 1) * up_row_bytes],
+                up_tag,
+                packed_input,
+            )
             for ch in range(actual.hidden)
         ]
         # Stable scalar SiLU, followed by one F32 hidden rounding.
@@ -305,8 +371,8 @@ def oracle(actual):
         numeric_range(values)
         packed_hidden = actual.quantize(values)
         down = []
-        for ch in (0, 1, 2047):
-            relative = (expert * 2048 + ch) * down_row_bytes
+        for ch in (0, 1, (actual.width - 1)):
+            relative = (expert * actual.width + ch) * down_row_bytes
             data = actual.read(actual.down, relative, down_row_bytes, [expert, ch])
             down_chunks.append((relative, data))
             down.append(actual.dot(data, actual.tag, packed_hidden))
@@ -321,11 +387,11 @@ def oracle(actual):
             value = h.fmadd(weights[index], down_values[index][ch], value)
         combined.append(value)
     head_input, head_chunks, head_values = [], [], []
-    if not actual.g1:
+    if not actual.shared_operation:
         # Projection-only conditioning: d=1/128, inverse128 and codes exactly
         # {-127,0,127} in every32 group under both native dense pack policies.
         # This avoids equating MMVQ reciprocal with expert division arithmetic.
-        head_input = [h.F(((ch % 3) - 1) * (127 / 128)) for ch in range(2048)]
+        head_input = [h.F(((ch % 3) - 1) * (127 / 128)) for ch in range(actual.width)]
         packed_head = actual.quantize(head_input)
         require(
             set(packed_head[0]) == {-127, 0, 127}
@@ -333,7 +399,7 @@ def oracle(actual):
             "head pack conditioning changed",
         )
         head_row_bytes = (
-            2048 // h.BLOCKS[actual.head_tag][0] * h.BLOCKS[actual.head_tag][1]
+            actual.width // h.BLOCKS[actual.head_tag][0] * h.BLOCKS[actual.head_tag][1]
         )
         head_chunks, head_values = [], []
         for ch in (0, 1, actual.vocabulary - 1):
@@ -342,7 +408,7 @@ def oracle(actual):
             head_chunks.append((relative, data))
             head_values.append(actual.dot(data, actual.head_tag, packed_head))
     final = list(residual)
-    for ch, value in zip((0, 1, 2047), combined):
+    for ch, value in zip((0, 1, (actual.width - 1)), combined):
         final[ch] = h.F(final[ch] + value)
     return dict(
         residual=residual,
@@ -454,10 +520,10 @@ def scenario(h, out, name, tensors, outputs, selected=None, exact=None):
 
 
 PACK = "kernel.decl @llm.experts.pack_split_q8(%R:index,%K:index,%M:index) launch(%R0:index,%K0:index,%M0:index,%count:buffer,%x:buffer,%packed:buffer)"
-ROUTE = "kernel.decl @routed.observe_route(%C:index,%X:index) launch(%C0:index,%X0:index,%x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer,%logits:buffer,%probabilities:buffer)"
+ROUTE = "kernel.decl @routed.observe_route(%C:index,%X:index,%D:index) launch(%C0:index,%X0:index,%D0:index,%x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer,%logits:buffer,%probabilities:buffer)"
 OBSERVE = "kernel.decl @routed.observe_gate_up(%N:index,%R:index,%K:index,%X:index) launch(%N0:index,%R0:index,%K0:index,%X0:index,%count:buffer,%ids:buffer,%packed:buffer,%gate:buffer,%up:buffer,%hidden:buffer,%gate_values:buffer,%up_values:buffer)"
 DOWN = "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%X:index,%T:index,%M:index,%tag:index,%bytes:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%out:buffer)"
-COMBINE = "kernel.decl @llm.routing.weighted_top8(%C:index) launch(%C0:index,%count:buffer,%ys:buffer,%weights:buffer,%out:buffer)"
+COMBINE = "kernel.decl @llm.routing.weighted_top8(%C:index,%D:index) launch(%C0:index,%D0:index,%count:buffer,%ys:buffer,%weights:buffer,%out:buffer)"
 RMS = "template.decl @llm.ffn.rms_routed(%C:index,%E:index,%eps:f32,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,%router:view<128x2048xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)"
 HEAD = "template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%E:index,%V:index,%tag:index,%bytes:index,%count:buffer,%x:buffer,%weight:view<[%bytes]xi8>,%out:buffer)"
 
@@ -484,11 +550,11 @@ def initialize(h, out, name, tensors, scalar_inputs, blobs):
 
 
 def emit_router(a, o):
-    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts)
+    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts, model_width=a.width)
     out.add(ROUTE)
     tensors = [
-        ("x", 2048, "f32", "0.0"),
-        ("router", a.experts * 2048, "f32", "0.0"),
+        ("x", a.width, "f32", "0.0"),
+        ("router", a.experts * a.width, "f32", "0.0"),
         ("count", 3, "i32", 0),
         ("ids", 8, "i32", 99),
         ("weights", 8, "f32", "99.0"),
@@ -508,7 +574,7 @@ def emit_router(a, o):
     out.command(
         name + ".actual",
         args,
-        "  %C = index.constant 1 : index\n  kernel.launch @routed.observe_route[%C,%profile_X](%C,%profile_X,%x,%router,%count,%ids,%weights,%logits,%probabilities) : [index,index](index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer)",
+        "  %C = index.constant 1 : index\n  kernel.launch @routed.observe_route[%C,%profile_X,%profile_D](%C,%profile_X,%profile_D,%x,%router,%count,%ids,%weights,%logits,%probabilities) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer)",
     )
     out.func(name + ".expected", args)
     for key in ("ids", "weights", "logits", "probabilities"):
@@ -528,12 +594,20 @@ def weight_tensors(a):
 
 
 def emit_experts(a, o):
-    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts)
-    for declaration in (PACK, OBSERVE, DOWN, COMBINE):
+    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts, model_width=a.width)
+    observer_symbol = h.paired_symbol(
+        a.gate["tag"], a.up["tag"], observed=True, model_width=a.width
+    )
+    for declaration in (
+        PACK,
+        OBSERVE.replace("@routed.observe_gate_up(", "@" + observer_symbol + "("),
+        DOWN,
+        COMBINE,
+    ):
         out.add(declaration)
     tensors = (
         [
-            ("x", 2048, "f32", "0.0"),
+            ("x", a.width, "f32", "0.0"),
             ("ids", 8, "i32", 0),
             ("weights", 8, "f32", "0.0"),
             ("count", 3, "i32", 0),
@@ -545,8 +619,8 @@ def emit_experts(a, o):
                 ("gate_values", 8 * a.hidden),
                 ("up_values", 8 * a.hidden),
                 ("hidden", 8 * a.hidden),
-                ("down_values", 16384),
-                ("combined", 2048),
+                ("down_values", (8 * a.width)),
+                ("combined", a.width),
             )
         ]
     )
@@ -565,22 +639,22 @@ def emit_experts(a, o):
         args,
         f"""  %C = index.constant 1 : index
   %R = index.constant 8 : index
-  %E = index.constant 2048 : index
+  %E = index.constant {a.width} : index
   %F = index.constant {a.hidden} : index
   %X = index.constant {a.experts} : index
   %tag = index.constant {a.tag} : index
   %DB = index.constant {a.down['bytes']} : index
   %origin = index.constant 0 : offset
-  %pb = index.constant 2560 : offset
+  %pb = index.constant {(a.width * 5 // 4)} : offset
   %hb = index.constant {10 * a.hidden} : offset
   %packed = buffer.alloca<global> align(256) %pb : buffer
   %packed_hidden = buffer.alloca<global> align(256) %hb : buffer
   %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
   kernel.launch @llm.experts.pack_split_q8[%C,%E,%C](%C,%E,%C,%count,%x,%packed) : [index,index,index](index,index,index,buffer,buffer,buffer)
-  kernel.launch @routed.observe_gate_up[%F,%R,%profile_D,%profile_X](%F,%R,%profile_D,%profile_X,%count,%ids,%packed,%gate,%up,%hidden,%gate_values,%up_values) : [index,index,index,index](index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @{observer_symbol}[%F,%R,%profile_D,%profile_X](%F,%R,%profile_D,%profile_X,%count,%ids,%packed,%gate,%up,%hidden,%gate_values,%up_values) : [index,index,index,index](index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
   kernel.launch @llm.experts.pack_split_q8[%R,%F,%R](%R,%F,%R,%count,%hidden,%packed_hidden) : [index,index,index](index,index,index,buffer,buffer,buffer)
   template.apply<@llm.experts.indexed_matmul>(%R,%F,%E,%X,%R,%C,%tag,%DB,%count,%ids,%packed_hidden,%dv,%down_values) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)
-  kernel.launch @llm.routing.weighted_top8[%C](%C,%count,%down_values,%weights,%combined) : [index](index,buffer,buffer,buffer,buffer)""",
+  kernel.launch @llm.routing.weighted_top8[%C,%profile_D](%C,%profile_D,%count,%down_values,%weights,%combined) : [index,index](index,index,buffer,buffer,buffer,buffer)""",
     )
     out.func(name + ".expected", args)
     selected = {}
@@ -593,15 +667,15 @@ def emit_experts(a, o):
         values(out, key, entries, 8 * a.hidden)
         selected[key] = [index for index, _ in entries]
     entries = [
-        (expert * 2048 + ch, o["down_values"][expert][j])
+        (expert * a.width + ch, o["down_values"][expert][j])
         for expert in range(8)
-        for j, ch in enumerate((0, 1, 2047))
+        for j, ch in enumerate((0, 1, (a.width - 1)))
     ]
-    values(out, "down_values", entries, 16384)
+    values(out, "down_values", entries, (8 * a.width))
     selected["down_values"] = [index for index, _ in entries]
-    out.zero("combined", 2048)
-    for ch, value in zip((0, 1, 2047), o["combined"]):
-        out.put("combined", ch, value, 2048)
+    out.zero("combined", a.width)
+    for ch, value in zip((0, 1, (a.width - 1)), o["combined"]):
+        out.put("combined", ch, value, a.width)
     out.end()
     scenario(
         h,
@@ -610,25 +684,25 @@ def emit_experts(a, o):
         tensors,
         ["gate_values", "up_values", "hidden", "down_values", "combined"],
         selected,
-        {"combined": [(2, 2045)]},
+        {"combined": [(2, (a.width - 3))]},
     )
     return "".join(out.lines)
 
 
 def emit_direct_composition(a, o):
     """G1 shared operation only, without a family RMS/residual/shared branch."""
-    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts)
+    h, out = a.h, a.h.Emit(hidden=a.hidden, experts=a.experts, model_width=a.width)
     out.add(
         "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)"
     )
     tensors = (
         [
-            ("x", 2048, "f32", "0.0"),
-            ("router", a.experts * 2048, "f32", "0.0"),
+            ("x", a.width, "f32", "0.0"),
+            ("router", a.experts * a.width, "f32", "0.0"),
             ("count", 3, "i32", 0),
         ]
         + weight_tensors(a)
-        + [("combined", 2048, "f32", "99.0")]
+        + [("combined", a.width, "f32", "99.0")]
     )
     name = "real_g1_direct"
     initialize(
@@ -645,23 +719,27 @@ def emit_direct_composition(a, o):
         name + ".actual",
         args,
         f"""  %C = index.constant 1 : index
-  %q4 = index.constant 12 : index
+  %GT = index.constant {a.gate["tag"]} : index
+  %UT = index.constant {a.up["tag"]} : index
+  %DT = index.constant {a.down["tag"]} : index
   %GB = index.constant {a.gate['bytes']} : index
   %UB = index.constant {a.up['bytes']} : index
   %DB = index.constant {a.down['bytes']} : index
   %origin = index.constant 0 : offset
-  %rv = buffer.view %router[%origin] : buffer -> view<{a.experts}x2048xf32>
+  %rv = buffer.view %router[%origin] : buffer -> view<{a.experts}x{a.width}xf32>
   %gv = buffer.view %gate[%origin] : buffer -> view<[%GB]xi8>
   %uv = buffer.view %up[%origin] : buffer -> view<[%UB]xi8>
   %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
-  template.apply<@llm.ffn.direct_routed>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%q4,%q4,%q4,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%combined) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<{a.experts}x2048xf32>,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)""",
+  template.apply<@llm.ffn.direct_routed>(%C,%profile_D,%profile_F,%profile_X,%profile_T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%combined) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<{a.experts}x{a.width}xf32>,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)""",
     )
     out.func(name + ".expected", args)
-    out.zero("combined", 2048)
-    for channel, value in zip((0, 1, 2047), o["combined"]):
-        out.put("combined", channel, value, 2048)
+    out.zero("combined", a.width)
+    for channel, value in zip((0, 1, (a.width - 1)), o["combined"]):
+        out.put("combined", channel, value, a.width)
     out.end()
-    scenario(h, out, name, tensors, ["combined"], exact={"combined": [(2, 2045)]})
+    scenario(
+        h, out, name, tensors, ["combined"], exact={"combined": [(2, (a.width - 3))]}
+    )
     return "".join(out.lines)
 
 
@@ -818,7 +896,7 @@ def main():
                 "weights",
                 "combined",
                 "final",
-                *(() if actual.g1 else ("head_input", "head_values")),
+                *(() if actual.shared_operation else ("head_input", "head_values")),
             )
         },
     }
@@ -828,7 +906,7 @@ def main():
         )
     report["top8_adjacent_logit_conditioning"] = observed["margins"]
     require(
-        len(actual.pack_reports) == (9 if actual.g1 else 10),
+        len(actual.pack_reports) == (9 if actual.shared_operation else 10),
         "expected input/8hidden/optional head pack reports",
     )
     report["pack_rows_normalized_then_selected_hidden_then_head"] = actual.pack_reports
@@ -840,7 +918,9 @@ def main():
             struct.pack(f"<{len(observed[key])}f", *observed[key])
         ).hexdigest()
         for key in (
-            ("normalized",) if actual.g1 else ("residual", "normalized", "head_input")
+            ("normalized",)
+            if actual.shared_operation
+            else ("residual", "normalized", "head_input")
         )
     }
     report["rms_epsilon_f32"] = helpers.F(1e-6)
@@ -854,6 +934,7 @@ def main():
             actual.down,
             actual.output,
         )
+        if record is not None
     }
     report["encoded_bytes_read"] = sum(entry["bytes"] for entry in actual.ranges)
     report["gpu_weight_bytes_per_expert_or_composition_command"] = (
@@ -865,7 +946,7 @@ def main():
         "normalized_max_abs": max(map(abs, observed["normalized"])),
         "hidden_row_max_abs": [max(map(abs, row)) for row in observed["hidden"]],
         "head_input_max_abs": (
-            None if actual.g1 else max(map(abs, observed["head_input"]))
+            None if actual.shared_operation else max(map(abs, observed["head_input"]))
         ),
     }
     # Generation and all numerical assertions precede any public-check outputs.
@@ -874,14 +955,18 @@ def main():
         "experts.loom": emit_experts(actual, observed),
         "composition.loom": (
             emit_direct_composition(actual, observed)
-            if actual.g1
+            if actual.shared_operation
             else emit_composition(actual, observed)
         ),
-        **({} if actual.g1 else {"head.loom": emit_head(actual, observed)}),
+        **(
+            {}
+            if actual.shared_operation
+            else {"head.loom": emit_head(actual, observed)}
+        ),
     }
-    if actual.g1:
+    if actual.shared_operation:
         report["coverage"] = (
-            "G1 shared router/selected8 full512 gate-up experts/down channels0,1,2047/direct composition; synthetic independent input; no family norm/sharedFFN/sequence/head/model claim"
+            f"Shared router/selected8 full{actual.hidden} gate-up experts/down channels0,1,{actual.width-1}/direct composition; synthetic independent input; no family norm/sharedFFN/sequence/head/model claim"
         )
         for key in ("head_tag", "head_conditioning", "rms_epsilon_f32"):
             report.pop(key, None)

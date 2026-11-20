@@ -40,7 +40,7 @@ router = replace_once(
     "  } else {\n    %tid_inactive =",
     """  } else {
     %observe_thread = kernel.workitem.id<x> : index
-    %observe_limit = index.assume %experts_arg [range(%experts_arg, 128, 256)] : index
+    %observe_limit = index.assume %experts_arg [range(%experts_arg, 64, 256)] : index
     %observe_writes = index.cmp ult, %observe_thread, %observe_limit : index
     scf.if %observe_writes {
       %observe_origin = index.constant 0 : offset
@@ -101,29 +101,30 @@ for declaration in (
 blocks = {12: (256, 144), 13: (256, 176), 14: (256, 210), 8: (32, 34)}
 for gate in blocks:
     for up in blocks:
-        symbol = (
-            "routed.observe_gate_up"
-            if gate == up == 12
-            else f"routed.observe_gate_up_g{gate}_u{up}"
-        )
-        gate_row = 2048 // blocks[gate][0] * blocks[gate][1]
-        up_row = 2048 // blocks[up][0] * blocks[up][1]
-        indexed += f"""
-kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index) {{
-  %one = index.constant 1 : index
-  %two = index.constant 2 : index
-  %threads = index.constant 64 : index
-  %groups = index.div %N, %two : index
-  kernel.launch.config workgroups(%R, %groups, %one) workgroup_size(%threads, %one, %one) : index
-}} launch(%N0: index, %R0: index, %K0: index, %X0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer) {{
+        for width in (2048, 2304):
+            symbol = (
+                "routed.observe_gate_up"
+                if gate == up == 12
+                else f"routed.observe_gate_up_g{gate}_u{up}"
+            )
+            symbol += "_k2304" if width == 2304 else ""
+            indexed += f"""
+    kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index) {{
+      %one = index.constant 1 : index
+      %two = index.constant 2 : index
+      %threads = index.constant {64 if width == 2048 else 96} : index
+      %groups = index.div %N, %two : index
+      kernel.launch.config workgroups(%R, %groups, %one) workgroup_size(%threads, %one, %one) : index
+    }} launch(%N0: index, %R0: index, %K0: index, %X0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer) {{
+      %W = index.assume %K0 [eq(%K0, {width})] : index
   %GT = index.constant {gate} : index
-  %UT = index.constant {up} : index
-  %GR = index.constant {gate_row} : offset
-  %GE = index.scale %N0, %GR : index, offset -> offset
-  %UR = index.constant {up_row} : offset
-  %UE = index.scale %N0, %UR : index, offset -> offset
-  func.call @routed.observe_gate_up_body(%N0,%R0,%X0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%gate_out,%up_out) : (index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
-  kernel.return
-}}
-"""
+      %UT = index.constant {up} : index
+      %GR = func.call pure @llm.experts.row_bytes(%GT,%W) : (index,index) -> (offset)
+      %GE = index.scale %N0, %GR : index, offset -> offset
+      %UR = func.call pure @llm.experts.row_bytes(%UT,%W) : (index,index) -> (offset)
+      %UE = index.scale %N0, %UR : index, offset -> offset
+      func.call @routed.observe_gate_up_body(%N0,%R0,%W,%X0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%gate_out,%up_out) : (index,index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
+      kernel.return
+    }}
+    """
 Path(sys.argv[3]).write_text(router + "\n" + indexed)

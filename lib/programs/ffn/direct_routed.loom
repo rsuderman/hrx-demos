@@ -1,53 +1,93 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Configured expert formats for the two admitted E2048/top8 profiles.
+// Configured expert formats for the finite admitted top8 profiles.
 // Expert split-Q8 payload/F32 metadata never uses the dense Q8_1_x4 ABI.
 
 kernel.decl @llm.experts.pack_split_q8(%rows: index, %width: index, %active_rows$2: index) launch(%rows_arg: index, %width_arg: index, %active_rows$5: index, %count: buffer, %x: buffer, %xq: buffer)
 
-kernel.decl @llm.routing.weighted_top8(%tokens: index) launch(%tokens_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer)
+kernel.decl @llm.routing.weighted_top8(%tokens: index, %width: index) launch(%tokens_arg: index, %width_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer)
 
-kernel.decl @llm.routing.softmax_top8(%tokens: index, %experts: index) launch(%tokens_arg: index, %experts_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer)
+kernel.decl @llm.routing.softmax_top8(%tokens: index, %experts: index, %width: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_q4(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_q4_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g12_u13(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g12_u13_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_g12_u14(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_g12_u14_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g12_u8(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g12_u8_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_g13_u12(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_g13_u12_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g13_u13(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g13_u13_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_g13_u14(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_g13_u14_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g13_u8(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g13_u8_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_g14_u12(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_g14_u12_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g14_u13(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g14_u13_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_g14_u14(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_g14_u14_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g14_u8(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g14_u8_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_g8_u12(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_g8_u12_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g8_u13(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g8_u13_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_g8_u14(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_swiglu_g8_u14_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_swiglu_g8_u8(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_swiglu_g8_u8_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_gate_q4(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_gate_q4_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_gate_q5(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_gate_q5_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_gate_q6(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
+kernel.decl @llm.experts.indexed_gate_q6_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
+
 kernel.decl @llm.experts.indexed_gate_q8(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
+
+kernel.decl @llm.experts.indexed_gate_q8_k2304(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
 kernel.decl @llm.experts.indexed_down_q4(%n: index, %tokens: index, %width: index, %experts: index) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
@@ -110,7 +150,7 @@ template.def<@llm.experts.exact_extent> @llm_experts_exact_extent(%actual: index
 // Public profiles bound every product before this helper is used.
 template.decl @llm.experts.weight_extent(%K: index, %N: index, %experts: index, %tag: index, %bytes: index)
 
-template.def<@llm.experts.weight_extent> @llm_experts_weight_extent(%K: index, %N: index, %experts: index, %tag: index, %bytes: index) where [range(%K, 1, 2048), range(%N, 1, 2048), range(%experts, 128, 256), multiple_of(%experts, 128)] {
+template.def<@llm.experts.weight_extent> @llm_experts_weight_extent(%K: index, %N: index, %experts: index, %tag: index, %bytes: index) where [range(%K, 1, 2304), range(%N, 1, 2304), range(%experts, 64, 256), multiple_of(%experts, 64)] {
   template.apply<@llm.experts.down_tag>(%tag) : (index)
   %block_values, %block_bytes = func.call pure @llm.experts.encoding_block(%tag) : (index) -> (index, index)
   %blocks = index.div %K, %block_values : index
@@ -145,10 +185,28 @@ template.def<@llm.experts.single_profile> @llm_experts_single_down_profile_256(%
   template.return
 }
 
+template.def<@llm.experts.single_profile> @llm_experts_single_gate_profile_64(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), eq(%K, 2304), eq(%N, 896), eq(%experts, 64), eq(%per_token, 8), eq(%input_repeat, 8)] {
+  template.apply<@llm.experts.gate_up_tag>(%tag) : (index)
+  template.return
+}
+
+template.def<@llm.experts.single_profile> @llm_experts_single_down_profile_64_q8(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), eq(%K, 896), eq(%N, 2304), eq(%experts, 64), eq(%per_token, 8), eq(%input_repeat, 1), eq(%tag, 8)] {
+  template.return
+}
+
+template.def<@llm.experts.single_profile> @llm_experts_single_down_profile_64_q6(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), eq(%K, 896), eq(%N, 2304), eq(%experts, 64), eq(%per_token, 8), eq(%input_repeat, 1), eq(%tag, 6)] {
+  template.return
+}
+
 template.decl @llm.experts.launch_single(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 
 template.def<@llm.experts.launch_single> @llm_experts_launch_gate_12(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%tag, 12)] {
   kernel.launch @llm.experts.indexed_gate_q4[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_single> @llm_experts_launch_gate_12_k2304(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%tag, 12)] {
+  kernel.launch @llm.experts.indexed_gate_q4_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
@@ -157,13 +215,28 @@ template.def<@llm.experts.launch_single> @llm_experts_launch_gate_13(%experts: i
   template.return
 }
 
+template.def<@llm.experts.launch_single> @llm_experts_launch_gate_13_k2304(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%tag, 13)] {
+  kernel.launch @llm.experts.indexed_gate_q5_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
 template.def<@llm.experts.launch_single> @llm_experts_launch_gate_14(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%tag, 14)] {
   kernel.launch @llm.experts.indexed_gate_q6[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
+template.def<@llm.experts.launch_single> @llm_experts_launch_gate_14_k2304(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%tag, 14)] {
+  kernel.launch @llm.experts.indexed_gate_q6_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
 template.def<@llm.experts.launch_single> @llm_experts_launch_gate_8(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%tag, 8)] {
   kernel.launch @llm.experts.indexed_gate_q8[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_single> @llm_experts_launch_gate_8_k2304(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%tag, 8)] {
+  kernel.launch @llm.experts.indexed_gate_q8_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
@@ -182,12 +255,12 @@ template.def<@llm.experts.launch_single> @llm_experts_launch_down_14(%experts: i
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_8(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 768), multiple_of(%K, 256), eq(%tag, 8)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_8(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 896), multiple_of(%K, 128), eq(%tag, 8)] {
   kernel.launch @llm.experts.indexed_down_q8[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_6(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 768), multiple_of(%K, 256), eq(%tag, 6)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_6(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 896), multiple_of(%K, 128), eq(%tag, 6)] {
   kernel.launch @llm.experts.indexed_down_q5_0[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
@@ -203,87 +276,167 @@ template.def<@llm.experts.indexed_matmul> @llm_experts_indexed_matmul(%assignmen
 
 template.decl @llm.experts.launch_pair(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer)
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 12), eq(%up_tag, 12)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 12), eq(%up_tag, 12)] {
   kernel.launch @llm.experts.indexed_swiglu_q4[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 12), eq(%up_tag, 13)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_12_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 12), eq(%up_tag, 12)] {
+  kernel.launch @llm.experts.indexed_swiglu_q4_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 12), eq(%up_tag, 13)] {
   kernel.launch @llm.experts.indexed_swiglu_g12_u13[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 12), eq(%up_tag, 14)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_13_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 12), eq(%up_tag, 13)] {
+  kernel.launch @llm.experts.indexed_swiglu_g12_u13_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 12), eq(%up_tag, 14)] {
   kernel.launch @llm.experts.indexed_swiglu_g12_u14[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 12), eq(%up_tag, 8)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_14_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 12), eq(%up_tag, 14)] {
+  kernel.launch @llm.experts.indexed_swiglu_g12_u14_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 12), eq(%up_tag, 8)] {
   kernel.launch @llm.experts.indexed_swiglu_g12_u8[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 13), eq(%up_tag, 12)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_8_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 12), eq(%up_tag, 8)] {
+  kernel.launch @llm.experts.indexed_swiglu_g12_u8_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 13), eq(%up_tag, 12)] {
   kernel.launch @llm.experts.indexed_swiglu_g13_u12[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 13), eq(%up_tag, 13)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_12_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 13), eq(%up_tag, 12)] {
+  kernel.launch @llm.experts.indexed_swiglu_g13_u12_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 13), eq(%up_tag, 13)] {
   kernel.launch @llm.experts.indexed_swiglu_g13_u13[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 13), eq(%up_tag, 14)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_13_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 13), eq(%up_tag, 13)] {
+  kernel.launch @llm.experts.indexed_swiglu_g13_u13_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 13), eq(%up_tag, 14)] {
   kernel.launch @llm.experts.indexed_swiglu_g13_u14[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 13), eq(%up_tag, 8)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_14_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 13), eq(%up_tag, 14)] {
+  kernel.launch @llm.experts.indexed_swiglu_g13_u14_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 13), eq(%up_tag, 8)] {
   kernel.launch @llm.experts.indexed_swiglu_g13_u8[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 14), eq(%up_tag, 12)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_8_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 13), eq(%up_tag, 8)] {
+  kernel.launch @llm.experts.indexed_swiglu_g13_u8_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 14), eq(%up_tag, 12)] {
   kernel.launch @llm.experts.indexed_swiglu_g14_u12[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 14), eq(%up_tag, 13)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_12_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 14), eq(%up_tag, 12)] {
+  kernel.launch @llm.experts.indexed_swiglu_g14_u12_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 14), eq(%up_tag, 13)] {
   kernel.launch @llm.experts.indexed_swiglu_g14_u13[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 14), eq(%up_tag, 14)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_13_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 14), eq(%up_tag, 13)] {
+  kernel.launch @llm.experts.indexed_swiglu_g14_u13_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 14), eq(%up_tag, 14)] {
   kernel.launch @llm.experts.indexed_swiglu_g14_u14[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 14), eq(%up_tag, 8)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_14_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 14), eq(%up_tag, 14)] {
+  kernel.launch @llm.experts.indexed_swiglu_g14_u14_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 14), eq(%up_tag, 8)] {
   kernel.launch @llm.experts.indexed_swiglu_g14_u8[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 8), eq(%up_tag, 12)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_8_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 14), eq(%up_tag, 8)] {
+  kernel.launch @llm.experts.indexed_swiglu_g14_u8_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 8), eq(%up_tag, 12)] {
   kernel.launch @llm.experts.indexed_swiglu_g8_u12[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 8), eq(%up_tag, 13)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_12_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 8), eq(%up_tag, 12)] {
+  kernel.launch @llm.experts.indexed_swiglu_g8_u12_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 8), eq(%up_tag, 13)] {
   kernel.launch @llm.experts.indexed_swiglu_g8_u13[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 8), eq(%up_tag, 14)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_13_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 8), eq(%up_tag, 13)] {
+  kernel.launch @llm.experts.indexed_swiglu_g8_u13_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 8), eq(%up_tag, 14)] {
   kernel.launch @llm.experts.indexed_swiglu_g8_u14[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%gate_tag, 8), eq(%up_tag, 8)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_14_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 8), eq(%up_tag, 14)] {
+  kernel.launch @llm.experts.indexed_swiglu_g8_u14_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2048), eq(%gate_tag, 8), eq(%up_tag, 8)] {
   kernel.launch @llm.experts.indexed_swiglu_g8_u8[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
 
 template.decl @llm.experts.indexed_swiglu(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer)
+
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_8_k2304(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [eq(%K, 2304), eq(%gate_tag, 8), eq(%up_tag, 8)] {
+  kernel.launch @llm.experts.indexed_swiglu_g8_u8_k2304[%N, %assignments, %K, %experts](%N, %assignments, %K, %experts, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
 
 template.def<@llm.experts.indexed_swiglu> @llm_experts_indexed_swiglu(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) {
   template.apply<@llm.experts.single_profile>(%assignments, %K, %N, %experts, %per_token, %input_repeat, %gate_tag) : (index, index, index, index, index, index, index)
@@ -305,15 +458,19 @@ template.def<@llm.experts.routed_profile> @llm_experts_routed_256(%D: index, %F:
   template.return
 }
 
+template.def<@llm.experts.routed_profile> @llm_experts_routed_64(%D: index, %F: index, %X: index, %T: index) where [eq(%D, 2304), eq(%F, 896), eq(%X, 64), eq(%T, 8)] {
+  template.return
+}
+
 template.decl @llm.ffn.direct_routed(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer)
 
 template.def<@llm.ffn.direct_routed> @llm_ffn_direct_routed(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer) where [range(%C, 1, 512)] {
   template.apply<@llm.experts.routed_profile>(%D, %F, %X, %T) : (index, index, index, index)
   %one = index.constant 1 : index
   %eight = index.assume %T [eq(%T, 8)] : index
-  %hidden_width = index.assume %D [eq(%D, 2048)] : index
-  %expert_width = index.assume %F [range(%F, 512, 768), multiple_of(%F, 256)] : index
-  %experts = index.assume %X [range(%X, 128, 256), multiple_of(%X, 128)] : index
+  %hidden_width = index.assume %D [range(%D, 2048, 2304), multiple_of(%D, 256)] : index
+  %expert_width = index.assume %F [range(%F, 512, 896), multiple_of(%F, 128)] : index
+  %experts = index.assume %X [range(%X, 64, 256), multiple_of(%X, 64)] : index
   %assignments = index.mul %C, %eight : index
   // Validate encodings/extents before scratch allocation or work launch.
   template.apply<@llm.experts.gate_up_tag>(%gate_tag) : (index)
@@ -323,12 +480,16 @@ template.def<@llm.ffn.direct_routed> @llm_ffn_direct_routed(%C: index, %D: index
   template.apply<@llm.experts.down_tag>(%down_tag) : (index)
   template.apply<@llm.experts.weight_extent>(%expert_width, %hidden_width, %experts, %down_tag, %down_bytes) : (index, index, index, index, index)
   %id_stride = index.constant 32 : offset
-  %input_stride = index.constant 2560 : offset
+  %input_group_values = index.constant 32 : index
+  %input_group_bytes = index.constant 40 : offset
+  %input_groups = index.div %hidden_width, %input_group_values : index
+  %input_stride = index.scale %input_groups, %input_group_bytes : index, offset -> offset
   %hidden_word_stride = index.constant 32 : offset
   %packed_hidden_group_stride = index.constant 10 : offset
   %hidden_stride = index.scale %expert_width, %hidden_word_stride : index, offset -> offset
   %packed_hidden_stride = index.scale %expert_width, %packed_hidden_group_stride : index, offset -> offset
-  %expert_stride = index.constant 65536 : offset
+  %expert_word_stride = index.constant 32 : offset
+  %expert_stride = index.scale %hidden_width, %expert_word_stride : index, offset -> offset
   %id_bytes = index.scale %C, %id_stride : index, offset -> offset
   %input_bytes = index.scale %C, %input_stride : index, offset -> offset
   %hidden_bytes = index.scale %C, %hidden_stride : index, offset -> offset
@@ -340,11 +501,11 @@ template.def<@llm.ffn.direct_routed> @llm_ffn_direct_routed(%C: index, %D: index
   %hidden = buffer.alloca<global> align(256) %hidden_bytes : buffer
   %packed_hidden = buffer.alloca<global> align(256) %packed_hidden_bytes : buffer
   %expert_output = buffer.alloca<global> align(256) %expert_bytes : buffer
-  kernel.launch @llm.routing.softmax_top8[%C, %experts](%C, %experts, %input, %router, %count, %ids, %weights) : [index, index](index, index, buffer, view<[%X]x[%D]xf32>, buffer, buffer, buffer)
+  kernel.launch @llm.routing.softmax_top8[%C, %experts, %hidden_width](%C, %experts, %hidden_width, %input, %router, %count, %ids, %weights) : [index, index, index](index, index, index, buffer, view<[%X]x[%D]xf32>, buffer, buffer, buffer)
   kernel.launch @llm.experts.pack_split_q8[%C, %hidden_width, %one](%C, %hidden_width, %one, %count, %input, %packed_input) : [index, index, index](index, index, index, buffer, buffer, buffer)
   template.apply<@llm.experts.indexed_swiglu>(%assignments, %hidden_width, %expert_width, %experts, %eight, %eight, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %ids, %packed_input, %gate, %up, %hidden) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   kernel.launch @llm.experts.pack_split_q8[%assignments, %expert_width, %eight](%assignments, %expert_width, %eight, %count, %hidden, %packed_hidden) : [index, index, index](index, index, index, buffer, buffer, buffer)
   template.apply<@llm.experts.indexed_matmul>(%assignments, %expert_width, %hidden_width, %experts, %eight, %one, %down_tag, %down_bytes, %count, %ids, %packed_hidden, %down, %expert_output) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%down_bytes]xi8>, buffer)
-  kernel.launch @llm.routing.weighted_top8[%C](%C, %count, %expert_output, %weights, %output) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.routing.weighted_top8[%C, %hidden_width](%C, %hidden_width, %count, %expert_output, %weights, %output) : [index, index](index, index, buffer, buffer, buffer, buffer)
   template.return
 }

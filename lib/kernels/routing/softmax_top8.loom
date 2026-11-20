@@ -11,11 +11,12 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 target.decl @llm.platform.experts.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%tokens: index, %experts: index) {
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%tokens: index, %experts: index, %width: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%tokens_arg: index, %experts_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+  %width = index.assume %width_arg [range(%width_arg, 2048, 2304), multiple_of(%width_arg, 256)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %token_id = kernel.workgroup.id<x> : index
   %token = index.assume %token_id [lt(%token_id, %tokens)] : index
@@ -32,11 +33,11 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
     %c32 = index.constant 32 : index
     %c2 = index.constant 2 : index
     %c3 = index.constant 3 : index
-    %cHG = index.constant 64 : index
-    %cE = index.assume %experts_arg [range(%experts_arg, 128, 256), multiple_of(%experts_arg, 128)] : index
+    %cHG = index.div %width, %c32 : index
+    %cE = index.assume %experts_arg [range(%experts_arg, 64, 256), multiple_of(%experts_arg, 64)] : index
     %zero_f = scalar.constant 0.0 : f32
-    %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x64x32xf32>
-    %w_view = buffer.view %w[%zero] : buffer -> view<[%cE]x64x32xf32>
+    %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x[%cHG]x32xf32>
+    %w_view = buffer.view %w[%zero] : buffer -> view<[%cE]x[%cHG]x32xf32>
     %logit_word_bytes = index.constant 4 : offset
     %lg_bytes = index.scale %cE, %logit_word_bytes : index, offset -> offset
     %lg = buffer.alloca<workgroup> align(16) %lg_bytes : buffer
@@ -57,12 +58,12 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
       %ex3_raw = index.add %e_raw, %c3 : index
       %ex3 = index.assume %ex3_raw [range(%ex3_raw, 0, 255)] : index
       %part0, %part1, %part2, %part3 = scf.for %g = [%lane to %cHG step %c32](%acc0 = %zero_f : f32, %acc1 = %zero_f : f32, %acc2 = %zero_f : f32, %acc3 = %zero_f : f32) -> (f32, f32, f32, f32) {
-        %bg = index.assume %g [range(%g, 0, 63)] : index
-        %xv = vector.load %x_view[%token, %bg, %c0] : view<[%tokens]x64x32xf32> -> vector<32xf32>
-        %wv0 = vector.load %w_view[%ex0, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
-        %wv1 = vector.load %w_view[%ex1, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
-        %wv2 = vector.load %w_view[%ex2, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
-        %wv3 = vector.load %w_view[%ex3, %bg, %c0] : view<[%cE]x64x32xf32> -> vector<32xf32>
+        %bg = index.assume %g [range(%g, 0, 71), lt(%g, %cHG)] : index
+        %xv = vector.load %x_view[%token, %bg, %c0] : view<[%tokens]x[%cHG]x32xf32> -> vector<32xf32>
+        %wv0 = vector.load %w_view[%ex0, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
+        %wv1 = vector.load %w_view[%ex1, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
+        %wv2 = vector.load %w_view[%ex2, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
+        %wv3 = vector.load %w_view[%ex3, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
         %d0 = vector.dotf<reassoc|contract> %wv0, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
         %nx0 = scalar.addf %acc0, %d0 : f32
         %d1 = vector.dotf<reassoc|contract> %wv1, %xv, %zero_f : vector<32xf32>, vector<32xf32>, f32

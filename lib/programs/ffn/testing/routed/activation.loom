@@ -77,7 +77,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.route_sums(%C: index, %X
     %origin = index.constant 0 : offset
     %one = index.constant 1 : index
     %eight = index.constant 8 : index
-    %experts = index.assume %X [range(%X, 128, 256), multiple_of(%X, 128)] : index
+    %experts = index.assume %X [range(%X, 64, 256), multiple_of(%X, 64)] : index
     %zf = scalar.constant 0.0 : f32
     %limit = scalar.constant 3.4e+38 : f32
     %yes = scalar.constant true : i1

@@ -9,12 +9,15 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 target.decl @llm.platform.experts.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.weighted_top8(%tokens: index) {
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.weighted_top8(%tokens: index, %width: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
-  %cb = index.constant 8 : index
+  %block = index.constant 256 : index
+  %last = index.constant 255 : index
+  %rounded = index.add %width, %last : index
+  %cb = index.div %rounded, %block : index
   kernel.launch.config workgroups(%tokens, %cb, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%tokens_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer) {
+} launch(%tokens_arg: index, %width_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %token_id = kernel.workgroup.id<x> : index
   %token = index.assume %token_id [lt(%token_id, %tokens)] : index
@@ -23,45 +26,45 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.weighted_top8(%toke
   %c256 = index.constant 256 : index
   %boff = index.mul %blk_id, %c256 : index
   %c_raw = index.add %thread_id, %boff : index
-  %cH = index.constant 2048 : index
+  %cH = index.assume %width_arg [range(%width_arg, 2048, 2304), multiple_of(%width_arg, 256)] : index
   %in = index.cmp ult, %c_raw, %cH : index
   scf.if %in {
-    %ch = index.assume %c_raw [range(%c_raw, 0, 2047)] : index
+    %ch = index.assume %c_raw [range(%c_raw, 0, 2303), lt(%c_raw, %cH)] : index
     %zero = index.constant 0 : offset
     %zero_f = scalar.constant 0.0 : f32
-    %ys_view = buffer.view %ys[%zero] : buffer -> view<[%tokens]x8x2048xf32>
+    %ys_view = buffer.view %ys[%zero] : buffer -> view<[%tokens]x8x[%cH]xf32>
     %w_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x8xf32>
-    %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x2048xf32>
+    %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x[%cH]xf32>
     %multiplier = index.constant 1 : index
     %active = func.call @llm.experts.active(%tokens, %multiplier, %token, %count) : (index, index, index, buffer) -> (i1)
     scf.if %active {
       %w0 = view.load %w_view[%token, 0] : view<[%tokens]x8xf32> -> f32
-      %v0 = view.load %ys_view[%token, 0, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v0 = view.load %ys_view[%token, 0, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a0 = scalar.fmaf %w0, %v0, %zero_f : f32
       %w1 = view.load %w_view[%token, 1] : view<[%tokens]x8xf32> -> f32
-      %v1 = view.load %ys_view[%token, 1, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v1 = view.load %ys_view[%token, 1, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a1 = scalar.fmaf %w1, %v1, %a0 : f32
       %w2 = view.load %w_view[%token, 2] : view<[%tokens]x8xf32> -> f32
-      %v2 = view.load %ys_view[%token, 2, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v2 = view.load %ys_view[%token, 2, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a2 = scalar.fmaf %w2, %v2, %a1 : f32
       %w3 = view.load %w_view[%token, 3] : view<[%tokens]x8xf32> -> f32
-      %v3 = view.load %ys_view[%token, 3, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v3 = view.load %ys_view[%token, 3, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a3 = scalar.fmaf %w3, %v3, %a2 : f32
       %w4 = view.load %w_view[%token, 4] : view<[%tokens]x8xf32> -> f32
-      %v4 = view.load %ys_view[%token, 4, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v4 = view.load %ys_view[%token, 4, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a4 = scalar.fmaf %w4, %v4, %a3 : f32
       %w5 = view.load %w_view[%token, 5] : view<[%tokens]x8xf32> -> f32
-      %v5 = view.load %ys_view[%token, 5, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v5 = view.load %ys_view[%token, 5, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a5 = scalar.fmaf %w5, %v5, %a4 : f32
       %w6 = view.load %w_view[%token, 6] : view<[%tokens]x8xf32> -> f32
-      %v6 = view.load %ys_view[%token, 6, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v6 = view.load %ys_view[%token, 6, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a6 = scalar.fmaf %w6, %v6, %a5 : f32
       %w7 = view.load %w_view[%token, 7] : view<[%tokens]x8xf32> -> f32
-      %v7 = view.load %ys_view[%token, 7, %ch] : view<[%tokens]x8x2048xf32> -> f32
+      %v7 = view.load %ys_view[%token, 7, %ch] : view<[%tokens]x8x[%cH]xf32> -> f32
       %a7 = scalar.fmaf %w7, %v7, %a6 : f32
-      view.store %a7, %y_view[%token, %ch] : f32, view<[%tokens]x2048xf32>
+      view.store %a7, %y_view[%token, %ch] : f32, view<[%tokens]x[%cH]xf32>
     } else {
-      view.store %zero_f, %y_view[%token, %ch] : f32, view<[%tokens]x2048xf32>
+      view.store %zero_f, %y_view[%token, %ch] : f32, view<[%tokens]x[%cH]xf32>
     }
   }
   kernel.return

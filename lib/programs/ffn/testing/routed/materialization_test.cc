@@ -241,6 +241,104 @@ std::vector<Case> Cases() {
       cases.push_back(c);
     }
   }
+  // G2a couples all Mellum dimensions; K896 down admits32-value formats only.
+  auto g2bytes = [](int tag) -> int64_t {
+    switch (tag) {
+    case 12:
+      return 74317824;
+    case 13:
+    case 6:
+      return 90832896;
+    case 14:
+      return 108380160;
+    case 8:
+      return 140378112;
+    }
+    return 0;
+  };
+  Case g2{"g2a"};
+  g2.hidden = 2304;
+  g2.expert_width = 896;
+  g2.experts = 64;
+  g2.down_tag = 8;
+  g2.gate_bytes = g2.up_bytes = g2bytes(12);
+  g2.down_bytes = g2bytes(8);
+  for (int gate : {12, 13, 14, 8})
+    for (int up : {12, 13, 14, 8}) {
+      Case c = g2;
+      c.name = "g2a_pair_" + std::to_string(gate) + "_" + std::to_string(up);
+      c.gate_tag = gate;
+      c.up_tag = up;
+      c.gate_bytes = g2bytes(gate);
+      c.up_bytes = g2bytes(up);
+      cases.push_back(c);
+    }
+  for (int capacity : {1, 17, 512})
+    for (int down : {8, 6}) {
+      Case c = g2;
+      c.name =
+          "g2a_c" + std::to_string(capacity) + "_down" + std::to_string(down);
+      c.capacity = capacity;
+      c.down_tag = down;
+      c.down_bytes = g2bytes(down);
+      cases.push_back(c);
+    }
+  for (int role = 0; role < 3; ++role)
+    for (int delta : {-1, 1}) {
+      Case c = g2;
+      c.name =
+          "g2a_extent_" + std::to_string(role) + "_" + std::to_string(delta);
+      c.expected = false;
+      (role == 0   ? c.gate_bytes
+       : role == 1 ? c.up_bytes
+                   : c.down_bytes) += delta;
+      cases.push_back(c);
+    }
+  for (int tag : {12, 13, 14}) {
+    Case c = g2;
+    c.name = "g2a_reject_misaligned_down_" + std::to_string(tag);
+    c.down_tag = tag;
+    c.down_bytes = int64_t(64) * 2304 * 3 *
+                   (tag == 12   ? 144
+                    : tag == 13 ? 176
+                                : 210);
+    c.expected = false;
+    cases.push_back(c);
+  }
+  for (int change = 0; change < 7; ++change) {
+    Case c = g2;
+    c.name = "g2a_bad_profile_" + std::to_string(change);
+    c.expected = false;
+    if (change == 0)
+      c.hidden = 2048;
+    if (change == 1)
+      c.expert_width = 768;
+    if (change == 2)
+      c.experts = 128;
+    if (change == 3)
+      c.topk = 4;
+    if (change == 4)
+      c.bad_router_shape = true;
+    if (change == 5)
+      c.down_bytes = INT64_MAX;
+    if (change == 6)
+      c.gate_tag = 6;
+    cases.push_back(c);
+  }
+  for (bool gate : {false, true})
+    for (int tag : {12, 13, 14, 8, 6}) {
+      Case c = g2;
+      c.name = "g2a_single_" + std::string(gate ? "gate_" : "down_") +
+               std::to_string(tag);
+      c.matmul = true;
+      c.width = gate ? 2304 : 896;
+      c.columns = gate ? 896 : 2304;
+      c.down_tag = tag;
+      c.down_bytes = g2bytes(tag);
+      c.input_repeat = gate ? 8 : 1;
+      c.expected = gate ? tag != 6 : (tag == 8 || tag == 6);
+      cases.push_back(c);
+    }
   return cases;
 }
 TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
