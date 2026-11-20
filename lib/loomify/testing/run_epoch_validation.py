@@ -135,6 +135,7 @@ def main():
         "mellum",
         "laguna",
         "flint",
+        "gpt-oss",
         "muse-glimmer",
         "qwen2vl",
         "qwen3vl",
@@ -143,7 +144,8 @@ def main():
     gemma = family == "gemma3"
     routed_window = family in ("mellum", "laguna", "muse-glimmer")
     flint = family == "flint"
-    windowed = gemma or routed_window or flint
+    gptoss = family == "gpt-oss"
+    windowed = gemma or routed_window or flint or gptoss
     context = layout["context"]
     local_window = max(layout["layer_windows"]) if windowed else 0
     assert context % 64 == 0
@@ -159,7 +161,7 @@ def main():
             else context
             == (
                 (local_window + 127) // 64 * 64
-                if flint
+                if flint or gptoss
                 else (
                     local_window + (64 if family == "muse-glimmer" else 128)
                     if routed_window
@@ -191,7 +193,7 @@ def main():
     else:
         prefix = (
             "qwen3"
-            if flint or family == "qwen3vl"
+            if flint or gptoss or family == "qwen3vl"
             else "qwen2" if family == "qwen2vl" else "gemma3" if gemma else family
         )
         state_begin = kv_begin = facts[prefix + ".attention.cache_base"]
@@ -209,7 +211,7 @@ def main():
             facts[family + ".publication.eos_id"]
             if flint or family == "minicpm3"
             else facts[
-                (family if family in ("qwen2vl", "qwen3vl") else prefix)
+                (family if family in ("qwen2vl", "qwen3vl", "gpt-oss") else prefix)
                 + ".publication.end_turn_id"
             ]
         )
@@ -333,6 +335,21 @@ def main():
         record["window_validation"] = {
             "layer_windows": layout["layer_windows"],
             "numerical_oracle": "separate shared sink/window scalar oracle; this gate proves full-model state equivalence/ownership",
+            "criteria": f"P{local_window - 1}/N3 then dependent P{local_window + 2}/N1; excluded local KV invariance, included lower-edge and global-prefix sensitivity",
+        }
+
+    if gptoss:
+        assert layout["layer_windows"] == [128 if i % 2 == 0 else 0 for i in range(24)]
+        assert layout["layer_rope_bases"] == [150000] * 24
+        assert layout["rope_scaling_factor"] == 32
+        assert plane_count == 48 and plane_token_bytes == 1024
+        assert state_bytes == kv_begin + plane_count * context * plane_token_bytes
+        record["window_validation"] = {
+            "layer_windows": layout["layer_windows"],
+            "layer_rope_bases": layout["layer_rope_bases"],
+            "local_rotary_factor": layout["rope_scaling_factor"],
+            "global_rotary_factor": layout["rope_scaling_factor"],
+            "numerical_oracle": "separate owned H64 sink/YaRN independent component proofs; this gate proves actual full-model routing/state/ownership",
             "criteria": f"P{local_window - 1}/N3 then dependent P{local_window + 2}/N1; excluded local KV invariance, included lower-edge and global-prefix sensitivity",
         }
 
@@ -616,6 +633,7 @@ def main():
                     "mellum",
                     "laguna",
                     "flint",
+                    "gpt-oss",
                     "muse-glimmer",
                     "qwen2vl",
                     "qwen3vl",

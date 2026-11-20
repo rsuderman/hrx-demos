@@ -633,9 +633,18 @@ SOURCE/bytecode numerical roots at capacities1/8/17, and wrong/missing role,
 rank, codec, extent, span and schedule rejection. Independent device fixtures
 cover bias+YaRN, packet-tail Q8 head, Q5_0 gather/guards/signed zero, D2880
 weighted combine and numerical stop publication with existing-profile contrasts.
-This is numerical assembly coverage, **not complete model support**. Actual
-composed model/state fidelity, original-template/full-ID text and bounded Serve
-qualification remain outstanding.
+The actual full24-layer model also passes SOURCE/bytecode epoch equivalence
+and ownership at T8/C192: canonical/offset placement, dependent decode,
+reset/no-output, local128-window exclusion and lower-edge/global sensitivity,
+and complete persistent-state/residual/selected-ID parity. The maintained
+[epoch emitter](../loomify/testing/emit_epoch_validation.cc) and
+[state runner](../loomify/testing/run_epoch_validation.py) admit this family
+through the existing ordinary physical ABI and its own terminal identity.
+This is numerical execution/state coverage, **not complete model support or a
+full-model accuracy claim**. The original embedded template currently rejects an
+assistant-history repeated semantic sequence during package export. Original-template/
+full-ID text and bounded Serve qualification remain outstanding; no replacement
+chat template or text-policy workaround is used.
 
 ### Text-only QwenVL decoder profiles
 

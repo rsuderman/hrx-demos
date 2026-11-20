@@ -332,6 +332,7 @@ cc_binary(
     srcs = ["emit_epoch_validation.cc"],
     copts = _CXXOPTS,
     data = [
+        "//lib/architectures/gpt-oss:implementation",
         "//lib/architectures/qwen2vl:implementation",
         "//lib/architectures/qwen3vl:implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",

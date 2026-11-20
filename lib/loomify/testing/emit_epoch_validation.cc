@@ -41,7 +41,8 @@ int main(int argc, char **argv) {
       descriptor.family != "phi3" && descriptor.family != "mellum" &&
       descriptor.family != "laguna" && descriptor.family != "flint" &&
       descriptor.family != "muse-glimmer" && descriptor.family != "minicpm3" &&
-      descriptor.family != "qwen2vl" && descriptor.family != "qwen3vl")
+      descriptor.family != "qwen2vl" && descriptor.family != "qwen3vl" &&
+      descriptor.family != "gpt-oss")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];
@@ -56,7 +57,7 @@ int main(int argc, char **argv) {
     settings.context_capacity =
         window + (descriptor.family == "mellum" ? 128 : 64);
   }
-  if (descriptor.family == "flint") {
+  if (descriptor.family == "flint" || descriptor.family == "gpt-oss") {
     uint64_t window = 0;
     for (const auto &layer : descriptor.layers)
       window = std::max(window, layer.attention_window);
@@ -130,7 +131,7 @@ int main(int argc, char **argv) {
     layout << ",\"decode_root\":\"" << decode << "\"";
   if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
       descriptor.family == "laguna" || descriptor.family == "flint" ||
-      descriptor.family == "muse-glimmer") {
+      descriptor.family == "muse-glimmer" || descriptor.family == "gpt-oss") {
     layout << ",\"layer_windows\":[";
     for (size_t i = 0; i < descriptor.layers.size(); ++i)
       layout << (i ? "," : "") << descriptor.layers[i].attention_window;
