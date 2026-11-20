@@ -214,21 +214,24 @@ genrule(
 ]]
 
 [genrule(
-    name = "text_mrope_" + profile + "_c" + str(capacity) + "_fixtures",
+    name = ("late_" if context == 4096 else "") + "text_mrope_" + profile + "_c" + str(capacity) + "_fixtures",
     testonly = True,
     srcs = [
         "text_mrope_fixtures.py",
         "//lib/programs/ffn/testing/routed:real_weight_generator",
         "//lib/kernels/attention/testing/h512:fixtures.py",
     ],
-    outs = ["text_mrope_" + profile + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location text_mrope_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location //lib/kernels/attention/testing/h512:fixtures.py) $@ " + profile + " " + str(capacity),
+    outs = [("late_" if context == 4096 else "") + "text_mrope_" + profile + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "python3 $(location text_mrope_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location //lib/kernels/attention/testing/h512:fixtures.py) $@ " + profile + " " + str(capacity) + " " + str(context),
 ) for profile in [
     "qwen2",
     "qwen3",
 ] for capacity in [
     1,
     17,
+] for context in [
+    256,
+    4096,
 ]]
 
 [loom_merge(
@@ -242,8 +245,8 @@ genrule(
 ]]
 
 [loom_checks(
-    name = "text_mrope_" + profile + "_c" + str(capacity),
-    checks = [":text_mrope_" + profile + "_c" + str(capacity) + "_fixtures"],
+    name = ("late_" if context == 4096 else "") + "text_mrope_" + profile + "_c" + str(capacity),
+    checks = [":" + ("late_" if context == 4096 else "") + "text_mrope_" + profile + "_c" + str(capacity) + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "text_mrope_provider",
 ) for profile in [
@@ -252,4 +255,7 @@ genrule(
 ] for capacity in [
     1,
     17,
+] for context in [
+    256,
+    4096,
 ]]

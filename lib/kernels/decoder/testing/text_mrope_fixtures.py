@@ -58,8 +58,8 @@ def mrope(h, values, sections, interleaved, coordinates, step):
     return result
 
 
-def emit(h, raw, scalar, destination, third, capacity):
-    C, H, heads, context = capacity, 128, 2, 256
+def emit(h, raw, scalar, destination, third, capacity, context=256):
+    C, H, heads = capacity, 128, 2
     sections = (24, 20, 20, 0) if third else (16, 24, 24, 0)
     step = h.F(-2 * math.log(5e6 if third else 1e6) / H)
     # Equal-coordinate algebra and the unequal-axis boundary are fixed on CPU
@@ -152,7 +152,8 @@ def emit(h, raw, scalar, destination, third, capacity):
 
 
 if __name__ == "__main__":
-    helper, real, scalar, destination, profile, capacity = sys.argv[1:]
+    helper, real, scalar, destination, profile, capacity, *context = sys.argv[1:]
+    (context,) = context or ["256"]
     emit(
         load(helper, "h"),
         load(real, "raw"),
@@ -160,4 +161,5 @@ if __name__ == "__main__":
         destination,
         profile == "qwen3",
         int(capacity),
+        int(context),
     )
