@@ -93,6 +93,11 @@ public:
   // Reads metadata/tensor ranges only; owns the copied facts and closes input.
   static bool Open(const std::string &gguf_path,
                    std::unique_ptr<GgufModelBuilder> *out, std::string *error);
+  // Every member is explicit, primary first, in exact split.no order. No
+  // directory discovery, repacking, or payload reads. Failure preserves *out.
+  static bool OpenSplit(const std::vector<std::string> &gguf_members,
+                        std::unique_ptr<GgufModelBuilder> *out,
+                        std::string *error);
   const model::ModelDescriptor &descriptor() const;
   // Owned snapshot with independent issues; inspection needs no native build.
   const model::TextMetadata &text_metadata() const;
@@ -118,6 +123,8 @@ public:
                  std::string *error) const;
 
 private:
+  static bool OpenMembers(const std::vector<std::string> &,
+                          std::unique_ptr<GgufModelBuilder> *, std::string *);
   struct Impl;
   explicit GgufModelBuilder(std::unique_ptr<Impl>);
   std::unique_ptr<Impl> impl_;

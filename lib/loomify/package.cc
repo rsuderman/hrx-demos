@@ -118,7 +118,8 @@ struct CompanionSources {
 bool Publish(const fs::path &gguf, const fs::path &tokenizer,
              const GgufBuildOptions &build, const GgufPackageOptions &package,
              const char *name, const CompanionSources &sources,
-             const loomc_module_t *module, std::string *error) {
+             const loomc_module_t *module, const std::string &source_identity,
+             std::string *error) {
   const fs::path destination(package.output_directory);
   std::error_code ec;
   if (!fs::create_directory(destination, ec) || ec)
@@ -131,6 +132,9 @@ bool Publish(const fs::path &gguf, const fs::path &tokenizer,
       *error += "; partial output cleanup failed: " + failure.message();
     return false;
   };
+  if (!source_identity.empty() &&
+      !Write(destination / "source-identity.json", source_identity, error))
+    return cleanup();
   if (!Write(destination / "prepare.loom", sources.prepare, error) ||
       !Write(destination / "control.loom", sources.control, error) ||
       !Write(destination / "weights.loom", sources.weights, error))
@@ -300,6 +304,8 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
   if (impl_->options.context_capacity % 64 != 0)
     return Fail(error,
                 "Serve package context_capacity must be a multiple of 64");
+  if (!ValidateGgufMembers(impl_->members, error))
+    return false;
   const auto &package = impl_->package->options;
   const auto &text = impl_->package->text;
   const fs::path gguf(impl_->source_asset), tokenizer(package.tokenizer);
@@ -363,7 +369,10 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
   companions.control = "// GGUF template " + Json(impl_->package->source_key) +
                        " bytes " + std::to_string(impl_->package->source_size) +
                        "\n" + companions.control;
+  if (!ValidateGgufMembers(impl_->members, error))
+    return false;
   return Publish(source_alias, tokenizer, impl_->options, package,
-                 files.package_name, companions, numerical->module(), error);
+                 files.package_name, companions, numerical->module(),
+                 impl_->source_identity, error);
 }
 } // namespace hrx::loomify_gguf

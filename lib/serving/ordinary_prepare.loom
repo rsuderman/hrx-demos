@@ -28,7 +28,7 @@ func.decl @loomify.tokens.terminal_marker() -> (buffer)
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
-func.decl import("prepare") @source(%directory: buffer, %path: buffer) -> (i32)
+func.decl @loomify.config.weight_source(%primary: buffer) -> (i32)
 
 func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
 
@@ -55,7 +55,7 @@ func.def @ordinary_declare_stage(%root: buffer, %tokens: i64, %weights: buffer) 
   %empty = global.load @empty : buffer
   %policy = global.load @policy : buffer
   %zero = scalar.constant 0 : i32
-  %registered_source_1 = func.call @source(%empty, %weights) : (buffer, buffer) -> (i32)
+  %registered_source_1 = func.call @loomify.config.weight_source(%weights) : (buffer) -> (i32)
   func.call @parameter(%stage, %zero, %zero, %registered_source_1, %policy) : (i32, i32, i32, i32, buffer)
   func.return %stage : i32
 }

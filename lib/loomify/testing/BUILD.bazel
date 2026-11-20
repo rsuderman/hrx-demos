@@ -190,6 +190,7 @@ iree_cc_library(
     hdrs = ["prepare_vm.h"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//lib/loomify:__pkg__",
         "//lib/architectures/llama:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
         "//lib/serving/testing:__pkg__",
@@ -205,9 +206,13 @@ iree_cc_library(
 cc_test(
     name = "public_builder_test",
     size = "small",
-    srcs = ["public_builder_test.cc"],
+    srcs = [
+        "public_builder_test.cc",
+        "split_gguf_fixture.h",
+    ],
     copts = _CXXOPTS,
     data = [
+        "//lib/serving:export_products",
         "//lib/architectures/llama:implementation",
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/gemma3:implementation",
@@ -216,6 +221,8 @@ cc_test(
     ],
     linkstatic = True,
     deps = [
+        ":qwen3_fixture",
+        ":package_buffer_vm",
         "//lib/loomify:gguf_model_builder",
         "@googletest//:gtest_main",
         "@hrx_system//loom/binding/c/target/amdgpu",
@@ -223,7 +230,10 @@ cc_test(
 )
 
 exports_files(
-    ["package_test.cc"],
+    [
+        "package_test.cc",
+        "split_gguf_fixture.h",
+    ],
     visibility = ["//lib/loomify:__pkg__"],
 )
 
@@ -300,6 +310,7 @@ iree_cc_library(
     visibility = ["//lib/loomify:__pkg__"],
     deps = [
         "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/configured",
         "@hrx_system//loom/binding/c/target/vm",
         "@hrx_system//runtime/src/iree/vm",
         "@hrx_system//runtime/src/iree/vm/bytecode:module",
@@ -430,6 +441,7 @@ cc_test(
     ],
     linkstatic = True,
     deps = [
+        "//lib/loomify:configuration",
         "//lib/loomify:padded_attention",
         "//lib/loomify:native_linking",
         "//lib/loomify:token_policy",

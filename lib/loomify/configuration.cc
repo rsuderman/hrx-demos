@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures.h"
+#include <sstream>
 namespace hrx::loomify_gguf {
 namespace {
 bool Fail(std::string *error, const char *message) {
@@ -8,7 +9,39 @@ bool Fail(std::string *error, const char *message) {
     *error = message;
   return false;
 }
+std::string Hex(std::string_view value) {
+  constexpr char digits[] = "0123456789abcdef";
+  std::string out;
+  for (unsigned char c : value) {
+    out += digits[c >> 4];
+    out += digits[c & 15];
+  }
+  return out;
+}
 } // namespace
+std::string
+EmitWeightSourceConfiguration(const std::vector<std::string> &members) {
+  std::ostringstream out;
+  out << "func.decl import(\"prepare\") @source(%directory: buffer, %path: buffer) -> (i32)\n";
+  if (members.size() > 1) {
+    out << "func.decl import(\"prepare\") @source_append(%source: i32, %directory: buffer, %path: buffer)\n";
+    for (size_t i = 1; i < members.size(); ++i)
+      out << "global.rodata.def @loomify.member_" << i << " = bytes(\""
+          << Hex(members[i]) << "\")\n";
+  }
+  out << "global.rodata.def @loomify.empty = bytes(\"\")\n"
+      << "func.def public @loomify.config.weight_source(%primary: buffer) -> (i32) {\n"
+      << "  %empty = global.load @loomify.empty : buffer\n"
+      << "  %source = func.call @source(%empty, %primary) : (buffer, buffer) -> (i32)\n";
+  for (size_t i = 1; i < members.size(); ++i)
+    out << "  %member" << i << " = global.load @loomify.member_" << i
+        << " : buffer\n"
+        << "  func.call @source_append(%source, %empty, %member" << i
+        << ") : (i32, buffer, buffer)\n";
+  out << "  func.return %source : i32\n}\n";
+  return out.str();
+}
+
 bool DeriveConfiguration(const model::ModelDescriptor &m,
                          const std::string &asset,
                          const ConfigurationSettings &s,
@@ -29,6 +62,11 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
   if (!s.token_capacity || s.token_capacity > 512 ||
       s.context_capacity < s.token_capacity || s.context_capacity > limit)
     return Fail(error, "unsupported configuration token/context capacities");
-  return architecture->emit_configuration(m, asset, s, out, error);
+  ConfigurationFacts facts;
+  if (!architecture->emit_configuration(m, asset, s, &facts, error))
+    return false;
+  facts.source += EmitWeightSourceConfiguration(s.weight_members);
+  *out = std::move(facts);
+  return true;
 }
 } // namespace hrx::loomify_gguf

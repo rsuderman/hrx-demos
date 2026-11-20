@@ -6,6 +6,7 @@
 #include "iree/vm/reflection.h"
 #include "iree/vm/sync.h"
 #include "loomc/target/vm.h"
+#include "loomc/source.h"
 #include <cstring>
 #include <memory>
 #include <utility>
@@ -31,6 +32,9 @@ constexpr Signature kParameter[] = {
     {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}};
 constexpr Signature kSourceIn[] = {{IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
                                    {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}};
+constexpr Signature kAppendIn[] = {{IREE_VM_SCALAR_TYPE_I32, 0},
+                                   {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
+                                   {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}};
 constexpr Signature kStageIn[] = {{IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
                                   {IREE_VM_SCALAR_TYPE_I64, 0}};
 constexpr Signature kStageOut[] = {{IREE_VM_SCALAR_TYPE_I32, 0}};
@@ -55,6 +59,10 @@ const iree_vm_module_callable_type_declaration_t kPrepareTypes[] = {
      IREE_VM_CALLABLE_TYPE_FLAG_NONE,
      0,
      0},
+    {{{kAppendIn, 3, 1, 2, 0}, {nullptr, 0, 0, 0, 0}},
+     IREE_VM_CALLABLE_TYPE_FLAG_NONE,
+     0,
+     0},
     {{{kParameter, 5, 4, 1, 0}, {nullptr, 0, 0, 0, 0}},
      IREE_VM_CALLABLE_TYPE_FLAG_NONE,
      0,
@@ -64,8 +72,9 @@ const iree_vm_module_export_declaration_t kInputExports[] = {
 const iree_vm_module_export_declaration_t kJsonExports[] = {
     {IREE_SVL("members"), 0, 0, 0}};
 const iree_vm_module_export_declaration_t kPrepareExports[] = {
-    {IREE_SVL("parameter"), 2, 0, 0},
+    {IREE_SVL("parameter"), 3, 0, 0},
     {IREE_SVL("source"), 1, 1, 0},
+    {IREE_SVL("source_append"), 2, 3, 0},
     {IREE_SVL("stage"), 0, 2, 0}};
 struct Native {
   iree_vm_module_t module{};
@@ -121,7 +130,15 @@ iree_status_t Start(iree_vm_module_t *module,
   } else if (params->function_ordinal == 1) {
     const auto id = static_cast<uint32_t>(self.sources.size());
     self.sources.emplace_back(StringArg(call, 0), StringArg(call, 1));
+    self.observations->source_files.push_back({self.sources.back()});
     iree_vm_call_value_result_store(&call, 0, id);
+  } else if (params->function_ordinal == 3) {
+    const auto source = static_cast<uint32_t>(value(0));
+    if (source >= self.sources.size())
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "append source is not registered");
+    self.observations->source_files[source].emplace_back(StringArg(call, 0),
+                                                         StringArg(call, 1));
   } else {
     const int32_t id = 101 + self.observations->stages.size();
     self.observations->stages.push_back(
@@ -324,8 +341,8 @@ bool RunPreparation(loomc_target_environment_t *environment,
       kInputTypes, kJsonTypes, kPrepareTypes};
   const iree_vm_module_export_declaration_t *exports[] = {
       kInputExports, kJsonExports, kPrepareExports};
-  const unsigned counts[] = {1, 1, 3};
-  const unsigned values[] = {1, 2, 7}, refs[] = {1, 2, 4};
+  const unsigned counts[] = {1, 1, 4};
+  const unsigned values[] = {1, 2, 8}, refs[] = {1, 2, 6};
   for (int i = 0; i < 3; ++i) {
     auto &p = runtime.providers[i];
     p.kind = i;
@@ -416,5 +433,72 @@ bool RunPreparation(loomc_target_environment_t *environment,
   if (error)
     error->clear();
   return true;
+}
+bool RunPreparationFromPath(const std::string &path, bool bytecode,
+                            const PreparationRequest &request,
+                            PreparationObservation *out, std::string *error) {
+  loomc_target_environment_t *raw_environment = nullptr;
+  if (!LoomStatus(loomc_target_environment_create_vm(loomc_allocator_system(),
+                                                     &raw_environment),
+                  error))
+    return false;
+  Owner<loomc_target_environment_t, loomc_target_environment_release>
+      environment(raw_environment, loomc_target_environment_release);
+  loomc_context_target_options_t target{};
+  target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
+  target.target_environment = environment.get();
+  loomc_context_options_t options{};
+  options.next = &target;
+  loomc_context_t *raw_context = nullptr;
+  if (!LoomStatus(loomc_context_create(&options, loomc_allocator_system(),
+                                       &raw_context),
+                  error))
+    return false;
+  Owner<loomc_context_t, loomc_context_release> context(raw_context,
+                                                        loomc_context_release);
+  loomc_workspace_t *raw_workspace = nullptr;
+  if (!LoomStatus(loomc_workspace_create(nullptr, loomc_allocator_system(),
+                                         &raw_workspace),
+                  error))
+    return false;
+  Owner<loomc_workspace_t, loomc_workspace_release> workspace(
+      raw_workspace, loomc_workspace_release);
+  loomc_module_t *raw_module = nullptr;
+  loomc_result_t *raw_result = nullptr;
+  if (!LoomStatus(loomc_module_deserialize_from_path(
+                      context.get(), workspace.get(),
+                      loomc_make_cstring_view(path.c_str()), nullptr,
+                      loomc_allocator_system(), &raw_module, &raw_result),
+                  error))
+    return false;
+  Owner<loomc_result_t, loomc_result_release> result(raw_result,
+                                                     loomc_result_release);
+  Owner<loomc_module_t, loomc_module_release> module(raw_module,
+                                                     loomc_module_release);
+  if (!Result(result.get(), error))
+    return false;
+  if (bytecode) {
+    loomc_module_serialize_options_t serialization{};
+    serialization.format = LOOMC_SOURCE_FORMAT_BYTECODE;
+    loomc_source_t *raw_source = nullptr;
+    if (!LoomStatus(loomc_module_serialize_to_source(
+                        module.get(), &serialization, loomc_allocator_system(),
+                        &raw_source),
+                    error))
+      return false;
+    Owner<loomc_source_t, loomc_source_release> source(raw_source,
+                                                       loomc_source_release);
+    raw_module = nullptr;
+    raw_result = nullptr;
+    const auto status = loomc_module_deserialize_from_source(
+        context.get(), workspace.get(), source.get(), nullptr,
+        loomc_allocator_system(), &raw_module, &raw_result);
+    module.reset(raw_module);
+    result.reset(raw_result);
+    if (!LoomStatus(status, error) || !Result(result.get(), error))
+      return false;
+  }
+  return RunPreparation(environment.get(), context.get(), workspace.get(),
+                        module.get(), request, out, error);
 }
 } // namespace hrx::loomify_gguf::testing

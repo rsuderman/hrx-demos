@@ -42,6 +42,37 @@ Scalars(const std::string &text) {
                     .second);
   return out;
 }
+TEST(ConfigurationFactsTest,
+     RetainsIndependentMemberAssetsAndLocalTensorFacts) {
+  auto model = testing::QwenModelFacts();
+  unsigned member = 0;
+  std::map<std::string, uint32_t> assigned;
+  const auto set = [&](auto &bindings) {
+    for (auto &binding : bindings) {
+      auto &t = binding.tensor;
+      t.source_member = assigned.emplace(t.name, member++ % 3).first->second;
+      t.source_asset = "/member" + std::to_string(t.source_member) + ".gguf";
+      t.source_header_sha256 = std::string(64, char('a' + t.source_member));
+    }
+  };
+  set(model.globals);
+  for (auto &layer : model.layers)
+    set(layer.tensors);
+  ConfigurationFacts facts;
+  ConfigurationSettings settings;
+  settings.weight_members = {"/member0.gguf", "/member1.gguf", "/member2.gguf"};
+  std::string error;
+  ASSERT_TRUE(DeriveConfiguration(model, "primary", settings, &facts, &error))
+      << error;
+  ASSERT_GT(facts.parameters.size(), 3u);
+  for (const auto &p : facts.parameters) {
+    EXPECT_EQ(p.source_asset, p.tensor.source_asset);
+    EXPECT_EQ(p.tensor.source_header_sha256,
+              std::string(64, char('a' + p.tensor.source_member)));
+  }
+  EXPECT_NE(facts.source.find("@source_append"), std::string::npos);
+  EXPECT_NE(facts.source.find("@loomify.member_2"), std::string::npos);
+}
 TEST(ConfigurationFactsTest, OwnsAllNamedRangesAndNoPrograms) {
   for (bool llama : {true, false}) {
     auto m = Model(llama);

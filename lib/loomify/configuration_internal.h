@@ -33,7 +33,10 @@ inline bool SameTensor(const model::TensorRecord &a,
   return a.name == b.name && a.rank == b.rank &&
          a.normalized_extents == b.normalized_extents &&
          a.storage_type == b.storage_type &&
-         a.absolute_offset == b.absolute_offset && a.byte_size == b.byte_size;
+         a.absolute_offset == b.absolute_offset && a.byte_size == b.byte_size &&
+         a.source_member == b.source_member &&
+         a.source_asset == b.source_asset &&
+         a.source_header_sha256 == b.source_header_sha256;
 }
 // Keep source checkpoint ranges separate from native origins. Restrict both
 // metadata and derived geometry to the native signed index/offset domain.
@@ -261,7 +264,8 @@ struct Producer {
     auto [existing, inserted] = identities.emplace(key, *t);
     if (!inserted && !SameTensor(existing->second, *t))
       return Fail(error, "inconsistent aliases for tensor: " + key);
-    facts.parameters.push_back({role, layer, asset, *t});
+    facts.parameters.push_back(
+        {role, layer, t->source_asset.empty() ? asset : t->source_asset, *t});
     return true;
   }
   bool Tensor(const std::vector<model::TensorBinding> &bindings,

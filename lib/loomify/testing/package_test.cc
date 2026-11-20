@@ -4,10 +4,16 @@
 #include "lib/loomify/gguf_model_builder.h"
 #include "gtest/gtest.h"
 #include "lib/loomify/testing/package_buffer_vm.h"
+#include "lib/loomify/testing/split_gguf_fixture.h"
+#include "lib/loomify/testing/prepare_vm.h"
+#include "loom/runtime/parameter/sources.h"
+#include "iree/io/parameter_index.h"
+#include "iree/io/file_handle.h"
 #include "loomc/target/amdgpu.h"
 #include <array>
 #include <algorithm>
 #include <csignal>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -289,6 +295,142 @@ protected:
   loomc_context_t *context_ = nullptr;
   loomc_workspace_t *workspace_ = nullptr;
 };
+TEST_F(GgufPackageTest,
+       ExplicitSplitCliInspectsNumericalFactsWithoutTextResources) {
+  std::vector<std::string> paths;
+  std::vector<std::pair<std::string, float>> markers;
+  ASSERT_TRUE(
+      testing::TinySplitGguf(scratch_ / "members", 3, &paths, &markers));
+  const auto output = scratch_ / "inspection";
+  const auto executable = root_ / "tools/loomify-gguf/loomify-gguf";
+  EXPECT_EQ(RunCli(executable, scratch_ / "no-resources",
+                   {"--gguf=" + paths[0], "--gguf-part=" + paths[1],
+                    "--gguf-part=" + paths[2],
+                    "--configuration-output=" + output.string()}),
+            0);
+  EXPECT_TRUE(fs::exists(output / "numeric.loom"));
+  EXPECT_FALSE(fs::exists(output / "serve-data.loom"));
+  EXPECT_NE(Read(output / "numeric.loom").find("@source_append"),
+            std::string::npos);
+  const auto bad_output = scratch_ / "incomplete";
+  EXPECT_NE(RunCli(executable, scratch_ / "no-resources",
+                   {"--gguf=" + paths[0], "--gguf-part=" + paths[1],
+                    "--configuration-output=" + bad_output.string()}),
+            0);
+  EXPECT_FALSE(fs::exists(bad_output));
+}
+TEST_F(GgufPackageTest,
+       SplitPackagesUsePublicShardTransportAndRejectMemberChanges) {
+  ASSERT_NE(Asset(true), nullptr);
+  ASSERT_NE(Tokenizer(true), nullptr);
+  for (unsigned count : {2u, 3u}) {
+    std::vector<std::string> paths;
+    std::vector<std::pair<std::string, float>> markers;
+    std::string error;
+    ASSERT_TRUE(testing::SplitExistingGguf(Asset(true),
+                                           scratch_ / std::to_string(count),
+                                           count, &paths, &markers, &error))
+        << error;
+    std::unique_ptr<GgufModelBuilder> builder;
+    ASSERT_TRUE(GgufModelBuilder::OpenSplit(paths, &builder, &error)) << error;
+    for (auto format :
+         {LOOMC_SOURCE_FORMAT_TEXT, LOOMC_SOURCE_FORMAT_BYTECODE}) {
+      const auto directory =
+          scratch_ / (std::to_string(count) +
+                      (format == LOOMC_SOURCE_FORMAT_TEXT ? "-source" : "-bc"));
+      GgufPackageOptions package{directory.string(), Tokenizer(true), format};
+      std::unique_ptr<GgufConfiguration> configured;
+      ASSERT_TRUE(
+          builder->Configure(BuildOptions(), &package, &configured, &error))
+          << error;
+      ASSERT_TRUE(configured->WritePackage(context_, workspace_, &error))
+          << error;
+      std::string identity;
+      ASSERT_TRUE(testing::InvokePackageBuffer(
+          (directory /
+           (format == LOOMC_SOURCE_FORMAT_TEXT ? "model.loom" : "model.loombc"))
+              .string(),
+          "loomify.source_identity", false, &identity, &error))
+          << error;
+      EXPECT_EQ(identity, Read(directory / "source-identity.json"));
+      for (bool preparation_bc : {false, true}) {
+        testing::PreparationRequest request;
+        request.prefill = 128;
+        request.context = 576;
+        request.pool = 576;
+        request.weights = paths[0];
+        testing::PreparationObservation observed;
+        ASSERT_TRUE(testing::RunPreparationFromPath(
+            (directory / "prepare.loom").string(), preparation_bc, request,
+            &observed, &error))
+            << error;
+        ASSERT_FALSE(observed.source_files.empty());
+        for (const auto &source : observed.source_files) {
+          ASSERT_EQ(source.size(), paths.size());
+          std::vector<loom_model_file_t> files;
+          for (size_t i = 0; i < source.size(); ++i) {
+            EXPECT_TRUE(source[i].first.empty());
+            EXPECT_EQ(source[i].second, paths[i]);
+            files.push_back({iree_make_cstring_view(source[i].second.c_str()),
+                             iree_string_view_empty()});
+          }
+          const loom_model_file_list_t list{files.size(), files.data()};
+          loom_runtime_sources_t sources{};
+          loom_runtime_parameter_sources_t *raw_sources = nullptr;
+          auto status = loom_runtime_parameter_sources_create(
+              nullptr, &sources, 1, &list, iree_allocator_system(),
+              &raw_sources);
+          ASSERT_TRUE(iree_status_is_ok(status)) << iree_status_code(status);
+          iree_status_ignore(status);
+          std::unique_ptr<loom_runtime_parameter_sources_t,
+                          decltype(&loom_runtime_parameter_sources_release)>
+              indexed(raw_sources, loom_runtime_parameter_sources_release);
+          auto *index = loom_runtime_parameter_sources_index(indexed.get(), 0);
+          for (const auto &marker : markers) {
+            ASSERT_FALSE(marker.first.empty());
+            const iree_io_parameter_index_entry_t *entry = nullptr;
+            status = iree_io_parameter_index_lookup(
+                index, iree_make_cstring_view(marker.first.c_str()), &entry);
+            ASSERT_TRUE(iree_status_is_ok(status));
+            iree_status_ignore(status);
+            ASSERT_EQ(entry->type,
+                      IREE_IO_PARAMETER_INDEX_ENTRY_STORAGE_TYPE_FILE);
+            const auto handle =
+                iree_io_file_handle_primitive(entry->storage.file.handle);
+            float value = 0;
+            if (handle.type == IREE_IO_FILE_HANDLE_TYPE_FD)
+              ASSERT_EQ(pread(handle.value.fd, &value, sizeof(value),
+                              entry->storage.file.offset),
+                        sizeof(value));
+            else {
+              ASSERT_LE(entry->storage.file.offset + sizeof(value),
+                        handle.value.host_allocation.data_length);
+              std::memcpy(&value,
+                          handle.value.host_allocation.data +
+                              entry->storage.file.offset,
+                          sizeof(value));
+            }
+            EXPECT_EQ(value, marker.second);
+          }
+        }
+      }
+      if (format != LOOMC_SOURCE_FORMAT_BYTECODE)
+        continue;
+      auto changed = paths.back() + ".rebound";
+      fs::rename(paths.back(), changed);
+      fs::create_symlink(paths[0], paths.back());
+      package.output_directory = (directory.string() + "-rejected");
+      std::unique_ptr<GgufConfiguration> rejected;
+      ASSERT_TRUE(
+          builder->Configure(BuildOptions(), &package, &rejected, &error))
+          << error;
+      EXPECT_FALSE(rejected->WritePackage(context_, workspace_, &error));
+      EXPECT_FALSE(fs::exists(package.output_directory));
+      fs::remove(paths.back());
+      fs::rename(changed, paths.back());
+    }
+  }
+}
 TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndExactNumericalSource) {
   ASSERT_NE(Asset(false), nullptr);
   ASSERT_NE(Tokenizer(false), nullptr);

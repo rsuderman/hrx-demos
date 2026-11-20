@@ -64,47 +64,100 @@ const loomc_module_t *BuiltGgufModule::module() const {
 bool GgufModelBuilder::Open(const std::string &path,
                             std::unique_ptr<GgufModelBuilder> *out,
                             std::string *error) {
+  return OpenMembers({path}, out, error);
+}
+bool GgufModelBuilder::OpenSplit(const std::vector<std::string> &paths,
+                                 std::unique_ptr<GgufModelBuilder> *out,
+                                 std::string *error) {
+  if (paths.size() < 2)
+    return Fail(error, "OpenSplit requires the complete explicit member list");
+  return OpenMembers(paths, out, error);
+}
+bool GgufModelBuilder::OpenMembers(const std::vector<std::string> &paths,
+                                   std::unique_ptr<GgufModelBuilder> *out,
+                                   std::string *error) {
   std::string ignored_error;
   if (!error)
     error = &ignored_error;
-  if (!out || path.empty())
+  if (!out || paths.empty() || paths.size() > 1024)
     return Fail(error, "GGUF input and builder output are required");
-  std::error_code ec;
-  auto asset = std::filesystem::canonical(path, ec);
-  if (ec)
-    return Fail(error, "cannot resolve GGUF input: " + ec.message());
-  const auto alias = std::filesystem::absolute(path, ec);
-  if (ec)
-    return Fail(error, "cannot resolve GGUF input path: " + ec.message());
-  std::unique_ptr<FILE, decltype(&std::fclose)> file(
-      std::fopen(asset.c_str(), "rb"), &std::fclose);
-  if (!file)
-    return Fail(error,
-                "cannot open GGUF input: " + std::string(std::strerror(errno)));
-  if (std::setvbuf(file.get(), nullptr, _IONBF, 0) != 0)
-    return Fail(error, "cannot disable GGUF input buffering");
-  model::GgufCatalog catalog;
+  std::vector<std::unique_ptr<FILE, decltype(&std::fclose)>> files;
+  std::vector<FILE *> borrowed;
+  std::vector<struct stat> before;
   auto impl = std::make_unique<Impl>();
-  if (!model::ReadGgufCatalog(file.get(), &catalog, error) ||
-      !model::LoadModelDescriptor(catalog, &impl->descriptor, error) ||
-      !model::ReadTextMetadata(file.get(), catalog, &impl->text_metadata,
+  for (const auto &path : paths) {
+    if (path.empty())
+      return Fail(error, "GGUF member path must not be empty");
+    std::error_code ec;
+    GgufSourceMember member;
+    member.canonical = std::filesystem::canonical(path, ec).string();
+    if (ec)
+      return Fail(error, "cannot resolve GGUF input: " + ec.message());
+    member.alias = std::filesystem::absolute(path, ec).string();
+    if (ec)
+      return Fail(error, "cannot resolve GGUF input path: " + ec.message());
+    if (paths.size() > 1 &&
+        std::filesystem::path(member.alias).extension() != ".gguf")
+      return Fail(error,
+                  "split member aliases must retain the .gguf format suffix");
+    files.emplace_back(std::fopen(member.alias.c_str(), "rb"), &std::fclose);
+    if (!files.back())
+      return Fail(error, "cannot open GGUF input: " +
+                             std::string(std::strerror(errno)));
+    if (std::setvbuf(files.back().get(), nullptr, _IONBF, 0))
+      return Fail(error, "cannot disable GGUF input buffering");
+    struct stat snapshot {};
+    if (fstat(fileno(files.back().get()), &snapshot) ||
+        !S_ISREG(snapshot.st_mode))
+      return Fail(error, "GGUF input must be a regular file");
+    before.push_back(snapshot);
+    borrowed.push_back(files.back().get());
+    impl->members.push_back(std::move(member));
+  }
+  model::GgufCatalogSet set;
+  model::GgufCatalog catalog;
+  if (paths.size() > 1) {
+    if (!model::ReadGgufCatalogSet(borrowed, &set, error))
+      return false;
+    catalog = std::move(set.merged);
+    for (size_t i = 0; i < paths.size(); ++i)
+      if (!SnapshotGgufMember(files[i].get(), set.members[i].header_end,
+                              before[i], &impl->members[i], error))
+        return false;
+    for (auto &tensor : catalog.tensors) {
+      const auto &member = impl->members[tensor.source_member];
+      tensor.source_asset = member.canonical;
+      tensor.source_header_sha256 = member.header_sha256;
+    }
+    if (!ValidateGgufMembers(impl->members, error))
+      return false;
+  } else {
+    if (!model::ReadGgufCatalog(files[0].get(), &catalog, error))
+      return false;
+    const auto *count = model::FindMetadata(catalog, "split.count");
+    if (count && ((std::get_if<uint64_t>(&count->scalar) &&
+                   std::get<uint64_t>(count->scalar) > 1) ||
+                  (std::get_if<int64_t>(&count->scalar) &&
+                   std::get<int64_t>(count->scalar) > 1)))
+      return Fail(error, "split GGUF requires OpenSplit with all members");
+  }
+  if (!model::LoadModelDescriptor(catalog, &impl->descriptor, error) ||
+      !model::ReadTextMetadata(files[0].get(), catalog, &impl->text_metadata,
                                error))
     return false;
-  // Source-only publication facts are captured once with the catalog FILE.
-  // Unsupported templates/external tokenizers remain package-only concerns.
-  // Retain a numerical requirement diagnostic without hiding valid metadata.
-  DerivePublicationTokenFacts(file.get(), impl->descriptor.family,
+  DerivePublicationTokenFacts(files[0].get(), impl->descriptor.family,
                               impl->text_metadata, &impl->publication_tokens,
                               &impl->publication_token_error);
-  impl->source_asset = asset.string();
-  impl->source_alias = alias.string();
-  if (std::fclose(file.release()) != 0)
-    return Fail(error, "cannot close GGUF input");
+  if (paths.size() > 1 && !ValidateGgufMembers(impl->members, error))
+    return false;
+  impl->source_asset = impl->members[0].canonical;
+  impl->source_alias = impl->members[0].alias;
+  if (paths.size() == 1)
+    impl->members.clear();
   auto built =
       std::unique_ptr<GgufModelBuilder>(new GgufModelBuilder(std::move(impl)));
   *out = std::move(built);
-  if (error)
-    error->clear();
+  error->clear();
   return true;
 }
 bool GgufModelBuilder::ConfigureNumerical(
@@ -127,9 +180,17 @@ bool GgufModelBuilder::ConfigureNumerical(
   auto prepared = std::make_unique<GgufConfiguration::Impl>();
   ConfigurationSettings settings{options.prefill_capacity,
                                  options.context_capacity};
+  for (const auto &member : impl_->members)
+    settings.weight_members.push_back(member.alias);
   if (!DeriveConfiguration(impl_->descriptor, impl_->source_asset, settings,
                            &prepared->numerical, error))
     return false;
+  if (!impl_->members.empty()) {
+    prepared->members = impl_->members;
+    prepared->source_identity =
+        GgufSourceIdentity(impl_->members, impl_->descriptor);
+    prepared->numerical.source += GgufIdentitySource(prepared->source_identity);
+  }
   if (impl_->publication_tokens)
     prepared->numerical.source +=
         impl_->publication_tokens->configuration_source;
@@ -162,12 +223,14 @@ bool GgufConfiguration::BuildModule(loomc_context_t *context,
   loomc_module_t *module = nullptr;
   if (!LinkNumericalProducts(context, workspace, impl_->options.library_root,
                              impl_->numerical.source, architecture,
-                             *impl_->platform, &module, error))
+                             *impl_->platform, &module, error,
+                             !impl_->members.empty()))
     return false;
   auto built_impl = std::make_unique<BuiltGgufModule::Impl>();
   built_impl->module.reset(module);
   built_impl->configuration_source = impl_->numerical.source;
   built_impl->platform = impl_->options.platform;
+  built_impl->members = impl_->members;
   auto built = std::unique_ptr<BuiltGgufModule>(
       new BuiltGgufModule(std::move(built_impl)));
   *out = std::move(built);
@@ -182,6 +245,8 @@ bool BuiltGgufModule::WriteModule(const std::string &path,
        format != LOOMC_SOURCE_FORMAT_BYTECODE))
     return Fail(
         error, "module output requires a new path and text or bytecode format");
+  if (!ValidateGgufMembers(impl_->members, error))
+    return false;
   std::error_code ec;
   const auto existing = std::filesystem::symlink_status(path, ec);
   if (existing.type() != std::filesystem::file_type::not_found && !ec)

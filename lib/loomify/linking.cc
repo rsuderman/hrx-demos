@@ -42,7 +42,7 @@ bool LinkNumericalProducts(loomc_context_t *context,
                            const std::string &configuration,
                            const ArchitectureFiles &architecture,
                            const PlatformFiles &platform, loomc_module_t **out,
-                           std::string *error) {
+                           std::string *error, bool retain_source_identity) {
   const auto fail = [&](const char *reason) {
     if (error)
       *error = std::string("numerical composition for ") + architecture.family +
@@ -81,8 +81,11 @@ bool LinkNumericalProducts(loomc_context_t *context,
   // Native LINK owns actual symbols/types/predicates. Selection metadata is not
   // a verifier for arbitrary provider IR; loading every selected input is
   // required.
-  return LinkConfiguredProducts(context, workspace, configuration, paths,
-                                architecture.roots, true, out, error);
+  auto roots = architecture.roots;
+  if (retain_source_identity)
+    roots.push_back("loomify.source_identity");
+  return LinkConfiguredProducts(context, workspace, configuration, paths, roots,
+                                true, out, error);
 }
 bool LinkConfiguredProducts(loomc_context_t *context,
                             loomc_workspace_t *workspace,

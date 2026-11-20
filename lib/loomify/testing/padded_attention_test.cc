@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/padded_attention.h"
+#include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/prepare_vm.h"
 #include "lib/loomify/token_policy.h"
@@ -279,7 +280,7 @@ TEST(H512Native, OrdinaryThirteenWordGeometry) {
                  << p.second << " : index\n";
         config << "config.def @loomify.serving.cache_base = " << B
                << " : offset\n";
-        auto text = config.str() +
+        auto text = EmitWeightSourceConfiguration() + config.str() +
                     "config.def @loomify.serving.map_origin = 2048 : offset\n";
         text +=
             "global.rodata.def @root=bytes(\"68656164\")\nfunc.def public @ordinary.epoch_root()->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\nfunc.def public @ordinary.unsupported()->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\n" +

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -396,6 +397,106 @@ bool ReadGgufCatalog(FILE *file, GgufCatalog *info, std::string *error,
     return true;
   } catch (const std::exception &ex) {
     *error = std::string("unable to read bounded GGUF metadata: ") + ex.what();
+    return false;
+  }
+}
+
+bool ReadGgufCatalogSet(const std::vector<FILE *> &files, GgufCatalogSet *out,
+                        std::string *error) {
+  std::string ignored;
+  if (!error)
+    error = &ignored;
+  try {
+    Require(out && files.size() >= 2 && files.size() <= 1024,
+            "split set requires 2..1024 explicit members");
+    GgufCatalogSet result;
+    result.members.resize(files.size());
+    Require(ReadGgufCatalog(files[0], &result.members[0], error),
+            "cannot read split primary");
+    const auto &primary = result.members[0];
+    Require(SplitInteger(primary, "split.no") == 0 &&
+                SplitInteger(primary, "split.count") == files.size(),
+            "split primary index/count does not match explicit member list");
+    const auto total = SplitInteger(primary, "split.tensors.count");
+    Require(total && total <= kTensorLimit, "invalid split total tensor count");
+    result.merged = primary;
+    result.merged.tensors.clear();
+    uint64_t headers = 0;
+    std::map<std::string, std::pair<size_t, const MetadataRecord *>> facts;
+    for (const auto &fact : primary.metadata)
+      facts.emplace(fact.key, std::make_pair(0, &fact));
+    std::unordered_set<std::string> names;
+    for (size_t i = 0; i < files.size(); ++i) {
+      auto &member = result.members[i];
+      if (i) {
+        Require(ReadGgufCatalog(files[i], &member, error, &primary),
+                "cannot read split secondary");
+        Require(SplitInteger(member, "split.no") == i,
+                "split member index does not match explicit order");
+        for (const auto &fact : member.metadata) {
+          if (fact.key == "split.no" || fact.key == "general.alignment")
+            continue;
+          auto [known, inserted] =
+              facts.emplace(fact.key, std::make_pair(i, &fact));
+          if (inserted)
+            continue;
+          const auto *expected = known->second.second;
+          Require(fact.source_type == expected->source_type &&
+                      fact.scalar == expected->scalar &&
+                      fact.element_type == expected->element_type &&
+                      fact.element_count == expected->element_count &&
+                      fact.elements_omitted == expected->elements_omitted &&
+                      fact.elements == expected->elements,
+                  "conflicting split metadata facts");
+          if (fact.string_array || expected->string_array) {
+            Require(fact.string_array && expected->string_array,
+                    "conflicting split string-array facts");
+            std::vector<std::string> values;
+            Require(VisitGgufStringArray(
+                        files[known->second.first], *expected->string_array,
+                        [&](uint64_t, std::string_view value, std::string *) {
+                          values.emplace_back(value);
+                          return true;
+                        },
+                        error),
+                    "cannot compare primary split string array");
+            Require(VisitGgufStringArray(
+                        files[i], *fact.string_array,
+                        [&](uint64_t n, std::string_view value, std::string *) {
+                          return n < values.size() && values[n] == value;
+                        },
+                        error),
+                    "conflicting split string-array values");
+          } else {
+            Require(!fact.elements_omitted,
+                    "cannot compare omitted split metadata values");
+          }
+        }
+      }
+      Require(member.header_end <= kHeaderLimit - headers,
+              "aggregate split headers exceed 64 MiB limit");
+      headers += member.header_end;
+      Require(member.tensors.size() <= total - result.merged.tensors.size(),
+              "split tensor count exceeds declared total");
+      for (auto tensor : member.tensors) {
+        Require(names.insert(tensor.name).second,
+                "duplicate tensor name across split members");
+        Require(tensor.absolute_offset <= member.file_size &&
+                    tensor.byte_size <=
+                        member.file_size - tensor.absolute_offset,
+                "split tensor exceeds its source member");
+        tensor.source_member = static_cast<uint32_t>(i);
+        result.merged.tensors.push_back(std::move(tensor));
+      }
+    }
+    Require(result.merged.tensors.size() == total,
+            "complete split tensor count differs from declared total");
+    *out = std::move(result);
+    error->clear();
+    return true;
+  } catch (const std::exception &ex) {
+    *error = std::string("unable to admit complete GGUF split set: ") +
+             ex.what() + (error->empty() ? "" : "; " + *error);
     return false;
   }
 }

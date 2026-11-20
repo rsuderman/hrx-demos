@@ -59,6 +59,11 @@ struct TensorRecord {
   uint64_t absolute_offset = 0;
   uint64_t byte_size = 0;
   uint32_t rank = 0;
+  // Original checkpoint identity, independent of native parameter placement.
+  uint32_t source_member = 0;
+  std::string source_asset;
+  // Explicitly header-only SHA-256; no tensor-payload digest is asserted.
+  std::string source_header_sha256;
 };
 
 struct GgufCatalog {
@@ -86,6 +91,19 @@ struct GgufCatalog {
 // absent architecture stays absent. This is not a merged model descriptor.
 bool ReadGgufCatalog(FILE *file, GgufCatalog *catalog, std::string *error,
                      const GgufCatalog *primary_context = nullptr);
+
+// A complete explicit split set, ordered by split.no. The merged catalog keeps
+// primary metadata/string spans and file-local tensor offsets; its file_size
+// describes only the primary. Individual catalogs retain their own bounds.
+struct GgufCatalogSet {
+  GgufCatalog merged;
+  std::vector<GgufCatalog> members;
+};
+// Borrows all files synchronously. At most 1,024 members, 16,384 total tensors
+// and 64 MiB aggregate headers. Repeated metadata facts must agree; primary
+// alone supplies text. Failure preserves output. No payload is read or copied.
+bool ReadGgufCatalogSet(const std::vector<FILE *> &files, GgufCatalogSet *out,
+                        std::string *error);
 
 // Computes packed matrix bytes from the same on-disk layouts as the reader.
 // The first GGML extent must contain complete encoding blocks. Failure leaves

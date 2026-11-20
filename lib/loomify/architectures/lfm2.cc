@@ -184,16 +184,18 @@ bool EmitLfm2Backbone(const model::ModelDescriptor &m, const std::string &asset,
     p.Lookup("loomify.config.layer_experts", experts);
   }
   p.Lookup("loomify.config.layer_conv", conv);
-  // Distinct checkpoint tensors must not overlap; the tied head shares one
-  // identity already checked by Producer::Tensor.
-  std::vector<std::pair<uint64_t, uint64_t>> ranges;
+  // Distinct tensors in the same checkpoint member must not overlap; the tied
+  // head shares one identity already checked by Producer::Tensor.
+  std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> ranges;
   for (const auto &entry : p.identities) {
     const auto &t = entry.second;
-    ranges.push_back({t.absolute_offset, t.absolute_offset + t.byte_size});
+    ranges.push_back(
+        {t.source_member, t.absolute_offset, t.absolute_offset + t.byte_size});
   }
   std::sort(ranges.begin(), ranges.end());
   for (size_t i = 1; i < ranges.size(); ++i)
-    if (ranges[i].first < ranges[i - 1].second)
+    if (std::get<0>(ranges[i]) == std::get<0>(ranges[i - 1]) &&
+        std::get<1>(ranges[i]) < std::get<2>(ranges[i - 1]))
       return Fail(error, "overlapping LFM2 tensor byte ranges");
   p.facts.source = p.text.str();
   *out = std::move(p.facts);

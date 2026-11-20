@@ -29,6 +29,7 @@ struct PreparationObservation {
   std::vector<int32_t> requirements;
   std::vector<PreparationStage> stages;
   std::vector<PreparationParameter> parameters;
+  std::vector<std::vector<std::pair<std::string, std::string>>> source_files;
   int64_t effective_prefill = 0;
   int32_t shared = 0;
   // ABI result order: state, terminal, allocations, views, origins, draft,
@@ -45,5 +46,8 @@ bool RunPreparation(loomc_target_environment_t *environment,
                     loomc_context_t *context, loomc_workspace_t *workspace,
                     loomc_module_t *module, const PreparationRequest &request,
                     PreparationObservation *out, std::string *error);
+bool RunPreparationFromPath(const std::string &, bool bytecode,
+                            const PreparationRequest &,
+                            PreparationObservation *, std::string *error);
 } // namespace hrx::loomify_gguf::testing
 #endif

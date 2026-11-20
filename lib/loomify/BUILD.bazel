@@ -285,6 +285,7 @@ iree_cc_library(
     name = "gguf_numerical_builder",
     srcs = [
         "gguf_model_builder.cc",
+        "gguf_sources.cc",
         "platforms.cc",
     ],
     hdrs = [
@@ -302,6 +303,7 @@ iree_cc_library(
         "//tools/model:model_descriptor",
         "//tools/model:text_metadata",
         "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/src/loom/util:digest",
     ],
 )
 
@@ -371,7 +373,10 @@ iree_cc_library(
 cc_test(
     name = "package_test",
     size = "medium",
-    srcs = ["//lib/loomify/testing:package_test.cc"],
+    srcs = [
+        "//lib/loomify/testing:package_test.cc",
+        "//lib/loomify/testing:split_gguf_fixture.h",
+    ],
     copts = _CXXOPTS,
     data = [
         "//lib/serving:export_products",
@@ -380,6 +385,11 @@ cc_test(
     linkstatic = True,
     tags = ["manual"],
     deps = [
+        "//lib/loomify/testing:qwen3_fixture",
+        "//lib/loomify/testing:prepare_vm",
+        "@hrx_system//loom/src/loom/runtime/parameter:sources",
+        "@hrx_system//runtime/src/iree/io:file_handle",
+        "@hrx_system//runtime/src/iree/io:parameter_index",
         ":gguf_model_builder",
         "//lib/loomify/testing:package_buffer_vm",
         "@googletest//:gtest",

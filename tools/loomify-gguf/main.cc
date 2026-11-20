@@ -17,6 +17,9 @@ IREE_FLAG(
     "Maintained generation platform recipe (not a live device selector).");
 IREE_FLAG(string, gguf, nullptr,
           "Input GGUF checkpoint (weights remain external).");
+IREE_FLAG_LIST_NAMED(
+    string, gguf_part, "gguf-part",
+    "Explicit additional split member, repeated in split.no order.");
 IREE_FLAG(string, output, nullptr,
           "New numerical .loombc or .loom output file.");
 IREE_FLAG(string, format, "bc",
@@ -156,7 +159,13 @@ int main(int argc, char **argv) {
     return Error(error);
 
   std::unique_ptr<GgufModelBuilder> builder;
-  if (!GgufModelBuilder::Open(FLAG_gguf, &builder, &error))
+  std::vector<std::string> members{FLAG_gguf};
+  const auto parts = FLAG_gguf_part_list();
+  for (iree_host_size_t i = 0; i < parts.count; ++i)
+    members.emplace_back(parts.values[i].data, parts.values[i].size);
+  if (!(members.size() == 1
+            ? GgufModelBuilder::Open(FLAG_gguf, &builder, &error)
+            : GgufModelBuilder::OpenSplit(members, &builder, &error)))
     return Error(error);
   GgufBuildOptions build;
   build.platform = FLAG_platform;

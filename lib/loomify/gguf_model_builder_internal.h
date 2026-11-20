@@ -7,12 +7,26 @@
 #include "lib/loomify/platforms.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/publication.h"
+#include <sys/stat.h>
 namespace hrx::loomify_gguf {
 // Package implementation owns the complete text state; numerical callers only
 // retain its lifetime without a text compiler or tokenizer dependency.
 struct PackageConfiguration;
+struct GgufSourceMember {
+  std::string alias, canonical, header_sha256;
+  uint64_t header_end = 0;
+  struct stat snapshot {};
+};
+bool ValidateGgufMembers(const std::vector<GgufSourceMember> &, std::string *);
+std::string GgufSourceIdentity(const std::vector<GgufSourceMember> &,
+                               const model::ModelDescriptor &);
+bool SnapshotGgufMember(FILE *, uint64_t, const struct stat &,
+                        GgufSourceMember *, std::string *);
+std::string GgufIdentitySource(const std::string &);
+
 struct GgufModelBuilder::Impl {
   model::ModelDescriptor descriptor;
+  std::vector<GgufSourceMember> members;
   model::TextMetadata text_metadata;
   std::optional<PublicationTokenFacts> publication_tokens;
   std::string publication_token_error;
@@ -24,9 +38,12 @@ struct BuiltGgufModule::Impl {
       nullptr, loomc_module_release};
   std::string configuration_source;
   std::string platform;
+  std::vector<GgufSourceMember> members;
 };
 struct GgufConfiguration::Impl {
   ConfigurationFacts numerical;
+  std::vector<GgufSourceMember> members;
+  std::string source_identity;
   std::string source_asset;
   std::string source_alias;
   GgufBuildOptions options;

@@ -34,7 +34,7 @@ func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
 
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
-func.decl import("prepare") @source(%directory: buffer, %path: buffer) -> (i32)
+func.decl @loomify.config.weight_source(%primary: buffer) -> (i32)
 
 func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
 
@@ -54,7 +54,7 @@ func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer) -> (i32) {
   %zero = scalar.constant 0 : i32
   %empty = global.load @empty : buffer
   %policy = global.load @policy : buffer
-  %registered_source_1 = func.call @source(%empty, %weights) : (buffer, buffer) -> (i32)
+  %registered_source_1 = func.call @loomify.config.weight_source(%weights) : (buffer) -> (i32)
   func.call @parameter(%entry, %zero, %zero, %registered_source_1, %policy) : (i32, i32, i32, i32, buffer)
   func.return %entry : i32
 }

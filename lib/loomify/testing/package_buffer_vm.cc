@@ -6,6 +6,7 @@
 #include "iree/vm/reflection.h"
 #include "iree/vm/sync.h"
 #include "loomc/loomc.h"
+#include "loomc/target/configured.h"
 #include "loomc/target/vm.h"
 #include <array>
 #include <memory>
@@ -67,7 +68,8 @@ bool InvokePackageBuffer(const std::string &path, const char *root,
                          bool bytecode, std::string *value,
                          std::string *error) {
   loomc_target_environment_t *e = nullptr;
-  if (!Ok(loomc_target_environment_create_vm(loomc_allocator_system(), &e),
+  if (!Ok(loomc_target_environment_create_configured(loomc_allocator_system(),
+                                                     &e),
           error))
     return false;
   Owner<loomc_target_environment_t, loomc_target_environment_release>

@@ -30,6 +30,36 @@ publication checks that alias still resolves to the source opened for inspection
 The converter never copies checkpoint bytes or converts the tokenizer. It refuses an existing output
 directory and publishes `model.json` only after provider serialization succeeds.
 
+For a split checkpoint, supply the complete ordered set explicitly. Keep every
+input alias suffixed `.gguf`, even when it resolves to an extensionless cache blob:
+
+```sh
+loomify-gguf --gguf=/models/model-00001-of-00003.gguf \
+  --gguf-part=/models/model-00002-of-00003.gguf \
+  --gguf-part=/models/model-00003-of-00003.gguf \
+  --tokenizer=/models/tokenizer.json --output-dir=/models/exported
+```
+
+C++ callers use `GgufModelBuilder::OpenSplit` with the same complete ordered path
+list. `Open` accepts a single complete file; it rejects a primary declaring more
+members. Admission checks split indices, counts, total tensors, repeated metadata
+and duplicate names across all members. Primary metadata owns text/tokenizer
+facts. Tensor offsets remain local to their own source file. No directory scan,
+concatenation, tensor payload read or repacking is performed during admission.
+
+Split configurations retain each tensor's member path, original geometry and
+`source_header_sha256`. This SHA-256 covers only the bounded GGUF header, and is
+combined with an opened-file stat snapshot; it does not verify weight payload
+content. Checkpoints must remain immutable throughout export and runtime use.
+Module and package publication recheck every original alias, file snapshot and
+header digest before creating output. Split SOURCE and bytecode modules retain a
+`loomify.source_identity() -> buffer` export containing the source identity JSON;
+split packages also contain the same `source-identity.json`. Generated preparation
+uses pinned HRX's `prepare.source_append` to index every member through its actual
+file handle and local ranges. `model.json` retains its existing primary `weights`
+string. These transport checks do not qualify any particular split model's math,
+text behavior or serving lifecycle.
+
 Text controls target the HRX revision pinned in `MODULE.bazel`. The original
 Jinja renders each complete request. Output scanning uses the source-selected
 state; tool parsing and formatting use the existing native callback inputs.

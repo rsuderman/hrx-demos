@@ -140,6 +140,32 @@ TEST(Lfm2Configuration, ExactFormatsFinalGammaAndStateExtent) {
                           }),
             1);
 }
+TEST(Lfm2Configuration, OverlapChecksUseTheOriginalSourceMember) {
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(testing::Lfm2Catalog(), &m, &error));
+  std::map<std::string, uint32_t> members;
+  const auto assign = [&](auto &bindings) {
+    for (auto &binding : bindings) {
+      auto &t = binding.tensor;
+      t.source_member = members.emplace(t.name, members.size()).first->second;
+      t.absolute_offset = 0;
+    }
+  };
+  assign(m.globals);
+  for (auto &layer : m.layers)
+    assign(layer.tensors);
+  ConfigurationFacts facts;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture.gguf", {8, 256}, &facts, &error))
+      << error;
+  m.layers[0].tensors[0].tensor.source_member =
+      m.globals[0].tensor.source_member;
+  facts.source = "sentinel";
+  EXPECT_FALSE(
+      DeriveConfiguration(m, "fixture.gguf", {8, 256}, &facts, &error));
+  EXPECT_EQ(facts.source, "sentinel");
+  EXPECT_NE(error.find("overlapping LFM2"), std::string::npos);
+}
 TEST(Lfm2Configuration, RejectsConstructedDescriptorErrorsTransactionally) {
   model::ModelDescriptor good;
   std::string error;

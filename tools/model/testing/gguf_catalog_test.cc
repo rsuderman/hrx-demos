@@ -105,6 +105,81 @@ std::string SplitFixture(uint64_t part = 1, uint64_t parts = 2,
       1, 4, 2, architecture, false, 0, extra, 3,
       "part" + std::to_string(duplicate_name ? 0 : part) + ".weight.", arch);
 }
+bool InspectSet(const std::vector<std::string> &bytes, GgufCatalogSet *out,
+                std::string *error) {
+  std::vector<std::unique_ptr<FILE, decltype(&std::fclose)>> owned;
+  std::vector<FILE *> files;
+  for (const auto &member : bytes) {
+    owned.emplace_back(std::tmpfile(), &std::fclose);
+    if (!owned.back() || std::setvbuf(owned.back().get(), nullptr, _IONBF, 0) ||
+        std::fwrite(member.data(), 1, member.size(), owned.back().get()) !=
+            member.size())
+      return false;
+    files.push_back(owned.back().get());
+  }
+  return ReadGgufCatalogSet(files, out, error);
+}
+TEST(GgufCatalog, CompleteTwoAndThreeMemberSetsKeepLocalRangesAndPrimaryText) {
+  for (unsigned count : {2u, 3u}) {
+    std::vector<std::string> bytes;
+    for (unsigned i = 0; i < count; ++i)
+      bytes.push_back(SplitFixture(i, count, count, i == 0));
+    GgufCatalogSet set;
+    std::string error;
+    ASSERT_TRUE(InspectSet(bytes, &set, &error)) << error;
+    ASSERT_EQ(set.merged.tensors.size(), count);
+    EXPECT_EQ(set.merged.architecture, "llama");
+    EXPECT_EQ(set.merged.header_end, set.members[0].header_end);
+    EXPECT_EQ(FindMetadata(set.merged, "tokenizer.ggml.tokens")
+                  ->string_array->begin(),
+              FindMetadata(set.members[0], "tokenizer.ggml.tokens")
+                  ->string_array->begin());
+    for (unsigned i = 0; i < count; ++i) {
+      EXPECT_EQ(set.merged.tensors[i].source_member, i);
+      EXPECT_EQ(set.merged.tensors[i].absolute_offset,
+                set.members[i].data_offset);
+      EXPECT_EQ(set.merged.tensors[i].byte_size, 32u);
+    }
+  }
+}
+TEST(GgufCatalog,
+     IncompleteRepeatedSwappedConflictingAndInvalidSetsAreTransactional) {
+  const auto p = SplitFixture(0, 3, 3, true), a = SplitFixture(1, 3, 3),
+             b = SplitFixture(2, 3, 3);
+  auto duplicate_secondary = b;
+  const auto at = duplicate_secondary.find("part2.weight.");
+  ASSERT_NE(at, std::string::npos);
+  duplicate_secondary[at + 4] = '1';
+  auto changed_tokens = b;
+  const auto token_at = changed_tokens.find("private-token-content");
+  ASSERT_NE(token_at, std::string::npos);
+  changed_tokens[token_at] = 'P';
+  auto changed_name = b;
+  changed_name[changed_name.find("small test")] = 'S';
+  auto truncated = b.substr(0, b.size() - 1);
+  for (const auto &members : std::vector<std::vector<std::string>>{
+           {},
+           {p},
+           {p, a},
+           {a, p, b},
+           {p, b, a},
+           {p, a, a},
+           {p, a, duplicate_secondary},
+           {p, a, SplitFixture(2, 4, 3)},
+           {p, a, SplitFixture(2, 3, 4)},
+           {p, a, SplitFixture(2, 3, 3, true, "qwen3")},
+           {p, a, SplitFixture(2, 3, 3, false, "qwen3")},
+           {p, a, changed_name},
+           {p, a, changed_tokens},
+           {p, a, truncated}}) {
+    GgufCatalogSet out;
+    out.merged.name = "sentinel";
+    std::string error;
+    EXPECT_FALSE(InspectSet(members, &out, &error));
+    EXPECT_EQ(out.merged.name, "sentinel");
+    EXPECT_FALSE(error.empty());
+  }
+}
 TEST(GgufCatalog, SecondaryCatalogRequiresExplicitMatchingPrimary) {
   GgufCatalog primary, secondary;
   std::string error;

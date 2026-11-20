@@ -14,7 +14,8 @@ bool LinkNumericalProducts(loomc_context_t *, loomc_workspace_t *,
                            const std::string &library_root,
                            const std::string &configuration,
                            const ArchitectureFiles &, const PlatformFiles &,
-                           loomc_module_t **out, std::string *error);
+                           loomc_module_t **out, std::string *error,
+                           bool retain_source_identity = false);
 // Loomify composition policy over the shared strict LINK operation. Numerical
 // normalization, when requested, precedes concrete-root validation. Only the
 // selected products are read. Returns one owning result; failure preserves
