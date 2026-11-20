@@ -330,15 +330,14 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
                                                  return bound(layer.tensors);
                                                });
       };
-      // Auxiliary Qwen blocks remain catalog facts. Their optional graph
-      // tensors cannot alter the selected ordinary prefix.
+      // Explicitly excluded auxiliary blocks remain catalog facts. Their
+      // optional graph tensors cannot alter the selected ordinary prefix.
       bool auxiliary = false;
-      if (m.family == "qwen35")
-        for (auto i = m.layers.size(); i < m.stored_layer_count; ++i)
-          if (t.name.rfind("blk." + std::to_string(i) + ".", 0) == 0) {
-            auxiliary = true;
-            break;
-          }
+      for (auto i = m.layers.size(); i < m.stored_layer_count; ++i)
+        if (t.name.rfind("blk." + std::to_string(i) + ".", 0) == 0) {
+          auxiliary = true;
+          break;
+        }
       if (auxiliary)
         continue;
       if (t.name.find(".scale") != std::string::npos ||

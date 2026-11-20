@@ -88,16 +88,16 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       return false;
     if (routed) {
       if (!p.Tensor(t, "expert_router", E, 256, {0}, l.index, 2) ||
-          !p.TensorShape(t, "expert_gate", {E, F, 256}, {12}, l.index) ||
-          !p.TensorShape(t, "expert_up", {E, F, 256}, {12}, l.index) ||
-          !p.TensorShape(t, "expert_down", {F, E, 256}, {12, 13, 14},
+          !p.TensorShape(t, "expert_gate", {E, F, 256}, {12, 14}, l.index) ||
+          !p.TensorShape(t, "expert_up", {E, F, 256}, {12, 14, 8}, l.index) ||
+          !p.TensorShape(t, "expert_down", {F, E, 256}, {12, 13, 14, 8},
                          l.index) ||
           !p.Tensor(t, "shared_router", E, 1, {0}, l.index,
                     Role(t, "shared_router") ? Role(t, "shared_router")->rank
                                              : 1) ||
-          !tensor(t, "shared_gate", E, F, {8}) ||
-          !tensor(t, "shared_up", E, F, {8}) ||
-          !tensor(t, "shared_down", F, E, {8}))
+          !tensor(t, "shared_gate", E, F, {12, 14, 8}) ||
+          !tensor(t, "shared_up", E, F, {12, 14, 8}) ||
+          !tensor(t, "shared_down", F, E, {12, 14, 8}))
         return false;
       std::vector<uint64_t> expert_row, shared_row;
       for (const char *role : {"expert_gate", "expert_up", "expert_down"})

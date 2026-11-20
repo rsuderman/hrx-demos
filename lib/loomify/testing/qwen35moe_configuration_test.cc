@@ -4,6 +4,7 @@
 #include "tools/model/model_descriptor.h"
 #include "gtest/gtest.h"
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <memory>
 namespace hrx::loomify_gguf {
@@ -95,6 +96,125 @@ model::GgufCatalog Catalog() {
   }
   return c;
 }
+void Relayout(model::GgufCatalog &c) {
+  uint64_t next = 4096;
+  for (auto &t : c.tensors) {
+    const auto elements = uint64_t(t.normalized_extents[0]) *
+                          uint64_t(t.normalized_extents[1]) *
+                          uint64_t(t.normalized_extents[2]);
+    switch (t.storage_type) {
+    case 0:
+      t.byte_size = elements * 4;
+      break;
+    case 8:
+      t.byte_size = elements / 32 * 34;
+      break;
+    case 12:
+      t.byte_size = elements / 256 * 144;
+      break;
+    case 13:
+      t.byte_size = elements / 256 * 176;
+      break;
+    case 14:
+      t.byte_size = elements / 256 * 210;
+      break;
+    default:
+      FAIL() << "unhandled fixture encoding";
+    }
+    t.absolute_offset = next;
+    next += (t.byte_size + 31) / 32 * 32;
+  }
+  c.file_size = next;
+}
+
+TEST(Qwen35Moe, CorrelatedSiblingRoleTuplesRemainIndependentPerLayer) {
+  const std::vector<std::array<uint32_t, 6>> tuples = {
+      {12, 12, 12, 8, 8, 8},    {12, 12, 14, 12, 12, 14},
+      {12, 12, 12, 12, 12, 12}, {12, 14, 14, 8, 8, 8},
+      {12, 14, 13, 8, 8, 8},    {12, 14, 12, 8, 8, 8},
+      {12, 12, 14, 8, 8, 8},    {14, 8, 8, 8, 8, 8},
+      {12, 12, 12, 14, 14, 14}};
+  const std::array<const char *, 6> roles = {
+      "ffn_gate_exps.weight",  "ffn_up_exps.weight",  "ffn_down_exps.weight",
+      "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight"};
+  auto c = Catalog();
+  for (unsigned layer = 0; layer < 40; ++layer)
+    for (size_t role = 0; role < roles.size(); ++role) {
+      const auto name = "blk." + std::to_string(layer) + "." + roles[role];
+      auto it = std::find_if(c.tensors.begin(), c.tensors.end(),
+                             [&](const auto &t) { return t.name == name; });
+      ASSERT_NE(it, c.tensors.end());
+      it->storage_type = tuples[layer % tuples.size()][role];
+    }
+  Relayout(c);
+  model::ModelDescriptor m;
+  ConfigurationFacts f;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &f, &error))
+      << error;
+  for (unsigned layer = 0; layer < 40; ++layer)
+    for (size_t role = 0; role < roles.size(); ++role) {
+      const auto name = "blk." + std::to_string(layer) + "." + roles[role];
+      auto it =
+          std::find_if(f.parameters.begin(), f.parameters.end(),
+                       [&](const auto &p) { return p.tensor.name == name; });
+      ASSERT_NE(it, f.parameters.end());
+      EXPECT_EQ(it->tensor.storage_type, tuples[layer % tuples.size()][role]);
+    }
+}
+
+TEST(Qwen35Moe, ReusedMtpExclusionPreservesFortyOrdinaryLayers) {
+  auto c = Catalog();
+  for (auto &field : c.metadata)
+    if (field.key == "qwen35moe.block_count")
+      field.scalar = uint64_t(41);
+  c.metadata.push_back({"qwen35moe.nextn_predict_layers", 4, uint64_t(1)});
+  // An auxiliary source tensor remains physical input, never an ordinary role.
+  auto tail =
+      *std::find_if(c.tensors.begin(), c.tensors.end(), [](const auto &t) {
+        return t.name == "blk.0.ffn_down_exps.weight";
+      });
+  tail.name = "blk.40.ffn_down_exps.weight";
+  c.tensors.push_back(tail);
+  Relayout(c);
+  model::ModelDescriptor m;
+  ConfigurationFacts f;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &f, &error))
+      << error;
+  EXPECT_EQ(m.stored_layer_count, 41u);
+  EXPECT_EQ(m.layers.size(), 40u);
+  EXPECT_EQ(f.parameters.size(), 733u);
+  for (const auto &p : f.parameters)
+    EXPECT_NE(p.tensor.name.find("blk.40."), 0u);
+  c.metadata.back().scalar = uint64_t(41);
+  EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+}
+
+TEST(Qwen35Moe, ValidEncodedBytesCannotBypassRoleSpecificTypePolicy) {
+  const std::vector<std::pair<const char *, uint32_t>> invalid = {
+      {"ffn_gate_exps.weight", 8}, {"ffn_up_exps.weight", 13},
+      {"ffn_down_exps.weight", 0}, {"ffn_gate_shexp.weight", 13},
+      {"ffn_up_shexp.weight", 13}, {"ffn_down_shexp.weight", 13}};
+  for (auto [suffix, tag] : invalid) {
+    auto c = Catalog();
+    const auto name = "blk.39." + std::string(suffix);
+    auto it = std::find_if(c.tensors.begin(), c.tensors.end(),
+                           [&](const auto &t) { return t.name == name; });
+    ASSERT_NE(it, c.tensors.end());
+    it->storage_type = tag;
+    Relayout(c);
+    model::ModelDescriptor m;
+    ConfigurationFacts f;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+    EXPECT_FALSE(DeriveConfiguration(m, "fixture", {17, 512}, &f, &error))
+        << suffix << " tag " << tag;
+  }
+}
+
 TEST(Qwen35Moe, CompleteFactsPreserveHybridOrdinalsAndTrueExpertRanks) {
   auto c = Catalog();
   model::ModelDescriptor m;
@@ -274,8 +394,22 @@ TEST(Qwen35Moe, ExactAssetFactsWhenExplicitlySupplied) {
   ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
   ASSERT_TRUE(DeriveConfiguration(m, path, {17, 512}, &f, &error)) << error;
   EXPECT_EQ(m.layers.size(), 40u);
-  EXPECT_EQ(c.tensors.size(), 733u);
   EXPECT_EQ(f.parameters.size(), 733u);
+  ASSERT_GE(m.stored_layer_count, m.layers.size());
+  size_t auxiliary_tensors = 0;
+  for (const auto &tensor : c.tensors)
+    for (auto layer = m.layers.size(); layer < m.stored_layer_count; ++layer)
+      if (tensor.name.rfind("blk." + std::to_string(layer) + ".", 0) == 0) {
+        ++auxiliary_tensors;
+        EXPECT_EQ(std::count_if(f.parameters.begin(), f.parameters.end(),
+                                [&](const auto &p) {
+                                  return p.tensor.name == tensor.name;
+                                }),
+                  0);
+        break;
+      }
+  EXPECT_EQ(c.tensors.size(), f.parameters.size() + auxiliary_tensors);
+  EXPECT_EQ(auxiliary_tensors > 0, m.stored_layer_count > m.layers.size());
 }
 } // namespace
 } // namespace hrx::loomify_gguf

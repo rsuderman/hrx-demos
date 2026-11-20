@@ -62,8 +62,7 @@ const char *Qwen35TensorSuffix(std::string_view role, bool is_layer) {
 void LoadQwen35Backbone(const Loader &l, ModelDescriptor &m, bool routed) {
   l.Unsupported("attention.sliding_window");
   if (routed)
-    ReadDecoderGeometry(l, m, false, false,
-                        "expert_shared_feed_forward_length");
+    ReadDecoderGeometry(l, m, false, true, "expert_shared_feed_forward_length");
   else
     ReadDecoderDimensions(l, m, false, true);
   ReadRope(l, m, l.Real("rope.freq_base", 10000));
