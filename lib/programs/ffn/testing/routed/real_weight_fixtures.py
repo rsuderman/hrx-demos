@@ -69,7 +69,7 @@ class Actual:
                     (12, 13, 14, 8, 6)
                     if self.geometry_only
                     else (
-                        (12, 13, 14)
+                        (12, 13, 14, 8)
                         if facts["architecture"] == "qwen35moe"
                         else (12, 14)
                     )
@@ -158,7 +158,7 @@ class Actual:
             prefix + "ffn_gate_exps.weight",
             (
                 self.records[prefix + "ffn_gate_exps.weight"]["tag"]
-                if self.geometry_only
+                if self.geometry_only or self.g1
                 else 12
             ),
             [self.width, self.hidden, self.experts],
@@ -168,7 +168,7 @@ class Actual:
             prefix + "ffn_up_exps.weight",
             (
                 self.records[prefix + "ffn_up_exps.weight"]["tag"]
-                if self.geometry_only
+                if self.geometry_only or self.g1
                 else 12
             ),
             [self.width, self.hidden, self.experts],
@@ -180,7 +180,12 @@ class Actual:
             [self.hidden, self.width, self.experts],
             "down",
         )
-        if self.geometry_only:
+        if self.g1:
+            require(
+                self.gate["tag"] in (12, 14) and self.up["tag"] in (12, 14, 8),
+                "unsupported actual Qwen35MoE gate/up tag",
+            )
+        if self.geometry_only or self.g1:
             require(
                 self.gate["tag"] in self.h.GATE_TAGS
                 and self.up["tag"] in self.h.GATE_TAGS,
