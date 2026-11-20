@@ -186,6 +186,18 @@ Encoding Storage(uint32_t type) {
     throw std::runtime_error("unsupported GGUF tensor encoding");
   }
 }
+uint64_t SplitInteger(const GgufCatalog &catalog, const char *key) {
+  const auto *field = FindMetadata(catalog, key);
+  Require(field && field->source_type != 9,
+          "split metadata must contain nonnegative integer scalars");
+  if (const auto *value = std::get_if<uint64_t>(&field->scalar))
+    return *value;
+  if (const auto *value = std::get_if<int64_t>(&field->scalar)) {
+    Require(*value >= 0, "split metadata must be nonnegative");
+    return static_cast<uint64_t>(*value);
+  }
+  throw std::runtime_error("split metadata must contain integer scalars");
+}
 void StringField(const GgufCatalog &catalog, const char *key, bool required,
                  std::string *value) {
   const auto *field = FindMetadata(catalog, key);
@@ -217,10 +229,13 @@ bool EncodedTensorByteSize(uint32_t storage_type, uint64_t row_elements,
   }
 }
 
-bool ReadGgufCatalog(FILE *file, GgufCatalog *info, std::string *error) {
+bool ReadGgufCatalog(FILE *file, GgufCatalog *info, std::string *error,
+                     const GgufCatalog *primary_context) {
   if (!file || !info || !error)
     return false;
   try {
+    Require(!primary_context || primary_context != info,
+            "primary context and output catalog must differ");
     Require(Seek(file, 0, SEEK_END) == 0, "input must be a seekable GGUF file");
     const int64_t length = Tell(file);
     Require(length >= 24 && Seek(file, 0, SEEK_SET) == 0,
@@ -289,9 +304,36 @@ bool ReadGgufCatalog(FILE *file, GgufCatalog *info, std::string *error) {
       }
       result.metadata.push_back(std::move(field));
     }
-    StringField(result, "general.architecture", true, &result.architecture);
+    StringField(result, "general.architecture", !primary_context,
+                &result.architecture);
     StringField(result, "general.name", false, &result.name);
     std::unordered_set<std::string> names;
+    if (primary_context) {
+      Require(!primary_context->architecture.empty(),
+              "split primary context requires an architecture");
+      const auto primary_index = SplitInteger(*primary_context, "split.no");
+      const auto parts = SplitInteger(*primary_context, "split.count");
+      const auto total = SplitInteger(*primary_context, "split.tensors.count");
+      const auto part = SplitInteger(result, "split.no");
+      Require(primary_index == 0 && parts >= 2 && part > 0 && part < parts,
+              "invalid primary or secondary split index/count");
+      Require(SplitInteger(result, "split.count") == parts &&
+                  SplitInteger(result, "split.tensors.count") == total,
+              "split count or tensor-total metadata differs from primary");
+      // Per-file tensor counts already have bounded parser sizes. Subtract
+      // before adding so even a maximal declared global total cannot overflow.
+      Require(primary_context->tensors.size() <= total &&
+                  tensor_count <= total - primary_context->tensors.size(),
+              "provided split tensor counts exceed declared total");
+      Require(parts != 2 ||
+                  primary_context->tensors.size() + tensor_count == total,
+              "two-part tensor counts do not equal declared total");
+      Require(result.architecture.empty() ||
+                  result.architecture == primary_context->architecture,
+              "secondary architecture differs from primary");
+      for (const auto &tensor : primary_context->tensors)
+        names.insert(tensor.name);
+    }
     for (uint64_t i = 0; i < tensor_count; ++i) {
       TensorRecord tensor;
       tensor.name = reader.String();

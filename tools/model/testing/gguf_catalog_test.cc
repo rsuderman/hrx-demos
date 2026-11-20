@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -19,11 +20,12 @@ void String(std::string &bytes, const std::string &value) {
   Number(bytes, value.size(), 8);
   bytes += value;
 }
-std::string Metadata(bool architecture = true, bool bad_alignment = false) {
+std::string Metadata(bool architecture = true, bool bad_alignment = false,
+                     const std::string &architecture_name = "llama") {
   std::string bytes;
   String(bytes, architecture ? "general.architecture" : "wrong.architecture");
   Number(bytes, 8, 4);
-  String(bytes, "llama");
+  String(bytes, architecture_name);
   String(bytes, "general.name");
   Number(bytes, 8, 4);
   String(bytes, "small test");
@@ -43,14 +45,19 @@ std::string Metadata(bool architecture = true, bool bad_alignment = false) {
 }
 std::string Fixture(unsigned tensors = 1, uint64_t dimension = 4,
                     unsigned rank = 2, bool architecture = true,
-                    bool bad_alignment = false, uint64_t offset = 0) {
+                    bool bad_alignment = false, uint64_t offset = 0,
+                    const std::string &extra_metadata = "",
+                    unsigned extra_fields = 0,
+                    const std::string &prefix = "test.weight.",
+                    const std::string &architecture_name = "llama") {
   std::string bytes = "GGUF";
   Number(bytes, 3, 4);
   Number(bytes, tensors, 8);
-  Number(bytes, 4, 8);
-  bytes += Metadata(architecture, bad_alignment);
+  Number(bytes, 4 + extra_fields, 8);
+  bytes += Metadata(architecture, bad_alignment, architecture_name);
+  bytes += extra_metadata;
   for (unsigned i = 0; i < tensors; ++i) {
-    String(bytes, "test.weight." + std::to_string(i));
+    String(bytes, prefix + std::to_string(i));
     Number(bytes, rank, 4);
     for (unsigned d = 0; d < rank; ++d)
       Number(bytes, d == 0 ? dimension : 2, 8);
@@ -62,8 +69,8 @@ std::string Fixture(unsigned tensors = 1, uint64_t dimension = 4,
   bytes.append(tensors * 32, '\0');
   return bytes;
 }
-bool Inspect(const std::string &bytes, GgufCatalog *catalog,
-             std::string *error) {
+bool Inspect(const std::string &bytes, GgufCatalog *catalog, std::string *error,
+             const GgufCatalog *primary_context = nullptr) {
   std::unique_ptr<FILE, decltype(&std::fclose)> file(std::tmpfile(),
                                                      std::fclose);
   if (!file || std::setvbuf(file.get(), nullptr, _IONBF, 0) != 0 ||
@@ -71,7 +78,131 @@ bool Inspect(const std::string &bytes, GgufCatalog *catalog,
     *error = "unable to prepare temporary fixture";
     return false;
   }
-  return ReadGgufCatalog(file.get(), catalog, error);
+  return ReadGgufCatalog(file.get(), catalog, error, primary_context);
+}
+
+// Context fixtures share the ordinary wire writer and all payload checks.
+std::string SplitFixture(uint64_t part = 1, uint64_t parts = 2,
+                         uint64_t total = 2, bool architecture = false,
+                         const std::string &arch = "llama",
+                         bool duplicate_name = false,
+                         bool array_index = false) {
+  std::string extra;
+  for (const auto &entry : std::vector<std::pair<std::string, uint64_t>>{
+           {"split.no", part},
+           {"split.count", parts},
+           {"split.tensors.count", total}}) {
+    String(extra, entry.first);
+    const bool array = array_index && entry.first == "split.no";
+    Number(extra, array ? 9 : 10, 4);
+    if (array) {
+      Number(extra, 10, 4); // valid uint64 array, not an integer scalar
+      Number(extra, 1, 8);
+    }
+    Number(extra, entry.second, 8);
+  }
+  return Fixture(
+      1, 4, 2, architecture, false, 0, extra, 3,
+      "part" + std::to_string(duplicate_name ? 0 : part) + ".weight.", arch);
+}
+TEST(GgufCatalog, SecondaryCatalogRequiresExplicitMatchingPrimary) {
+  GgufCatalog primary, secondary;
+  std::string error;
+  ASSERT_TRUE(Inspect(SplitFixture(0, 2, 2, true), &primary, &error)) << error;
+  const auto bytes = SplitFixture();
+  secondary.architecture = "unchanged";
+  EXPECT_FALSE(Inspect(bytes, &secondary, &error));
+  EXPECT_EQ(secondary.architecture, "unchanged");
+  ASSERT_TRUE(Inspect(bytes, &secondary, &error, &primary)) << error;
+  EXPECT_TRUE(secondary.architecture.empty());
+  EXPECT_EQ(FindMetadata(secondary, "general.architecture"), nullptr);
+  ASSERT_EQ(secondary.tensors.size(), 1);
+  EXPECT_EQ(secondary.tensors[0].name, "part1.weight.0");
+  EXPECT_EQ(secondary.tensors[0].absolute_offset, secondary.data_offset);
+  EXPECT_EQ(secondary.file_size, bytes.size());
+  EXPECT_EQ(primary.architecture, "llama");
+  EXPECT_EQ(primary.tensors[0].name, "part0.weight.0");
+  const auto *tokens = FindMetadata(secondary, "tokenizer.ggml.tokens");
+  ASSERT_TRUE(tokens && tokens->string_array);
+  EXPECT_EQ(tokens->string_array->header_end(), secondary.header_end);
+  EXPECT_NE(
+      tokens->string_array->begin(),
+      FindMetadata(primary, "tokenizer.ggml.tokens")->string_array->begin());
+  // Supplied matching architecture is accepted, but not manufactured if absent.
+  EXPECT_TRUE(
+      Inspect(SplitFixture(1, 2, 2, true), &secondary, &error, &primary))
+      << error;
+}
+TEST(GgufCatalog, SecondaryCatalogRejectsInvalidContextWithoutMutatingOutput) {
+  for (int change = 0; change < 13; ++change) {
+    SCOPED_TRACE(change);
+    GgufCatalog primary, output;
+    std::string error;
+    ASSERT_TRUE(Inspect(SplitFixture(0, 2, 2, true), &primary, &error))
+        << error;
+    auto bytes = SplitFixture();
+    auto set = [&](const char *key, uint64_t value) {
+      for (auto &field : primary.metadata)
+        if (field.key == key)
+          field.scalar = value;
+    };
+    if (change == 0)
+      primary.architecture.clear();
+    if (change == 1)
+      set("split.no", 1);
+    if (change == 2)
+      set("split.count", 1);
+    if (change == 3)
+      set("split.tensors.count", 1);
+    if (change == 4)
+      bytes = SplitFixture(0);
+    if (change == 5)
+      bytes = SplitFixture(2);
+    if (change == 6)
+      bytes = SplitFixture(1, 3);
+    if (change == 7)
+      bytes = SplitFixture(1, 2, 3);
+    if (change == 8)
+      bytes = SplitFixture(1, 2, 2, true, "different");
+    if (change == 9)
+      bytes = SplitFixture(1, 2, 2, false, "llama", true);
+    if (change == 10) {
+      ASSERT_TRUE(Inspect(SplitFixture(0, 2, 2, true, "llama", false, true),
+                          &primary, &error));
+    }
+    if (change == 11 || change == 12) {
+      for (auto &field : primary.metadata)
+        if (field.key == "split.no") {
+          field.source_type = change == 11 ? 6 : 5;
+          field.scalar =
+              change == 11 ? MetadataScalar{0.0} : MetadataScalar{int64_t{-1}};
+        }
+    }
+    output.architecture = "untouched";
+    output.tensors.push_back(TensorRecord{});
+    output.tensors[0].name = "sentinel";
+    EXPECT_FALSE(Inspect(bytes, &output, &error, &primary));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(output.architecture, "untouched");
+    ASSERT_EQ(output.tensors.size(), 1);
+    EXPECT_EQ(output.tensors[0].name, "sentinel");
+  }
+}
+TEST(GgufCatalog, PartialSplitCountsAndBorrowedPrimaryStayBounded) {
+  GgufCatalog primary, secondary;
+  std::string error;
+  ASSERT_TRUE(Inspect(SplitFixture(0, 3, 3, true), &primary, &error));
+  EXPECT_TRUE(Inspect(SplitFixture(1, 3, 3), &secondary, &error, &primary))
+      << error;
+  // Each part individually fits1, but their combined count2 does not.
+  ASSERT_TRUE(Inspect(SplitFixture(0, 3, 1, true), &primary, &error));
+  EXPECT_FALSE(Inspect(SplitFixture(1, 3, 1), &secondary, &error, &primary));
+  ASSERT_TRUE(Inspect(SplitFixture(0, 2, 3, true), &primary, &error));
+  EXPECT_FALSE(Inspect(SplitFixture(1, 2, 3), &secondary, &error, &primary));
+  ASSERT_TRUE(Inspect(SplitFixture(0, 2, 2, true), &primary, &error));
+  EXPECT_FALSE(Inspect(SplitFixture(), &primary, &error, &primary));
+  EXPECT_EQ(primary.architecture, "llama");
+  EXPECT_EQ(primary.tensors[0].name, "part0.weight.0");
 }
 
 // Header-only fixture with caller-selected wire fields. Payload is sparse so

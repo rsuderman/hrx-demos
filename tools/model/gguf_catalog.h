@@ -27,7 +27,8 @@ public:
   uint64_t header_end() const { return header_end_; }
 
 private:
-  friend bool ReadGgufCatalog(FILE *, GgufCatalog *, std::string *);
+  friend bool ReadGgufCatalog(FILE *, GgufCatalog *, std::string *,
+                              const GgufCatalog *);
   GgufStringArraySpan(uint64_t begin, uint64_t end, uint64_t count,
                       uint64_t header_end)
       : begin_(begin), end_(end), count_(count), header_end_(header_end) {}
@@ -77,7 +78,14 @@ struct GgufCatalog {
 // Borrows an unbuffered, seekable file; no payload reads. Owns all returned
 // data. On failure leaves output unchanged. Admission is limited to a 64 MiB
 // header, 4,096 metadata entries and 16,384 tensors.
-bool ReadGgufCatalog(FILE *file, GgufCatalog *catalog, std::string *error);
+// Default mode requires the current file's architecture as before. An explicit
+// primary context admits a nonprimary split member without that field, after
+// matching split metadata/counts and rejecting cross-part duplicate names.
+// Context is borrowed unchanged and cannot alias output. Returned metadata,
+// string-array spans and tensor offsets still describe only the current file;
+// absent architecture stays absent. This is not a merged model descriptor.
+bool ReadGgufCatalog(FILE *file, GgufCatalog *catalog, std::string *error,
+                     const GgufCatalog *primary_context = nullptr);
 
 // Computes packed matrix bytes from the same on-disk layouts as the reader.
 // The first GGML extent must contain complete encoding blocks. Failure leaves

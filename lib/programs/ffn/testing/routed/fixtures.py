@@ -1244,8 +1244,8 @@ def single_symbol(tag, gate=False, model_width=2048, reduction_width=None):
         + ("gate_" if gate else "down_")
         + suffix
         + (
-            "_k2304"
-            if gate and model_width == 2304
+            "_three_wave"
+            if gate and model_width > 2048
             else "_k1536" if not gate and reduction_width == 1536 else ""
         )
     )
@@ -1257,7 +1257,7 @@ def paired_symbol(gate, up, observed=False, model_width=2048):
         symbol = prefix if observed else prefix + "_q4"
     else:
         symbol = prefix + f"_g{gate}_u{up}"
-    return symbol + ("_k2304" if model_width == 2304 else "")
+    return symbol + ("_three_wave" if model_width > 2048 else "")
 
 
 def leaf_declaration(out, symbol, paired=False, observed=False):

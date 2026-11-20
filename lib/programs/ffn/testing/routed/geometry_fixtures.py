@@ -19,6 +19,9 @@ def main():
     )
     if g2b:
         arguments.remove(g2b)
+    g2c = "--g2c" in arguments
+    if g2c:
+        arguments.remove("--g2c")
     g2a = "--g2a" in arguments
     if g2a:
         arguments.remove("--g2a")
@@ -30,6 +33,8 @@ def main():
     assert 1 <= c <= 512
     tags = [int(tag) for tag in tags]
     width, hidden, experts = (2304, 896, 64) if g2a else (2048, 512, 256)
+    if g2c:
+        width, hidden, experts = 3072, 1024, 256
     fanout = 8
     if g2b:
         width, hidden, experts, fanout = (

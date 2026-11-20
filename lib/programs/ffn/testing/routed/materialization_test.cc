@@ -470,6 +470,127 @@ std::vector<Case> Cases() {
         }
       }
   }
+  // G2c: complete3072/1024/256/top8; wire sizes are independent constants.
+  auto g3bytes = [](int tag) -> int64_t {
+    switch (tag) {
+    case 12:
+      return 452984832;
+    case 13:
+    case 6:
+      return 553648128;
+    case 14:
+      return 660602880;
+    case 8:
+      return 855638016;
+    }
+    return 0;
+  };
+  Case g3{"g2c"};
+  g3.hidden = 3072;
+  g3.expert_width = 1024;
+  g3.experts = 256;
+  g3.gate_bytes = g3.up_bytes = g3.down_bytes = g3bytes(12);
+  for (int capacity : {1, 17, 512}) {
+    for (int gate : {12, 13, 14, 8})
+      for (int up : {12, 13, 14, 8}) {
+        Case c = g3;
+        c.capacity = capacity;
+        c.name += "_c" + std::to_string(capacity) + "_pair" +
+                  std::to_string(gate) + "_" + std::to_string(up);
+        c.gate_tag = gate;
+        c.up_tag = up;
+        c.gate_bytes = g3bytes(gate);
+        c.up_bytes = g3bytes(up);
+        cases.push_back(c);
+      }
+    for (int down : {12, 13, 14, 8, 6}) {
+      Case c = g3;
+      c.capacity = capacity;
+      c.down_tag = down;
+      c.down_bytes = g3bytes(down);
+      c.name +=
+          "_c" + std::to_string(capacity) + "_down" + std::to_string(down);
+      cases.push_back(c);
+    }
+  }
+  for (int role = 0; role < 3; ++role)
+    for (int delta : {-1, 1}) {
+      Case c = g3;
+      c.expected = false;
+      c.name += "_extent" + std::to_string(role) + "_" + std::to_string(delta);
+      (role == 0   ? c.gate_bytes
+       : role == 1 ? c.up_bytes
+                   : c.down_bytes) += delta;
+      cases.push_back(c);
+    }
+  for (int change = 0; change < 10; ++change) {
+    Case c = g3;
+    c.expected = false;
+    c.name += "_reject" + std::to_string(change);
+    if (change == 0) {
+      c.hidden = 2560;
+      c.gate_bytes = c.up_bytes = c.down_bytes = 377487360;
+    }
+    if (change == 1) {
+      c.hidden = 2816;
+      c.gate_bytes = c.up_bytes = c.down_bytes = 415236096;
+    }
+    if (change == 2) {
+      c.hidden = 2048;
+      c.gate_bytes = c.up_bytes = c.down_bytes = 301989888;
+    }
+    if (change == 3) {
+      c.expert_width = 512;
+      c.gate_bytes = c.up_bytes = c.down_bytes = 226492416;
+    }
+    if (change == 4) {
+      c.experts = 128;
+      c.gate_bytes = c.up_bytes = c.down_bytes = 226492416;
+    }
+    if (change == 5) {
+      c.topk = 6;
+      c.selected = true;
+    }
+    if (change == 6)
+      c.capacity = 0;
+    if (change == 7)
+      c.capacity = 513;
+    if (change == 8)
+      c.gate_bytes = INT64_MAX;
+    if (change == 9) {
+      c.gate_tag = 6;
+      c.gate_bytes = g3bytes(6);
+    }
+    cases.push_back(c);
+  }
+  // The stored MTP tail has Q4_0 (same byte size as Q4_K here), not an
+  // ordinary expert role. Physical catalog support must not admit that codec.
+  for (int role = 0; role < 3; ++role) {
+    Case c = g3;
+    c.name += "_auxiliary_codec" + std::to_string(role);
+    c.expected = false;
+    (role == 0 ? c.gate_tag : role == 1 ? c.up_tag : c.down_tag) = 2;
+    cases.push_back(c);
+  }
+  Case g3router = g3;
+  g3router.name += "_wrongrouter";
+  g3router.bad_router_shape = true;
+  g3router.expected = false;
+  cases.push_back(g3router);
+  for (bool gate : {false, true})
+    for (int tag : {12, 13, 14, 8, 6}) {
+      Case c = g3;
+      c.matmul = true;
+      c.width = gate ? 3072 : 1024;
+      c.columns = gate ? 1024 : 3072;
+      c.down_tag = tag;
+      c.down_bytes = g3bytes(tag);
+      c.input_repeat = gate ? 8 : 1;
+      c.expected = !gate || tag != 6;
+      c.name += gate ? "_single_gate" : "_single_down";
+      c.name += std::to_string(tag);
+      cases.push_back(c);
+    }
   return cases;
 }
 TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {

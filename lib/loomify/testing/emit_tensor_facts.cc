@@ -35,8 +35,8 @@ int Fail(const std::string &message) {
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3)
-    return Fail("usage: emit_tensor_facts GGUF OUTPUT_JSON");
+  if (argc != 3 && argc != 4)
+    return Fail("usage: emit_tensor_facts GGUF OUTPUT_JSON [PRIMARY_GGUF]");
   const std::string asset = argv[1];
   const std::string output_path = argv[2];
   if (asset.empty() || output_path.empty())
@@ -52,13 +52,35 @@ int main(int argc, char **argv) {
     return Fail("cannot open GGUF source: " + asset);
   if (std::setvbuf(file.get(), nullptr, _IONBF, 0) != 0)
     return Fail("cannot configure unbuffered GGUF input");
-  hrx::model::GgufCatalog catalog;
+  hrx::model::GgufCatalog primary, catalog;
   std::string error;
-  if (!hrx::model::ReadGgufCatalog(file.get(), &catalog, &error))
+  const std::string primary_asset = argc == 4 ? argv[3] : "";
+  if (argc == 4) {
+    if (primary_asset.empty() || primary_asset == output_path ||
+        std::filesystem::equivalent(primary_asset, output_path,
+                                    equivalent_error))
+      return Fail("JSON output must differ from immutable primary source");
+    std::unique_ptr<FILE, decltype(&std::fclose)> primary_file(
+        std::fopen(primary_asset.c_str(), "rb"), std::fclose);
+    if (!primary_file ||
+        std::setvbuf(primary_file.get(), nullptr, _IONBF, 0) != 0)
+      return Fail("cannot open immutable primary source");
+    if (!hrx::model::ReadGgufCatalog(primary_file.get(), &primary, &error))
+      return Fail("primary GGUF header: " + error);
+  }
+  if (!hrx::model::ReadGgufCatalog(file.get(), &catalog, &error,
+                                   argc == 4 ? &primary : nullptr))
     return Fail("GGUF header: " + error);
   std::ostringstream json;
-  json << "{\n  \"source_asset\": " << JsonString(asset)
-       << ",\n  \"file_size\": " << catalog.file_size
+  if (argc == 4)
+    json << "{\n  \"primary_source_asset\": " << JsonString(primary_asset)
+         << ",\n  \"primary_file_size\": " << primary.file_size
+         << ",\n  \"primary_architecture\": "
+         << JsonString(primary.architecture)
+         << ",\n  \"source_asset\": " << JsonString(asset);
+  else
+    json << "{\n  \"source_asset\": " << JsonString(asset);
+  json << ",\n  \"file_size\": " << catalog.file_size
        << ",\n  \"architecture\": " << JsonString(catalog.architecture)
        << ",\n  \"name\": " << JsonString(catalog.name)
        << ",\n  \"tensors\": {\n";

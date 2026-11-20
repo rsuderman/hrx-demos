@@ -101,13 +101,13 @@ for declaration in (
 blocks = {12: (256, 144), 13: (256, 176), 14: (256, 210), 8: (32, 34)}
 for gate in blocks:
     for up in blocks:
-        for width in (2048, 2304):
+        for width in (2048, 3072):
             symbol = (
                 "routed.observe_gate_up"
                 if gate == up == 12
                 else f"routed.observe_gate_up_g{gate}_u{up}"
             )
-            symbol += "_k2304" if width == 2304 else ""
+            symbol += "_three_wave" if width != 2048 else ""
             indexed += f"""
     kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index, %T: index) {{
       %one = index.constant 1 : index
@@ -116,7 +116,7 @@ for gate in blocks:
       %groups = index.div %N, %two : index
       kernel.launch.config workgroups(%R, %groups, %one) workgroup_size(%threads, %one, %one) : index
     }} launch(%N0: index, %R0: index, %K0: index, %X0: index, %T0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer) {{
-      %W = index.assume %K0 [eq(%K0, {width})] : index
+      %W = index.assume %K0 [{"eq(%K0, 2048)" if width == 2048 else "range(%K0, 2304, 3072), multiple_of(%K0, 256)"}] : index
   %GT = index.constant {gate} : index
       %UT = index.constant {up} : index
       %GR = func.call pure @llm.experts.row_bytes(%GT,%W) : (index,index) -> (offset)

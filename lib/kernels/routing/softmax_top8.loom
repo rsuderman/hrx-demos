@@ -18,7 +18,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
-  %width = index.assume %width_arg [range(%width_arg, 2048, 2304), multiple_of(%width_arg, 256)] : index
+  %width = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 256)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %token_id = kernel.workgroup.id<x> : index
   %token = index.assume %token_id [lt(%token_id, %tokens)] : index

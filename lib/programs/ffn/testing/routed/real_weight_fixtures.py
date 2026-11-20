@@ -49,7 +49,12 @@ class Actual:
         require(
             not self.geometry_only
             or geometry
-            in ([2304, 896, 64, 8], [2048, 1536, 64, 4], [2048, 512, 256, 6]),
+            in (
+                [2304, 896, 64, 8],
+                [2048, 1536, 64, 4],
+                [2048, 512, 256, 6],
+                [3072, 1024, 256, 8],
+            ),
             "unsupported exact expert geometry",
         )
         self.width = geometry[0] if self.geometry_only else 2048
@@ -60,7 +65,7 @@ class Actual:
             in (
                 (8, 6)
                 if geometry == [2304, 896, 64, 8]
-                else (12, 13, 14, 8, 6) if self.preselected else (12, 14)
+                else (12, 13, 14, 8, 6) if self.geometry_only else (12, 14)
             ),
             "unsupported finite-profile down tag",
         )
@@ -68,7 +73,7 @@ class Actual:
             self.geometry_only or facts["architecture"] in ("qwen3moe", "qwen35moe"),
             "unsupported routed witness architecture",
         )
-        self.g1 = facts["architecture"] == "qwen35moe"
+        self.g1 = not self.geometry_only and facts["architecture"] == "qwen35moe"
         self.shared_operation = self.g1 or self.geometry_only
         require(not self.g1 or tag == 12, "G1 cached witness has Q4 down")
         self.hidden, self.experts = (
@@ -309,7 +314,10 @@ def oracle(actual):
     # G1 proves the shared numerical operation, not Qwen35 family norm order.
     normalized = (
         [
-            h.F(((ch % 17) - 8) * (2 if actual.preselected else 1 / 8))
+            h.F(
+                ((ch % 17) - 8)
+                * (2 if actual.preselected or actual.width == 3072 else 1 / 8)
+            )
             for ch in range(actual.width)
         ]
         if actual.shared_operation
@@ -1025,7 +1033,7 @@ def main():
         }
         report["independent_input"] = (
             "F32(2*((channel%17)-8)), one token; independently conditioned selected-packet witness; no family norm/readback"
-            if actual.preselected
+            if actual.preselected or actual.width == 3072
             else "F32(((channel%17)-8)/8), one token; no family norm/readback"
         )
         require(

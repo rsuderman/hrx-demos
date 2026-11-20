@@ -515,3 +515,61 @@ _G2B_CASES = [
     "top4",
     "top6",
 ] for name, _ in _G2B_CASES]
+
+# G2c uses the shared three-wave schedule and the same independent oracles.
+_G2C_CASES = [
+    ("router_c1", "router 1"),
+    ("router_c17", "router 17"),
+    ("pack_c1", "pack 1"),
+    ("pack_c17", "pack 17"),
+    ("combine_c17", "combine 17"),
+] + [
+    (
+        "pair_g" + str(gate) + "_u" + str(up),
+        "pair 1 " + str(gate) + " " + str(up),
+    )
+    for gate in _GATE_FORMATS
+    for up in _GATE_FORMATS
+] + [
+    (
+        "down_q" + str(tag),
+        "down 1 " + str(tag),
+    )
+    for tag in _DOWN_FORMATS
+] + [
+    (
+        "composition_" + str(gate) + "_" + str(up) + "_" + str(down),
+        "composition 1 " + str(gate) + " " + str(up) + " " + str(down),
+    )
+    for gate, up, down in [
+        (12, 14, 14),
+        (12, 14, 13),
+        (12, 14, 12),
+        (12, 12, 12),
+        (12, 12, 14),
+        (14, 8, 8),
+    ]
+] + [
+    ("id_bounds", "id_bounds 1 14"),
+    ("pair_c17", "pair 17 12 13"),
+    ("down_c17", "down 17 14"),
+    ("composition_c17", "composition 17 12 12 14"),
+]
+
+[genrule(
+    name = "g2c_" + name + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "geometry_fixtures.py",
+    ],
+    outs = ["g2c_" + name + "_checks.loom"],
+    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2c",
+) for name, arguments in _G2C_CASES]
+
+[loom_checks(
+    name = "routed_g2c_" + name,
+    checks = [":g2c_" + name + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for name, _ in _G2C_CASES]
