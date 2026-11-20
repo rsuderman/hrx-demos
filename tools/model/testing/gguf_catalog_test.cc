@@ -253,7 +253,8 @@ TEST(GgufCatalog, FirstModelEncodingsRetainRankIdentityAndSparseStorageSpans) {
       {3, "q4_1", 320},    {6, "q5_0", 352},   {8, "q8_0", 544},
       {12, "q4_K", 288},   {13, "q5_K", 352},  {14, "q6_K", 420},
       {23, "iq4_XS", 272}, {11, "q3_K", 220},  {20, "iq4_NL", 288},
-      {21, "iq3_S", 220},  {30, "bf16", 1024}, {41, "q1_0", 72}};
+      {21, "iq3_S", 220},  {30, "bf16", 1024}, {41, "q1_0", 72},
+      {39, "mxfp4", 272}};
   for (const auto &test : cases) {
     SCOPED_TRACE(test.name);
     const uint64_t relative = uint64_t{1} << 32;
@@ -276,6 +277,32 @@ TEST(GgufCatalog, FirstModelEncodingsRetainRankIdentityAndSparseStorageSpans) {
     EXPECT_EQ(tensor.byte_size, test.bytes);
     EXPECT_EQ(catalog.bytes_read, header.size());
   }
+}
+
+TEST(GgufCatalog, Mxfp4ExpertStorageRetainsRankAndExactSpans) {
+  uint64_t bytes = 0;
+  ASSERT_TRUE(EncodedTensorByteSize(39, 2880, 2880 * 32, &bytes));
+  EXPECT_EQ(bytes, uint64_t{141004800});
+  EXPECT_FALSE(EncodedTensorByteSize(39, 33, 1, &bytes));
+  EXPECT_FALSE(EncodedTensorByteSize(39, 32, UINT64_MAX, &bytes));
+  const auto header = TensorHeader(39, {2880, 2880, 32});
+  const auto data = (header.size() + 31) / 32 * 32;
+  GgufCatalog catalog;
+  std::string error;
+  ASSERT_TRUE(InspectSparse(header, data + 141004800, &catalog, &error))
+      << error;
+  ASSERT_EQ(catalog.tensors.size(), 1u);
+  const auto &tensor = catalog.tensors.front();
+  EXPECT_EQ(tensor.rank, 3u);
+  EXPECT_EQ(tensor.normalized_extents,
+            (std::array<int64_t, 4>{2880, 2880, 32, 1}));
+  EXPECT_EQ(tensor.storage_name, "mxfp4");
+  EXPECT_EQ(tensor.byte_size, uint64_t{141004800});
+  catalog.name = "unchanged";
+  EXPECT_FALSE(InspectSparse(header, data + 141004799, &catalog, &error));
+  EXPECT_EQ(catalog.name, "unchanged");
+  EXPECT_FALSE(InspectSparse(TensorHeader(39, {2879, 2880, 32}),
+                             data + 141004800, &catalog, &error));
 }
 
 TEST(GgufCatalog, RawBFloatStorageChecksExtentsWithoutHalfReinterpretation) {

@@ -105,3 +105,24 @@ filegroup(
     "bc",
     "text",
 ]]
+
+exports_files(["mxfp4_biased_experts.loom"])
+
+filegroup(
+    name = "mxfp4_biased_experts_sources",
+    srcs = [
+        "mxfp4_biased_experts.loom",
+        "//lib/kernels/experts:common.loom",
+        "//lib/kernels/experts:mxfp4.loom",
+        "//lib/kernels/experts:mxfp4_biased.loom",
+    ],
+)
+
+[loom_merge(
+    name = "mxfp4_biased_experts" + ("_text" if format == "text" else ""),
+    srcs = [":mxfp4_biased_experts_sources"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]

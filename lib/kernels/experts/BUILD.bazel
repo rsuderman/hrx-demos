@@ -6,6 +6,8 @@ exports_files([
     "common.loom",
     "formats.loom",
     "indexed.loom",
+    "mxfp4.loom",
+    "mxfp4_biased.loom",
     "pack_split_q8.loom",
     "swiglu.loom",
 ])

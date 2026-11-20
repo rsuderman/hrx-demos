@@ -180,6 +180,8 @@ Encoding Storage(uint32_t type) {
     return {256, 82, "iq2_S"};
   case 23:
     return {256, 136, "iq4_XS"};
+  case 39:
+    return {32, 17, "mxfp4"};
   case 41:
     return {128, 18, "q1_0"};
   default:

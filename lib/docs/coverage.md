@@ -529,6 +529,34 @@ this numerical checkpoint.
 
 ## Qualification boundaries
 
+### MXFP4 biased selected-expert components
+
+[MXFP4 decode](../kernels/experts/mxfp4.loom) supports GGML tag39's17-byte,
+32-value blocks with exact exponent/nibble ordering, including the GGML
+subnormal and exponent255 conventions. Catalog sizing preserves true rank3
+expert tensors and checked encoded extents. This does not admit MXFP4 into
+ordinary projection or embedding routes.
+
+The finite [biased expert operation](../programs/ffn/mxfp4_biased_experts.loom)
+admits D=F2880,32experts/top4 and capacities1..512. It reuses extracted
+96-thread three-wave raw-F32 contractions with fused gate/up biases and OAI
+activation (alpha1.702, upper-only gate clamp7, two-sided up clamp7 and up+1),
+then down projection plus per-expert bias. It consumes caller-selected IDs and
+returns per-expert outputs; routing, weighted combine and residual are callers.
+Its single transient activation costs46080*C bytes. Inputs, weights, biases,
+IDs and active-count packet are read-only; caller output is disjoint. Invalid
+counts/inactive rows read only the count packet, not inputs/weights/biases/IDs, and write logical+0.
+The existing split-Q8 expert routes and their arithmetic remain unchanged.
+
+[Native admission](../programs/ffn/testing/routed/mxfp4_materialization_test.cc)
+and [independent fixtures](../kernels/experts/testing/mxfp4_fixtures.py) cover
+SOURCE/bytecode, all256 exponent headers/16nibbles bitwise, count/ID/guard
+contracts and a direct mutation-sensitive OAI activation witness. Selected
+actual GPT-OSS first/last-layer fullK rows and matching biases exercise experts
+0/1/15/17/31 with predeclared binary-conditioned inputs and unchanged routed
+contraction budgets. This is component coverage; complete GPT-OSS assembly,
+attention/output policy, text and Serve qualification remain separate.
+
 ### Text-only QwenVL decoder profiles
 
 [Qwen2VL](../loomify/architectures/qwen2vl.cc) and

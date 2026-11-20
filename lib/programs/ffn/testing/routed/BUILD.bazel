@@ -647,3 +647,23 @@ _SEEDED_CASES = [
     1,
     17,
 ]]
+
+cc_test(
+    name = "mxfp4_materialization_test",
+    size = "small",
+    srcs = ["mxfp4_materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:mxfp4_biased_experts",
+        "//lib/programs/ffn:mxfp4_biased_experts_text",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:native_linking",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
