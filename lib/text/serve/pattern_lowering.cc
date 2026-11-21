@@ -235,6 +235,8 @@ bool RecipeBuilder::Parts(const std::vector<TextFormatPart> &parts,
       node.expression.text = "items";
       node.expression.args = {MakeMember(
           MakeMember(MakeName(context.call), "function"), "arguments")};
+      if (part.value_expression.kind != Expr::Kind::None)
+        node.expression = part.value_expression;
       Bind(inner, &node.body);
       if (!Parts(part.body, inner, &node.body, error))
         return false;

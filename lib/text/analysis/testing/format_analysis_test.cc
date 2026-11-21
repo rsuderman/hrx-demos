@@ -3575,12 +3575,128 @@ TEST(TextFormatAnalysisTest, ForwardSortKeepsUnsupportedOutputBoundaries) {
   const std::string original = "c.function.arguments.items()";
   const auto at = calls.find(original);
   ASSERT_NE(at, std::string::npos);
-  calls.replace(at, original.size(), "c.function.arguments|dictsort");
+  calls.replace(at, original.size(),
+                "c.function.arguments|dictsort(reverse=true)");
   EXPECT_FALSE(AnalyzeTextFormat(Frame("{{ m.content }}" + calls),
                                  "assistant-dictsort.jinja", {}, &analysis,
                                  &diagnostic));
   EXPECT_EQ(diagnostic.message,
             "unsupported payload filter in format analysis: dictsort");
+}
+
+TEST(TextFormatAnalysisTest, ArgumentIterationRetainsOriginalRecipeOrder) {
+  for (const char *iteration :
+       {"args.items()", "args|items", "args|dictsort"}) {
+    SCOPED_TRACE(iteration);
+    auto calls = TaggedCalls(true, "{{ v }}");
+    const std::string original = "c.function.arguments.items()";
+    calls.replace(calls.find(original), original.size(), iteration);
+    // Resolve this alias to semantic arguments, rather than retaining a source
+    // variable that is unavailable in a generated call/turn recipe.
+    const std::string loop = "{% for k,v in ";
+    calls.insert(calls.find(loop), "{% set args=c.function.arguments %}");
+    const auto source = Frame("{{ m.content }}" + calls);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "argument-iteration.jinja", {},
+                                  &analysis, &diagnostic))
+        << diagnostic.message;
+    const auto selected = std::find_if(
+        analysis.alternatives.begin(), analysis.alternatives.end(),
+        [](const auto &format) { return !format.tools.call_body.empty(); });
+    ASSERT_NE(selected, analysis.alternatives.end());
+    const auto &format = *selected;
+    GeneratedTemplate original_product;
+    ASSERT_TRUE(CompileTemplate(source, "original.jinja", &original_product,
+                                &diagnostic))
+        << diagnostic.message;
+    hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+    Template recipe;
+    std::string error;
+    ASSERT_TRUE(builder.Build(format, &recipe, &error)) << error;
+    GeneratedTemplate recipe_product;
+    ASSERT_TRUE(CompileTemplateRenderer(source, "recipe.jinja", recipe,
+                                        &recipe_product, &diagnostic))
+        << diagnostic.message;
+    hrx::text::serve::internal::RecipeBuilder call_builder(analysis, source);
+    Template call_recipe;
+    ASSERT_TRUE(
+        call_builder.BuildCall(format.tools.call_body, &call_recipe, &error))
+        << error;
+    GeneratedTemplate call_product;
+    ASSERT_TRUE(CompileTemplateRenderer(
+        source, "call-recipe.jinja", call_recipe, &call_product, &diagnostic))
+        << diagnostic.message;
+    for (bool bytecode : {false, true}) {
+      SCOPED_TRACE(bytecode ? "bytecode" : "source");
+      auto reference = PrepareProduct(original_product, bytecode);
+      auto prepared = PrepareProduct(recipe_product, bytecode);
+      auto call = PrepareProduct(call_product, bytecode);
+      ASSERT_NE(reference, nullptr);
+      ASSERT_NE(prepared, nullptr);
+      ASSERT_NE(call, nullptr);
+      for (const char *arguments :
+           {R"({"b":1,"a":2,"A":3,"ä":4,"Ä":5,"Z":6})", "{}"}) {
+        SCOPED_TRACE(arguments);
+        const std::string record =
+            R"({"function":{"name":"lookup","arguments":)" +
+            std::string(arguments) + "}}";
+        const std::string assistant =
+            R"({"role":"assistant","content":"","tool_calls":[)" + record +
+            "]}";
+        const std::string fields =
+            R"("add_generation_prompt":false,"messages":[)" + assistant + "]";
+        std::string expected, actual, fragment;
+        ASSERT_TRUE(reference->Render("{" + fields + "}", &expected, &error))
+            << error;
+        ASSERT_TRUE(prepared->Render("{" + fields + "," +
+                                         Quote(builder.assistant_binding()) +
+                                         ":" + assistant + "}",
+                                     &actual, &error))
+            << error;
+        EXPECT_EQ(actual, expected);
+        ASSERT_TRUE(call->Render("{" + Quote(call_builder.assistant_binding()) +
+                                     ":" + record + "}",
+                                 &fragment, &error))
+            << error;
+        EXPECT_EQ(expected, "<turn>assistant:" + fragment + "</turn>");
+      }
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, SortedArgumentsRequireDirectUnconfiguredPairLoop) {
+  for (const char *iteration : {"c.function.arguments|dictsort(reverse=true)",
+                                "c.function.arguments|dictsort(false)",
+                                "c.function.arguments|dictsort|list",
+                                "c.function.arguments|items(ignored)",
+                                "c.function.arguments.items(ignored)"}) {
+    SCOPED_TRACE(iteration);
+    auto calls = TaggedCalls(true, "{{ v }}");
+    const std::string original = "c.function.arguments.items()";
+    calls.replace(calls.find(original), original.size(), iteration);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(Frame("{{ m.content }}" + calls),
+                                   "unsupported-iteration.jinja", {}, &analysis,
+                                   &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+  for (
+      const char *body :
+      {"{{ c.function.arguments|dictsort }}",
+       "{% set pairs=c.function.arguments|dictsort %}{% for k,v in pairs %}{{ k }}{{ v }}{% endfor %}",
+       "{% for pair in c.function.arguments|dictsort %}{{ pair }}{% endfor %}"}) {
+    SCOPED_TRACE(body);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(
+        Frame("{{ m.content }}{% for c in m.tool_calls %}" + std::string(body) +
+              "{% endfor %}"),
+        "unsupported-sort-consumer.jinja", {}, &analysis, &diagnostic));
+    EXPECT_EQ(diagnostic.message,
+              "unsupported payload filter in format analysis: dictsort");
+  }
 }
 
 TEST(TextFormatAnalysisTest, CapturedAssistantBodyKeepsPayloadAndScope) {

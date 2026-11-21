@@ -95,6 +95,7 @@ struct TextFormatPart {
   // Exact supported capture transform, including filter arguments/keywords,
   // over predicate_bindings. Native probe validation lowers this with the
   // existing compiler rather than reimplementing JSON/string semantics.
+  // For RepeatArguments, this instead retains the resolved source iterator.
   jinja::Expr value_expression;
   std::vector<TextFormatPart> otherwise;
   SourceRange source;

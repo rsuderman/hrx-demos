@@ -125,6 +125,8 @@ struct Context {
   bool allow_statement_errors = true;
   // Original target-loop Output, preserved through macro-body expansion.
   std::optional<size_t> source_output_owner;
+  // Only a direct two-target For may admit sorted future argument items.
+  const Expr *argument_iteration = nullptr;
 };
 Expr Name(std::string name, SourceRange range = {}) {
   return jinja::MakeName(std::move(name), range.begin, range.end);
@@ -3668,9 +3670,13 @@ private:
       }
       if (expr.text == "default" || expr.text == "d")
         return ResolveDefault(expr, std::move(subject), path, context);
-      if (expr.text == "items" && subject.origin == Origin::Arguments) {
+      if ((expr.text == "items" ||
+           (expr.text == "dictsort" && context.argument_iteration == &expr)) &&
+          expr.args.size() == 1 && subject.origin == Origin::Arguments) {
         ObserveProjection(0, path);
-        return Semantic(Origin::ArgumentItems, expr);
+        Expr iteration = expr;
+        iteration.args[0] = subject.expression;
+        return {Origin::ArgumentItems, std::move(iteration)};
       }
       // Historical projection and continued USER render forward. This does
       // not define an inverse or a codec for transformed assistant output.
@@ -3808,9 +3814,12 @@ private:
           access.end = expr.end;
           return Resolve(access, path, context);
         }
-        if (parent.origin == Origin::Arguments && callee.text == "items") {
+        if (parent.origin == Origin::Arguments && callee.text == "items" &&
+            expr.args.size() == 1) {
           ObserveProjection(0, path);
-          return Semantic(Origin::ArgumentItems, expr);
+          Expr iteration = expr;
+          iteration.args[0].args[0] = parent.expression;
+          return {Origin::ArgumentItems, std::move(iteration)};
         }
         if (callee.text == "strip" || callee.text == "lstrip" ||
             callee.text == "rstrip") {
@@ -5070,7 +5079,10 @@ private:
                 "filtered repetition is unsupported in output format analysis");
             continue;
           }
-          Value sequence = Resolve(node.expression, path, context);
+          Context iteration_context = context;
+          if (node.text.find(',') != std::string::npos)
+            iteration_context.argument_iteration = &node.expression;
+          Value sequence = Resolve(node.expression, path, iteration_context);
           if (context.allow_statement_errors && !projection_mode_ &&
               context.failing_loop == node.offset && DirectSemantic(sequence) &&
               Domain(sequence.origin, path) == 2) {
@@ -5153,6 +5165,8 @@ private:
             result.adaptation = body.adaptation;
             TextFormatPart part;
             part.capture = repeat;
+            if (sequence.origin == Origin::ArgumentItems)
+              part.value_expression = sequence.expression;
             part.body = std::move(body.parts);
             part.source = {node.offset, node.end};
             Append(&result.parts, std::move(part));
