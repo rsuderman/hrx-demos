@@ -1847,6 +1847,11 @@ TEST(TextFormatAnalysisTest, IndexedHistorySearchRequiresTheProtectedOrdinal) {
   };
   EXPECT_TRUE(can_lower(prefix + scan("", "user", "i") + target));
   EXPECT_TRUE(can_lower(prefix + scan("", "system", "i") + target));
+  // A source-ordered prefix rewrite precedes the alias and therefore does not
+  // invalidate this scan's protected ordinals.
+  EXPECT_TRUE(can_lower(
+      "{% if rewrite %}{% set messages=[{'role':'system','content':'S'}]+messages %}{% endif %}" +
+      prefix + scan("", "user", "i") + target));
   for (
       const auto &source :
       {prefix + scan("", "assistant", "i") + target,
@@ -1855,6 +1860,8 @@ TEST(TextFormatAnalysisTest, IndexedHistorySearchRequiresTheProtectedOrdinal) {
        prefix + scan("", "user", "i") + "{% set scan.position=99 %}" + target,
        prefix + scan("", "user", "i") + "{% set alias=scan %}" + target,
        prefix + scan("", "user", "i") + "{% set records=messages[1:] %}" +
+           target,
+       prefix + "{% set messages=messages[1:] %}" + scan("", "user", "i") +
            target,
        "{% set range=other %}" + prefix + scan("", "user", "i") + target,
        prefix + scan("", "user", "i") +
@@ -4824,6 +4831,216 @@ TEST(TextFormatAnalysisTest, RecursiveArgumentCodecRejectsUnprovedSource) {
   EXPECT_FALSE(AnalyzeTextFormat("{% set namespace=external %}" + source,
                                  "shadowed-constructor.jinja", {}, &result,
                                  &diagnostic));
+}
+
+TEST(TextFormatAnalysisTest, FixedNonassistantPrefixPreservesAssistantLineage) {
+  for (
+      const char *prelude :
+      {"{% set messages = [{'role':'system','content':'instruction'}] + messages %}",
+       "{% if rewrite %}{% set messages = [{'role':'developer','content':instruction}] + messages %}{% endif %}",
+       "{% if rewrite %}{% if messages and messages[0].role in ['system','developer'] %}"
+       "{% set messages = [{'role':messages[0].role,'content':instruction}] + messages[1:] %}"
+       "{% else %}{% set messages = [{'role':'system','content':instruction}] + messages %}"
+       "{% endif %}{% endif %}"}) {
+    SCOPED_TRACE(prelude);
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_TRUE(
+        AnalyzeTextFormat(std::string(prelude) + Frame("{{ m.content }}"),
+                          "prefix-rewrite.jinja", {}, &result, &diagnostic))
+        << diagnostic.message;
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     PrivateStringCapturePreservesNonIdempotentTransform) {
+  const std::string source =
+      "{% macro clean(text) %}{% set state=namespace(result='') %}"
+      "{% for part in text.split('<channel|>') %}"
+      "{% if '<|channel>' in part %}"
+      "{% set state.result=state.result+part.split('<|channel>')[0] %}"
+      "{% else %}{% set state.result=state.result+part %}{% endif %}"
+      "{% endfor %}{{ state.result|trim }}{% endmacro %}" +
+      Frame(
+          "{% if m.content is string %}{% set buffered %}{{ clean(m.content) }}"
+          "{% endset %}{{ buffered }}{% endif %}");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "private-clean.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(analysis.alternatives.empty());
+  GeneratedTemplate original;
+  ASSERT_TRUE(
+      CompileTemplate(source, "private-clean.jinja", &original, &diagnostic))
+      << diagnostic.message;
+  hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+  Template recipe;
+  std::string error;
+  ASSERT_TRUE(builder.Build(analysis.alternatives.front(), &recipe, &error))
+      << error;
+  GeneratedTemplate product;
+  ASSERT_TRUE(CompileTemplateRenderer(source, "private-clean-recipe.jinja",
+                                      recipe, &product, &diagnostic))
+      << diagnostic.message;
+  const std::pair<const char *, const char *> cases[] = {
+      {"<|chan<channel|>nel>foo", "<|channel>foo"},
+      {"<|channel>foo", ""},
+      {"  answer  ", "answer"},
+      {"", ""},
+      {"a<|channel>thought<channel|>b", "ab"}};
+  for (bool bytecode : {false, true}) {
+    auto renderer = PrepareProduct(original, bytecode);
+    auto prepared = PrepareProduct(product, bytecode);
+    ASSERT_NE(renderer, nullptr);
+    ASSERT_NE(prepared, nullptr);
+    for (const auto &[raw, expected] : cases) {
+      SCOPED_TRACE(raw);
+      const auto assistant =
+          "{\"role\":\"assistant\",\"content\":" + Quote(raw) + "}";
+      const auto environment =
+          "{\"messages\":[" + assistant + "],\"add_generation_prompt\":false," +
+          Quote(builder.assistant_binding()) + ":" + assistant + "}";
+      std::string actual, lowered;
+      ASSERT_TRUE(renderer->Render(environment, &actual, &error)) << error;
+      ASSERT_TRUE(prepared->Render(environment, &lowered, &error)) << error;
+      EXPECT_EQ(actual, "<turn>assistant:" + std::string(expected) + "</turn>");
+      EXPECT_EQ(lowered, actual);
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, GuardedHeadPrefixRetainsPrivateNamespaceWork) {
+  const std::string source =
+      "{% set instruction='Be concise.' %}"
+      "{% if messages and messages[0].role in ['system','developer'] %}"
+      "{% set spoken=namespace(text='') %}"
+      "{% if messages[0].content is string %}"
+      "{% set spoken.text=messages[0].content|trim %}{% else %}"
+      "{% for part in messages[0].content %}"
+      "{% set spoken.text=spoken.text+(part.text|trim)+' ' %}{% endfor %}"
+      "{% set spoken.text=spoken.text|trim %}{% endif %}"
+      "{% if spoken.text != instruction %}"
+      "{% set spoken.text=(spoken.text+'\\n' if spoken.text else '')+instruction %}"
+      "{% endif %}"
+      "{% set messages=[{'role':messages[0].role,'content':spoken.text}]+messages[1:] %}"
+      "{% endif %}" +
+      Frame("{{ m.content }}");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "private-prefix.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+}
+
+TEST(TextFormatAnalysisTest, MessagePrefixKeepsHistoricalContentProjection) {
+  const std::string source =
+      "{% if rewrite %}"
+      "{% set messages=[{'role':'system','content':'S'}]+messages %}{% endif %}" +
+      Frame("{% if m.content is string %}{{ m.content|trim }}{% else %}"
+            "{% for part in m.content %}{{ part.text|trim }}{% endfor %}"
+            "{% endif %}");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "prefix-projection.jinja", {},
+                                &analysis, &diagnostic))
+      << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    auto selector =
+        PrepareSelection(source, analysis.adaptation_selector_template,
+                         bytecode, TemplateSelectorKind::Adaptation);
+    ASSERT_NE(selector, nullptr);
+    for (bool rewrite : {false, true}) {
+      const std::string message =
+          R"({"role":"assistant","content":[{"type":"text","text":" a "},{"type":"text","text":" b "}]})";
+      const auto base = "{\"messages\":[" + message +
+                        "],\"add_generation_prompt\":true,\"rewrite\":" +
+                        (rewrite ? "true" : "false") + "}";
+      int64_t bits = -1, mode = -1;
+      ASSERT_TRUE(Select(
+          *selector, WorkerEnvironment(analysis, base, message, 0, "null", 0),
+          &bits, &mode));
+      TextAdaptation facts;
+      ASSERT_TRUE(DecodeTextAdaptation(bits, &facts));
+      EXPECT_TRUE(facts.content_observes_representation);
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, MessagePrefixRejectsUnprovedConstructors) {
+  for (
+      const char *prelude :
+      {"{% set messages=[{'role':'assistant','content':'extra'}]+messages %}",
+       "{% set messages=[{'role':option,'content':'extra'}]+messages %}",
+       "{% set messages=[{'role':'system','content':messages[-1].content}]+messages %}",
+       "{% set copied=messages[-1].content %}{% set messages=[{'role':'system','content':copied}]+messages %}",
+       "{% set state=namespace(text='') %}{% set copied=messages[-1].content %}"
+       "{% set state.text=copied %}{% set copied='safe' %}"
+       "{% set messages=[{'role':'system','content':state.text}]+messages %}",
+       "{% set state=namespace(text='') %}"
+       "{% set copied=namespace(text=messages[-1].content) %}"
+       "{% set state.text=copied.text %}{% set copied=namespace(text='safe') %}"
+       "{% set messages=[{'role':'system','content':state.text}]+messages %}",
+       "{% set messages=messages+messages %}",
+       "{% set messages=messages[::-1]+messages %}",
+       "{% set messages=[{'role':'system','content':'extra'}]+unrelated %}",
+       "{% set messages=unrelated %}{% set messages=[{'role':'system','content':'extra'}]+messages %}",
+       "{% set state=namespace(n=0) %}{% macro side() %}{% set state.n=state.n+1 %}system{% endmacro %}"
+       "{% set messages=[{'role':'system','content':side()}]+messages %}",
+       "{% set state=namespace(text='') %}{% set alias=state %}"
+       "{% set messages=[{'role':'system','content':state.text}]+messages %}",
+       "{% if messages and messages[0].role=='assistant' %}"
+       "{% set messages=[{'role':messages[0].role,'content':'replacement'}]+messages[1:] %}{% endif %}"}) {
+    SCOPED_TRACE(prelude);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(
+        AnalyzeTextFormat(std::string(prelude) + Frame("{{ m.content }}"),
+                          "unsafe-prefix.jinja", {}, &analysis, &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     MessagePrefixSelectorRetainsCountsAndOneEvaluation) {
+  const std::string source =
+      "{% set records=messages %}{% set visits=namespace(n=0) %}"
+      "{% if rewrite %}{% set visits.n=visits.n+1 %}"
+      "{% set records=[{'role':'system','content':instruction}]+records %}{% endif %}"
+      "{% for m in records %}{% if m.role=='assistant' %}"
+      "{{ '<turn>assistant:' }}"
+      "{% if loop.index0 == expected_ordinal and visits.n == expected_visits %}"
+      "{{ '<ok>' }}{% else %}{{ '<bad>' }}{% endif %}{{ m.content }}"
+      "{{ '</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<turn>assistant:' }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "prefix-count.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    auto selector =
+        PrepareSelection(source, analysis.selector_template, bytecode);
+    ASSERT_NE(selector, nullptr);
+    for (bool history : {false, true}) {
+      for (bool rewrite : {false, true}) {
+        const auto request =
+            std::string("{\"messages\":[") +
+            (history ? "{\"role\":\"user\",\"content\":\"Q\"}" : "") +
+            "],\"instruction\":\"S\",\"add_generation_prompt\":true,\"rewrite\":" +
+            (rewrite ? "true" : "false") + ",\"expected_ordinal\":" +
+            std::to_string(static_cast<int>(history) +
+                           static_cast<int>(rewrite)) +
+            ",\"expected_visits\":" + (rewrite ? "1" : "0") + "}";
+        int64_t id = -1, mode = -1;
+        ASSERT_TRUE(Select(*selector, request, &id, &mode));
+        ASSERT_GE(id, 0);
+        ASSERT_LT(static_cast<size_t>(id), analysis.alternatives.size());
+        EXPECT_NE(analysis.alternatives[id].assistant_header.find("<ok>"),
+                  std::string::npos);
+      }
+    }
+  }
 }
 
 TEST(TextFormatAnalysisTest, RecursiveArgumentSeparatorCannotEscapeAnIf) {

@@ -2031,9 +2031,11 @@ private:
           (*out)[name] = std::move(sequence);
           continue;
         }
-        const bool invariant_join = invariant_condition &&
-                                    a->second.append_invariant &&
-                                    b->second.append_invariant;
+        const bool invariant_join =
+            a->second.append_invariant && b->second.append_invariant &&
+            (invariant_condition ||
+             SameExpressionIgnoringLocations(a->second.expression,
+                                             b->second.expression));
         if (module && !invariant_join && !Relevant(name, literal_needed_) &&
             (CountDependent(condition) ||
              CountDependent(a->second.expression) ||
@@ -3622,9 +3624,7 @@ private:
                 loop.offset <= declaration.offset)
               continue;
             const auto indexed = IndexedMessageSequence(loop);
-            if (indexed &&
-                (!writes["range"].empty() || macros_.count("range") ||
-                 !writes["messages"].empty()))
+            if (indexed && (!writes["range"].empty() || macros_.count("range")))
               continue;
             Expr anchor = indexed ? *indexed : loop.expression;
             bool reversed = false;
@@ -3675,6 +3675,13 @@ private:
                   same_sequence = false;
               }
             }
+            // A root rewrite before a source-ordered alias is already part of
+            // its input. Rebinding the root after that snapshot is different:
+            // a later root-based slice could then change the indexed sequence.
+            if (indexed && updates != writes.end() && !updates->second.empty())
+              for (const auto *write : writes["messages"])
+                if (write->offset >= updates->second.front()->offset)
+                  same_sequence = false;
             if (!same_sequence)
               continue;
             HistorySearch strict{declaration.text, constructor.keywords[index],
@@ -5106,6 +5113,45 @@ private:
           if (expr.text == "<")
             return Constant(false, expr);
         }
+      }
+      if (expr.text == "+" && b.origin == Origin::Messages &&
+          a.expression.kind == Expr::Kind::List) {
+        if (!FixedNonassistantPrefix(a.expression, path)) {
+          Fail(
+              expr.offset,
+              "message prefix requires a stable, effect-free nonassistant constructor");
+          return {Origin::Unknown, expr};
+        }
+        Value result = b;
+        result.expression = MakeBinary("+", a.expression, b.expression);
+        if (projection_mode_)
+          return result;
+        const auto key = std::make_pair(expr.offset, b.sequence);
+        if (!sequence_versions_.count(key))
+          sequence_versions_[key] = ++next_sequence_;
+        result.sequence = sequence_versions_.at(key);
+        // A prefix changes indexing and length. Retain suffix survival, but
+        // never pretend the old root/drop counter describes the new list.
+        result.count_root = result.sequence;
+        result.prefix_drop = 0;
+        result.root_index_identity = false;
+        result.truth.reset();
+        // Count the already-bound suffix, not the constructor's fields:
+        // their evaluation/errors/effects belong only to the source Set.
+        const auto count =
+            RegisterCount(MakeBinary("+", Length(b.expression),
+                                     MakeInteger(a.expression.args.size())),
+                          current_statement_, false, false);
+        sequence_counts_[result.sequence] = count;
+        FinishTargetCount(
+            count, MakeBinary("+", Name(count_definitions_[count].ordinary),
+                              Name(target_missing_)));
+        return result;
+      }
+      if (!projection_mode_ && expr.text == "+" &&
+          (a.origin == Origin::Messages || b.origin == Origin::Messages)) {
+        Fail(expr.offset, "unsupported message-sequence concatenation");
+        return {Origin::Unknown, expr};
       }
       if ((expr.text == "+" || expr.text == "~") && a.string && b.string)
         return Constant(*a.string + *b.string, expr);
@@ -6623,6 +6669,200 @@ private:
       return index;
     return std::nullopt;
   }
+  bool GuardProvesPrefixRole(const Expr &guard, const Expr &role,
+                             const Path &path) const {
+    if (guard.kind == Expr::Kind::Name) {
+      const auto snapshot = selector_binding_expressions_.find(guard.text);
+      return snapshot != selector_binding_expressions_.end() &&
+             GuardProvesPrefixRole(snapshot->second, role, path);
+    }
+    if (guard.kind == Expr::Kind::Binary && guard.text == "and" &&
+        guard.args.size() == 2)
+      return GuardProvesPrefixRole(guard.args[0], role, path) ||
+             GuardProvesPrefixRole(guard.args[1], role, path);
+    return PrefixRoleIndex(guard, path) == std::optional<int64_t>(0) &&
+           SameExpressionIgnoringLocations(guard.args[0], role);
+  }
+  bool PrefixBindingUnchanged(std::string_view name, size_t before) const {
+    bool rebound = false;
+    jinja::VisitSyntax(
+        ast_.body,
+        [&](const Node &node) {
+          if (node.offset > before && node.offset < current_statement_ &&
+              node.text == name &&
+              (node.kind == Node::Kind::Set ||
+               node.kind == Node::Kind::Capture ||
+               node.kind == Node::Kind::For))
+            rebound = true;
+        },
+        [](const Expr &) {});
+    return !rebound;
+  }
+  bool PrefixInputStable(const Expr &expression, const Path &path,
+                         std::set<std::string> visiting = {},
+                         size_t before = std::string_view::npos) const {
+    if (before == std::string_view::npos)
+      before = current_statement_;
+    // Check temporal identity before any shortcut consults current bindings,
+    // including namespace members and the guarded root-head proof.
+    if (expression.kind == Expr::Kind::Name &&
+        !PrefixBindingUnchanged(expression.text, before))
+      return false;
+    if ((expression.kind == Expr::Kind::GetAttr ||
+         expression.kind == Expr::Kind::GetItem) &&
+        !expression.args.empty() &&
+        expression.args[0].kind == Expr::Kind::Name &&
+        !PrefixBindingUnchanged(expression.args[0].text, before))
+      return false;
+    // An explicit role guard proves this original head survives appending the
+    // target even for an initially empty history. No other indexed history
+    // access inherits that fact.
+    if (expression.kind == Expr::Kind::GetItem && expression.args.size() == 2 &&
+        RootMessageSequence(expression.args[0], path) &&
+        IntegerIs(expression.args[1], 0)) {
+      const auto proves_head = [&](auto &&self, const Expr &guard) -> bool {
+        if (guard.kind == Expr::Kind::Name) {
+          const auto found = selector_binding_expressions_.find(guard.text);
+          return found != selector_binding_expressions_.end() &&
+                 self(self, found->second);
+        }
+        if (guard.kind == Expr::Kind::Binary && guard.text == "and" &&
+            guard.args.size() == 2)
+          return self(self, guard.args[0]) || self(self, guard.args[1]);
+        return PrefixRoleIndex(guard, path) == std::optional<int64_t>(0);
+      };
+      return std::any_of(
+          path.guards.begin(), path.guards.end(),
+          [&](const Expr &guard) { return proves_head(proves_head, guard); });
+    }
+    if (const auto member = MemberName(expression);
+        member && !expression.args.empty() &&
+        expression.args[0].kind == Expr::Kind::Name) {
+      const auto root = path.bindings.find(expression.args[0].text);
+      if (root != path.bindings.end() && root->second.namespace_identity) {
+        const auto *constructor =
+            NamespaceConstructor(*root->second.namespace_identity);
+        if (!constructor || path.bindings.count("namespace") ||
+            macros_.count("namespace") ||
+            NamespaceEscapes(ast_.body, constructor->text))
+          return false;
+        const auto key = constructor->text + "." + *member;
+        // A private field is stable by induction from its constructor through
+        // stable guards/iterables and assignments. This is not its value.
+        if (!visiting.insert(key).second)
+          return true;
+        bool initialized = false;
+        for (size_t i = 1; i < constructor->expression.args.size(); ++i)
+          if (constructor->expression.keywords[i] == *member)
+            initialized =
+                PrefixInputStable(constructor->expression.args[i], path,
+                                  visiting, constructor->offset);
+        bool stable = initialized;
+        const auto writes_field = [&](auto &&self,
+                                      const std::vector<Node> &nodes) -> bool {
+          for (const auto &node : nodes)
+            if (node.text == key || self(self, node.body) ||
+                self(self, node.otherwise))
+              return true;
+          return false;
+        };
+        const auto check = [&](auto &&self, const std::vector<Node> &nodes,
+                               bool in_macro) -> void {
+          for (const auto &node : nodes) {
+            const bool macro = in_macro || node.kind == Node::Kind::Macro;
+            if (macro && node.text == key)
+              stable = false;
+            if (!macro && node.offset > constructor->offset &&
+                node.offset < current_statement_) {
+              if (node.text == constructor->text &&
+                  (node.kind == Node::Kind::Set ||
+                   node.kind == Node::Kind::Capture ||
+                   node.kind == Node::Kind::For))
+                stable = false;
+              if (node.text == key)
+                stable &= node.kind == Node::Kind::Set &&
+                          PrefixInputStable(node.expression, path, visiting,
+                                            node.offset);
+              if ((node.kind == Node::Kind::If ||
+                   node.kind == Node::Kind::For) &&
+                  (writes_field(writes_field, node.body) ||
+                   writes_field(writes_field, node.otherwise))) {
+                stable &= PrefixInputStable(node.expression, path, visiting,
+                                            node.offset);
+                if (node.predicate)
+                  stable &= PrefixInputStable(*node.predicate, path, visiting,
+                                              node.offset);
+                // Do not reinterpret an inherited proof name as a loop local.
+                if (node.kind == Node::Kind::For &&
+                    (path.bindings.count(node.text) ||
+                     node.text.find(',') != std::string::npos))
+                  stable = false;
+              }
+            }
+            self(self, node.body, macro);
+            self(self, node.otherwise, macro);
+          }
+        };
+        check(check, ast_.body, false);
+        return stable;
+      }
+    }
+    if (expression.kind == Expr::Kind::Name) {
+      const auto binding = path.bindings.find(expression.text);
+      if (binding == path.bindings.end())
+        return expression.text != "add_generation_prompt" &&
+               expression.text != "loop";
+      if (binding->second.origin != Origin::Request ||
+          !visiting.insert(expression.text).second)
+        return false;
+      if (binding->second.append_invariant)
+        return true;
+      return PrefixInputStable(binding->second.expression, path,
+                               std::move(visiting), before);
+    }
+    // No arbitrary calls/namespace effects gain admission from Request origin.
+    // Pure operators, literal containers, filters and field reads retain their
+    // ordinary source evaluation; their inputs must each have this proof.
+    if (expression.kind == Expr::Kind::Call)
+      return false;
+    return std::all_of(expression.args.begin(), expression.args.end(),
+                       [&](const Expr &arg) {
+                         return PrefixInputStable(arg, path, visiting, before);
+                       });
+  }
+  bool FixedNonassistantPrefix(const Expr &prefix, Path &path) {
+    for (const auto &item : prefix.args) {
+      if (item.kind != Expr::Kind::Dict || item.args.size() % 2)
+        return false;
+      bool found_role = false;
+      for (size_t i = 0; i < item.args.size(); i += 2) {
+        if (item.args[i].kind != Expr::Kind::String)
+          return false;
+        if (item.args[i].text != "role") {
+          if (!PrefixInputStable(item.args[i + 1], path))
+            return false;
+          continue;
+        }
+        if (found_role)
+          return false;
+        found_role = true;
+        if (!PrefixInputStable(item.args[i + 1], path))
+          return false;
+        const auto role = Resolve(item.args[i + 1], path, {});
+        if (role.string &&
+            (*role.string == "system" || *role.string == "developer"))
+          continue;
+        if (!std::any_of(
+                path.guards.begin(), path.guards.end(), [&](const Expr &guard) {
+                  return GuardProvesPrefixRole(guard, role.expression, path);
+                }))
+          return false;
+      }
+      if (!found_role)
+        return false;
+    }
+    return true;
+  }
   bool AppendInvariant(const Expr &expression, const Path &path) const {
     if (expression.kind == Expr::Kind::Integer ||
         expression.kind == Expr::Kind::Boolean ||
@@ -6644,6 +6884,8 @@ private:
     if (expression.text == "and") {
       const auto &bound = expression.args[0];
       const auto index = PrefixRoleIndex(expression.args[1], path);
+      if (index && *index == 0 && RootMessageSequence(bound, path))
+        return true;
       if (index && bound.kind == Expr::Kind::Binary && bound.text == ">" &&
           bound.args.size() == 2) {
         const auto &length = bound.args[0];
