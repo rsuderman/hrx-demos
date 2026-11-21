@@ -32,6 +32,22 @@ std::string Hex(std::string_view bytes) {
   }
   return result;
 }
+// Same byte-preserving JSON quoting motif as output_emitter_test.cc.
+std::string JsonQuote(std::string_view value) {
+  constexpr char digits[] = "0123456789abcdef";
+  std::string result = "\"";
+  for (unsigned char c : value) {
+    if (c == '\\' || c == '"')
+      result += '\\';
+    if (c < 32) {
+      result += "\\u00";
+      result += digits[c >> 4];
+      result += digits[c & 15];
+    } else
+      result += static_cast<char>(c);
+  }
+  return result + '"';
+}
 std::string Required(const char *key) {
   const char *value = std::getenv(key);
   EXPECT_TRUE(value && *value) << key;
@@ -60,7 +76,9 @@ protected:
   void Prepare(std::string_view source, std::string_view content,
                std::string_view reasoning = "", std::string_view calls = "",
                int candidate = 1, bool inspect_formatter = false,
-               std::string_view response = "") {
+               std::string_view response = "", bool replay = false) {
+    // Release the old native program before constructing a replacement.
+    prepared_.reset();
     Diagnostic diagnostic;
     // Request/response wrappers can differ while the source-owned controls are
     // identical. Keep only this fixture's current product, not a shared cache.
@@ -102,23 +120,56 @@ protected:
     wrapper.entrypoint = "test.complete";
     wrapper.helper_requirements = {"lib/text/generated_input/host.loom"};
     wrapper.source = hrx::loomify_gguf::EmitTerminalMarkerSource("</turn>");
-    for (const auto &[key, value] :
-         std::vector<std::pair<std::string_view, std::string_view>>{
-             {"content", content},
-             {"reasoning", reasoning},
-             {"calls", calls},
-             {"response", response.empty() ? content : response}})
-      wrapper.source += "global.rodata.def @test." + std::string(key) +
-                        " = bytes(\"" + Hex(value) + "\")\n";
+    if (!replay)
+      for (const auto &[key, value] :
+           std::vector<std::pair<std::string_view, std::string_view>>{
+               {"content", content},
+               {"reasoning", reasoning},
+               {"calls", calls},
+               {"response", response.empty() ? content : response}})
+        wrapper.source += "global.rodata.def @test." + std::string(key) +
+                          " = bytes(\"" + Hex(value) + "\")\n";
     wrapper.source += R"(
 func.decl @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64)
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
-func.def public @test.complete(%request: buffer) -> (buffer) {
+func.decl @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
+func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
+)";
+    wrapper.source += "func.def public @test.complete(%" +
+                      std::string(replay ? "input" : "request") +
+                      ": buffer) -> (buffer) {\n";
+    if (replay) {
+      for (const char *key : {"request", "content", "reasoning", "calls",
+                              "response", "expected_candidate"}) {
+        const std::string name(key);
+        wrapper.source += "  %key_" + name + " = buffer.constant utf8(\"" +
+                          name + "\") : buffer\n";
+        wrapper.source += "  %" + name + ", %has_" + name +
+                          " = func.call @text.string(%input, %key_" + name +
+                          ") : (buffer, buffer) -> (buffer, i1)\n";
+        wrapper.source += "  %valid_" + name + " = scalar.extui %has_" + name +
+                          " : i1 to i32\n";
+        wrapper.source += "  func.call @require(%valid_" + name + ", %key_" +
+                          name + ") : (i32, buffer)\n";
+      }
+      wrapper.source += R"(
+  %zero_text = buffer.constant utf8("0") : buffer
+  %one_text = buffer.constant utf8("1") : buffer
+  %is_zero = func.call @text.equal(%expected_candidate, %zero_text) : (buffer, buffer) -> (i1)
+  %is_one = func.call @text.equal(%expected_candidate, %one_text) : (buffer, buffer) -> (i1)
+  %valid_candidate = scalar.ori %is_zero, %is_one : i1
+  %candidate_flag = scalar.extui %valid_candidate : i1 to i32
+  func.call @require(%candidate_flag, %key_expected_candidate) : (i32, buffer)
+  %expected = scalar.extui %is_one : i1 to i32
+)";
+    } else {
+      wrapper.source += R"(
   %content = global.load @test.content : buffer
   %reasoning = global.load @test.reasoning : buffer
   %calls = global.load @test.calls : buffer
   %response = global.load @test.response : buffer
 )";
+    }
     if (inspect_formatter) {
       wrapper.source += R"(
   %ordinal = scalar.constant 0 : i64
@@ -132,8 +183,9 @@ func.def public @test.complete(%request: buffer) -> (buffer) {
   %prompt, %initial = func.call @chat_begin(%request, %calls) : (buffer, buffer) -> (buffer, i64)
   %result, %candidate = func.call @complete_text(%prompt, %response, %content, %reasoning, %calls, %initial, %initial) : (buffer, buffer, buffer, buffer, buffer, i64, i64) -> (buffer, i32)
 )";
-      wrapper.source += "  %expected = scalar.constant " +
-                        std::to_string(candidate) + " : i32\n";
+      if (!replay)
+        wrapper.source += "  %expected = scalar.constant " +
+                          std::to_string(candidate) + " : i32\n";
       wrapper.source += R"(
   %same = scalar.cmpi eq, %candidate, %expected : i32
   %flag = scalar.extui %same : i1 to i32
@@ -155,6 +207,32 @@ func.def public @test.complete(%request: buffer) -> (buffer) {
                                           Required("TEST_TMPDIR"), GetParam(),
                                           &prepared_, &error))
         << error;
+  }
+  void PrepareReplay(std::string_view source) {
+    Prepare(source, "", "", "", 1, false, "", true);
+  }
+  bool Replay(std::string_view request, std::string_view content,
+              std::string_view reasoning, std::string_view calls, int candidate,
+              std::string_view response, std::string *out, std::string *error) {
+    const std::string input =
+        "{\"request\":" + JsonQuote(request) +
+        ",\"content\":" + JsonQuote(content) +
+        ",\"reasoning\":" + JsonQuote(reasoning) +
+        ",\"calls\":" + JsonQuote(calls) +
+        ",\"response\":" + JsonQuote(response.empty() ? content : response) +
+        ",\"expected_candidate\":" + JsonQuote(std::to_string(candidate)) + "}";
+    EXPECT_NE(prepared_, nullptr);
+    return prepared_ && prepared_->Render(input, out, error);
+  }
+  std::string RenderReplay(std::string_view request, std::string_view content,
+                           std::string_view reasoning = "",
+                           std::string_view calls = "", int candidate = 1,
+                           std::string_view response = "") {
+    std::string result, error;
+    EXPECT_TRUE(Replay(request, content, reasoning, calls, candidate, response,
+                       &result, &error))
+        << error;
+    return result;
   }
   std::string Render(std::string_view request) {
     std::string result, error;
@@ -397,10 +475,12 @@ TEST_P(CompletionTest, OriginalKwargsSelectBothLiveAndCompletedBranches) {
 }
 
 TEST_P(CompletionTest, RawResponseAndReasoningMustMatchFiniteCandidateRule) {
-  Prepare(kPlain, "Hello", "", "", 0, false, "different raw output");
-  EXPECT_EQ(Render(R"({"messages":[]})"), "<assistant>Hello</turn>");
-  Prepare(kPlain, "Hello", "thought", "", 0);
-  EXPECT_EQ(Render(R"({"messages":[]})"), "<assistant>Hello</turn>");
+  ASSERT_NO_FATAL_FAILURE(PrepareReplay(kPlain));
+  EXPECT_EQ(RenderReplay(R"({"messages":[]})", "Hello", "", "", 0,
+                         "different raw output"),
+            "<assistant>Hello</turn>");
+  EXPECT_EQ(RenderReplay(R"({"messages":[]})", "Hello", "thought", "", 0),
+            "<assistant>Hello</turn>");
 }
 
 TEST_P(CompletionTest, CanonicalReasoningFallbackPreservesHistoricalAliases) {
@@ -422,21 +502,23 @@ TEST_P(CompletionTest, CanonicalReasoningFallbackPreservesHistoricalAliases) {
     // Prepare invokes actual emitted turn_environment; its reasoning argument
     // creates only reasoning_content, rather than a hand-built all-alias
     // object.
-    Prepare(source, "A", "R", "", 0);
-    EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hi"}]})"),
+    ASSERT_NO_FATAL_FAILURE(PrepareReplay(source));
+    EXPECT_EQ(RenderReplay(R"({"messages":[{"role":"user","content":"Hi"}]})",
+                           "A", "R", "", 0),
               "<user>Hi</turn><assistant><think>R</think>A</turn>");
     const std::string old_reason =
         std::string(fallback) == "m.reasoning_content"                  ? "R"
         : std::string(fallback) == "m.reasoning or m.reasoning_content" ? "Q"
                                                                         : "T";
     EXPECT_EQ(
-        Render(
-            R"({"messages":[{"role":"assistant","content":"old","thinking":"T","reasoning":"Q","reasoning_content":"R"},{"role":"user","content":"Hi"}]})"),
+        RenderReplay(
+            R"({"messages":[{"role":"assistant","content":"old","thinking":"T","reasoning":"Q","reasoning_content":"R"},{"role":"user","content":"Hi"}]})",
+            "A", "R", "", 0),
         "<assistant><think>" + old_reason +
             "</think>old</turn><user>Hi</turn><assistant><think>R</think>A</turn>");
-    Prepare(source, "A");
-    EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hi"}]})"),
-              "<user>Hi</turn><assistant>A</turn>");
+    EXPECT_EQ(
+        RenderReplay(R"({"messages":[{"role":"user","content":"Hi"}]})", "A"),
+        "<user>Hi</turn><assistant>A</turn>");
   }
 }
 
@@ -537,32 +619,31 @@ TEST_P(CompletionTest, CanonicalToolOnlyContentReachesSourceNullLoopFailure) {
       "{% for piece in m.content %}{{ piece.text }}{% endfor %}{% endif %}");
   // Obtain actual source-formatted bytes through the existing render_tool
   // wrapper, then pass that same fragment to the real complete_text hook.
-  Prepare(source, "{}", "", "", 0, true);
+  ASSERT_NO_FATAL_FAILURE(Prepare(source, "{}", "", "", 0, true));
   const auto calls = Render("{}");
   ASSERT_FALSE(calls.empty());
+  ASSERT_NO_FATAL_FAILURE(PrepareReplay(source));
   constexpr std::string_view request =
       R"({"messages":[{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]})";
   for (const char *reasoning : {"", "thought"}) {
     SCOPED_TRACE(reasoning);
-    Prepare(source, "", reasoning, calls, 0);
     ASSERT_NE(prepared_, nullptr);
     std::string actual = "preserved", error;
-    EXPECT_FALSE(prepared_->Render(request, &actual, &error));
+    EXPECT_FALSE(Replay(request, "", reasoning, calls, 0, "", &actual, &error));
     EXPECT_EQ(actual, "preserved");
     EXPECT_FALSE(error.empty());
-    Prepare(source, "answer", reasoning, calls, 0);
-    EXPECT_EQ(Render(request),
+    EXPECT_EQ(RenderReplay(request, "answer", reasoning, calls, 0),
               "<user>Hi</turn><assistant>answer" + calls + "</turn>");
   }
   // Empty content without generated calls is STRING. An explicit historical
   // empty STRING remains its original representation even while calls follow.
-  Prepare(source, "", "", "", 0, false, "different raw response");
-  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hi"}]})"),
+  EXPECT_EQ(RenderReplay(R"({"messages":[{"role":"user","content":"Hi"}]})", "",
+                         "", "", 0, "different raw response"),
             "<user>Hi</turn><assistant></turn>");
-  Prepare(source, "answer", "", calls, 0);
   EXPECT_EQ(
-      Render(
-          R"({"messages":[{"role":"assistant","content":"","tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]})"),
+      RenderReplay(
+          R"({"messages":[{"role":"assistant","content":"","tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]})",
+          "answer", "", calls, 0),
       "<assistant>" + calls + "</turn><user>Hi</turn><assistant>answer" +
           calls + "</turn>");
 }

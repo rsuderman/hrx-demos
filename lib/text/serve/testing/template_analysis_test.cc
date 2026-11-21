@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "gtest/gtest.h"
@@ -478,6 +479,81 @@ TEST(TemplateAnalysisTest, ExecutesOwnedProductsAndCleansPreparedPrograms) {
     EXPECT_EQ(result.renderer.source, input.source);
     EXPECT_FALSE(result.selector.source.empty());
     EXPECT_FALSE(result.adaptation_selector.source.empty());
+    EXPECT_EQ(count_children(), before);
+  }
+}
+
+TEST(TemplateAnalysisTest, RetainedQualificationProgramsOwnAndPreserveState) {
+  TextFormatBindings globals;
+  globals.strings["bos_token"] = "BORROWED";
+  for (bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode ? "bytecode" : "source");
+    const auto options = Options(bytecode);
+    const auto count_children = [&] {
+      return static_cast<size_t>(std::distance(
+          std::filesystem::directory_iterator(options.scratch_parent),
+          std::filesystem::directory_iterator()));
+    };
+    const auto before = count_children();
+    {
+      AnalyzedTemplate result;
+      TemplateQualification qualification;
+      Diagnostic diagnostic;
+      ASSERT_TRUE(CompileAndAnalyze(kPlain, "retained.jinja", globals, options,
+                                    &result, &diagnostic))
+          << diagnostic.message;
+      QualifiedTemplatePrograms programs;
+      ASSERT_TRUE(QualifyTemplate(kPlain, "retained.jinja", globals, result,
+                                  options, &qualification, &diagnostic,
+                                  &programs))
+          << diagnostic.message;
+      EXPECT_GE(qualification.validated_probe_count, 2u);
+      ASSERT_NE(programs.renderer, nullptr);
+      ASSERT_NE(programs.selector, nullptr);
+      const auto *renderer = programs.renderer.get();
+      const auto *selector = programs.selector.get();
+      EXPECT_EQ(count_children(), before + 2);
+      const auto check_programs = [&] {
+        const char *environment = "{\"bos_token\":\"BORROWED\",\"messages\":["
+                                  "{\"role\":\"user\",\"content\":\"Hi\"}],"
+                                  "\"add_generation_prompt\":true}";
+        std::string rendered, error;
+        ASSERT_TRUE(programs.renderer->Render(environment, &rendered, &error))
+            << error;
+        EXPECT_EQ(rendered, "BORROWED<turn>user:Hi</turn><turn>assistant:");
+        int64_t id = -1, mode = -1;
+        ASSERT_TRUE(
+            programs.selector->SelectFormat(environment, &id, &mode, &error))
+            << error;
+        EXPECT_GE(id, 0);
+        EXPECT_EQ(mode, 0);
+      };
+      check_programs();
+      qualification.validated_probe_count = 101;
+      auto missing_helpers = options;
+      missing_helpers.helper_root += "/missing-helper-root";
+      EXPECT_FALSE(QualifyTemplate(kPlain, "retained.jinja", globals, result,
+                                   missing_helpers, &qualification, &diagnostic,
+                                   &programs));
+      EXPECT_NE(diagnostic.message.find("prepare compiled template analysis"),
+                std::string::npos);
+      EXPECT_EQ(qualification.validated_probe_count, 101u);
+      EXPECT_EQ(programs.renderer.get(), renderer);
+      EXPECT_EQ(programs.selector.get(), selector);
+      check_programs();
+      for (auto &format : result.format.alternatives)
+        format.generation_prefix = "not-the-original-generation-prefix";
+      EXPECT_FALSE(QualifyTemplate(kPlain, "retained.jinja", globals, result,
+                                   options, &qualification, &diagnostic,
+                                   &programs));
+      EXPECT_NE(diagnostic.message.find("generation prefix/startup disagrees"),
+                std::string::npos);
+      EXPECT_EQ(qualification.validated_probe_count, 101u);
+      EXPECT_EQ(programs.renderer.get(), renderer);
+      EXPECT_EQ(programs.selector.get(), selector);
+      EXPECT_EQ(count_children(), before + 2);
+      check_programs();
+    }
     EXPECT_EQ(count_children(), before);
   }
 }
@@ -1022,7 +1098,7 @@ TEST(TemplateAnalysisTest,
 }
 
 void CheckContinuation(const AnalyzedTemplate &result, std::string_view name,
-                       bool bytecode) {
+                       bool bytecode, PreparedTemplate &original) {
   struct Expected {
     const char *name;
     const char *prefix;
@@ -1067,15 +1143,11 @@ void CheckContinuation(const AnalyzedTemplate &result, std::string_view name,
   const auto &product = *result.continuation;
   EXPECT_EQ(product.assistant_closure, expected->closure);
   const auto options = Options(bytecode);
-  std::unique_ptr<PreparedTemplate> continuation, original;
+  std::unique_ptr<PreparedTemplate> continuation;
   std::string error;
   ASSERT_TRUE(PreparedTemplate::Prepare(product.renderer, options.helper_root,
                                         options.scratch_parent, bytecode,
                                         &continuation, &error))
-      << error;
-  ASSERT_TRUE(PreparedTemplate::Prepare(result.renderer, options.helper_root,
-                                        options.scratch_parent, bytecode,
-                                        &original, &error))
       << error;
   struct Text {
     const char *json;
@@ -1107,7 +1179,7 @@ void CheckContinuation(const AnalyzedTemplate &result, std::string_view name,
         "{\"role\":\"assistant\",\"content\":\"old assistant\"},"
         "{\"role\":\"user\",\"content\":" +
         text.json + "}]}";
-    ASSERT_TRUE(original->Render(environment, &actual, &error)) << error;
+    ASSERT_TRUE(original.Render(environment, &actual, &error)) << error;
     ASSERT_GE(actual.size(), wanted.size());
     EXPECT_EQ(actual.substr(actual.size() - wanted.size()), wanted);
   }
@@ -1137,8 +1209,8 @@ bool HasLiteral(const std::vector<TextFormatPart> &parts,
   return false;
 }
 
-class CurrentTemplateAnalysisTest : public testing::TestWithParam<SourceCase> {
-};
+class CurrentTemplateAnalysisTest
+    : public testing::TestWithParam<std::tuple<SourceCase, bool>> {};
 
 TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
   // These are source fixtures, not production selectors or inferred model IDs.
@@ -1146,139 +1218,144 @@ TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
   TextFormatBindings globals;
   globals.strings["bos_token"] = "<probe-bos>";
   globals.strings["eos_token"] = "<probe-eos>";
-  const auto &fixture = GetParam();
+  const auto &[fixture, bytecode] = GetParam();
   SCOPED_TRACE(fixture.path);
   std::ifstream stream(Root() / fixture.path);
   ASSERT_TRUE(stream);
   const std::string source((std::istreambuf_iterator<char>(stream)), {});
-  for (bool bytecode : {false, true}) {
-    SCOPED_TRACE(bytecode ? "bytecode" : "source");
-    AnalyzedTemplate result;
-    TemplateQualification qualification;
-    Diagnostic diagnostic;
-    const bool analyzed = CompileAndAnalyze(
-        source, fixture.path, globals, Options(bytecode), &result, &diagnostic);
-    EXPECT_TRUE(analyzed) << diagnostic.line << ':' << diagnostic.column << ':'
-                          << diagnostic.message;
-    if (!analyzed)
+  SCOPED_TRACE(bytecode ? "bytecode" : "source");
+  AnalyzedTemplate result;
+  TemplateQualification qualification;
+  QualifiedTemplatePrograms programs;
+  Diagnostic diagnostic;
+  const bool analyzed = CompileAndAnalyze(
+      source, fixture.path, globals, Options(bytecode), &result, &diagnostic);
+  EXPECT_TRUE(analyzed) << diagnostic.line << ':' << diagnostic.column << ':'
+                        << diagnostic.message;
+  if (!analyzed)
+    return;
+  ASSERT_TRUE(QualifyTemplate(source, fixture.path, globals, result,
+                              Options(bytecode), &qualification, &diagnostic,
+                              &programs))
+      << diagnostic.message;
+  EXPECT_GE(qualification.validated_probe_count, 2u);
+  EXPECT_EQ(result.reasoning.enabled, fixture.reasoning);
+  EXPECT_EQ(result.reasoning.effort_mask, fixture.effort_mask);
+  EXPECT_EQ(result.reasoning.default_effort, fixture.effort_default);
+  bool saw_header = false, saw_reasoning = false, saw_tools = false;
+  for (const auto &format : result.format.alternatives) {
+    SCOPED_TRACE(format.assistant_header);
+    saw_header |= format.assistant_header == fixture.header;
+    EXPECT_EQ(format.frame_suffix, fixture.suffix);
+    EXPECT_FALSE(format.assistant_pattern.empty());
+    EXPECT_FALSE(format.evidence.empty());
+    if (!format.reasoning_open.empty() || !format.reasoning_close.empty()) {
+      EXPECT_TRUE(fixture.reasoning);
+      EXPECT_EQ(format.reasoning_open, "<think>");
+      EXPECT_EQ(format.reasoning_close, "</think>");
+      saw_reasoning = true;
+    }
+    if (format.tools.kind == TextToolKind::None)
       continue;
-    ASSERT_TRUE(QualifyTemplate(source, fixture.path, globals, result,
-                                Options(bytecode), &qualification, &diagnostic))
-        << diagnostic.message;
-    EXPECT_GE(qualification.validated_probe_count, 2u);
-    EXPECT_EQ(result.reasoning.enabled, fixture.reasoning);
-    EXPECT_EQ(result.reasoning.effort_mask, fixture.effort_mask);
-    EXPECT_EQ(result.reasoning.default_effort, fixture.effort_default);
-    bool saw_header = false, saw_reasoning = false, saw_tools = false;
-    for (const auto &format : result.format.alternatives) {
-      SCOPED_TRACE(format.assistant_header);
-      saw_header |= format.assistant_header == fixture.header;
-      EXPECT_EQ(format.frame_suffix, fixture.suffix);
-      EXPECT_FALSE(format.assistant_pattern.empty());
-      EXPECT_FALSE(format.evidence.empty());
-      if (!format.reasoning_open.empty() || !format.reasoning_close.empty()) {
-        EXPECT_TRUE(fixture.reasoning);
-        EXPECT_EQ(format.reasoning_open, "<think>");
-        EXPECT_EQ(format.reasoning_close, "</think>");
-        saw_reasoning = true;
-      }
-      if (format.tools.kind == TextToolKind::None)
-        continue;
-      saw_tools = true;
-      EXPECT_EQ(format.tools.kind, fixture.tools);
-      EXPECT_EQ(format.tools.open, "<tool_call>");
-      EXPECT_EQ(format.tools.close, "</tool_call>");
-      if (format.tools.kind == TextToolKind::JsonEnvelope) {
-        EXPECT_EQ(format.tools.name_field, "name");
-        EXPECT_EQ(format.tools.arguments_field, "arguments");
-        EXPECT_TRUE(format.tools.json_argument_wire.has_value());
-      } else if (format.tools.kind == TextToolKind::TaggedNamed) {
-        EXPECT_TRUE(HasLiteral(format.tools.call_body, "<function="));
-        EXPECT_TRUE(HasLiteral(format.tools.call_body, "<parameter="));
-      } else {
-        EXPECT_TRUE(HasLiteral(format.tools.call_body, "<arg_key>"));
-        EXPECT_TRUE(HasLiteral(format.tools.call_body, "<arg_value>"));
-      }
+    saw_tools = true;
+    EXPECT_EQ(format.tools.kind, fixture.tools);
+    EXPECT_EQ(format.tools.open, "<tool_call>");
+    EXPECT_EQ(format.tools.close, "</tool_call>");
+    if (format.tools.kind == TextToolKind::JsonEnvelope) {
+      EXPECT_EQ(format.tools.name_field, "name");
+      EXPECT_EQ(format.tools.arguments_field, "arguments");
+      EXPECT_TRUE(format.tools.json_argument_wire.has_value());
+    } else if (format.tools.kind == TextToolKind::TaggedNamed) {
+      EXPECT_TRUE(HasLiteral(format.tools.call_body, "<function="));
+      EXPECT_TRUE(HasLiteral(format.tools.call_body, "<parameter="));
+    } else {
+      EXPECT_TRUE(HasLiteral(format.tools.call_body, "<arg_key>"));
+      EXPECT_TRUE(HasLiteral(format.tools.call_body, "<arg_value>"));
     }
-    EXPECT_TRUE(saw_header) << fixture.header;
-    EXPECT_EQ(saw_reasoning, fixture.reasoning);
-    EXPECT_EQ(saw_tools, fixture.tools != TextToolKind::None);
-    EXPECT_EQ(std::any_of(result.format.alternatives.begin(),
-                          result.format.alternatives.end(),
-                          [](const TextFormatAlternative &format) {
-                            return format.ambiguous_bare_json_tools;
-                          }),
-              fixture.bare_json_tools);
-    CheckContinuation(result, fixture.name, bytecode);
-    std::unique_ptr<PreparedTemplate> selector;
-    std::string error;
-    ASSERT_TRUE(PreparedTemplate::Prepare(result.selector, Root().string(),
-                                          Options(bytecode).scratch_parent,
-                                          bytecode, &selector, &error))
+  }
+  EXPECT_TRUE(saw_header) << fixture.header;
+  EXPECT_EQ(saw_reasoning, fixture.reasoning);
+  EXPECT_EQ(saw_tools, fixture.tools != TextToolKind::None);
+  EXPECT_EQ(std::any_of(result.format.alternatives.begin(),
+                        result.format.alternatives.end(),
+                        [](const TextFormatAlternative &format) {
+                          return format.ambiguous_bare_json_tools;
+                        }),
+            fixture.bare_json_tools);
+  ASSERT_NE(programs.renderer, nullptr);
+  ASSERT_NE(programs.selector, nullptr);
+  CheckContinuation(result, fixture.name, bytecode, *programs.renderer);
+  programs.renderer.reset();
+  auto &selector = programs.selector;
+  std::string error;
+  for (bool generation : {false, true}) {
+    SCOPED_TRACE(generation ? "generation" : "no generation");
+    int64_t id = -1, mode = -1;
+    const auto environment =
+        "{\"bos_token\":\"<probe-bos>\",\"eos_token\":\"<probe-eos>\","
+        "\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}],"
+        "\"tools\":[],\"add_generation_prompt\":" +
+        std::string(generation ? "true}" : "false}");
+    ASSERT_TRUE(selector->SelectFormat(environment, &id, &mode, &error))
         << error;
-    for (bool generation : {false, true}) {
-      SCOPED_TRACE(generation ? "generation" : "no generation");
-      int64_t id = -1, mode = -1;
-      const auto environment =
-          "{\"bos_token\":\"<probe-bos>\",\"eos_token\":\"<probe-eos>\","
-          "\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}],"
-          "\"tools\":[],\"add_generation_prompt\":" +
-          std::string(generation ? "true}" : "false}");
-      ASSERT_TRUE(selector->SelectFormat(environment, &id, &mode, &error))
-          << error;
-      ASSERT_GE(id, 0);
-      ASSERT_LT(static_cast<size_t>(id), result.format.alternatives.size());
-      const auto &format = result.format.alternatives[id];
-      EXPECT_EQ(mode, generation ? fixture.default_startup : 0);
-      EXPECT_EQ(format.generation_prefix,
-                generation ? fixture.generation_prefix : "");
-      EXPECT_EQ(format.tools.kind, fixture.tools);
-    }
+    ASSERT_GE(id, 0);
+    ASSERT_LT(static_cast<size_t>(id), result.format.alternatives.size());
+    const auto &format = result.format.alternatives[id];
+    EXPECT_EQ(mode, generation ? fixture.default_startup : 0);
+    EXPECT_EQ(format.generation_prefix,
+              generation ? fixture.generation_prefix : "");
+    EXPECT_EQ(format.tools.kind, fixture.tools);
   }
 }
 
 INSTANTIATE_TEST_SUITE_P(
     CurrentSources, CurrentTemplateAnalysisTest,
-    testing::Values(
-        SourceCase{"Llama", "lib/text/llama/templates/5816fce1.jinja",
-                   TextToolKind::None, 0, false, 0, 0,
-                   "<|start_header_id|>assistant<|end_header_id|>\n\n",
-                   "<|start_header_id|>assistant<|end_header_id|>\n\n",
-                   "<|eot_id|>", true},
-        SourceCase{
-            "Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
-            TextToolKind::TaggedNamed, 0, true, 0, 0, "<|im_start|>assistant\n",
-            "<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>\n"},
-        SourceCase{"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
-                   TextToolKind::TaggedNamed, 1, true, 44, 5,
-                   "<|im_start|>assistant\n",
-                   "<|im_start|>assistant\n<think>\n", "<|im_end|>\n"},
-        SourceCase{"Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
-                   TextToolKind::None, 0, false, 0, 0,
-                   "<|im_start|>assistant\n", "<|im_start|>assistant\n",
-                   "<|im_end|>\n"},
-        SourceCase{"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
-                   TextToolKind::JsonEnvelope, 0, false, 0, 0,
-                   "<|im_start|>assistant", "<|im_start|>assistant\n",
-                   "<|im_end|>\n"},
-        SourceCase{"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
-                   TextToolKind::JsonEnvelope, 2, true, 0, 0,
-                   "<|im_start|>assistant\n", "<|im_start|>assistant\n",
-                   "<|im_end|>\n"},
-        SourceCase{"Gemma", "lib/text/gemma/templates/7de1c58e.jinja",
-                   TextToolKind::None, 0, false, 0, 0, "<start_of_turn>model\n",
-                   "<start_of_turn>model\n", "<end_of_turn>\n"},
-        SourceCase{
-            "Compact", "lib/text/compact_chatml/templates/f45005c5.jinja",
-            TextToolKind::TaggedNamed, 1, true, 0, 0, "<|im_start|>assistant\n",
-            "<|im_start|>assistant\n<think>", "<|im_end|>\n"},
-        SourceCase{"Spark", "lib/text/spark/templates/93d6aa90.jinja",
-                   TextToolKind::TaggedKeyValue, 1, true, 20, 4,
-                   "<｜start▁of▁sentence｜><|Bot|>",
-                   "<｜start▁of▁sentence｜><|Bot|><think>",
-                   "<｜end▁of▁sentence｜>"}),
-    [](const testing::TestParamInfo<SourceCase> &info) {
-      return info.param.name;
+    testing::Combine(
+        testing::Values(
+            SourceCase{"Llama", "lib/text/llama/templates/5816fce1.jinja",
+                       TextToolKind::None, 0, false, 0, 0,
+                       "<|start_header_id|>assistant<|end_header_id|>\n\n",
+                       "<|start_header_id|>assistant<|end_header_id|>\n\n",
+                       "<|eot_id|>", true},
+            SourceCase{"Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
+                       TextToolKind::TaggedNamed, 0, true, 0, 0,
+                       "<|im_start|>assistant\n",
+                       "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+                       "<|im_end|>\n"},
+            SourceCase{"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
+                       TextToolKind::TaggedNamed, 1, true, 44, 5,
+                       "<|im_start|>assistant\n",
+                       "<|im_start|>assistant\n<think>\n", "<|im_end|>\n"},
+            SourceCase{
+                "Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
+                TextToolKind::None, 0, false, 0, 0, "<|im_start|>assistant\n",
+                "<|im_start|>assistant\n", "<|im_end|>\n"},
+            SourceCase{"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
+                       TextToolKind::JsonEnvelope, 0, false, 0, 0,
+                       "<|im_start|>assistant", "<|im_start|>assistant\n",
+                       "<|im_end|>\n"},
+            SourceCase{"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
+                       TextToolKind::JsonEnvelope, 2, true, 0, 0,
+                       "<|im_start|>assistant\n", "<|im_start|>assistant\n",
+                       "<|im_end|>\n"},
+            SourceCase{"Gemma", "lib/text/gemma/templates/7de1c58e.jinja",
+                       TextToolKind::None, 0, false, 0, 0,
+                       "<start_of_turn>model\n", "<start_of_turn>model\n",
+                       "<end_of_turn>\n"},
+            SourceCase{"Compact",
+                       "lib/text/compact_chatml/templates/f45005c5.jinja",
+                       TextToolKind::TaggedNamed, 1, true, 0, 0,
+                       "<|im_start|>assistant\n",
+                       "<|im_start|>assistant\n<think>", "<|im_end|>\n"},
+            SourceCase{"Spark", "lib/text/spark/templates/93d6aa90.jinja",
+                       TextToolKind::TaggedKeyValue, 1, true, 20, 4,
+                       "<｜start▁of▁sentence｜><|Bot|>",
+                       "<｜start▁of▁sentence｜><|Bot|><think>",
+                       "<｜end▁of▁sentence｜>"}),
+        testing::Bool()),
+    [](const testing::TestParamInfo<std::tuple<SourceCase, bool>> &info) {
+      return std::string(std::get<0>(info.param).name) +
+             (std::get<1>(info.param) ? "Bytecode" : "Source");
     });
 
 } // namespace

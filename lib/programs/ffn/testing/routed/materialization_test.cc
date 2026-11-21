@@ -14,6 +14,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -622,120 +623,133 @@ std::vector<Case> Cases() {
   }
   return cases;
 }
-TEST(RoutedMaterialization, TypedFirstProfileAndExactExtents) {
+constexpr int kGroupCount = 8;
+class RoutedMaterializationTest
+    : public ::testing::TestWithParam<std::tuple<bool, int>> {};
+TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
   const auto cases = Cases();
-  for (bool bytecode : {false, true}) {
-    loomc_target_environment_t *raw_environment = nullptr;
-    auto status = loomc_target_environment_create_amdgpu(
-        loomc_allocator_system(), &raw_environment);
-    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-    Owner<loomc_target_environment_t, loomc_target_environment_release>
-        environment(raw_environment, loomc_target_environment_release);
-    loomc_context_target_options_t target{};
-    target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
-    target.target_environment = environment.get();
-    loomc_context_options_t options{};
-    options.next = &target;
-    loomc_context_t *raw_context = nullptr;
-    status =
-        loomc_context_create(&options, loomc_allocator_system(), &raw_context);
-    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-    Owner<loomc_context_t, loomc_context_release> context(
-        raw_context, loomc_context_release);
-    loomc_workspace_t *raw_workspace = nullptr;
-    status = loomc_workspace_create(nullptr, loomc_allocator_system(),
-                                    &raw_workspace);
-    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-    Owner<loomc_workspace_t, loomc_workspace_release> workspace(
-        raw_workspace, loomc_workspace_release);
-    for (const auto &input : cases) {
-      SCOPED_TRACE(input.name);
-      SCOPED_TRACE(bytecode);
-      const std::string router_shape =
-          input.bad_router_shape ? "64x4096xf32"
-                                 : std::to_string(input.experts) + "x" +
-                                       std::to_string(input.hidden) + "xf32";
-      const std::string gate_shape =
-          input.bad_gate_rank ? "128x884736xi8" : "[%GB]xi8";
-      std::ostringstream source;
-      const std::string selected =
-          input.seeded ? "selected_experts_seeded" : "selected_experts";
-      if (input.matmul)
-        source
-            << "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%E:index,%A:index,%I:index,%tag:index,%B:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)\n";
-      else if (input.selected)
-        source
-            << "template.decl @llm.ffn." << selected
-            << "(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer"
-            << (input.seeded ? ",%seed:buffer" : "") << ")\n";
-      else
-        source
-            << "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
+  const bool bytecode = std::get<0>(GetParam());
+  const auto group = static_cast<size_t>(std::get<1>(GetParam()));
+  loomc_target_environment_t *raw_environment = nullptr;
+  auto status = loomc_target_environment_create_amdgpu(loomc_allocator_system(),
+                                                       &raw_environment);
+  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+  Owner<loomc_target_environment_t, loomc_target_environment_release>
+      environment(raw_environment, loomc_target_environment_release);
+  loomc_context_target_options_t target{};
+  target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
+  target.target_environment = environment.get();
+  loomc_context_options_t options{};
+  options.next = &target;
+  loomc_context_t *raw_context = nullptr;
+  status =
+      loomc_context_create(&options, loomc_allocator_system(), &raw_context);
+  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+  Owner<loomc_context_t, loomc_context_release> context(raw_context,
+                                                        loomc_context_release);
+  loomc_workspace_t *raw_workspace = nullptr;
+  status =
+      loomc_workspace_create(nullptr, loomc_allocator_system(), &raw_workspace);
+  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+  Owner<loomc_workspace_t, loomc_workspace_release> workspace(
+      raw_workspace, loomc_workspace_release);
+  for (size_t index = group; index < cases.size(); index += kGroupCount) {
+    const auto &input = cases[index];
+    SCOPED_TRACE(input.name);
+    SCOPED_TRACE(bytecode);
+    const std::string router_shape =
+        input.bad_router_shape ? "64x4096xf32"
+                               : std::to_string(input.experts) + "x" +
+                                     std::to_string(input.hidden) + "xf32";
+    const std::string gate_shape =
+        input.bad_gate_rank ? "128x884736xi8" : "[%GB]xi8";
+    std::ostringstream source;
+    const std::string selected =
+        input.seeded ? "selected_experts_seeded" : "selected_experts";
+    if (input.matmul)
       source
-          << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer,%ids:buffer,%weights:buffer"
-          << (input.seeded ? ",%seed:buffer" : "") << ") {\n"
-          << "  %C = index.constant " << input.capacity << " : index\n"
-          << "  %D = index.constant " << input.hidden << " : index\n"
-          << "  %F = index.constant " << input.expert_width << " : index\n"
-          << "  %X = index.constant " << input.experts << " : index\n"
-          << "  %T = index.constant " << input.topk << " : index\n"
-          << "  %GT = index.constant " << input.gate_tag << " : index\n"
-          << "  %UT = index.constant " << input.up_tag << " : index\n"
-          << "  %DT = index.constant " << input.down_tag << " : index\n"
-          << "  %GB = index.constant " << input.gate_bytes << " : index\n"
-          << "  %UB = index.constant " << input.up_bytes << " : index\n"
-          << "  %DB = index.constant " << input.down_bytes << " : index\n"
-          << "  %origin = index.constant 0 : offset\n"
-          << "  %rv = buffer.view %router[%origin] : buffer -> view<"
-          << router_shape << ">\n"
-          << "  %gv = buffer.view %gate[%origin] : buffer -> view<"
-          << gate_shape << ">\n"
-          << "  %uv = buffer.view %up[%origin] : buffer -> view<[%UB]xi8>\n"
-          << "  %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>\n";
-      if (input.matmul) {
-        source
-            << "  %R = index.constant "
-            << input.topk * input.capacity + input.assignment_delta
-            << " : index\n"
-            << "  %K = index.constant " << input.width << " : index\n"
-            << "  %N = index.constant " << input.columns << " : index\n"
-            << "  %E = index.constant " << input.experts << " : index\n"
-            << "  %A = index.constant " << input.assignments_per_token
-            << " : index\n"
-            << "  %I = index.constant " << input.input_repeat << " : index\n"
-            << "  template.apply<@llm.experts.indexed_matmul>(%R,%K,%N,%E,%A,%I,%DT,%DB,%count,%router,%x,%dv,%out) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)\n";
-      } else if (input.selected) {
-        source
-            << "  template.apply<@llm.ffn." << selected
-            << ">(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%out"
-            << (input.seeded ? ",%seed" : "")
-            << ") : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<"
-            << gate_shape << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer"
-            << (input.seeded ? ",buffer" : "") << ")\n";
-      } else {
-        source
-            << "  template.apply<@llm.ffn.direct_routed>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<"
-            << router_shape << ">,view<" << gate_shape
-            << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer)\n";
-      }
-      source << "  command.return\n}\n";
-      std::string error;
-      loomc_module_t *raw_module = nullptr;
-      const std::vector<std::string> products = {
-          Runfile(std::string("lib/programs/ffn/direct_routed") +
-                  (bytecode ? ".loombc" : "_text.loom")),
-          Runfile("lib/platforms/amdgpu/gfx11/targets.loom")};
-      const bool succeeded = hrx::loomify_gguf::LinkConfiguredProducts(
-          context.get(), workspace.get(), source.str(), products,
-          {"probe.root"}, true, &raw_module, &error);
-      Owner<loomc_module_t, loomc_module_release> module(raw_module,
-                                                         loomc_module_release);
-      EXPECT_EQ(succeeded, input.expected) << error;
-      if (!input.expected) {
-        EXPECT_EQ(raw_module, nullptr);
-        EXPECT_FALSE(error.empty());
-      }
+          << "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%E:index,%A:index,%I:index,%tag:index,%B:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)\n";
+    else if (input.selected)
+      source
+          << "template.decl @llm.ffn." << selected
+          << "(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer"
+          << (input.seeded ? ",%seed:buffer" : "") << ")\n";
+    else
+      source
+          << "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
+    source
+        << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer,%ids:buffer,%weights:buffer"
+        << (input.seeded ? ",%seed:buffer" : "") << ") {\n"
+        << "  %C = index.constant " << input.capacity << " : index\n"
+        << "  %D = index.constant " << input.hidden << " : index\n"
+        << "  %F = index.constant " << input.expert_width << " : index\n"
+        << "  %X = index.constant " << input.experts << " : index\n"
+        << "  %T = index.constant " << input.topk << " : index\n"
+        << "  %GT = index.constant " << input.gate_tag << " : index\n"
+        << "  %UT = index.constant " << input.up_tag << " : index\n"
+        << "  %DT = index.constant " << input.down_tag << " : index\n"
+        << "  %GB = index.constant " << input.gate_bytes << " : index\n"
+        << "  %UB = index.constant " << input.up_bytes << " : index\n"
+        << "  %DB = index.constant " << input.down_bytes << " : index\n"
+        << "  %origin = index.constant 0 : offset\n"
+        << "  %rv = buffer.view %router[%origin] : buffer -> view<"
+        << router_shape << ">\n"
+        << "  %gv = buffer.view %gate[%origin] : buffer -> view<" << gate_shape
+        << ">\n"
+        << "  %uv = buffer.view %up[%origin] : buffer -> view<[%UB]xi8>\n"
+        << "  %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>\n";
+    if (input.matmul) {
+      source
+          << "  %R = index.constant "
+          << input.topk * input.capacity + input.assignment_delta
+          << " : index\n"
+          << "  %K = index.constant " << input.width << " : index\n"
+          << "  %N = index.constant " << input.columns << " : index\n"
+          << "  %E = index.constant " << input.experts << " : index\n"
+          << "  %A = index.constant " << input.assignments_per_token
+          << " : index\n"
+          << "  %I = index.constant " << input.input_repeat << " : index\n"
+          << "  template.apply<@llm.experts.indexed_matmul>(%R,%K,%N,%E,%A,%I,%DT,%DB,%count,%router,%x,%dv,%out) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)\n";
+    } else if (input.selected) {
+      source
+          << "  template.apply<@llm.ffn." << selected
+          << ">(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%ids,%weights,%gv,%uv,%dv,%out"
+          << (input.seeded ? ",%seed" : "")
+          << ") : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,view<"
+          << gate_shape << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer"
+          << (input.seeded ? ",buffer" : "") << ")\n";
+    } else {
+      source
+          << "  template.apply<@llm.ffn.direct_routed>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<"
+          << router_shape << ">,view<" << gate_shape
+          << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer)\n";
+    }
+    source << "  command.return\n}\n";
+    std::string error;
+    loomc_module_t *raw_module = nullptr;
+    const std::vector<std::string> products = {
+        Runfile(std::string("lib/programs/ffn/direct_routed") +
+                (bytecode ? ".loombc" : "_text.loom")),
+        Runfile("lib/platforms/amdgpu/gfx11/targets.loom")};
+    const bool succeeded = hrx::loomify_gguf::LinkConfiguredProducts(
+        context.get(), workspace.get(), source.str(), products, {"probe.root"},
+        true, &raw_module, &error);
+    Owner<loomc_module_t, loomc_module_release> module(raw_module,
+                                                       loomc_module_release);
+    EXPECT_EQ(succeeded, input.expected) << error;
+    if (!input.expected) {
+      EXPECT_EQ(raw_module, nullptr);
+      EXPECT_FALSE(error.empty());
     }
   }
 }
+INSTANTIATE_TEST_SUITE_P(
+    SourceAndBytecode, RoutedMaterializationTest,
+    ::testing::Combine(::testing::Bool(), ::testing::Range(0, kGroupCount)),
+    [](const ::testing::TestParamInfo<RoutedMaterializationTest::ParamType>
+           &info) {
+      return std::string(std::get<0>(info.param) ? "BytecodeGroup0"
+                                                 : "SourceGroup0") +
+             std::to_string(std::get<1>(info.param));
+    });
 } // namespace

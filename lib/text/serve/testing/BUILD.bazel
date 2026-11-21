@@ -27,6 +27,7 @@ cc_test(
         "//lib/text/output:tagged_calls.loom",
     ],
     linkstatic = True,
+    shard_count = 2,
     deps = [
         "//lib/text/serve:template_analysis",
         "//lib/text/serve:discovery_support",
@@ -71,6 +72,7 @@ cc_test(
         "LOOMIFY_TEXT_REQUEST_CHECK": "$(rootpath @hrx_system//loom/src/loom/serve/testing:text_request_check)",
     },
     linkstatic = True,
+    shard_count = 2,
     deps = [
         "//lib/loomify:chat_policy",
         "//lib/loomify:native_linking",
@@ -133,6 +135,7 @@ cc_test(
         "//lib/text/common:strings.loom",
     ],
     linkstatic = True,
+    shard_count = 3,
     deps = [
         "//lib/text/serve:template_analysis",
         "//lib/text/serve:discovery_support",

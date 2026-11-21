@@ -293,7 +293,8 @@ bool QualifyTemplate(std::string_view source, std::string_view source_name,
                      const TextFormatBindings &bindings,
                      const AnalyzedTemplate &result,
                      const TemplateAnalysisOptions &options,
-                     TemplateQualification *out, Diagnostic *diagnostic) {
+                     TemplateQualification *out, Diagnostic *diagnostic,
+                     QualifiedTemplatePrograms *programs) {
   if (!out)
     return Fail(source, source_name, 0, "qualification output must not be null",
                 diagnostic);
@@ -511,6 +512,8 @@ bool QualifyTemplate(std::string_view source, std::string_view source_name,
           }))
     return false;
   if (Complete(result.format, coverage)) {
+    if (programs)
+      *programs = {std::move(renderer), std::move(selector)};
     *out = std::move(report);
     if (diagnostic)
       *diagnostic = {};

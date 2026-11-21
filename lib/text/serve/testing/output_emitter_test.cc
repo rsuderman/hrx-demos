@@ -155,6 +155,56 @@ func.def public @test.decode(%response: buffer) -> (buffer) {
   return product;
 }
 
+// Exhaustive split rows vary runtime data, while Scanner above retains literal
+// specialization witnesses. Keep bytes raw so incomplete UTF8 reaches the
+// scanner.
+GeneratedTemplate RuntimeScanner(std::string_view open, std::string_view close,
+                                 std::string_view tool) {
+  auto product = Scanner(open, close, tool, 0, 0, 0, 0, 0, 0);
+  auto &source = product.source;
+  const std::string signature = "@test.scan(%response: buffer) -> (buffer) {";
+  source.replace(source.find(signature), signature.size(),
+                 R"(@test.scan(%input: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %input[%origin] : buffer -> view<7xi64>
+  %previous = view.load %header[0] : view<7xi64> -> i64
+  %state = view.load %header[1] : view<7xi64> -> i64
+  %phase64 = view.load %header[2] : view<7xi64> -> i64
+  %phase = scalar.trunci %phase64 : i64 to i32
+  %expected_kind = view.load %header[3] : view<7xi64> -> i64
+  %expected_begin = view.load %header[4] : view<7xi64> -> i64
+  %expected_end = view.load %header[5] : view<7xi64> -> i64
+  %expected_next = view.load %header[6] : view<7xi64> -> i64
+  %header_size = scalar.constant 56 : i64
+  %input_size = buffer.length %input
+  %input_size64 = index.cast %input_size : offset to i64
+  %response_size = scalar.subi %input_size64, %header_size : i64
+  %response = func.call @text.range(%input, %header_size, %response_size) : (buffer, i64, i64) -> (buffer)
+)");
+  for (const auto *name : {"previous", "state", "phase", "expected_kind",
+                           "expected_begin", "expected_end", "expected_next"}) {
+    const std::string line =
+        "  %" + std::string(name) + " = scalar.constant 0 : " +
+        (std::string_view(name) == "phase" ? "i32\n" : "i64\n");
+    const auto at = source.find(line);
+    source.erase(at, line.size());
+  }
+  return product;
+}
+
+std::string ScannerInput(int64_t previous, int64_t state, int phase,
+                         int64_t kind, int64_t end, int64_t next,
+                         std::string_view response) {
+  std::string input;
+  for (uint64_t value :
+       {uint64_t(previous), uint64_t(state), uint64_t(phase), uint64_t(kind),
+        uint64_t(previous), uint64_t(end), uint64_t(next)})
+    for (int byte = 0; byte < 8; ++byte)
+      input += static_cast<char>(value >> (8 * byte));
+  input += response;
+  return input;
+}
+
 GeneratedTemplate JsonParser(const TextToolFormat &format) {
   GeneratedTemplate result;
   result.entrypoint = "test.parse";
@@ -390,17 +440,34 @@ struct NativeOutput {
 // Its tiny GGUF declares the actual tokenizer pieces used by this custom
 // source; native modules and the entire callback binding remain owned by pinned
 // Serve.
-std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
-                                            std::string_view request,
-                                            bool bytecode,
-                                            int response_chunk_size = 0) {
+struct NativeScratch {
+  std::filesystem::path path;
+  NativeScratch() = default;
+  explicit NativeScratch(std::filesystem::path value)
+      : path(std::move(value)) {}
+  NativeScratch(const NativeScratch &) = delete;
+  NativeScratch &operator=(const NativeScratch &) = delete;
+  ~NativeScratch() {
+    std::error_code ignored;
+    if (!path.empty())
+      std::filesystem::remove_all(path, ignored);
+  }
+};
+
+struct PreparedNativeOutput : NativeScratch {
+  std::string control, tokenizer, checker;
+  bool attempted = false, ready = false;
+};
+
+bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
+                         PreparedNativeOutput *prepared) {
   namespace fs = std::filesystem;
   const auto root =
       fs::path(Required("TEST_SRCDIR")) / Required("TEST_WORKSPACE");
   const auto checker = Required("LOOMIFY_TEXT_REQUEST_CHECK");
   if (checker.empty() || !fs::is_regular_file(checker)) {
     ADD_FAILURE() << "actual public text_request_check is required";
-    return std::nullopt;
+    return false;
   }
   std::string pattern =
       (fs::path(Required("TEST_TMPDIR")) / "native-output-XXXXXX").string();
@@ -409,24 +476,15 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
   const char *created = ::mkdtemp(writable.data());
   if (!created) {
     ADD_FAILURE() << "cannot create output scratch";
-    return std::nullopt;
+    return false;
   }
-  struct Cleanup {
-    fs::path path;
-    ~Cleanup() {
-      std::error_code ignored;
-      fs::remove_all(path, ignored);
-    }
-  } scratch{created};
+  prepared->path = created;
+  auto &scratch = *prepared;
   auto write = [&](const char *name, std::string_view value) {
     const auto path = scratch.path / name;
     std::ofstream out(path, std::ios::binary);
     out.write(value.data(), value.size());
     return path.string();
-  };
-  auto read = [&](const char *name) {
-    std::ifstream in(scratch.path / name, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), {});
   };
   auto number = [](std::string &bytes, uint64_t value, int width) {
     for (int i = 0; i < width; ++i)
@@ -476,7 +534,7 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
   if (!gguf || std::setvbuf(gguf.get(), nullptr, _IONBF, 0) ||
       std::fwrite(bytes.data(), 1, bytes.size(), gguf.get()) != bytes.size()) {
     ADD_FAILURE() << "cannot create declared GGUF fixture";
-    return std::nullopt;
+    return false;
   }
   std::string tokenizer = R"({"version":"1.0","model":{"type":"BPE","vocab":{)";
   for (size_t i = 0; i < pieces.size(); ++i) {
@@ -500,15 +558,15 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
   if (!model::ReadGgufCatalog(gguf.get(), &catalog, &error) ||
       !model::ReadTextMetadata(gguf.get(), catalog, &metadata, &error)) {
     ADD_FAILURE() << error;
-    return std::nullopt;
+    return false;
   }
-  hrx::loomify_gguf::PreparedTextControl prepared;
+  hrx::loomify_gguf::PreparedTextControl control;
   if (!hrx::loomify_gguf::PrepareGeneratedText(
           {"output-fixture", {}, fixture.original_source}, gguf.get(), metadata,
           {}, tokenizer, {root.string(), scratch.path.string(), bytecode},
-          &prepared, &error)) {
+          &control, &error)) {
     ADD_FAILURE() << error;
-    return std::nullopt;
+    return false;
   }
   auto compiler_ok = [&](loomc_status_t status) {
     const bool ok = loomc_status_is_ok(status);
@@ -535,7 +593,7 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
   } compiler;
   if (!compiler_ok(loomc_target_environment_create_vm(loomc_allocator_system(),
                                                       &compiler.target)))
-    return std::nullopt;
+    return false;
   loomc_context_target_options_t target_options{};
   target_options.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
   target_options.target_environment = compiler.target;
@@ -545,8 +603,8 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
                                         &compiler.context)) ||
       !compiler_ok(loomc_workspace_create(nullptr, loomc_allocator_system(),
                                           &compiler.workspace)))
-    return std::nullopt;
-  auto helpers = prepared.helper_requirements;
+    return false;
+  auto helpers = control.helper_requirements;
   for (const char *path :
        {"lib/text/common/identity.loom", "lib/serving/greedy.loom",
         "lib/serving/request_check.loom"})
@@ -554,7 +612,7 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
   for (auto &path : helpers)
     path = (root / path).string();
   const std::string configuration =
-      prepared.source +
+      control.source +
       "\nglobal.rodata.def public @loomify.text.model_name = bytes(\"" +
       Hex("output-fixture") + "\")\n";
   const std::vector<const char *> roots{
@@ -567,7 +625,7 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
           compiler.context, compiler.workspace, configuration, helpers, roots,
           false, &compiler.module, &error)) {
     ADD_FAILURE() << error;
-    return std::nullopt;
+    return false;
   }
   loomc_module_serialize_options_t serialize{};
   serialize.format =
@@ -575,11 +633,48 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
   if (!compiler_ok(loomc_module_serialize_to_source(compiler.module, &serialize,
                                                     loomc_allocator_system(),
                                                     &compiler.source)))
-    return std::nullopt;
+    return false;
   const auto contents = loomc_source_contents(compiler.source);
-  const auto control =
+  prepared->control =
       write("control.loom", {reinterpret_cast<const char *>(contents.data),
                              contents.data_length});
+  prepared->tokenizer = write("tokenizer.json", tokenizer);
+  prepared->checker = checker;
+  return true;
+}
+
+std::optional<NativeOutput>
+RunNativeOutput(const OutputFixture &fixture, std::string_view request,
+                bool bytecode, int response_chunk_size = 0,
+                PreparedNativeOutput *prepared = nullptr) {
+  PreparedNativeOutput fresh;
+  if (!prepared)
+    prepared = &fresh;
+  if (!prepared->attempted) {
+    prepared->attempted = true;
+    prepared->ready = PrepareNativeOutput(fixture, bytecode, prepared);
+  }
+  if (!prepared->ready)
+    return std::nullopt;
+  std::string pattern = (prepared->path / "run-XXXXXX").string();
+  std::vector<char> writable(pattern.begin(), pattern.end());
+  writable.push_back(0);
+  const char *created = ::mkdtemp(writable.data());
+  if (!created) {
+    ADD_FAILURE() << "cannot create output run scratch";
+    return std::nullopt;
+  }
+  NativeScratch scratch{created};
+  auto write = [&](const char *name, std::string_view value) {
+    const auto path = scratch.path / name;
+    std::ofstream out(path, std::ios::binary);
+    out.write(value.data(), value.size());
+    return path.string();
+  };
+  auto read = [&](const char *name) {
+    std::ifstream in(scratch.path / name, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
   std::string body(request);
   const auto close = body.find_last_of('}');
   if (close == std::string::npos) {
@@ -588,11 +683,11 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
   }
   body.insert(close, ",\"model\":\"output-fixture\"");
   const auto request_path = write("request.json", body),
-             tokenizer_path = write("tokenizer.json", tokenizer);
+             tokenizer_path = prepared->tokenizer;
   const auto response_path = write("response.txt", fixture.response);
   const std::vector<std::string> arguments{
-      checker,
-      "--control=" + control,
+      prepared->checker,
+      "--control=" + prepared->control,
       "--tokenizer=" + tokenizer_path,
       "--request=" + request_path,
       "--response=" + response_path,
@@ -610,7 +705,7 @@ std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
     if (!std::freopen((scratch.path / "stdout").c_str(), "wb", stdout) ||
         !std::freopen((scratch.path / "stderr").c_str(), "wb", stderr))
       ::_exit(126);
-    ::execv(checker.c_str(), argv.data());
+    ::execv(prepared->checker.c_str(), argv.data());
     ::_exit(127);
   }
   int status = 0;
@@ -641,14 +736,23 @@ std::string JsonString(iree_string_view_t object, const char *key) {
 
 class OutputEmitterTest : public ::testing::TestWithParam<bool> {
 protected:
+  void InlineReasoningTransformsPreserveCanonicalReplay(int selected);
+  void ActualTaggedSourcesLowerWithoutProfileConstants(int selected);
+  void RemainingLiteralAndJsonSourcesUseActualSelectedChannels(int selected);
+  void ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup(int selected);
+  void ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail(int selected);
+  void ActualJsonMalformedCallsNeverPublishPartialResults(int selected);
+
   void Expect(const OutputFixture &fixture, std::string_view request,
-              std::string_view expected) {
+              std::string_view expected,
+              PreparedNativeOutput *native = nullptr) {
     if (!fixture.native_tools) {
       Expect(static_cast<const GeneratedTemplate &>(fixture), request,
              expected);
       return;
     }
-    const auto result = RunNativeOutput(fixture, request, GetParam());
+    const auto result =
+        RunNativeOutput(fixture, request, GetParam(), 0, native);
     ASSERT_TRUE(result.has_value());
     ASSERT_EQ(result->exit, 0) << result->error;
     const auto view = [](std::string_view text) {
@@ -704,9 +808,11 @@ protected:
     }
   }
 
-  void ExpectRejected(const OutputFixture &fixture, std::string_view request) {
+  void ExpectRejected(const OutputFixture &fixture, std::string_view request,
+                      PreparedNativeOutput *native = nullptr) {
     if (fixture.native_tools) {
-      const auto result = RunNativeOutput(fixture, request, GetParam());
+      const auto result =
+          RunNativeOutput(fixture, request, GetParam(), 0, native);
       ASSERT_TRUE(result.has_value());
       EXPECT_EQ(result->exit, 1) << result->error;
       EXPECT_TRUE(result->output.empty()) << result->output;
@@ -950,6 +1056,28 @@ TEST_P(OutputEmitterTest, OptionalOpenRequiresExplicitReasoningFrame) {
 }
 
 TEST_P(OutputEmitterTest, EveryMarkerAndUtf8SplitPreservesCursorAndFinalTail) {
+  std::string error;
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  std::unique_ptr<PreparedTemplate> markers, utf8;
+  ASSERT_TRUE(PreparedTemplate::Prepare(
+      RuntimeScanner("<reason>", "</reason>", "<invoke>"), root,
+      Required("TEST_TMPDIR"), GetParam(), &markers, &error))
+      << error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(RuntimeScanner("", "", ""), root,
+                                        Required("TEST_TMPDIR"), GetParam(),
+                                        &utf8, &error))
+      << error;
+  auto scan = [&](bool marked, int64_t previous, int64_t state, int phase,
+                  int64_t kind, int64_t end, int64_t next,
+                  std::string_view response, std::string_view expected) {
+    SCOPED_TRACE("phase=" + std::to_string(phase));
+    Expect(marked ? *markers : *utf8,
+           ScannerInput(previous, state, phase, kind, end, next, response),
+           expected);
+  };
+
   struct Marker {
     std::string_view bytes;
     int64_t initial, visible, final_state, complete_end, complete_state;
@@ -961,18 +1089,15 @@ TEST_P(OutputEmitterTest, EveryMarkerAndUtf8SplitPreservesCursorAndFinalTail) {
       SCOPED_TRACE(std::string(marker.bytes) +
                    " split=" + std::to_string(size));
       const auto prefix = marker.bytes.substr(0, size);
-      Expect(Scanner("<reason>", "</reason>", "<invoke>", 0, marker.initial, 0,
-                     0, 0, marker.initial),
-             prefix, "");
-      Expect(Scanner("<reason>", "</reason>", "<invoke>", 0, marker.initial, 1,
-                     marker.visible, size, marker.final_state),
-             prefix, prefix);
+      scan(true, 0, marker.initial, 0, 0, 0, marker.initial, prefix, "");
+      scan(true, 0, marker.initial, 1, marker.visible, size, marker.final_state,
+           prefix, prefix);
     }
     // The growing buffer can now complete the held marker using the identical
     // cursor/state. A complete tool opener still belongs to parse_tools.
-    Expect(Scanner("<reason>", "</reason>", "<invoke>", 0, marker.initial, 0, 0,
-                   marker.complete_end, marker.complete_state),
-           marker.bytes, marker.bytes.substr(0, marker.complete_end));
+    scan(true, 0, marker.initial, 0, 0, marker.complete_end,
+         marker.complete_state, marker.bytes,
+         marker.bytes.substr(0, marker.complete_end));
   }
   for (std::string_view codepoint :
        {std::string_view("\xc3\xa9"), std::string_view("\xe2\x82\xac"),
@@ -982,16 +1107,16 @@ TEST_P(OutputEmitterTest, EveryMarkerAndUtf8SplitPreservesCursorAndFinalTail) {
                    " split=" + std::to_string(size));
       const auto tail = codepoint.substr(0, size);
       const std::string response = "a" + std::string(tail);
-      Expect(Scanner("", "", "", 1, 1, 0, 0, 1, 1), response, "");
-      Expect(Scanner("", "", "", 1, 1, 1, 1, response.size(), 1), response,
-             tail);
+      scan(false, 1, 1, 0, 0, 1, 1, response, "");
+      scan(false, 1, 1, 1, 1, response.size(), 1, response, tail);
     }
-    Expect(Scanner("", "", "", 1, 1, 0, 1, 1 + codepoint.size(), 1),
-           "a" + std::string(codepoint), codepoint);
+    scan(false, 1, 1, 0, 1, 1 + codepoint.size(), 1,
+         "a" + std::string(codepoint), codepoint);
   }
 }
 
 TEST_P(OutputEmitterTest, NeutralPrefixPreservesExplicitFramingAndCheckpoint) {
+  PreparedNativeOutput native;
   // A neutral generation prefix must not invent reasoning around plain output.
   // The same source can still render explicitly framed assistant reasoning.
   constexpr std::string_view source =
@@ -1020,7 +1145,7 @@ TEST_P(OutputEmitterTest, NeutralPrefixPreservesExplicitFramingAndCheckpoint) {
     for (int chunk_size : {0, 1}) {
       SCOPED_TRACE(chunk_size);
       const auto result =
-          RunNativeOutput(program, request, GetParam(), chunk_size);
+          RunNativeOutput(program, request, GetParam(), chunk_size, &native);
       ASSERT_TRUE(result.has_value());
       ASSERT_EQ(result->exit, 0) << result->error;
       const auto report =
@@ -1033,8 +1158,12 @@ TEST_P(OutputEmitterTest, NeutralPrefixPreservesExplicitFramingAndCheckpoint) {
   }
 }
 
-TEST_P(OutputEmitterTest, InlineReasoningTransformsPreserveCanonicalReplay) {
+void OutputEmitterTest::InlineReasoningTransformsPreserveCanonicalReplay(
+    int selected) {
+  int fixture_index = 0;
   for (bool macro_content : {false, true}) {
+    if (fixture_index++ != selected)
+      continue;
     SCOPED_TRACE(macro_content ? "macro content" : "direct content");
     const std::string source =
         std::string(
@@ -1057,6 +1186,7 @@ TEST_P(OutputEmitterTest, InlineReasoningTransformsPreserveCanonicalReplay) {
         "{% if add_generation_prompt %}{{ '<reply><think>' }}"
         "{% if enable_thinking is defined and enable_thinking is false %}"
         "{{ '</think>' }}{% endif %}{% endif %}";
+    PreparedNativeOutput native;
     struct Case {
       bool thinking;
       const char *response;
@@ -1084,7 +1214,8 @@ TEST_P(OutputEmitterTest, InlineReasoningTransformsPreserveCanonicalReplay) {
           std::string(
               "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],") +
           "\"enable_thinking\":" + (test.thinking ? "true}" : "false}");
-      const auto result = RunNativeOutput(program, request, GetParam());
+      const auto result =
+          RunNativeOutput(program, request, GetParam(), 0, &native);
       ASSERT_TRUE(result.has_value());
       ASSERT_EQ(result->exit, 0) << result->error;
       const auto report =
@@ -1094,6 +1225,13 @@ TEST_P(OutputEmitterTest, InlineReasoningTransformsPreserveCanonicalReplay) {
       EXPECT_EQ(JsonString(report, "checkpoint"), test.checkpoint);
     }
   }
+}
+
+TEST_P(OutputEmitterTest, InlineReasoningDirectContent) {
+  InlineReasoningTransformsPreserveCanonicalReplay(0);
+}
+TEST_P(OutputEmitterTest, InlineReasoningMacroContent) {
+  InlineReasoningTransformsPreserveCanonicalReplay(1);
 }
 
 TEST_P(OutputEmitterTest, SourceDerivedJsonEnvelopeAndMemberNames) {
@@ -1440,6 +1578,7 @@ TEST_P(OutputEmitterTest,
 }
 
 TEST_P(OutputEmitterTest, TaggedMalformedSuffixNeverPublishesPartialCalls) {
+  PreparedNativeOutput native;
   const auto source =
       TaggedSource(true, "{{ v if v is string else v | tojson }}");
   for (
@@ -1452,11 +1591,13 @@ TEST_P(OutputEmitterTest, TaggedMalformedSuffixNeverPublishesPartialCalls) {
     OutputFixture program;
     std::string error;
     ASSERT_TRUE(OutputProgram(source, response, &program, &error)) << error;
-    ExpectRejected(program, kUnicodeRequest);
+    ExpectRejected(program, kUnicodeRequest, &native);
   }
 }
 
-TEST_P(OutputEmitterTest, ActualTaggedSourcesLowerWithoutProfileConstants) {
+void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
+    int selected) {
+  int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   for (
@@ -1471,6 +1612,8 @@ TEST_P(OutputEmitterTest, ActualTaggedSourcesLowerWithoutProfileConstants) {
         "<tool_call><function=查找-name.点><parameter=空值>\nnull\n</parameter></function></tool_call>"},
        {"lib/text/spark/templates/93d6aa90.jinja",
         "<tool_call>查找-name.点<arg_key>空值</arg_key><arg_value>null</arg_value></tool_call>"}}) {
+    if (fixture_index++ != selected)
+      continue;
     SCOPED_TRACE(path);
     std::ifstream file(root / path);
     ASSERT_TRUE(file.good()) << path;
@@ -1491,8 +1634,22 @@ TEST_P(OutputEmitterTest, ActualTaggedSourcesLowerWithoutProfileConstants) {
   }
 }
 
-TEST_P(OutputEmitterTest,
-       RemainingLiteralAndJsonSourcesUseActualSelectedChannels) {
+TEST_P(OutputEmitterTest, ActualTaggedQwen35_7f0e5290) {
+  ActualTaggedSourcesLowerWithoutProfileConstants(0);
+}
+TEST_P(OutputEmitterTest, ActualTaggedQwen35_c3cf9e34) {
+  ActualTaggedSourcesLowerWithoutProfileConstants(1);
+}
+TEST_P(OutputEmitterTest, ActualTaggedCompact_f45005c5) {
+  ActualTaggedSourcesLowerWithoutProfileConstants(2);
+}
+TEST_P(OutputEmitterTest, ActualTaggedSpark_93d6aa90) {
+  ActualTaggedSourcesLowerWithoutProfileConstants(3);
+}
+
+void OutputEmitterTest::RemainingLiteralAndJsonSourcesUseActualSelectedChannels(
+    int selected) {
+  int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   constexpr std::string_view plain_request =
@@ -1522,6 +1679,8 @@ TEST_P(OutputEmitterTest,
        "<|im_start|>assistant\n<think>\n\n</think>\n\n"},
   };
   for (const auto &fixture : fixtures) {
+    if (fixture_index++ != selected)
+      continue;
     SCOPED_TRACE(fixture.path);
     std::ifstream file(root / fixture.path);
     ASSERT_TRUE(file.good());
@@ -1538,8 +1697,22 @@ TEST_P(OutputEmitterTest,
   }
 }
 
-TEST_P(OutputEmitterTest,
-       ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup) {
+TEST_P(OutputEmitterTest, ActualSelectedPlain_58c1a1f0) {
+  RemainingLiteralAndJsonSourcesUseActualSelectedChannels(0);
+}
+TEST_P(OutputEmitterTest, ActualSelectedGemma_7de1c58e) {
+  RemainingLiteralAndJsonSourcesUseActualSelectedChannels(1);
+}
+TEST_P(OutputEmitterTest, ActualSelectedQwen25_cd8e9439) {
+  RemainingLiteralAndJsonSourcesUseActualSelectedChannels(2);
+}
+TEST_P(OutputEmitterTest, ActualSelectedQwen3_5da44855) {
+  RemainingLiteralAndJsonSourcesUseActualSelectedChannels(3);
+}
+
+void OutputEmitterTest::
+    ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup(int selected) {
+  int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/qwen3/templates/5da44855.jinja");
@@ -1560,6 +1733,8 @@ TEST_P(OutputEmitterTest,
            R"({"content":"answer","reasoning":"reason","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"hello\"}"}}]})"},
        {"reason</think>\n\nanswer<tool_call>{\"name\":\"查找-name.点\",\"arguments\":{\"text\":\"hello\"}}</tool_call>",
         R"({"content":"reason</think>\n\nanswer","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"hello\"}"}}]})"}}) {
+    if (fixture_index++ != selected)
+      continue;
     SCOPED_TRACE(response);
     OutputFixture program;
     std::string error;
@@ -1569,6 +1744,8 @@ TEST_P(OutputEmitterTest,
         << error;
     Expect(program, request, expected);
   }
+  if (selected != 2)
+    return;
   // A different actual source opens reasoning in its prompt. A close-only
   // response must still close that already-open frame and expose final text.
   std::ifstream opened_file(root / "lib/text/spark/templates/93d6aa90.jinja");
@@ -1588,8 +1765,19 @@ TEST_P(OutputEmitterTest,
          R"({"content":"answer","reasoning":"reason","calls":[]})");
 }
 
-TEST_P(OutputEmitterTest,
-       ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail) {
+TEST_P(OutputEmitterTest, ActualStartupQwen3ExplicitOpen) {
+  ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup(0);
+}
+TEST_P(OutputEmitterTest, ActualStartupQwen3CloseOnly) {
+  ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup(1);
+}
+TEST_P(OutputEmitterTest, ActualStartupSparkPromptOpen) {
+  ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup(2);
+}
+
+void OutputEmitterTest::ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail(
+    int selected) {
+  int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   constexpr std::string_view request =
@@ -1600,6 +1788,8 @@ TEST_P(OutputEmitterTest,
       R"({"type":"function","function":{"name":"f","arguments":"{\"text\":\"é </tool_call>\",\"nested\":{\"ok\":true},\"n\":1}"}})";
   for (const auto *path : {"lib/text/qwen25/templates/cd8e9439.jinja",
                            "lib/text/qwen3/templates/5da44855.jinja"}) {
+    if (fixture_index++ != selected)
+      continue;
     SCOPED_TRACE(path);
     std::ifstream file(root / path);
     ASSERT_TRUE(file.good());
@@ -1639,13 +1829,24 @@ TEST_P(OutputEmitterTest,
   }
 }
 
-TEST_P(OutputEmitterTest, ActualJsonMalformedCallsNeverPublishPartialResults) {
+TEST_P(OutputEmitterTest, ActualJsonQwen25RepeatedCallsAndTail) {
+  ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail(0);
+}
+TEST_P(OutputEmitterTest, ActualJsonQwen3RepeatedCallsAndTail) {
+  ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail(1);
+}
+
+void OutputEmitterTest::ActualJsonMalformedCallsNeverPublishPartialResults(
+    int selected) {
+  int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   constexpr std::string_view request =
       R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{}}}}]})";
   for (const auto *path : {"lib/text/qwen25/templates/cd8e9439.jinja",
                            "lib/text/qwen3/templates/5da44855.jinja"}) {
+    if (fixture_index++ != selected)
+      continue;
     SCOPED_TRACE(path);
     std::ifstream file(root / path);
     ASSERT_TRUE(file.good());
@@ -1673,7 +1874,15 @@ TEST_P(OutputEmitterTest, ActualJsonMalformedCallsNeverPublishPartialResults) {
   }
 }
 
+TEST_P(OutputEmitterTest, ActualJsonQwen25MalformedCalls) {
+  ActualJsonMalformedCallsNeverPublishPartialResults(0);
+}
+TEST_P(OutputEmitterTest, ActualJsonQwen3MalformedCalls) {
+  ActualJsonMalformedCallsNeverPublishPartialResults(1);
+}
+
 TEST_P(OutputEmitterTest, ActualXmlMixedSchemasKeepOpaqueAndNestedValues) {
+  PreparedNativeOutput native;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
@@ -1712,11 +1921,12 @@ TEST_P(OutputEmitterTest, ActualXmlMixedSchemasKeepOpaqueAndNestedValues) {
     std::string error;
     ASSERT_TRUE(OutputProgram(source, fixture.response, &program, &error))
         << error;
-    Expect(program, kXmlRequest, fixture.expected);
+    Expect(program, kXmlRequest, fixture.expected, &native);
   }
 }
 
 TEST_P(OutputEmitterTest, ActualXmlSchemaHintsDoNotInventExecutionValidation) {
+  PreparedNativeOutput native;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
@@ -1753,7 +1963,7 @@ TEST_P(OutputEmitterTest, ActualXmlSchemaHintsDoNotInventExecutionValidation) {
     std::string error;
     ASSERT_TRUE(OutputProgram(source, fixture.response, &program, &error))
         << error;
-    Expect(program, kXmlRequest, fixture.expected);
+    Expect(program, kXmlRequest, fixture.expected, &native);
   }
   OutputFixture program;
   std::string error;
@@ -1772,7 +1982,8 @@ TEST_P(OutputEmitterTest, ActualXmlSchemaHintsDoNotInventExecutionValidation) {
     SCOPED_TRACE(request);
     Expect(
         program, request,
-        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}}]})");
+        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}}]})",
+        &native);
   }
   // Wrong types and duplicate fields still reject at the native boundary,
   // including duplicates whose first value receives a null omission default.
@@ -1782,12 +1993,13 @@ TEST_P(OutputEmitterTest, ActualXmlSchemaHintsDoNotInventExecutionValidation) {
        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":false})",
        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":null,"tools":[]})"}) {
     SCOPED_TRACE(request);
-    ExpectRejected(program, request);
+    ExpectRejected(program, request, &native);
   }
 }
 
 TEST_P(OutputEmitterTest,
        ActualXmlNamesUseNativeBytesWithoutAsciiOrLengthBans) {
+  PreparedNativeOutput native;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
@@ -1809,11 +2021,12 @@ TEST_P(OutputEmitterTest,
     OutputFixture program;
     std::string error;
     ASSERT_TRUE(OutputProgram(source, response, &program, &error)) << error;
-    Expect(program, request, expected);
+    Expect(program, request, expected, &native);
   }
 }
 
 TEST_P(OutputEmitterTest, ActualXmlMalformedClosuresNeverPublishPartialCalls) {
+  PreparedNativeOutput native;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
@@ -1830,11 +2043,14 @@ TEST_P(OutputEmitterTest, ActualXmlMalformedClosuresNeverPublishPartialCalls) {
     OutputFixture program;
     std::string error;
     ASSERT_TRUE(OutputProgram(source, response, &program, &error)) << error;
-    ExpectRejected(program, kXmlRequest);
+    ExpectRejected(program, kXmlRequest, &native);
   }
 }
 
 INSTANTIATE_TEST_SUITE_P(SourceAndBytecode, OutputEmitterTest,
-                         ::testing::Bool());
+                         ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
+                           return info.param ? "Bytecode" : "Source";
+                         });
 } // namespace
 } // namespace hrx::text::serve::testing

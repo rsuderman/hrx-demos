@@ -237,6 +237,7 @@ cc_test(
         "//lib/programs/ffn:direct_routed_text",
     ],
     linkstatic = True,
+    shard_count = 4,
     deps = [
         "//lib/loomify:native_linking",
         "@googletest//:gtest",
