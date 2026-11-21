@@ -1132,6 +1132,17 @@ intermediates, so completion replay follows the original template. The focused
 [token-policy](../loomify/testing/token_policy_test.cc) and
 [completion](../text/serve/testing/output_emitter_test.cc) tests exercise these seams.
 
+Qwen35MoE numerical admission uses the reached operation capabilities rather
+than exact checkpoint layer/hidden/FFN tuples. The shared reader/configuration
+check retains256experts/top8, uniform layer geometry, actual ordinal bounds,
+encoded extents and format-specific down-projection restrictions. Hidden widths
+2048..3072 must be multiples of256; the complete shared/routed FFN permits
+512/768/1024/1536, with further down-format/output-width limits. Q8 down weights
+permit some intermediate hidden widths excluded by Q4/Q5/Q6 down kernels.
+Synthetic full-root SOURCE/BC materialization and bounded independent routed,
+shared and combine checks establish capability coverage, not additional qualified
+real models or broader text/Serve support.
+
 Ornith1.5-122B Q4_K_M ordinary text uses the same Qwen35MoE assembly from
 its two explicit GGUF members:48 ordinary layers (36GDN/12attention), hidden3072,
 FFN1024,32 query heads and64 GDN value heads. Generated configuration sizes the

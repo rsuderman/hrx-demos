@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "tools/model/model_descriptor_internal.h"
+#include "tools/model/architectures/qwen35moe_capabilities.h"
 #include "tools/model/assembly_registry.h"
 
 namespace hrx::model::internal {
@@ -32,10 +33,6 @@ void LoadQwen35Moe(const Loader &l, ModelDescriptor &m) {
   e.experts_per_token = l.Int("expert_used_count");
   e.feed_forward_width = l.Int("expert_feed_forward_length");
   e.shared_feed_forward_width = l.Int("expert_shared_feed_forward_length");
-  if (e.expert_count != 256 || e.experts_per_token != 8 ||
-      (e.feed_forward_width != 512 && e.feed_forward_width != 1024) ||
-      e.shared_feed_forward_width != e.feed_forward_width)
-    l.Fail("unsupported Qwen35MoE routed/shared profile");
   for (const char *key :
        {"expert_shared_count", "expert_group_count", "expert_group_used_count",
         "leading_dense_block_count"})
@@ -51,9 +48,6 @@ void LoadQwen35Moe(const Loader &l, ModelDescriptor &m) {
   }
   m.routed_experts = e;
   LoadQwen35Backbone(l, m, true);
-  if (!((m.embedding_width == 2048 && e.feed_forward_width == 512) ||
-        (m.embedding_width == 3072 && e.feed_forward_width == 1024)))
-    l.Fail("unsupported Qwen35MoE hidden width");
   for (auto &layer : m.layers) {
     const auto E = m.embedding_width, F = e.feed_forward_width;
     const auto S = e.shared_feed_forward_width, X = e.expert_count;
@@ -66,6 +60,9 @@ void LoadQwen35Moe(const Loader &l, ModelDescriptor &m) {
     l.Bind(m, layer.tensors, "shared_down", {S, E}, layer.index);
     l.Bind(m, layer.tensors, "shared_router", {E}, layer.index);
   }
+  std::string error;
+  if (!CheckQwen35MoeCapabilities(m, &error))
+    l.Fail(error);
 }
 } // namespace
 const ModelArchitecture kQwen35MoeArchitecture{"qwen35moe", LoadQwen35Moe,

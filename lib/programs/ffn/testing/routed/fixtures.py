@@ -679,10 +679,10 @@ def emit_weight_initializer(
   %four = index.constant 4 : index
   %five = index.constant 5 : index
   %eight = index.constant 8 : index
-  %sixteen = index.constant {18 if middle else 16} : index
+  %sixteen = index.constant {1 if experts == 1 else 18 if middle else 16} : index
   %last_column = index.constant {columns - 1} : index
   %blocks = index.constant {width // block_values} : index
-  %last_expert_delta = index.constant {experts - 16} : index
+  %last_expert_delta = index.constant {max(0, experts - 16)} : index
   %row_stride = index.constant {row_bytes} : offset
   %expert_stride = index.constant {expert_bytes} : offset
   %block_stride = index.constant {block_bytes} : offset

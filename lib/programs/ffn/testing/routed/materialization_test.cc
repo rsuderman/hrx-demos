@@ -563,6 +563,12 @@ std::vector<Case> Cases() {
       c.gate_tag = 6;
       c.gate_bytes = g3bytes(6);
     }
+    // Cross-checkpoint E2048/F1024 and E3072/F512 use supported kernels.
+    // Intermediate hidden widths remain rejected for these Q4 down weights.
+    if (change == 2 || change == 3) {
+      c.expected = true;
+      c.name = "g2c_capability_cross_shape_" + std::to_string(change);
+    }
     cases.push_back(c);
   }
   // The stored MTP tail has Q4_0 (same byte size as Q4_K here), not an

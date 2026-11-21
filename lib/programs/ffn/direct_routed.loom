@@ -182,7 +182,7 @@ template.def<@llm.experts.single_profile> @llm_experts_single_gate_profile(%assi
   template.return
 }
 
-template.def<@llm.experts.single_profile> @llm_experts_single_gate_profile_256(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), eq(%K, 2048), eq(%N, 512), eq(%experts, 256), eq(%per_token, 8), eq(%input_repeat, 8)] {
+template.def<@llm.experts.single_profile> @llm_experts_single_gate_profile_256(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), range(%K, 2048, 3072), multiple_of(%K, 256), range(%N, 512, 1536), multiple_of(%N, 128), eq(%experts, 256), eq(%per_token, 8), eq(%input_repeat, 8)] {
   template.apply<@llm.experts.gate_up_tag>(%tag) : (index)
   template.return
 }
@@ -192,7 +192,7 @@ template.def<@llm.experts.single_profile> @llm_experts_single_down_profile(%assi
   template.return
 }
 
-template.def<@llm.experts.single_profile> @llm_experts_single_down_profile_256(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), eq(%K, 512), eq(%N, 2048), eq(%experts, 256), eq(%per_token, 8), eq(%input_repeat, 1)] {
+template.def<@llm.experts.single_profile> @llm_experts_single_down_profile_256(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), range(%K, 512, 1536), multiple_of(%K, 128), range(%N, 2048, 3072), multiple_of(%N, 256), eq(%experts, 256), eq(%per_token, 8), eq(%input_repeat, 1)] {
   template.apply<@llm.experts.down_tag>(%tag) : (index)
   template.return
 }
@@ -226,16 +226,6 @@ template.def<@llm.experts.single_profile> @llm_experts_single_gate_top6(%assignm
 }
 
 template.def<@llm.experts.single_profile> @llm_experts_single_down_top6(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 6, 3072), multiple_of(%assignments, 6), eq(%K, 512), eq(%N, 2048), eq(%experts, 256), eq(%per_token, 6), eq(%input_repeat, 1)] {
-  template.apply<@llm.experts.down_tag>(%tag) : (index)
-  template.return
-}
-
-template.def<@llm.experts.single_profile> @llm_experts_single_gate_3072(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), eq(%K, 3072), eq(%N, 1024), eq(%experts, 256), eq(%per_token, 8), eq(%input_repeat, 8)] {
-  template.apply<@llm.experts.gate_up_tag>(%tag) : (index)
-  template.return
-}
-
-template.def<@llm.experts.single_profile> @llm_experts_single_down_3072(%assignments: index, %K: index, %N: index, %experts: index, %per_token: index, %input_repeat: index, %tag: index) where [range(%assignments, 8, 4096), multiple_of(%assignments, 8), eq(%K, 1024), eq(%N, 3072), eq(%experts, 256), eq(%per_token, 8), eq(%input_repeat, 1)] {
   template.apply<@llm.experts.down_tag>(%tag) : (index)
   template.return
 }
@@ -282,52 +272,52 @@ template.def<@llm.experts.launch_single> @llm_experts_launch_gate_8_three_wave(%
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_12(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 256), eq(%tag, 12)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_12(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 256), eq(%tag, 12), range(%N, 2048, 3072), multiple_of(%N, 1024)] {
   kernel.launch @llm.experts.indexed_down_q4[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_12_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 12)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_12_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 12), eq(%N, 2048)] {
   kernel.launch @llm.experts.indexed_down_q4_k1536[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_13(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 256), eq(%tag, 13)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_13(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 256), eq(%tag, 13), range(%N, 2048, 3072), multiple_of(%N, 1024)] {
   kernel.launch @llm.experts.indexed_down_q5[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_13_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 13)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_13_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 13), eq(%N, 2048)] {
   kernel.launch @llm.experts.indexed_down_q5_k1536[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_14(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 256), eq(%tag, 14)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_14(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 256), eq(%tag, 14), range(%N, 2048, 3072), multiple_of(%N, 1024)] {
   kernel.launch @llm.experts.indexed_down_q6[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_14_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 14)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_14_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 14), eq(%N, 2048)] {
   kernel.launch @llm.experts.indexed_down_q6_k1536[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_8(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 128), eq(%tag, 8)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_8(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 128), eq(%tag, 8), range(%N, 2048, 3072), multiple_of(%N, 256)] {
   kernel.launch @llm.experts.indexed_down_q8[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_8_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 8)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_8_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 8), range(%N, 2048, 2304), multiple_of(%N, 256)] {
   kernel.launch @llm.experts.indexed_down_q8_k1536[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_6(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 128), eq(%tag, 6)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_6(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1024), multiple_of(%K, 128), eq(%tag, 6), range(%N, 2048, 3072), multiple_of(%N, 256)] {
   kernel.launch @llm.experts.indexed_down_q5_0[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_6_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 6)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_down_6_k1536(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%K, 1536), eq(%tag, 6), range(%N, 2048, 2304), multiple_of(%N, 256)] {
   kernel.launch @llm.experts.indexed_down_q5_0_k1536[%N, %assignments, %K, %experts, %per_token](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   template.return
 }
@@ -521,7 +511,7 @@ template.def<@llm.experts.routed_profile> @llm_experts_routed_128(%D: index, %F:
   template.return
 }
 
-template.def<@llm.experts.routed_profile> @llm_experts_routed_256(%D: index, %F: index, %X: index, %T: index) where [eq(%D, 2048), eq(%F, 512), eq(%X, 256), eq(%T, 8)] {
+template.def<@llm.experts.routed_profile> @llm_experts_routed_256(%D: index, %F: index, %X: index, %T: index) where [range(%D, 2048, 3072), multiple_of(%D, 256), range(%F, 512, 1536), multiple_of(%F, 128), eq(%X, 256), eq(%T, 8)] {
   template.return
 }
 
@@ -535,7 +525,7 @@ template.def<@llm.experts.selected_profile> @llm_experts_selected_128(%D: index,
   template.return
 }
 
-template.def<@llm.experts.selected_profile> @llm_experts_selected_256(%D: index, %F: index, %X: index, %T: index) where [eq(%D, 2048), eq(%F, 512), eq(%X, 256), eq(%T, 8)] {
+template.def<@llm.experts.selected_profile> @llm_experts_selected_256(%D: index, %F: index, %X: index, %T: index) where [range(%D, 2048, 3072), multiple_of(%D, 256), range(%F, 512, 1536), multiple_of(%F, 128), eq(%X, 256), eq(%T, 8)] {
   template.return
 }
 
@@ -548,14 +538,6 @@ template.def<@llm.experts.selected_profile> @llm_experts_selected_top4(%D: index
 }
 
 template.def<@llm.experts.selected_profile> @llm_experts_selected_top6(%D: index, %F: index, %X: index, %T: index) where [eq(%D, 2048), eq(%F, 512), eq(%X, 256), eq(%T, 6)] {
-  template.return
-}
-
-template.def<@llm.experts.routed_profile> @llm_experts_routed_3072(%D: index, %F: index, %X: index, %T: index) where [eq(%D, 3072), eq(%F, 1024), eq(%X, 256), eq(%T, 8)] {
-  template.return
-}
-
-template.def<@llm.experts.selected_profile> @llm_experts_selected_3072(%D: index, %F: index, %X: index, %T: index) where [eq(%D, 3072), eq(%F, 1024), eq(%X, 256), eq(%T, 8)] {
   template.return
 }
 

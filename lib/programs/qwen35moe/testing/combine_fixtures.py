@@ -10,7 +10,7 @@ from pathlib import Path
 
 helper, output, capacity = sys.argv[1:4]
 D = int(sys.argv[4]) if len(sys.argv) > 4 else 2048
-assert D in (2048, 3072)
+assert 2048 <= D <= 3072 and D % 256 == 0
 spec = importlib.util.spec_from_file_location("routed_fixture_helpers", helper)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)

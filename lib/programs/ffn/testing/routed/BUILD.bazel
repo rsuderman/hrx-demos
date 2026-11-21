@@ -733,3 +733,35 @@ loom_provider_checks(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
+
+# Non-checkpoint 256/top8 shapes exercise the actual routed composition and
+# frozen independent scalar oracles, including highest-column and inactive rows.
+[genrule(
+    name = "capability_" + name + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "geometry_fixtures.py",
+        "fixtures.py",
+    ],
+    outs = ["capability_" + name + "_c" + str(capacity) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ composition " + str(capacity) + " 12 12 " + str(tag) + " --shape=" + shape,
+) for name, shape, tag in [
+    ("2048_768", "2048,768", 12),
+    ("2304_768", "2304,768", 8),
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_checks(
+    name = "capability_" + name + "_c" + str(capacity),
+    checks = [":capability_" + name + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for name in [
+    "2048_768",
+    "2304_768",
+] for capacity in [
+    1,
+    17,
+]]

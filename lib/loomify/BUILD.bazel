@@ -622,8 +622,18 @@ cc_test(
     size = "small",
     srcs = ["//lib/loomify/testing:qwen35moe_configuration_test.cc"],
     copts = _CXXOPTS,
+    data = [
+        "//lib/architectures/qwen35moe:implementation",
+        "//lib/architectures/qwen35moe:implementation_text",
+        "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+    ],
+    linkstatic = True,
     deps = [
         ":configuration",
+        ":native_linking",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
         "//tools/model:gguf_catalog",
         "//tools/model:model_descriptor",
         "@googletest//:gtest",

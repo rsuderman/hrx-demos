@@ -18,6 +18,7 @@ iree_cc_library(
     hdrs = [
         "gguf_catalog.h",
         "model_descriptor.h",
+        "architectures/qwen35moe_capabilities.h",
     ],
     cxxopts = _CXXOPTS,
 )

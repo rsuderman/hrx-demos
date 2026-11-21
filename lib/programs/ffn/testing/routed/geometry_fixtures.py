@@ -28,6 +28,10 @@ def main():
     g2a = "--g2a" in arguments
     if g2a:
         arguments.remove("--g2a")
+    shape = next((arg for arg in arguments if arg.startswith("--shape=")), None)
+    if shape:
+        arguments.remove(shape)
+        assert not (g2a or g2b or g2c)
     helper, destination, stage, capacity, *tags = arguments
     spec = importlib.util.spec_from_file_location("routed_geometry_helpers", helper)
     h = importlib.util.module_from_spec(spec)
@@ -38,6 +42,9 @@ def main():
     width, hidden, experts = (2304, 896, 64) if g2a else (2048, 512, 256)
     if g2c:
         width, hidden, experts = 3072, 1024, 256
+    if shape:
+        width, hidden = map(int, shape.split("=", 1)[1].split(","))
+        experts = 256
     fanout = 8
     if g2b:
         width, hidden, experts, fanout = (

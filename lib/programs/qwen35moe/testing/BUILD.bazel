@@ -72,3 +72,64 @@ filegroup(
     1,
     17,
 ]]
+
+[genrule(
+    name = "combine_2304_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "combine_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+    ],
+    outs = ["combine_2304_c" + str(capacity) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location combine_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $@ " + str(capacity) + " 2304",
+) for capacity in [
+    1,
+    17,
+]]
+
+[loom_provider_checks(
+    name = "combine_2304_c" + str(capacity),
+    checks = [":combine_2304_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "combine_2304_c" + str(capacity) + "_provider",
+    provider_srcs = [
+        "//lib/programs/qwen35moe:combine.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+) for capacity in [
+    1,
+    17,
+]]
+
+[genrule(
+    name = "shared_2304_768_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "shared_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+    ],
+    outs = ["shared_2304_768_c" + str(capacity) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location shared_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $@ " + str(capacity),
+) for capacity in [
+    1,
+    17,
+]]
+
+[loom_provider_checks(
+    name = "shared_2304_768_c" + str(capacity),
+    checks = [":shared_2304_768_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "shared_2304_768_c" + str(capacity) + "_provider",
+    provider_srcs = [
+        "//lib/programs/ffn:canonical_swiglu.loom",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/programs/projection/testing:fixture_config.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+) for capacity in [
+    1,
+    17,
+]]

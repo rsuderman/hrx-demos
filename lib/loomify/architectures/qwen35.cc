@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/configuration_internal.h"
+#include "tools/model/architectures/qwen35moe_capabilities.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/architectures/ffn_binding.h"
 namespace hrx::loomify_gguf::internal {
@@ -64,14 +65,8 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       !tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
   p.Projection(*Role(m.globals, "output"), E, V);
-  if (routed && (!m.routed_experts ||
-                 !((L == 40 && E == 2048 && F == 512) ||
-                   (L == 48 && E == 3072 && F == 1024)) ||
-                 m.routed_experts->expert_count != 256 ||
-                 m.routed_experts->experts_per_token != 8 ||
-                 m.routed_experts->feed_forward_width != F ||
-                 m.routed_experts->shared_feed_forward_width != F))
-    return Fail(error, "unsupported Qwen35MoE routed/shared profile");
+  if (routed && !model::CheckQwen35MoeCapabilities(m, error))
+    return false;
   if (!routed && m.routed_experts)
     return Fail(error, "dense Qwen35 cannot consume routed experts");
   uint64_t gdn_count = 0, attention_count = 0;

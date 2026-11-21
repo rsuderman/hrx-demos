@@ -1,6 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/linking.h"
+#include "loomc/target/amdgpu.h"
+#include <filesystem>
 #include "tools/model/model_descriptor.h"
 #include "gtest/gtest.h"
 #include <algorithm>
@@ -9,9 +12,13 @@
 #include <memory>
 namespace hrx::loomify_gguf {
 namespace {
-model::GgufCatalog Catalog(uint64_t E = 2048) {
-  const uint64_t F = E == 3072 ? 1024 : 512;
-  const uint64_t L = E == 3072 ? 48 : 40;
+model::GgufCatalog Catalog(uint64_t E = 2048, uint64_t F = 0, uint64_t L = 0,
+                           uint32_t down_tag = 12,
+                           uint32_t shared_down_tag = 8) {
+  if (!F)
+    F = E == 3072 ? 1024 : 512;
+  if (!L)
+    L = E == 3072 ? 48 : 40;
   const uint64_t Q = E == 3072 ? 32 : 16;
   const uint64_t G = E == 3072 ? 64 : 32;
   const uint64_t W = G * 128, QKV = 4096 + W;
@@ -75,10 +82,10 @@ model::GgufCatalog Catalog(uint64_t E = 2048) {
     tensor(p + "ffn_gate_inp.weight", 0, E, 256);
     tensor(p + "ffn_gate_exps.weight", 12, E, F, 256);
     tensor(p + "ffn_up_exps.weight", 12, E, F, 256);
-    tensor(p + "ffn_down_exps.weight", 12, F, E, 256);
+    tensor(p + "ffn_down_exps.weight", down_tag, F, E, 256);
     tensor(p + "ffn_gate_shexp.weight", 8, E, F);
     tensor(p + "ffn_up_shexp.weight", 8, E, F);
-    tensor(p + "ffn_down_shexp.weight", 8, F, E);
+    tensor(p + "ffn_down_shexp.weight", shared_down_tag, F, E);
     tensor(p + "ffn_gate_inp_shexp.weight", 0, E);
     if ((i + 1) % 4) {
       tensor(p + "attn_qkv.weight", 8, E, QKV);
@@ -151,6 +158,8 @@ TEST(Qwen35Moe, WiderRoutedGeometryUsesExistingConfigurationFacts) {
   EXPECT_NE(f.source.find("@qwen.model.gdn_layers = 36"), std::string::npos);
   EXPECT_NE(f.source.find("@qwen.model.group_count = 12"), std::string::npos);
   m.layers.pop_back();
+  EXPECT_TRUE(DeriveConfiguration(m, "fixture", {17, 128}, &f, &error));
+  m.layers.back().index++;
   EXPECT_FALSE(DeriveConfiguration(m, "fixture", {17, 128}, &f, &error));
   c = Catalog(3072);
   for (auto &v : c.metadata)
@@ -245,7 +254,14 @@ TEST(Qwen35Moe, ValidEncodedBytesCannotBypassRoleSpecificTypePolicy) {
     model::ModelDescriptor m;
     ConfigurationFacts f;
     std::string error;
-    ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error)) << suffix;
+    // Programmatic callers receive the same capability rejection.
+    ASSERT_TRUE(model::LoadModelDescriptor(Catalog(), &m, &error)) << error;
+    auto &bindings = m.layers.back().tensors;
+    auto binding = std::find_if(bindings.begin(), bindings.end(),
+                                [&](auto &b) { return b.tensor.name == name; });
+    ASSERT_NE(binding, bindings.end());
+    binding->tensor = *it;
     EXPECT_FALSE(DeriveConfiguration(m, "fixture", {17, 512}, &f, &error))
         << suffix << " tag " << tag;
   }
@@ -406,14 +422,171 @@ TEST(Qwen35Moe, RejectsEveryLateLayerRoleWithInvalidRankExtentTagOrRange) {
       EXPECT_FALSE(accepted) << name << " mutation " << mutation;
     }
 }
-TEST(Qwen35Moe, RejectsRoutedLayerCountsOutsideTheSelectedProfile) {
+TEST(Qwen35Moe, NonCheckpointLayerCountUsesActualOrdinalBounds) {
   auto c = Catalog();
   model::ModelDescriptor m;
   ConfigurationFacts f;
   std::string error;
   ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
   m.layers.pop_back();
+  EXPECT_TRUE(DeriveConfiguration(m, "fixture", {}, &f, &error)) << error;
+  m.layers.front().recurrent_ordinal = 1;
   EXPECT_FALSE(DeriveConfiguration(m, "fixture", {}, &f, &error));
+}
+TEST(Qwen35Moe, CapabilityIntersectionDependsOnActualDownEncoding) {
+  for (uint64_t E : {2048u, 2304u, 2560u, 2816u, 3072u})
+    for (uint64_t F :
+         {512u, 640u, 768u, 896u, 1024u, 1152u, 1280u, 1408u, 1536u})
+      for (uint32_t tag : {8u, 12u, 13u, 14u}) {
+        SCOPED_TRACE(std::to_string(E) + "/" + std::to_string(F) + "/" +
+                     std::to_string(tag));
+        auto c = Catalog(E, F, 4, tag);
+        Relayout(c);
+        const bool expected =
+            F % 256 == 0 &&
+            (tag == 8 ? (F <= 1024 || (F == 1536 && E <= 2304))
+                      : (F % 256 == 0 && ((F <= 1024 && E % 1024 == 0) ||
+                                          (F == 1536 && E == 2048))));
+        model::ModelDescriptor m;
+        ConfigurationFacts facts;
+        std::string error;
+        const bool admitted = model::LoadModelDescriptor(c, &m, &error);
+        EXPECT_EQ(admitted, expected) << error;
+        if (admitted)
+          EXPECT_TRUE(
+              DeriveConfiguration(m, "fixture", {17, 128}, &facts, &error))
+              << error;
+      }
+}
+TEST(Qwen35Moe, RejectsMisalignedGeometryAndPreservesOutputs) {
+  for (uint64_t E : {0u, 1792u, 2049u, 3328u}) {
+    auto c = Catalog();
+    for (auto &f : c.metadata)
+      if (f.key == "qwen35moe.embedding_length")
+        f.scalar = E;
+    model::ModelDescriptor m;
+    m.family = "unchanged";
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+    EXPECT_EQ(m.family, "unchanged");
+  }
+  for (auto mutate : {0, 1, 2, 3, 4, 5}) {
+    model::ModelDescriptor m;
+    std::string error;
+    ASSERT_TRUE(
+        model::LoadModelDescriptor(Catalog(2304, 768, 4, 8), &m, &error))
+        << error;
+    if (mutate == 0)
+      m.routed_experts->shared_feed_forward_width++;
+    if (mutate == 1)
+      m.routed_experts->expert_count = 128;
+    if (mutate == 2)
+      m.layers.front().query_heads = 33;
+    if (mutate == 3)
+      m.ssm->value_heads = 65;
+    if (mutate == 4)
+      m.layers.front().tensors.back().tensor.byte_size = UINT64_MAX;
+    if (mutate == 5)
+      m.layers.front().tensors.back().tensor.normalized_extents[0] = INT64_MAX;
+    ConfigurationFacts facts;
+    facts.source = "unchanged";
+    EXPECT_FALSE(DeriveConfiguration(m, "fixture", {17, 128}, &facts, &error))
+        << mutate;
+    EXPECT_EQ(facts.source, "unchanged");
+  }
+  auto c = Catalog(2304, 640, 4, 8, 12);
+  Relayout(c);
+  model::ModelDescriptor m;
+  std::string error;
+  EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+}
+TEST(Qwen35Moe, LayerCountFollowsRecurrentAndAttentionConsumers) {
+  for (uint64_t count : {4u, 8u, 64u}) {
+    auto c = Catalog(2048, 768, count);
+    Relayout(c);
+    model::ModelDescriptor m;
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+    EXPECT_TRUE(DeriveConfiguration(m, "fixture", {1, 128}, &facts, &error))
+        << error;
+  }
+  for (uint64_t count : {1u, 3u, 65u}) {
+    auto c = Catalog(2048, 768, count);
+    Relayout(c);
+    model::ModelDescriptor m;
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error)) << count;
+  }
+}
+TEST(Qwen35Moe, NonCheckpointShapesMaterializeCompleteSourceAndBytecodeRoots) {
+  auto ok = [](loomc_status_t status) {
+    const bool success = loomc_status_is_ok(status);
+    if (!success) {
+      auto m = loomc_status_message(status);
+      ADD_FAILURE() << std::string(m.data, m.size);
+    }
+    loomc_status_free(status);
+    return success;
+  };
+  loomc_target_environment_t *raw_environment = nullptr;
+  ASSERT_TRUE(ok(loomc_target_environment_create_amdgpu(
+      loomc_allocator_system(), &raw_environment)));
+  std::unique_ptr<loomc_target_environment_t,
+                  decltype(&loomc_target_environment_release)>
+      environment(raw_environment, loomc_target_environment_release);
+  loomc_context_target_options_t target{};
+  target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
+  target.target_environment = environment.get();
+  loomc_context_options_t options{};
+  options.next = &target;
+  loomc_context_t *raw_context = nullptr;
+  ASSERT_TRUE(ok(
+      loomc_context_create(&options, loomc_allocator_system(), &raw_context)));
+  std::unique_ptr<loomc_context_t, decltype(&loomc_context_release)> context(
+      raw_context, loomc_context_release);
+  loomc_workspace_t *raw_workspace = nullptr;
+  ASSERT_TRUE(ok(loomc_workspace_create(nullptr, loomc_allocator_system(),
+                                        &raw_workspace)));
+  std::unique_ptr<loomc_workspace_t, decltype(&loomc_workspace_release)>
+      workspace(raw_workspace, loomc_workspace_release);
+  const auto root = std::filesystem::path(std::getenv("TEST_SRCDIR")) /
+                    std::getenv("TEST_WORKSPACE");
+  for (auto shape : {std::array<uint64_t, 3>{2048, 768, 12},
+                     {2304, 768, 8},
+                     {2560, 512, 8},
+                     {2816, 1024, 8},
+                     {3072, 512, 12},
+                     {2048, 1536, 12},
+                     {2304, 1536, 8}})
+    for (uint64_t rows : {1u, 17u}) {
+      SCOPED_TRACE(std::to_string(shape[0]) + "/" + std::to_string(shape[1]) +
+                   "/" + std::to_string(rows));
+      auto c = Catalog(shape[0], shape[1], 4, uint32_t(shape[2]));
+      Relayout(c);
+      model::ModelDescriptor m;
+      ConfigurationFacts facts;
+      std::string error;
+      ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+      ASSERT_TRUE(DeriveConfiguration(m, "synthetic-compile-only", {rows, 128},
+                                      &facts, &error))
+          << error;
+      for (bool bc : {false, true}) {
+        loomc_module_t *raw_module = nullptr;
+        ASSERT_TRUE(LinkConfiguredProducts(
+            context.get(), workspace.get(), facts.source,
+            {(root / "lib/architectures/qwen35moe" /
+              (bc ? "implementation.loombc" : "implementation_text.loom"))
+                 .string(),
+             (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+             (root /
+              "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc")
+                 .string()},
+            {"generated.qwen_epoch"}, true, &raw_module, &error))
+            << error;
+        loomc_module_release(raw_module);
+      }
+    }
 }
 TEST(Qwen35Moe, ExactAssetFactsWhenExplicitlySupplied) {
   auto path = std::getenv("LOOMIFY_QWEN35MOE_GGUF");
