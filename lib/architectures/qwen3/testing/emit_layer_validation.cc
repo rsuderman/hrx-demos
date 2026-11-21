@@ -7,6 +7,7 @@
 #include "lib/loomify/linking.h"
 #include "tools/model/model_descriptor.h"
 #include <fstream>
+#include <charconv>
 #include <cmath>
 #include <iomanip>
 #include "loomc/target/amdgpu.h"
@@ -27,8 +28,10 @@ bool Ok(loomc_status_t status) {
 }
 } // namespace
 int main(int argc, char **argv) {
-  if (argc != 4 && argc != 5) {
-    std::fprintf(stderr, "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY\n");
+  if (argc != 4 && argc != 5 && argc != 6) {
+    std::fprintf(
+        stderr,
+        "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY [--context CAPACITY]\n");
     return 1;
   }
   std::filesystem::create_directories(argv[3]);
@@ -52,10 +55,21 @@ int main(int argc, char **argv) {
   const bool muse = descriptor.family == "muse-glimmer";
   const bool mellum = descriptor.family == "mellum";
   const bool laguna = descriptor.family == "laguna";
-  const uint64_t context_capacity = muse     ? 2112
-                                    : laguna ? 640
-                                    : mellum ? 1152
-                                             : 128;
+  uint64_t context_capacity = muse ? 2112 : laguna ? 640 : mellum ? 1152 : 128;
+  if (argc == 6) {
+    if (descriptor.family != "phi3" || std::string(argv[4]) != "--context")
+      return 1;
+    const std::string value(argv[5]);
+    const auto parsed = std::from_chars(
+        value.data(), value.data() + value.size(), context_capacity);
+    if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size())
+      return 1;
+  }
+  // Long-context numerical witnesses exercise the actual first layer with a
+  // one-layer KV allocation. The ordinary epoch emitter separately materializes
+  // all original layers, so this does not claim a smaller production model.
+  if (argc == 6)
+    descriptor.layers.resize(1);
   ConfigurationFacts config;
   if (!DeriveConfiguration(descriptor, argv[2], {17, context_capacity}, &config,
                            &error)) {
@@ -166,8 +180,8 @@ int main(int argc, char **argv) {
              loomc_allocator_system())) &&
          ok;
   }
-  const uint64_t layers = descriptor.layers.size(), pool = context_capacity,
-                 base = 768 + 4 * 129;
+  const uint64_t layers = descriptor.layers.size(),
+                 pool = (context_capacity + 63) / 64 * 64, base = 768 + 4 * 129;
   const auto hidden = descriptor.embedding_width,
              head = minicpm ? 128 : descriptor.key_head_width;
   const auto qheads = descriptor.layers.front().query_heads,
@@ -175,7 +189,8 @@ int main(int argc, char **argv) {
   const auto kv = kvheads * head;
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
   layout << "{\"family\":\"" << descriptor.family
-         << "\",\"rows\":17,\"layers\":" << layers << ",\"pool\":" << pool
+         << "\",\"context\":" << context_capacity
+         << ",\"rows\":17,\"layers\":" << layers << ",\"pool\":" << pool
          << ",\"cache_base\":" << base
          << ",\"map_origin\":2048,\"cache_bytes\":"
          << base + 4 * layers * pool * kv
@@ -213,7 +228,10 @@ int main(int argc, char **argv) {
   for (const auto &tensor : catalog.tensors) {
     if (!minicpm && !mellum && !laguna && !muse &&
         tensor.name.rfind("blk.0.", 0) != 0 &&
-        tensor.name != "rope_factors_short.weight")
+        tensor.name !=
+            (phi && context_capacity > descriptor.rope.original_context
+                 ? "rope_factors_long.weight"
+                 : "rope_factors_short.weight"))
       continue;
     if (!first)
       layout << ",";

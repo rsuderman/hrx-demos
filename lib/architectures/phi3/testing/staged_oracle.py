@@ -70,3 +70,12 @@ def matrix(inputs, weights, prepare):
     result = (operands @ weights.astype(np.float64).T).astype(np.float32)
     inverse = np.array([p[2] for p in prepared], dtype=np.float32)
     return (result * inverse[:, None]).tolist()
+
+
+def attention(query, keys, values, scale):
+    """F64 independent softmax, with the existing F32 score boundary."""
+    scores = (keys @ np.asarray(query, dtype=np.float64)).astype(np.float32)
+    scores = (scores * np.float32(scale)).astype(np.float64)
+    probability = np.exp(scores - scores.max())
+    probability /= probability.sum()
+    return (probability @ values).astype(np.float32).tolist()

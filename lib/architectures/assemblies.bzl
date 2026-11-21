@@ -227,9 +227,9 @@ ASSEMBLIES = [
         reader_symbol = "kPhi3Architecture",
         emitter_symbol = "EmitPhi3",
         publication = "text_and_turn",
-        context_limit = 4096,
+        context_limit = 131072,
         required_operations = ["kScaledF16ProjectionV1"],
-        unsupported = "Phi3 requires short-factor ordinary greedy stages",
+        unsupported = "Phi3 requires fixed-factor LongRoPE ordinary greedy stages",
         architecture_srcs = [
             "//lib/architectures/phi3:model.loom",
             "//lib/programs/phi3:implementation_sources",

@@ -52,12 +52,13 @@ TEST(Phi3Configuration, OriginalFusedRecordsAndShortFactorOnly) {
               std::string::npos);
   }
 }
-TEST(Phi3Configuration, RejectsMalformedFactsAndWiderProfileTransactionally) {
+TEST(Phi3Configuration,
+     RejectsMalformedFactsAndOversizedContextTransactionally) {
   for (int mutation = 0; mutation < 12; ++mutation) {
     auto m = testing::Phi3ModelFacts();
     ConfigurationSettings s{17, 4096};
     if (mutation == 0)
-      s.context_capacity = 4097;
+      s.context_capacity = 131073;
     if (mutation == 1)
       m.rope.width = 128;
     if (mutation == 2)
@@ -86,6 +87,63 @@ TEST(Phi3Configuration, RejectsMalformedFactsAndWiderProfileTransactionally) {
     EXPECT_FALSE(DeriveConfiguration(m, "fixture", s, &f, &error)) << mutation;
     EXPECT_EQ(f.source, "prior");
     EXPECT_FALSE(error.empty());
+  }
+}
+TEST(Phi3Configuration, SelectsOriginalFactorsOnceFromConfiguredCapacity) {
+  for (const auto capacity : {4096u, 4097u, 8192u, 131072u}) {
+    auto m = testing::Phi3ModelFacts();
+    const bool use_long = capacity > 4096;
+    const std::string selected =
+        use_long ? "rope_factors_long" : "rope_factors_short";
+    const std::string unused =
+        use_long ? "rope_factors_short" : "rope_factors_long";
+    // Routing must not require the unselected parameter, even if it is absent.
+    m.globals.erase(
+        std::remove_if(m.globals.begin(), m.globals.end(),
+                       [&](const auto &b) { return b.role == unused; }),
+        m.globals.end());
+    ConfigurationFacts f;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, capacity}, &f, &error))
+        << capacity << ": " << error;
+    size_t factors = 0;
+    for (const auto &b : f.parameters) {
+      EXPECT_NE(b.role, unused);
+      if (b.role != selected)
+        continue;
+      ++factors;
+      EXPECT_EQ(b.tensor.name, selected + ".weight");
+      EXPECT_EQ(b.tensor.byte_size, 192u);
+      EXPECT_EQ(b.tensor.storage_type, 0u);
+    }
+    EXPECT_EQ(factors, 1u);
+    EXPECT_NE(f.source.find("@phi3.model.long_rope = " +
+                            std::to_string(use_long) + " : index"),
+              std::string::npos);
+    auto selected_tensor =
+        std::find_if(m.globals.begin(), m.globals.end(),
+                     [&](const auto &b) { return b.role == selected; });
+    ASSERT_NE(selected_tensor, m.globals.end());
+    for (int mutation = 0; mutation < 4; ++mutation) {
+      auto bad = m;
+      auto &t = std::find_if(bad.globals.begin(), bad.globals.end(),
+                             [&](const auto &b) { return b.role == selected; })
+                    ->tensor;
+      if (mutation == 0)
+        t.normalized_extents[0] = 47;
+      if (mutation == 1)
+        t.byte_size = 191;
+      if (mutation == 2)
+        t.storage_type = 1;
+      if (mutation == 3)
+        t.absolute_offset = std::numeric_limits<uint64_t>::max() - 100;
+      ConfigurationFacts rejected;
+      rejected.source = "prior";
+      EXPECT_FALSE(DeriveConfiguration(bad, "fixture", {17, capacity},
+                                       &rejected, &error))
+          << capacity << ": " << mutation;
+      EXPECT_EQ(rejected.source, "prior");
+    }
   }
 }
 TEST(Phi3Descriptor, BindsOriginalFusedStorageAndBothSourceFactorVectors) {
@@ -131,7 +189,7 @@ TEST(Phi3Descriptor, BindsOriginalFusedStorageAndBothSourceFactorVectors) {
   }
 }
 #ifdef LOOMIFY_PHI3_REAL_ASSETS
-TEST(Phi3RealAssets, EveryOriginalRangeAndBoundedCapacities) {
+TEST(Phi3RealAssets, EveryOriginalRangeAndLongRoPECapacities) {
   const auto *path = std::getenv("HRX_PHI3_GGUF");
   ASSERT_NE(path, nullptr);
   std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"),
@@ -148,9 +206,9 @@ TEST(Phi3RealAssets, EveryOriginalRangeAndBoundedCapacities) {
   EXPECT_EQ(m.embedding_width, 3072u);
   EXPECT_EQ(m.vocabulary_size, 200064u);
   EXPECT_FLOAT_EQ(m.rope.longrope_amplitude, 1.190238118171692f);
-  for (const auto rows : {1u, 17u, 65u}) {
+  for (const auto capacity : {4096u, 4097u, 8192u, 131072u}) {
     ConfigurationFacts f;
-    ASSERT_TRUE(DeriveConfiguration(m, path, {rows, 4096}, &f, &error))
+    ASSERT_TRUE(DeriveConfiguration(m, path, {17, capacity}, &f, &error))
         << error;
     EXPECT_EQ(f.parameters.size(), 196u);
     for (const auto &b : f.parameters) {
@@ -160,7 +218,8 @@ TEST(Phi3RealAssets, EveryOriginalRangeAndBoundedCapacities) {
       EXPECT_EQ(b.tensor.byte_size, t->byte_size);
       EXPECT_EQ(b.tensor.absolute_offset, t->absolute_offset);
       EXPECT_EQ(b.tensor.storage_type, t->storage_type);
-      EXPECT_NE(b.role, "rope_factors_long");
+      EXPECT_NE(b.role,
+                capacity > 4096 ? "rope_factors_short" : "rope_factors_long");
     }
   }
 }

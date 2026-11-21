@@ -156,7 +156,7 @@ def main():
     else:
         assert tokens_capacity == 8
         assert (
-            context in (64, 4096)
+            (64 <= context <= 131072 if family == "phi3" else context in (64, 4096))
             if family in ("phi3", "minicpm3")
             else context
             == (
@@ -792,7 +792,7 @@ def main():
         assert reset == offset, (form, "reset replay")
         no_output, _ = run("no_output", 2, 7, 11, [100, 200, 300], initial_state, False)
         assert no_output[:2] == offset[:2], (form, "unselected computation/state")
-        if family == "minicpm3" or (family == "phi3" and context == 4096):
+        if family in ("minicpm3", "phi3"):
             fresh_origin, fresh_state = run(
                 "fresh_origin", 0, 0, 0, [100, 200, 300], initial_state
             )

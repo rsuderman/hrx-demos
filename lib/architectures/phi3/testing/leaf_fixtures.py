@@ -19,6 +19,7 @@ def floats(xs):
 
 text = ["""// Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+kernel.decl @loomify.phi3.validate_chunk(%rows:index,%capacity:index) launch(%rows:index,%capacity:index,%origin:offset,%count:buffer,%epoch:buffer,%checked_count:buffer,%checked_epoch:buffer)
 kernel.decl @llm.projection.split_gate_up(%rows:index,%width:index) launch(%rows:index,%width:index,%count:buffer,%fused:buffer,%gate:buffer,%up:buffer)
 kernel.decl @llm.attention.prepare_qk_partial_factored_h128(%rows:index,%heads:index) launch(%capacity:index,%step:f32,%amplitude:f32,%origin:offset,%epoch:buffer,%projection:buffer,%factors:buffer,%output:buffer)
 """]
@@ -151,24 +152,92 @@ for rows, width in [(1, 256), (17, 256), (65, 256), (17, 8192)]:
 
 step = f32(-2 * math.log(10000) / 96)
 amplitude = f32(1.190238118171692)
+# Original Phi4-mini F32[48] long factors; fixture-only numerical anchors.
+LONG_FACTORS = [
+    1.0,
+    1.1183207035064697,
+    1.250641107559204,
+    1.3986178636550903,
+    1.5641032457351685,
+    1.7491689920425415,
+    1.9561318159103394,
+    2.1875827312469482,
+    2.4464190006256104,
+    2.7358808517456055,
+    3.0595920085906982,
+    3.421605110168457,
+    3.8264517784118652,
+    4.279200077056885,
+    4.785517692565918,
+    5.351743698120117,
+    5.9849653244018555,
+    6.693110466003418,
+    7.485044002532959,
+    8.370678901672363,
+    9.361104011535645,
+    10.46871566772461,
+    11.707381248474121,
+    13.092606544494629,
+    14.641732215881348,
+    16.3741512298584,
+    18.311552047729492,
+    20.478187561035156,
+    22.901180267333984,
+    25.610864639282227,
+    28.641159057617188,
+    32.029998779296875,
+    32.099998474121094,
+    32.130001068115234,
+    32.22999954223633,
+    32.599998474121094,
+    32.61000061035156,
+    32.63999938964844,
+    32.65999984741211,
+    32.70000076293945,
+    32.709999084472656,
+    32.93000030517578,
+    32.970001220703125,
+    33.279998779296875,
+    33.4900016784668,
+    33.5,
+    44.15999984741211,
+    47.77000045776367,
+]
 for rows, heads in [(1, 24), (1, 8), (17, 2), (65, 2)]:
-    for base, active, nonuniform in dict.fromkeys(
+    for capacity, base, active, nonuniform, original in dict.fromkeys(
         [
-            (0, rows, False),
-            (1, rows, True),
-            (4095, 1, True),
-            (4096, rows, True),
-            (0, 0, True),
-            (0, rows // 2, True),
+            (4096, 0, rows, False, False),
+            (4096, 1, rows, True, False),
+            (4096, 1, rows, False, False),
+            (4096, 4095, 1, True, False),
+            (4096, 4096, rows, True, False),
+            (4096, 0, 0, True, False),
+            (4096, 0, rows // 2, True, False),
+            *[
+                (capacity, base, active, True, True)
+                for capacity, base, active in [
+                    (4097, 1, rows),
+                    (4097, 4095, 1),
+                    (4097, 4096, 1),
+                    (4097, 4097, rows),
+                    (8192, 4096, rows),
+                    (8192, 4097, rows),
+                    (8192, 8191, 1),
+                    (131072, 131071, 1),
+                    (131072, 131072, rows),
+                ]
+            ],
         ]
     ):
         factors = [f32(0.5 + j / 32) if nonuniform else 1.0 for j in range(48)]
+        if original:
+            factors = LONG_FACTORS
         raw = []
         out = []
         tails = []
         for row in range(rows):
             for head in range(heads):
-                valid = 0 < active <= rows and row < active and base + row < 4096
+                valid = 0 < active <= rows and row < active and base + row < capacity
                 x = [f32(((j * 7 + head * 3 + row) % 29 - 14) / 4) for j in range(128)]
                 for j, value in zip(
                     range(96, 102), [-0.0, 0.0, 2**-149, math.inf, -math.inf, math.nan]
@@ -190,7 +259,7 @@ for rows, heads in [(1, 24), (1, 8), (17, 2), (65, 2)]:
         # Same predeclared local trigonometric budget motif as YaRN fixtures.
         budget = 2e-5 + 2e-5 * 3.5 * amplitude
         case(
-            f"rope_r{rows}_h{heads}_p{base}_n{active}_f{int(nonuniform)}",
+            f"rope_r{rows}_h{heads}_c{capacity}_p{base}_n{active}_f{int(nonuniform)}",
             dict(
                 epoch=bytes([71]) * 20 + struct.pack("<5i", active, base, 7, 9, 0),
                 input=floats(raw),
@@ -199,7 +268,7 @@ for rows, heads in [(1, 24), (1, 8), (17, 2), (65, 2)]:
             dict(output=out),
             f""" %rows = index.constant {rows} : index
  %heads = index.constant {heads} : index
- %capacity = index.constant 4096 : index
+ %capacity = index.constant {capacity} : index
  %origin = index.constant 20 : offset
  %step = scalar.constant {step:.17e} : f32
  %amplitude = scalar.constant {amplitude:.17e} : f32
@@ -207,6 +276,44 @@ for rows, heads in [(1, 24), (1, 8), (17, 2), (65, 2)]:
 """,
             budget=budget,
             tails=tails,
+        )
+
+
+# Packet admission uses the logical limit, including when the physical pool is
+# rounded up. Bitwise float views here compare the exact i32 wire representation.
+def integer_bits(values):
+    return list(
+        struct.unpack(
+            "<" + "f" * len(values), struct.pack("<" + "i" * len(values), *values)
+        )
+    )
+
+
+for capacity in (4096, 4097, 8192, 131072):
+    for count, base in [
+        (1, capacity - 1),
+        (1, capacity),
+        (2, capacity - 1),
+        (1, capacity + 1),
+    ]:
+        admitted = count if base + count <= capacity else 0
+        descriptor = [count, base, 0, 0, 0]
+        checked = [admitted, base, 0, 0, 0]
+        case(
+            f"packet_c{capacity}_p{base}_n{count}",
+            dict(
+                count=struct.pack("<3i", count, 9, 11),
+                epoch=struct.pack("<3i", count, 1, 1) + struct.pack("<5i", *descriptor),
+            ),
+            dict(
+                checked_count=integer_bits([admitted, 0, 0]),
+                checked_epoch=[-99.0] * 3 + integer_bits(checked),
+            ),
+            f""" %rows = index.constant 17 : index
+ %capacity = index.constant {capacity} : index
+ %origin = index.constant 12 : offset
+ kernel.launch @loomify.phi3.validate_chunk[%rows,%capacity](%rows,%capacity,%origin,%count,%epoch,%checked_count,%checked_epoch) : [index,index](index,index,offset,buffer,buffer,buffer,buffer)
+""",
         )
 
 Path(sys.argv[1]).write_text("".join(text))

@@ -18,6 +18,8 @@ config.decl @phi3.model.rope_log_step : f32
 
 config.decl @phi3.model.rope_amplitude : f32
 
+config.decl @phi3.model.long_rope : index
+
 config.decl @phi3.model.attention_scale : f32
 
 config.decl @phi3.attention.cache_capacity : index
@@ -92,10 +94,19 @@ command.def @loomify.phi3.attention(%layer: index, %phase: index, %rows: index, 
   %attended = buffer.alloca<global> align(256) %attended_bytes : buffer
   template.apply<@llm.projection.matrix>(%rows, %hidden, %fused_width, %qkvt, %qkvb, %count, %normalized, %qkvw, %fused) : (index, index, index, index, index, buffer, buffer, view<[%qkvb]xi8>, buffer)
   kernel.launch @llm.decoder.split_qkv[%rows, %qwidth, %kv](%qwidth, %kv, %count, %fused, %q, %k, %v) : [index, index, index](index, index, buffer, buffer, buffer, buffer, buffer)
-  %factors = command.parameter %parameters, "rope_factors_short.weight" : view<48xf32>
   %amplitude = config.get @phi3.model.rope_amplitude : f32
-  kernel.launch @llm.attention.prepare_qk_partial_factored_h128[%rows, %qh](%capacity, %rope_step, %amplitude, %control_origin, %epoch, %q, %factors, %query) : [index, index](index, f32, f32, offset, buffer, buffer, view<48xf32>, buffer)
-  kernel.launch @llm.attention.prepare_qk_partial_factored_h128[%rows, %kh](%capacity, %rope_step, %amplitude, %control_origin, %epoch, %k, %factors, %key) : [index, index](index, f32, f32, offset, buffer, buffer, view<48xf32>, buffer)
+  %long_rope = config.get @phi3.model.long_rope : index
+  %zero = index.constant 0 : index
+  %use_long = index.cmp ne, %long_rope, %zero : index
+  scf.if %use_long {
+    %factors = command.parameter %parameters, "rope_factors_long.weight" : view<48xf32>
+    kernel.launch @llm.attention.prepare_qk_partial_factored_h128[%rows, %qh](%capacity, %rope_step, %amplitude, %control_origin, %epoch, %q, %factors, %query) : [index, index](index, f32, f32, offset, buffer, buffer, view<48xf32>, buffer)
+    kernel.launch @llm.attention.prepare_qk_partial_factored_h128[%rows, %kh](%capacity, %rope_step, %amplitude, %control_origin, %epoch, %k, %factors, %key) : [index, index](index, f32, f32, offset, buffer, buffer, view<48xf32>, buffer)
+  } else {
+    %factors = command.parameter %parameters, "rope_factors_short.weight" : view<48xf32>
+    kernel.launch @llm.attention.prepare_qk_partial_factored_h128[%rows, %qh](%capacity, %rope_step, %amplitude, %control_origin, %epoch, %q, %factors, %query) : [index, index](index, f32, f32, offset, buffer, buffer, view<48xf32>, buffer)
+    kernel.launch @llm.attention.prepare_qk_partial_factored_h128[%rows, %kh](%capacity, %rope_step, %amplitude, %control_origin, %epoch, %k, %factors, %key) : [index, index](index, f32, f32, offset, buffer, buffer, view<48xf32>, buffer)
+  }
   kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.decoder.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)

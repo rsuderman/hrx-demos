@@ -14,14 +14,17 @@ bool EmitPhi3(const model::ModelDescriptor &m, const std::string &asset,
       !PositiveF32(m.rope.base) || m.rope.base <= 1 ||
       !PositiveF32(m.rope.longrope_amplitude) || !PositiveF32(m.rms_epsilon) ||
       m.ssm || m.short_convolution || m.routed_experts ||
-      !m.output_tied_to_embedding || s.context_capacity > 4096)
-    return Fail(error, "unsupported Phi3 short-factor geometry or context");
+      !m.output_tied_to_embedding || s.context_capacity > 131072)
+    return Fail(error, "unsupported Phi3 LongRoPE geometry or context");
   const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
   uint64_t Q, KV;
   if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
       Q > 32768 || !Product(KH, H, &KV) || Q % 256 || KV % 256 ||
       Q + 2 * KV > 32768)
     return Fail(error, "unsupported Phi3 attention head geometry");
+  const bool long_rope = s.context_capacity > m.rope.original_context;
+  const char *factor_role =
+      long_rope ? "rope_factors_long" : "rope_factors_short";
   Producer p;
   p.model = &m;
   p.asset = asset;
@@ -30,13 +33,8 @@ bool EmitPhi3(const model::ModelDescriptor &m, const std::string &asset,
   if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding) ||
       !p.Tensor(m.globals, "output", E, V, {14}) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}) ||
-      !p.Tensor(m.globals, "rope_factors_short", 48, 1, {0}))
+      !p.Tensor(m.globals, factor_role, 48, 1, {0}))
     return false;
-  const auto *long_factors = Role(m.globals, "rope_factors_long");
-  if (!long_factors || long_factors->rank != 1 ||
-      long_factors->normalized_extents != std::array<int64_t, 4>{48, 1, 1, 1} ||
-      long_factors->storage_type != 0 || long_factors->byte_size != 192)
-    return Fail(error, "unsupported Phi3 long-factor source extent");
   if (Role(m.globals, "output")->name !=
       Role(m.globals, "token_embedding")->name)
     return Fail(error, "Phi3 tied output must alias the original embedding");
@@ -78,6 +76,7 @@ bool EmitPhi3(const model::ModelDescriptor &m, const std::string &asset,
         {F, gu.storage_type, d.storage_type, gu.byte_size, d.byte_size});
   }
   EmitOrdinaryDecoderFacts(p, m, s, "phi3", Q, KV, embedding, attention, ffn);
+  p.Index("phi3.model.long_rope", long_rope ? 1 : 0);
   p.Real("phi3.model.rope_amplitude", m.rope.longrope_amplitude);
   p.Index("phi3.model.output_tag", Role(m.globals, "output")->storage_type);
   p.facts.source = p.text.str();

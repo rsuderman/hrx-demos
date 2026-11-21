@@ -85,6 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("emitted", "gguf", "reflector", "runner", "output", "gpu-lock"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--position", type=int, default=63)
     args = parser.parse_args()
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert not os.environ.get("PYTHONPATH") and not os.environ.get("PYTHONHOME")
@@ -271,7 +272,11 @@ def main():
         ]
         return add(inputs, matrix(gated, "ffn_down"))
 
-    block_map = [1, 0]
+    base_position = args.position
+    assert 0 <= base_position and base_position + 2 < geometry.get(
+        "context", geometry["pool"]
+    )
+    block_map = [1, 0] + list(range(2, geometry["pool"] // 64))
 
     def physical(position):
         return block_map[position // 64] * 64 + position % 64
@@ -318,7 +323,15 @@ def main():
                         )
                     )
                     if phi:
-                        factors = floats(weights["rope_factors_short.weight"])
+                        factors = floats(
+                            weights[
+                                (
+                                    "rope_factors_long.weight"
+                                    if geometry.get("context", geometry["pool"]) > 4096
+                                    else "rope_factors_short.weight"
+                                )
+                            ]
+                        )
                         rotated = list(normalized_head)
                         for lane in range(48):
                             frequency = f32(
@@ -357,6 +370,33 @@ def main():
             result = []
             for head in range(qh):
                 key_head = head // (qh // kh)
+                if phi:
+                    # Independent F64 dots/softmax over the original staged-half
+                    # cache; vectorize long histories rather than loop over each
+                    # lane in Python. No production attention helper is reused.
+                    import numpy as np
+
+                    positions = np.arange(base + row + 1)
+                    physical_rows = (
+                        np.asarray(block_map)[positions // 64] * 64 + positions % 64
+                    )
+                    planes = [
+                        np.frombuffer(
+                            cache,
+                            dtype="<f2",
+                            count=geometry["pool"] * kv,
+                            offset=cache_base + plane * stride,
+                        )
+                        .reshape(geometry["pool"], kh, h)[physical_rows, key_head]
+                        .astype(np.float64)
+                        for plane in (0, 1)
+                    ]
+                    result += phi_oracle.attention(
+                        query[head * h : (head + 1) * h],
+                        *planes,
+                        geometry["attention_scale"],
+                    )
+                    continue
                 key_rows, value_rows, scores = [], [], []
                 for position in range(base + row + 1):
                     key_row = struct.unpack_from(
@@ -406,14 +446,41 @@ def main():
         for row in range(2)
     ]
     initial_cache = struct.pack("<e", 0.125) * ((geometry["cache_bytes"] + 256) // 2)
+    if phi:
+        import numpy as np
+
+        # Independently prepared, nonconstant retained K/V history. Far and early
+        # rows both influence attention; these are valid already-rotated keys.
+        seeded_cache = bytearray(initial_cache)
+        positions = np.arange(geometry["pool"], dtype=np.float32)[:, None]
+        lanes = np.arange(kv, dtype=np.float32)[None, :]
+        for plane in (0, 1):
+            target = np.frombuffer(
+                seeded_cache,
+                dtype="<f2",
+                count=geometry["pool"] * kv,
+                offset=cache_base + plane * stride,
+            ).reshape(-1, kv)
+            # Bound temporary allocations even at131072; no whole-history copy.
+            for first in range(0, geometry["pool"], 1024):
+                phase = positions[first : first + 1024] * np.float32(
+                    0.017 + plane * 0.002
+                ) + lanes * np.float32(0.13)
+                target[first : first + 1024] = np.sin(phase) * np.float32(0.25)
+        del target
+        initial_cache = bytes(seeded_cache)
+        del seeded_cache
+
     print("independent FFN", flush=True)
     expected_ffn = ffn(inputs)
     print("independent attention/layer page63", flush=True)
-    expected_attention, expected_cache = attention(inputs, initial_cache, 63)
+    expected_attention, expected_cache = attention(inputs, initial_cache, base_position)
     expected_layer = ffn(expected_attention)
     decode_inputs = [inputs[1]]
     print("independent dependent decode page65", flush=True)
-    decode_attention, decode_cache = attention(decode_inputs, expected_cache, 65)
+    decode_attention, decode_cache = attention(
+        decode_inputs, expected_cache, base_position + 2
+    )
     expected_decode = ffn(decode_attention)
     expected_by_case = {
         "ffn": (expected_ffn, initial_cache),
@@ -422,6 +489,32 @@ def main():
         "poison": (expected_layer, expected_cache),
         "decode": (expected_decode, decode_cache),
     }
+    if phi:
+        oneshot_attention, oneshot_cache = attention(
+            inputs + decode_inputs, initial_cache, base_position
+        )
+        expected_by_case["oneshot"] = (ffn(oneshot_attention), oneshot_cache)
+    sensitivity_inputs = {}
+    if phi:
+        import numpy as np
+
+        # Perturb disjoint eighths of retained history with bounded half values.
+        # A fixed fraction keeps the effect observable at every context without
+        # manufacturing enormous V magnitudes as history grows.
+        band = base_position // 8
+        for label, first in [("early", 0), ("far", base_position - band)]:
+            assert band > 0 and first >= 0 and first + band <= base_position
+            modified = bytearray(initial_cache)
+            pattern = (np.sin(np.arange(kv) * 0.07) * 8).astype(np.float16)
+            for position in range(first, first + band):
+                offset = cache_offset(1, position)
+                values = np.frombuffer(modified, dtype="<f2", count=kv, offset=offset)
+                values[:] = values.astype(np.float32) + pattern
+            del values
+            name = "sensitivity_" + label
+            sensitivity_inputs[name] = bytes(modified)
+            expected_by_case[name] = attention(inputs, modified, base_position)
+            del modified
     for name, (rows, cache) in expected_by_case.items():
         data = array.array("f", (x for row in rows for x in row)).tobytes()
         save(args.output / (name + "-expected-residual.npy"), data)
@@ -503,9 +596,15 @@ def main():
         return banks[key]
 
     continuation, first_output = {}, {}
-    for case in ("ffn", "attention", "layer", "poison", "decode"):
-        n, position = (1, 65) if case == "decode" else (2, 63)
+    cases = ["ffn", "attention", "layer", "poison", "decode"]
+    if phi:
+        cases.append("oneshot")
+        cases.extend(sensitivity_inputs)
+    for case in cases:
+        n, position = (1, base_position + 2) if case == "decode" else (2, base_position)
         active_inputs = decode_inputs if case == "decode" else inputs
+        if case == "oneshot":
+            n, active_inputs = 3, inputs + decode_inputs
         payload = array.array("f", (x for row in active_inputs for x in row)).tobytes()
         poison = struct.pack("<I", 0x7FC11223 if case == "poison" else 0x7FC55667)
         residual = payload + poison * ((t - n) * e + 64)
@@ -517,12 +616,20 @@ def main():
             "validated."
             + ("phi3" if phi else "qwen2" if biased_qkv else "qwen3")
             + "."
-            + ("layer0" if case in ("layer", "poison", "decode") else case + "0")
+            + (
+                "layer0"
+                if case in ("layer", "poison", "decode", "oneshot")
+                else "attention0" if case.startswith("sensitivity_") else case + "0"
+            )
         )
         expected_rows, expected_state = expected_by_case[case]
         expected_flat = [x for row in expected_rows for x in row]
         for kind, path in modules.items():
-            before = continuation[kind] if case == "decode" else initial_cache
+            before = (
+                continuation[kind]
+                if case == "decode"
+                else sensitivity_inputs.get(case, initial_cache)
+            )
             work = args.output / (case + "-" + kind)
             work.mkdir(exist_ok=True)
             fd, length, bindings = bank(kind, root)
@@ -645,6 +752,35 @@ check.scenario @independent_layer {{
             if case == "layer":
                 continuation[kind] = actual_cache
                 first_output[kind] = actual[: n * e * 4], actual_cache
+            if case.startswith("sensitivity_"):
+                baseline = floats(source_outputs["attention"][0][: n * e * 4])
+                expected_baseline = [
+                    x for row in expected_by_case["attention"][0] for x in row
+                ]
+                actual_delta = [
+                    x - y for x, y in zip(floats(actual[: n * e * 4]), baseline)
+                ]
+                expected_delta = [
+                    x - y for x, y in zip(expected_flat, expected_baseline)
+                ]
+                assert (
+                    max(map(abs, expected_delta)) > 0.06
+                ), "insensitive oracle witness"
+                assert (
+                    max(map(abs, actual_delta)) > 0.03
+                ), "retained history was ignored"
+                comparison, passed = close(
+                    actual_delta, expected_delta, case + "-" + kind + "-delta"
+                )
+                record["comparisons"].append(comparison)
+                publish()
+                assert passed, comparison
+            if case == "oneshot":
+                decoded_residual, decoded_cache = source_outputs["decode"]
+                assert actual_cache == decoded_cache, "one-shot/append cache mismatch"
+                assert (
+                    actual[2 * e * 4 : 3 * e * 4] == decoded_residual[: e * 4]
+                ), "one-shot/append final residual mismatch"
             if case == "poison":
                 assert first_output[kind] == (
                     actual[: n * e * 4],

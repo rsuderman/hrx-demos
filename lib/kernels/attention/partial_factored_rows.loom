@@ -24,7 +24,7 @@ kernel.def @llm.attention.prepare_qk_partial_factored_h128(%rows0: index, %heads
   %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
   %h = index.constant 128 : index
   %rope_width = index.constant 96 : index
-  %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 4096)] : index
+  %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 131072)] : index
   %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %origin = index.constant 0 : offset
   %width = index.mul %heads, %h : index
