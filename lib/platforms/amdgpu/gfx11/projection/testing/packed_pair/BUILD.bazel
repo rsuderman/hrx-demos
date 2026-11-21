@@ -1,0 +1,29 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+genrule(
+    name = "fixtures",
+    testonly = True,
+    srcs = ["fixtures.py"],
+    outs = ["checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "packed_pair",
+    checks = [":fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "packed_pair_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_pair.loom",
+        "//lib/kernels/projection:q4k.loom",
+        "//lib/kernels/projection:qk_common.loom",
+        "//lib/kernels/projection:f16_staging.loom",
+        "//lib/kernels/projection:scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
+        "//lib/kernels/quantization:q8_1_x4_canonical.loom",
+    ],
+)

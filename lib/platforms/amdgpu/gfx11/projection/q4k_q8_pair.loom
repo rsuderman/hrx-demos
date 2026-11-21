@@ -1,0 +1,163 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Experimental short-prefill schedule. Not linked by production model sources.
+target.decl @llm.platform.projection.q4k.canonical.wave32
+
+func.decl @ggml_q4k_chunk(%weight: buffer, %row_byte_base: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
+
+template.decl @ggml.qk.unsigned_q8_1_dot(%q4: vector<16xi8>, %d: f32, %minimum: f32, %q8: vector<16xi8>, %q8_d: f32, %q8_s: f32) -> (f32)
+
+// One Q8 half-group, retaining the canonical F16 scale/sum physical contract.
+func.def inline @llm.q4q8.half_dot(%q4: vector<16xi8>, %d: f32, %minimum: f32, %q8: buffer, %row_base: offset, %group: index, %inner: index, %half: index) -> (f32) {
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %one = index.constant 1 : index
+  %group_bytes = index.constant 144 : offset
+  %payload = index.constant 16 : offset
+  %add = index.scale %group, %group_bytes : index, offset -> offset
+  %base = index.add %row_base, %add : offset
+  %codes_base = index.add %base, %payload : offset
+  %metadata = buffer.view %q8[%base] : buffer -> view<8xf16>
+  %words = buffer.view %q8[%codes_base] : buffer -> view<32xi32>
+  %di = index.mul %inner, %two : index
+  %si = index.add %di, %one : index
+  %word_begin = index.mul %inner, %eight : index
+  %half_add = index.mul %half, %four : index
+  %wi = index.add %word_begin, %half_add : index
+  %dh = view.load %metadata[%di] : view<8xf16> -> f16
+  %sh = view.load %metadata[%si] : view<8xf16> -> f16
+  %qd = scalar.extf %dh : f16 to f32
+  %qs = scalar.extf %sh : f16 to f32
+  %packed = vector.load %words[%wi] : view<32xi32> -> vector<4xi32>
+  %values = vector.bitcast %packed : vector<4xi32> to vector<16xi8>
+  %dot = template.apply<@ggml.qk.unsigned_q8_1_dot>(%q4, %d, %minimum, %values, %qd, %qs) : (vector<16xi8>, f32, f32, vector<16xi8>, f32, f32) -> (f32)
+  func.return %dot : f32
+}
+
+// Load each Q4 fragment once and consume it for two independent activation rows.
+func.def inline @llm.q4q8.pair_lane(%width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %second_live: i1, %lane: index) -> (f32, f32) {
+  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %c256 = index.constant 256 : index
+  %subgroup = target.subgroup.size : index
+  %values_per_iteration = index.mul %subgroup, %sixteen : index
+  %last = index.sub %values_per_iteration, %one : index
+  %rounded = index.add %width, %last : index
+  %iterations = index.div %rounded, %values_per_iteration : index
+  %blocks = index.div %width, %c256 : index
+  %blocks_per_iteration = index.div %subgroup, %sixteen : index
+  %groups_per_iteration = index.div %subgroup, %eight : index
+  %lane_block = index.div %lane, %sixteen : index
+  %lane_group = index.div %lane, %eight : index
+  %half = index.rem %lane, %two : index
+  %group0 = index.div %lane, %two : index
+  %group = index.rem %group0, %eight : index
+  %inner = index.rem %group0, %four : index
+  %z = scalar.constant 0.0 : f32
+  %sum0, %sum1 = scf.for %iteration = [%zero to %iterations step %one](%acc0 = %z : f32, %acc1 = %z : f32) -> (f32, f32) {
+    %block_start = index.mul %iteration, %blocks_per_iteration : index
+    %block0 = index.add %block_start, %lane_block : index
+    %valid = index.cmp ult, %block0, %blocks : index
+    %dot0, %dot1 = scf.if %valid -> (f32, f32) {
+      %block = index.assume %block0 [lt(%block0, %blocks)] : index
+      %group_start = index.mul %iteration, %groups_per_iteration : index
+      %q8_group = index.add %group_start, %lane_group : index
+      %codes, %d, %minimum = func.call @ggml_q4k_chunk(%weight, %weight_row, %block, %group, %half) : (buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+      %first = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row0, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
+      %second = scf.if %second_live -> (f32) {
+        %value = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row1, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
+        scf.yield %value : f32
+      } else {
+        scf.yield %z : f32
+      }
+      scf.yield %first, %second : f32, f32
+    } else {
+      scf.yield %z, %z : f32, f32
+    }
+    %next0 = scalar.addf<reassoc|nnan|ninf|nsz> %acc0, %dot0 : f32
+    %next1 = scalar.addf<reassoc|nnan|ninf|nsz> %acc1, %dot1 : f32
+    scf.yield %next0, %next1 : f32, f32
+  }
+  func.return %sum0, %sum1 : f32, f32
+}
+
+kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.q4k_q8_pair(%rows: index, %width: index, %columns: index) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %n_rounded = index.add %columns, %seven : index
+  %nt = index.div %n_rounded, %eight : index
+  %m_rounded = index.add %rows, %one : index
+  %mt = index.div %m_rounded, %two : index
+  kernel.launch.config workgroups(%nt, %mt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %columns0: index, %count: buffer, %q8_input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 16)] : index
+  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %columns = index.assume %columns0 [range(%columns0, 1, 32768)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %eight = index.constant 8 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %bytes = index.constant 144 : offset
+  %origin = index.constant 0 : offset
+  %control = buffer.view %count[%origin] : buffer -> view<1xi32>
+  %active32 = view.load %control[0] : view<1xi32> -> i32
+  %active0 = index.cast %active32 : i32 to index
+  %zero32 = scalar.constant 0 : i32
+  %positive = scalar.cmpi sge, %active32, %zero32 : i32
+  %fits = index.cmp ule, %active0, %rows : index
+  %valid_count = scalar.andi %positive, %fits : i1
+  %active = scf.select %valid_count, %active0, %zero : index
+  %pair = kernel.workgroup.id<y> : index
+  %row0_value = index.mul %pair, %two : index
+  %row0 = index.assume %row0_value [lt(%row0_value, %rows)] : index
+  %row1 = index.add %row0, %one : index
+  %first_live = index.cmp ult, %row0, %active : index
+  %second_live = index.cmp ult, %row1, %active : index
+  %second_exists = index.cmp ult, %row1, %rows : index
+  %tile = kernel.workgroup.id<x> : index
+  %subgroup = kernel.subgroup.id : index
+  %lane = kernel.subgroup.lane.id : index
+  %column_start = index.mul %tile, %eight : index
+  %column = index.add %column_start, %subgroup : index
+  %column_live = index.cmp ult, %column, %columns : index
+  %can_read = scalar.andi %first_live, %column_live : i1
+  %z = scalar.constant 0.0 : f32
+  %a0, %a1 = scf.if %can_read -> (f32, f32) {
+    %blocks = index.div %width, %c256 : index
+    %weight_stride = index.scale %blocks, %bytes : index, offset -> offset
+    %weight_row = index.scale %column, %weight_stride : index, offset -> offset
+    %groups = index.div %width, %c128 : index
+    %input_stride = index.scale %groups, %bytes : index, offset -> offset
+    %input0 = index.scale %row0, %input_stride : index, offset -> offset
+    %input1 = index.scale %row1, %input_stride : index, offset -> offset
+    %v0, %v1 = func.call @llm.q4q8.pair_lane(%width, %weight, %weight_row, %q8_input, %input0, %input1, %second_live, %lane) : (index, buffer, offset, buffer, offset, offset, i1, index) -> (f32, f32)
+    scf.yield %v0, %v1 : f32, f32
+  } else {
+    scf.yield %z, %z : f32, f32
+  }
+  %sum0 = kernel.subgroup.reduce<addf> %a0 : f32
+  %sum1 = kernel.subgroup.reduce<addf> %a1 : f32
+  %leader = index.cmp eq, %lane, %zero : index
+  scf.if %column_live {
+    scf.if %leader {
+      %y = buffer.view %output[%origin] : buffer -> view<[%rows]x[%columns]xf32>
+      view.store %sum0, %y[%row0, %column] : f32, view<[%rows]x[%columns]xf32>
+      scf.if %second_exists {
+        %bounded_row1 = index.assume %row1 [lt(%row1, %rows)] : index
+        view.store %sum1, %y[%bounded_row1, %column] : f32, view<[%rows]x[%columns]xf32>
+      }
+    }
+  }
+  kernel.return
+}

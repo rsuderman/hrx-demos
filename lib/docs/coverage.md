@@ -50,6 +50,18 @@ component fixtures include that schedule separately. Its shared production
 numerical product retains the declaration and wrapper, with the implementation
 provided only by the selected platform product.
 
+The experimental [paired Q4_K/Q8_1 schedule](../platforms/amdgpu/gfx11/projection/q4k_q8_pair.loom)
+is available through explicit source linking only; model routing does not select
+it. It shares a decoded Q4 fragment across two canonical Q8_1_x4 activation rows,
+with separate F32 sums and per-row scale/sum correction. Its contract admits
+1..16 rows, width256..32768 multiple256, and1..32768 output columns. Count is an
+active prefix; negative or oversized counts mean zero active rows. It writes
+zero to consumed inactive rows and skips their packed input reads, including
+an absent second row in the final pair. [Independent SOURCE/BC checks](../platforms/amdgpu/gfx11/projection/testing/packed_pair/BUILD.bazel)
+cover prepared and complete packing paths at M1/7/8,K2048,N1024, active prefixes,
+unchanged operands and exact allocation guards. This bounded component coverage
+does not qualify other shapes, performance or model adoption.
+
 The public builder and CLI select the recipe during generation; Serve selects
 its actual device later. Component fixtures explicitly include the maintained
 target provider. Model/configuration, codecs, arithmetic policy and other shared
