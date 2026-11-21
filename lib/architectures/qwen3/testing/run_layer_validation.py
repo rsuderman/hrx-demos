@@ -97,6 +97,13 @@ def main():
     golden = module("qwen3_independent_goldens", helper / "goldens.py")
     f32, f16 = fixture.f32, fixture.f16
     geometry = json.loads((args.emitted / "layout.json").read_text())
+    family = geometry.get("family", "qwen3")
+    smol = family == "smollm3"
+    layer = geometry.get("layer", 0)
+    if smol:
+        assert layer in (2, 3) and geometry["layers"] == 36
+    tensor_prefix = f"blk.{layer}."
+    rotary_enabled = not smol or (layer + 1) % 4 != 0
     phi = geometry.get("family") == "phi3"
     biased_qkv = geometry.get("family") in ("qwen2", "qwen2vl")
     if phi:
@@ -168,7 +175,7 @@ def main():
     decoded = {}
 
     def matrix(inputs, suffix):
-        name = "blk.0." + suffix + ".weight"
+        name = tensor_prefix + suffix + ".weight"
         fact = tensors[name]
         if phi:
             if name not in decoded:
@@ -249,7 +256,7 @@ def main():
         ]
 
     def gamma(suffix):
-        return floats(weights["blk.0." + suffix + ".weight"])
+        return floats(weights[tensor_prefix + suffix + ".weight"])
 
     def add(a, b):
         return [
@@ -285,7 +292,11 @@ def main():
     cache_base = geometry["cache_base"]
 
     def cache_offset(plane, position):
-        return cache_base + plane * stride + physical(position) * kv * 2
+        return (
+            cache_base
+            + ((2 * layer if smol else 0) + plane) * stride
+            + physical(position) * kv * 2
+        )
 
     def attention(inputs, before, base):
         normalized = [
@@ -315,14 +326,16 @@ def main():
                 for head in range(heads):
                     normalized_head = (
                         values[head * h : (head + 1) * h]
-                        if phi or biased_qkv
+                        if smol or phi or biased_qkv
                         else golden.rms(
                             values[head * h : (head + 1) * h],
                             gamma(suffix),
                             geometry["epsilon"],
                         )
                     )
-                    if phi:
+                    if not rotary_enabled:
+                        prepared += normalized_head
+                    elif phi:
                         factors = floats(
                             weights[
                                 (
@@ -583,12 +596,20 @@ def main():
         assert (
             len(bindings)
             == (
-                {"ffn0": 3, "attention0": 4, "layer0": 7}
-                if phi
+                {
+                    "ffn" + str(layer): 4,
+                    "attention" + str(layer): 5,
+                    "layer" + str(layer): 9,
+                }
+                if smol
                 else (
-                    {"ffn0": 4, "attention0": 8, "layer0": 12}
-                    if biased_qkv
-                    else {"ffn0": 4, "attention0": 7, "layer0": 11}
+                    {"ffn0": 3, "attention0": 4, "layer0": 7}
+                    if phi
+                    else (
+                        {"ffn0": 4, "attention0": 8, "layer0": 12}
+                        if biased_qkv
+                        else {"ffn0": 4, "attention0": 7, "layer0": 11}
+                    )
                 )
             )[root.rsplit(".", 1)[1]]
         ), bindings
@@ -614,7 +635,11 @@ def main():
         epoch = bytes(epoch)
         root = (
             "validated."
-            + ("phi3" if phi else "qwen2" if biased_qkv else "qwen3")
+            + (
+                "smollm3"
+                if smol
+                else "phi3" if phi else "qwen2" if biased_qkv else "qwen3"
+            )
             + "."
             + (
                 "layer0"
@@ -622,6 +647,9 @@ def main():
                 else "attention0" if case.startswith("sensitivity_") else case + "0"
             )
         )
+        if smol:
+            stem = "layer" if case in ("layer", "poison", "decode") else case
+            root = "validated.smollm3." + stem + str(layer)
         expected_rows, expected_state = expected_by_case[case]
         expected_flat = [x for row in expected_rows for x in row]
         for kind, path in modules.items():

@@ -227,6 +227,7 @@ def main():
         "muse-glimmer",
         "qwen2vl",
         "qwen3vl",
+        "smollm3",
     )
     qwen = family == "qwen35"
     gemma = family == "gemma3"
@@ -312,7 +313,7 @@ def main():
             map_origin = facts[prefix + ".attention.map_origin"]
             eos = (
                 facts[family + ".publication.eos_id"]
-                if flint or family == "minicpm3"
+                if flint or family in ("minicpm3", "smollm3")
                 else facts[
                     (family if family in ("qwen2vl", "qwen3vl", "gpt-oss") else prefix)
                     + ".publication.end_turn_id"

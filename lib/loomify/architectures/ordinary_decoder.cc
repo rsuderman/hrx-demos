@@ -24,15 +24,12 @@ bool ValidateTextOnlyVisionFacts(const model::ModelDescriptor &m,
 }
 bool BindOrdinaryAttentionMatrices(Producer &p, const model::LayerDescriptor &l,
                                    uint64_t E, uint64_t Q, uint64_t KV,
-                                   ConfigRows &attention) {
-  if (!p.Tensor(l.tensors, "query", E, Q, {2, 3, 6, 8, 12, 13, 14, 41},
-                l.index) ||
-      !p.Tensor(l.tensors, "key", E, KV, {2, 3, 6, 8, 12, 13, 14, 41},
-                l.index) ||
-      !p.Tensor(l.tensors, "value", E, KV, {2, 3, 6, 8, 12, 13, 14, 41},
-                l.index) ||
-      !p.Tensor(l.tensors, "attention_output", Q, E,
-                {2, 3, 6, 8, 12, 13, 14, 41}, l.index))
+                                   ConfigRows &attention,
+                                   std::initializer_list<uint32_t> formats) {
+  if (!p.Tensor(l.tensors, "query", E, Q, formats, l.index) ||
+      !p.Tensor(l.tensors, "key", E, KV, formats, l.index) ||
+      !p.Tensor(l.tensors, "value", E, KV, formats, l.index) ||
+      !p.Tensor(l.tensors, "attention_output", Q, E, formats, l.index))
     return false;
   const auto &q = *Role(l.tensors, "query"), &k = *Role(l.tensors, "key"),
              &v = *Role(l.tensors, "value"),

@@ -1,0 +1,17 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["layer.loom"])
+
+filegroup(
+    name = "implementation_sources",
+    srcs = [
+        "layer.loom",
+        "//lib/kernels/embedding:ordinary_f32_sources",
+        "//lib/kernels/publication:epoch_two_stops.loom",
+        "//lib/programs/decoder:implementation_sources",
+        "//lib/programs/ffn:matrix_swiglu.loom",
+        "//lib/programs/output:last_greedy.loom",
+    ],
+)

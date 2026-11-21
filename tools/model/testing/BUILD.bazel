@@ -111,3 +111,25 @@ iree_cc_library(
         "@hrx_system//runtime/src/iree/io/formats/gguf:gguf",
     ],
 )
+
+iree_cc_library(
+    name = "smollm3_fixture",
+    testonly = True,
+    hdrs = ["smollm3_fixture.h"],
+    cxxopts = _CXXOPTS,
+    visibility = ["//lib/loomify:__pkg__"],
+    deps = ["//tools/model:gguf_catalog"],
+)
+
+cc_test(
+    name = "smollm3_descriptor_test",
+    size = "small",
+    srcs = ["smollm3_descriptor_test.cc"],
+    copts = _CXXOPTS,
+    deps = [
+        ":smollm3_fixture",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

@@ -3,6 +3,7 @@
 #ifndef HRX_SOLUTIONS_LIB_LOOMIFY_ARCHITECTURES_ORDINARY_DECODER_H_
 #define HRX_SOLUTIONS_LIB_LOOMIFY_ARCHITECTURES_ORDINARY_DECODER_H_
 #include "lib/loomify/configuration_internal.h"
+#include <initializer_list>
 #include <string_view>
 
 namespace hrx::loomify_gguf::internal {
@@ -15,10 +16,10 @@ bool EmitQwen3Ordinary(const model::ModelDescriptor &, const std::string &,
                        const ConfigurationSettings &, ConfigurationFacts *,
                        std::string *, std::string_view source_family);
 using ConfigRows = std::vector<std::vector<uint64_t>>;
-bool BindOrdinaryAttentionMatrices(Producer &p,
-                                   const model::LayerDescriptor &layer,
-                                   uint64_t hidden, uint64_t query, uint64_t kv,
-                                   ConfigRows &attention);
+bool BindOrdinaryAttentionMatrices(
+    Producer &p, const model::LayerDescriptor &layer, uint64_t hidden,
+    uint64_t query, uint64_t kv, ConfigRows &attention,
+    std::initializer_list<uint32_t> formats = {2, 3, 6, 8, 12, 13, 14, 41});
 bool BindOrdinaryDecoderMatrices(Producer &p,
                                  const model::LayerDescriptor &layer,
                                  uint64_t hidden, uint64_t query, uint64_t kv,

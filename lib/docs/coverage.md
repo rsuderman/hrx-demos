@@ -644,6 +644,28 @@ performance or alternate-backend claim follows from this checkpoint.
 
 ## Qualification boundaries
 
+### SmolLM3 numerical architecture
+
+The [SmolLM3 reader](../../tools/model/architectures/smollm3.cc),
+[configuration](../loomify/architectures/smollm3.cc) and
+[family sequence](../programs/smollm3/layer.loom) support the selected
+E2048/F11008/L36/Q16/K4/H128 checkpoint with tied Q6_K embedding/head.
+Physical Q4_K/Q5_K/Q6_K/IQ4_XS operands retain their own formats and ranges.
+The family uses ordinary shared operations without learned Q/K head norms;
+zero-based layers3,7,...35 bypass rotary preparation explicitly.
+Current ordinary attention/FFN format defaults remain unchanged for other families.
+
+Actual-weight layer2/3 SOURCE/bytecode comparisons cover FFN, attention, residuals,
+written cache, poison guards and dependent decode with independent numerical
+references. Whole-model T8/C64 state checks cover ownership, chunk/append parity
+and reset in both forms; these are not full-model fidelity or128K-context proof.
+Original-template public packages export, but default requests still fail at
+`strftime_now`: a trusted runtime date provider is required. The original
+`/system_override` branch avoids that call; this does not establish default-chat
+support. Full ordinary-text qualification remains separate from this numerical
+architecture checkpoint. No throughput or shipping-wheel claim follows.
+
+
 ### MXFP4 biased selected-expert components
 
 [MXFP4 decode](../kernels/experts/mxfp4.loom) supports GGML tag39's17-byte,

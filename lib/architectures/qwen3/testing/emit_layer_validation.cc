@@ -47,11 +47,23 @@ int main(int argc, char **argv) {
       (descriptor.family != "qwen3" && descriptor.family != "phi3" &&
        descriptor.family != "mellum" && descriptor.family != "laguna" &&
        descriptor.family != "muse-glimmer" && descriptor.family != "qwen3vl" &&
-       descriptor.family != "minicpm3")) {
+       descriptor.family != "minicpm3" && descriptor.family != "smollm3")) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
   const bool minicpm = descriptor.family == "minicpm3";
+  const bool smol = descriptor.family == "smollm3";
+  uint64_t smol_layer = 0;
+  if (smol) {
+    if (argc != 5)
+      return 1;
+    const std::string value(argv[4]);
+    const auto parsed =
+        std::from_chars(value.data(), value.data() + value.size(), smol_layer);
+    if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() ||
+        (smol_layer != 2 && smol_layer != 3))
+      return 1;
+  }
   const bool muse = descriptor.family == "muse-glimmer";
   const bool mellum = descriptor.family == "mellum";
   const bool laguna = descriptor.family == "laguna";
@@ -134,7 +146,7 @@ int main(int argc, char **argv) {
              "validated.minicpm3.layer61",    "validated.minicpm3.attention61",
              "validated.minicpm3.ffn61"};
   const bool seams = argc == 5 && minicpm && std::string(argv[4]) == "--seams";
-  if (argc == 5) {
+  if (argc == 5 && !smol) {
     if (seams)
       roots = {"validated.minicpm3.seams0"};
     else {
@@ -147,6 +159,17 @@ int main(int argc, char **argv) {
               : std::vector<const char *>{"validated.muse-glimmer.embedding",
                                           "validated.muse-glimmer.head"};
     }
+  }
+  std::vector<std::string> smol_roots;
+  if (smol) {
+    const auto prefix = std::string("validated.smollm3.");
+    for (const auto *stage : {"layer", "ffn", "attention"})
+      smol_roots.push_back(prefix + stage + std::to_string(smol_layer));
+    for (const int layer : {4, 30, 31, 32})
+      smol_roots.push_back(prefix + "attention" + std::to_string(layer));
+    roots.clear();
+    for (const auto &root : smol_roots)
+      roots.push_back(root.c_str());
   }
   const auto library = std::filesystem::path(argv[1]);
   const std::string numeric_family =
@@ -226,7 +249,10 @@ int main(int argc, char **argv) {
   layout << "],\"tensors\":[";
   bool first = true;
   for (const auto &tensor : catalog.tensors) {
-    if (!minicpm && !mellum && !laguna && !muse &&
+    if (smol &&
+        tensor.name.rfind("blk." + std::to_string(smol_layer) + ".", 0) != 0)
+      continue;
+    if (!smol && !minicpm && !mellum && !laguna && !muse &&
         tensor.name.rfind("blk.0.", 0) != 0 &&
         tensor.name !=
             (phi && context_capacity > descriptor.rope.original_context
@@ -243,7 +269,10 @@ int main(int argc, char **argv) {
            << ",\"input\":" << tensor.normalized_extents[0]
            << ",\"output\":" << tensor.normalized_extents[1] << "}";
   }
-  layout << "]}\n";
+  layout << "]";
+  if (smol)
+    layout << ",\"layer\":" << smol_layer;
+  layout << "}\n";
   ok = bool(layout) && ok;
   if (laguna) {
     loomc_module_t *routing = nullptr;

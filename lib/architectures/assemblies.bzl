@@ -6,6 +6,31 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 
 ASSEMBLIES = [
     ordinary_assembly(
+        family = "smollm3",
+        resource_stem = "SmolLm3",
+        reader_symbol = "kSmolLm3Architecture",
+        emitter_symbol = "EmitSmolLm3",
+        publication = "eos",
+        context_limit = 131072,
+        required_operations = ["kScaledF16ProjectionV1"],
+        unsupported = "SmolLM3 requires ordinary greedy stages and matching generated capacities",
+        architecture_srcs = [
+            "//lib/architectures/smollm3:model.loom",
+            "//lib/programs/smollm3:implementation_sources",
+        ],
+        implementation_srcs = [
+            "//lib/kernels/decoder:implementation_sources",
+            "//lib/programs/projection:packed_sources",
+            "//lib/programs/projection:prepared_rows_sources",
+            "//lib/programs/projection:matrix_sources",
+            "//lib/programs/ffn:gate_up_sources",
+            "//lib/programs/ffn:matrix_gate_up_sources",
+            "//lib/kernels/selection:greedy_argmax.loom",
+            "//lib/kernels/epoch:count.loom",
+            "//lib/kernels/publication:two_stops.loom",
+        ],
+    ),
+    ordinary_assembly(
         family = "gemma4",
         resource_stem = "Gemma4",
         reader_symbol = "kGemma4Architecture",
