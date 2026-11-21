@@ -49,6 +49,7 @@ enum class Origin {
   RepeatFirst,
   RepeatIndex,
   RepeatLast,
+  ArgumentLast,
 };
 struct Value {
   Origin origin = Origin::Unknown;
@@ -222,6 +223,8 @@ std::string SemanticName(Origin origin) {
     return "__text_future_repeat_index";
   case Origin::RepeatLast:
     return "__text_future_repeat_last";
+  case Origin::ArgumentLast:
+    return "__text_future_argument_last";
   default:
     return "__text_future_unknown";
   }
@@ -1754,6 +1757,8 @@ private:
         predicate_bindings_[found->second] = TextCapture::RepeatIndex;
       else if (origin == Origin::RepeatLast)
         predicate_bindings_[found->second] = TextCapture::RepeatLast;
+      else if (origin == Origin::ArgumentLast)
+        predicate_bindings_[found->second] = TextCapture::ArgumentLast;
     }
     Value value;
     value.origin = origin;
@@ -4153,9 +4158,18 @@ private:
             return {Origin::Request, Length(expression)};
         }
         if (*member == "last") {
-          auto value = sequence == Origin::Messages
-                           ? Constant(true, expr)
-                           : Semantic(Origin::RepeatLast, expr);
+          // A Loop value alias does not retain its producer loop owner.
+          // Keep it unavailable rather than rebind an outer call-loop alias
+          // to the current local argument loop.
+          const bool direct_loop = expr.args[0].kind == Expr::Kind::Name &&
+                                   expr.args[0].text == "loop";
+          const auto origin =
+              direct_loop && (sequence == Origin::ArgumentKeys ||
+                              sequence == Origin::ArgumentItems)
+                  ? Origin::ArgumentLast
+                  : Origin::RepeatLast;
+          auto value = sequence == Origin::Messages ? Constant(true, expr)
+                                                    : Semantic(origin, expr);
           if (sequence == Origin::Messages && !projection_mode_ &&
               context.target && !context.continued_user)
             value.last_expression = expr;
@@ -6481,9 +6495,11 @@ private:
           copy.text = FreshCountName("__text_discarded_condition");
           out->push_back(std::move(copy));
         }
-        continue;
+      } else {
+        out->push_back(std::move(copy));
       }
-      out->push_back(std::move(copy));
+      // Count joins are anchored after the original node even when slicing
+      // eliminates that node's now-empty control flow.
       EmitCountDefinitions(node.offset, true, false, out);
     }
   }
@@ -6650,7 +6666,7 @@ private:
     }
     return result;
   }
-  std::string Trailing(const Parts &parts) const {
+  std::string Trailing(const Parts &parts, bool ordinary_content = false) {
     std::string result;
     for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
       const auto &part = *it;
@@ -6665,17 +6681,43 @@ private:
           continue;
         }
         if (part.HasBodyError())
-          return Trailing(part.otherwise) + result;
+          return Trailing(part.otherwise, ordinary_content) + result;
         if (part.HasOtherwiseError())
-          return Trailing(part.body) + result;
-        const auto a = Trailing(part.body), b = Trailing(part.otherwise);
+          return Trailing(part.body, ordinary_content) + result;
+        if (ordinary_content) {
+          const bool content_body = HasCapture(part.body, TextCapture::Content);
+          const bool content_other =
+              HasCapture(part.otherwise, TextCapture::Content);
+          if (content_body != content_other) {
+            const auto &excluded = content_body ? part.otherwise : part.body;
+            // Unsupported bare-tool history has its own closure; its common
+            // bytes with the content closure are not an assistant terminal.
+            if (HasCapture(excluded, TextCapture::FunctionName) &&
+                HasCapture(excluded, TextCapture::Arguments))
+              return Trailing(content_body ? part.body : part.otherwise, true) +
+                     result;
+          }
+          if (content_body && content_other) {
+            const auto a = Trailing(part.body, true);
+            const auto b = Trailing(part.otherwise, true);
+            if (a != b) {
+              Fail(
+                  part.source.begin,
+                  "ordinary assistant content alternatives have different frame suffixes");
+              return {};
+            }
+            return a + result;
+          }
+        }
+        const auto a = Trailing(part.body, ordinary_content);
+        const auto b = Trailing(part.otherwise, ordinary_content);
         size_t n = 0;
         while (n < a.size() && n < b.size() &&
                a[a.size() - n - 1] == b[b.size() - n - 1])
           ++n;
         return a.substr(a.size() - n) + result;
       } else if (part.capture == TextCapture::Expression) {
-        return Trailing(part.body) + result;
+        return Trailing(part.body, ordinary_content) + result;
       } else {
         return result;
       }
@@ -6794,7 +6836,11 @@ private:
           HasCapture(parts, TextCapture::FunctionName) &&
           HasCapture(parts, TextCapture::Arguments);
       out->historical_single_call = out->ambiguous_bare_json_tools;
-      return true;
+      if (out->historical_single_call)
+        out->historical_frame_suffix = out->frame_suffix;
+      if (out->ambiguous_bare_json_tools)
+        out->frame_suffix = Trailing(parts, true);
+      return !failed_;
     }
     out->tools.call_body = calls->body;
     const auto *name = FindCapture(calls->body, TextCapture::FunctionName);
@@ -6826,7 +6872,8 @@ private:
       if (first == std::string::npos) {
         out->tools.kind = TextToolKind::None;
         out->ambiguous_bare_json_tools = true;
-        return true;
+        out->frame_suffix = Trailing(parts, true);
+        return !failed_;
       }
       const auto last = prefix.find_last_not_of(" \t\r\n");
       out->tools.open = prefix.substr(first, last - first + 1);
@@ -6859,7 +6906,8 @@ private:
       // unambiguous output entry, and does not enable a new bare-JSON mode.
       out->tools.kind = TextToolKind::None;
       out->ambiguous_bare_json_tools = true;
-      return true;
+      out->frame_suffix = Trailing(parts, true);
+      return !failed_;
     }
     const auto envelope_end = name_before.find('>', envelope_at);
     if (envelope_end == std::string::npos)
@@ -6992,7 +7040,14 @@ private:
             }),
         to->completion_guards.end());
     to->ambiguous_bare_json_tools |= from.ambiguous_bare_json_tools;
-    to->historical_single_call |= from.historical_single_call;
+    if (from.historical_single_call) {
+      if (to->historical_single_call &&
+          to->historical_frame_suffix != from.historical_frame_suffix)
+        return Fail(
+            0, "historical call alternatives have different frame suffixes");
+      to->historical_single_call = true;
+      to->historical_frame_suffix = from.historical_frame_suffix;
+    }
     if (to->reasoning_open.empty()) {
       to->reasoning_open = from.reasoning_open;
       to->reasoning_close = from.reasoning_close;

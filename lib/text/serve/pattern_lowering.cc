@@ -99,6 +99,11 @@ bool RecipeBuilder::Semantic(TextCapture capture, const Context &context,
     *out = MakeName(capture == TextCapture::ArgumentKey ? context.key
                                                         : context.value);
     return true;
+  case TextCapture::ArgumentLast:
+    if (!context.loop || context.key.empty())
+      return false;
+    *out = MakeMember(MakeName("loop"), "last");
+    return true;
   case TextCapture::RepeatFirst:
   case TextCapture::RepeatIndex:
   case TextCapture::RepeatLast:

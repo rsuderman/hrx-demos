@@ -283,6 +283,89 @@ TEST(TextFormatAnalysisTest, JsonCodecRecognizesLiteralFormattingOptions) {
   }
 }
 
+TEST(TextFormatAnalysisTest, BareToolTerminalDoesNotReplaceContentClosure) {
+  const char *source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{{ '<assistant>' }}{% if 'tool_calls' in m %}"
+      "{% set call = m.tool_calls[0].function %}"
+      "{{ '{\"name\":' }}{{ call.name|tojson }}"
+      "{{ ',\"arguments\":' }}{{ call.arguments|tojson }}"
+      "{{ '}<tool-end>' }}{% else %}{{ m.content + '<plain-end>' }}"
+      "{% endif %}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "distinct-bare-tool-terminal.jinja", {},
+                                &result, &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(result.alternatives.empty());
+  for (const auto &format : result.alternatives) {
+    EXPECT_EQ(format.frame_suffix, "<plain-end>");
+    EXPECT_EQ(format.tools.kind, TextToolKind::None);
+    EXPECT_TRUE(format.ambiguous_bare_json_tools);
+    EXPECT_TRUE(format.historical_single_call);
+    EXPECT_EQ(format.historical_frame_suffix, "-end>");
+    EXPECT_TRUE(HasLiteral(format.assistant_pattern, "<plain-end>"));
+    EXPECT_TRUE(HasLiteral(format.assistant_pattern, "}<tool-end>"));
+  }
+}
+
+TEST(TextFormatAnalysisTest, ConflictingContentClosuresAreNotToolAlternatives) {
+  const char *source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{{ '<assistant>' }}{% if 'tool_calls' in m %}"
+      "{% set call = m.tool_calls[0].function %}"
+      "{{ '{\"name\":' }}{{ call.name|tojson }}"
+      "{{ ',\"arguments\":' }}{{ call.arguments|tojson }}{{ '}<tool-end>' }}"
+      "{% elif m.content %}{{ m.content + '<first-end>' }}"
+      "{% else %}{{ m.content + '<other-end>' }}{% endif %}"
+      "{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  TextFormatAnalysis result;
+  result.alternatives.push_back({});
+  result.alternatives[0].frame_suffix = "preserved";
+  Diagnostic diagnostic;
+  EXPECT_FALSE(AnalyzeTextFormat(source, "conflicting-content-terminals.jinja",
+                                 {}, &result, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("different frame suffixes"),
+            std::string::npos)
+      << diagnostic.message;
+  ASSERT_EQ(result.alternatives.size(), 1u);
+  EXPECT_EQ(result.alternatives[0].frame_suffix, "preserved");
+}
+
+TEST(TextFormatAnalysisTest,
+     FailedContentArmDoesNotConflictWithSupportedClosure) {
+  const std::string failed =
+      "{{ m.content + '<failed-end>' }}{{ raise_exception('unsupported') }}";
+  const std::string supported = "{{ m.content + '<plain-end>' }}";
+  for (bool failed_body : {false, true}) {
+    SCOPED_TRACE(failed_body);
+    const auto source =
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "{{ '<assistant>' }}{% if 'tool_calls' in m %}"
+        "{% set call = m.tool_calls[0].function %}"
+        "{{ '{\"name\":' }}{{ call.name|tojson }}"
+        "{{ ',\"arguments\":' }}{{ call.arguments|tojson }}{{ '}<tool-end>' }}"
+        "{% elif m.content %}" +
+        (failed_body ? failed : supported) + "{% else %}" +
+        (failed_body ? supported : failed) +
+        "{% endif %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "failed-content-arm.jinja", {},
+                                  &result, &diagnostic))
+        << diagnostic.message;
+    ASSERT_FALSE(result.alternatives.empty());
+    for (const auto &format : result.alternatives) {
+      EXPECT_EQ(format.frame_suffix, "<plain-end>");
+      EXPECT_TRUE(format.ambiguous_bare_json_tools);
+      EXPECT_EQ(format.tools.kind, TextToolKind::None);
+    }
+  }
+}
+
 TEST(TextFormatAnalysisTest, PlainFrameComesFromStructure) {
   const char *source =
       "{% for item in messages %}{{ '<turn>' + item.role + ':' + "
@@ -2136,6 +2219,62 @@ TEST(TextFormatAnalysisTest, LeadingPrefixCountsKeepOriginalBranchAnchors) {
   }
 }
 
+TEST(TextFormatAnalysisTest, EmptySlicedBranchKeepsAfterAnchorCountBindings) {
+  const std::string source =
+      "{% if messages[0].role == 'system' %}{% set work=messages[1:] %}"
+      "{% else %}{% set work=messages %}{% endif %}"
+      "{% for m in work %}{% if m.role == 'assistant' %}"
+      "{{ '<A>' + m.content + '</turn>' }}"
+      "{% else %}{{ '<U>' + m.content + '</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<A>' }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "after-branch-count.jinja", {},
+                                &analysis, &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate selection, original;
+  ASSERT_TRUE(CompileTemplateSelector(source, "after-branch-count.jinja",
+                                      analysis.selector_template, &selection,
+                                      &diagnostic))
+      << diagnostic.message;
+  for (const auto &binding : selection.external_bindings)
+    EXPECT_TRUE(binding == "messages" || binding == "add_generation_prompt")
+        << "compiler-owned selector binding leaked: " << binding;
+  ASSERT_TRUE(CompileTemplate(source, "after-branch-count.jinja", &original,
+                              &diagnostic))
+      << diagnostic.message;
+  for (const bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode ? "bytecode" : "source");
+    auto selector = PrepareProduct(selection, bytecode);
+    auto renderer = PrepareProduct(original, bytecode);
+    ASSERT_NE(selector, nullptr);
+    ASSERT_NE(renderer, nullptr);
+    for (const bool system : {false, true}) {
+      for (const bool generation : {false, true}) {
+        const std::string environment =
+            std::string("{\"messages\":[") +
+            (system ? "{\"role\":\"system\",\"content\":\"S\"}," : "") +
+            "{\"role\":\"user\",\"content\":\"Hi\"}],\"add_generation_prompt\":" +
+            (generation ? "true}" : "false}");
+        SCOPED_TRACE(environment);
+        int64_t id = -1, mode = -1;
+        ASSERT_TRUE(Select(*selector, environment, &id, &mode));
+        ASSERT_GE(id, 0);
+        ASSERT_LT(static_cast<size_t>(id), analysis.alternatives.size());
+        EXPECT_EQ(analysis.alternatives[id].assistant_header, "<A>");
+        EXPECT_EQ(analysis.alternatives[id].frame_suffix, "</turn>");
+        EXPECT_EQ(analysis.alternatives[id].generation_prefix,
+                  generation ? "<A>" : "");
+        EXPECT_EQ(mode, 0);
+        std::string actual, error;
+        ASSERT_TRUE(renderer->Render(environment, &actual, &error)) << error;
+        EXPECT_EQ(actual,
+                  std::string("<U>Hi</turn>") + (generation ? "<A>" : ""));
+      }
+    }
+  }
+}
+
 TEST(TextFormatAnalysisTest, CountedMacroSplitKeepsTypedListBeforeIndexing) {
   const char *source =
       "{% macro normalize(value) %}"
@@ -2595,7 +2734,7 @@ TEST(TextFormatAnalysisTest,
       ASSERT_TRUE(prepared->Render(completed, &rendered, &error)) << error;
       EXPECT_EQ(rendered, "<turn>assistant:PAYLOAD</turn>");
     }
-    GeneratedTemplate turn;
+    TextTurnControls turn;
     ASSERT_TRUE(EmitTextTurnControls(source, "request-loop-turn.jinja",
                                      analysis, {}, &turn, &diagnostic))
         << diagnostic.message;
@@ -3790,11 +3929,11 @@ TEST(TextFormatAnalysisTest, PromptPrefixNeedsAnOriginalFirstEmissionProof) {
       AnalyzeTextFormat(source, "prefix.jinja", {}, &analysis, &diagnostic))
       << diagnostic.message;
   ASSERT_EQ(analysis.completion_prompt_prefixes.size(), 1u);
-  GeneratedTemplate turn;
+  TextTurnControls turn;
   ASSERT_TRUE(EmitTextTurnControls(source, "prefix.jinja", analysis, {}, &turn,
                                    &diagnostic))
       << diagnostic.message;
-  for (const auto &binding : turn.external_bindings) {
+  for (const auto &binding : turn.renderer.external_bindings) {
     EXPECT_NE(binding, "prefix");
     EXPECT_NE(binding, "state");
   }
@@ -3802,9 +3941,9 @@ TEST(TextFormatAnalysisTest, PromptPrefixNeedsAnOriginalFirstEmissionProof) {
   // The combined product also owns request-time _prior_reflow, whose retained
   // original capture legitimately reads tools. Each late turn was separately
   // checked by TurnAvailable before this aggregate dependency union was built.
-  EXPECT_NE(std::find(turn.external_bindings.begin(),
-                      turn.external_bindings.end(), "tools"),
-            turn.external_bindings.end());
+  EXPECT_NE(std::find(turn.renderer.external_bindings.begin(),
+                      turn.renderer.external_bindings.end(), "tools"),
+            turn.renderer.external_bindings.end());
 
   // Each variant breaks the original LIVE/FULL prefix theorem or its lexical
   // proof. Keep the unavailable binding, rather than guessing prefix bytes.

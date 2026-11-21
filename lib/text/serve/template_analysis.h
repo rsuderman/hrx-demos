@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace hrx::text::serve {
 
@@ -33,6 +34,14 @@ struct UserContinuationProduct {
   jinja::GeneratedTemplate renderer;
   std::string text_binding;
   std::string assistant_closure;
+};
+
+// Fixed native turn hooks cannot receive arbitrary original request kwargs.
+// These source-derived names must be absent at request admission; their normal
+// Undefined evaluation (including source errors) is preserved by the hooks.
+struct TextTurnControls {
+  jinja::GeneratedTemplate renderer;
+  std::vector<std::string> omitted_request_bindings;
 };
 
 // Owned generation inputs. No prepared VM, borrowed source view or temporary
@@ -63,20 +72,19 @@ bool AnalyzeTemplate(std::string_view source, std::string_view source_name,
 
 // Lowers source-owned assistant/call recipes to the fixed a401 completion and
 // formatter hooks. This fragment does not compose selectors or request
-// adapters. A hook that needs unavailable request/call context is a source
-// diagnostic.
+// adapters. Request adapters must reject provided omitted_request_bindings.
+// Unavailable native/history/compiler context remains a source diagnostic.
 bool EmitTextTurnControls(std::string_view source, std::string_view source_name,
                           const analysis::TextFormatAnalysis &analysis,
                           const analysis::TextFormatBindings &bindings,
-                          jinja::GeneratedTemplate *out,
-                          jinja::Diagnostic *diagnostic);
+                          TextTurnControls *out, jinja::Diagnostic *diagnostic);
 
 namespace internal {
 bool EmitTextTurnControls(const jinja::SourceTemplate &source,
+                          const jinja::GeneratedTemplate &input,
                           const analysis::TextFormatAnalysis &analysis,
                           const analysis::TextFormatBindings &bindings,
-                          jinja::GeneratedTemplate *out,
-                          jinja::Diagnostic *diagnostic);
+                          TextTurnControls *out, jinja::Diagnostic *diagnostic);
 // Package preparation shares the original source owner across all consumers.
 // Returned products remain independent of that owner's lifetime.
 bool AnalyzeTemplate(const jinja::SourceTemplate &source,

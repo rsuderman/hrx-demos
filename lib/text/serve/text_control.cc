@@ -154,14 +154,24 @@ bool ComposeTextControl(const hrx::jinja::SourceTemplate &source,
     }
     return false;
   }
-  GeneratedTemplate adapters, output, turn;
+  TextTurnControls turn;
+  if (!internal::EmitTextTurnControls(source, analyzed.renderer,
+                                      analyzed.format, bindings, &turn,
+                                      diagnostic)) {
+    hrx::jinja::LocateDiagnostic(source.source(), source.source_name(),
+                                 diagnostic);
+    return false;
+  }
+  auto admitted_names = protected_names;
+  admitted_names.insert(admitted_names.end(),
+                        turn.omitted_request_bindings.begin(),
+                        turn.omitted_request_bindings.end());
+  GeneratedTemplate adapters, output;
   if (!EmitRequestAdapters(source.source_name(), analyzed.format,
                            analyzed.adaptation_selector, bindings,
-                           protected_names, &adapters, diagnostic) ||
+                           admitted_names, &adapters, diagnostic) ||
       !EmitOutputParser(source.source_name(), analyzed.format, &output,
-                        diagnostic) ||
-      !internal::EmitTextTurnControls(source, analyzed.format, bindings, &turn,
-                                      diagnostic)) {
+                        diagnostic)) {
     hrx::jinja::LocateDiagnostic(source.source(), source.source_name(),
                                  diagnostic);
     return false;
@@ -172,7 +182,7 @@ bool ComposeTextControl(const hrx::jinja::SourceTemplate &source,
   auto input = EmitInputPreparation(std::string(source.source_name()), analyzed,
                                     terminal);
   std::vector<GeneratedTemplate> products{analyzed.renderer, analyzed.selector,
-                                          adapters, output, turn};
+                                          adapters, output, turn.renderer};
   if (analyzed.continuation)
     products.push_back(analyzed.continuation->renderer);
   products.push_back(std::move(input));

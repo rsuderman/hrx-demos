@@ -350,6 +350,16 @@ Numerical architecture does not select prompt formatting.
 | Native host contract and declared products | [Interface](../serving/control_interface.loom), [resource inventory](../serving/BUILD.bazel), [assembly tests](../serving/testing/assembly_contract_test.cc) | Existing public hooks and BUILD-owned products for linking. Component and public-package tests remain distinct; internal environment probes do not add serving exports. |
 
 Original Jinja fixtures are independent test inputs, not production renderer assets.
+Fixed native completion/tool hooks cannot receive arbitrary original request
+kwargs. Generated turn controls record the original free inputs they must omit;
+the shared request adapter rejects any supplied value for those names at both
+the request root and `model_options`, before rendering. The absent domain retains
+original Undefined behavior and errors. Native/history/compiler inputs remain
+unavailable rather than being silently omitted. This bounded mode does not imply
+support for optional builtin-tool or other request-context modes.
+Completion admits the Boolean `tool_calls|length > 0` presence observation through
+its existing nonempty formatted-fragment domain; arbitrary counts and call-record
+inspection remain separate capabilities. Original history lists are unchanged.
 The [shared output scanner](../text/output/stream.loom) treats a neutral prefix
 with an optional reasoning opener as content when the opener is absent. Explicit
 or already-open reasoning keeps its own state. Split openers remain buffered;

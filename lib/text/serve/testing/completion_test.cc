@@ -68,6 +68,34 @@ constexpr std::string_view kTools =
     "{% else %}{{ '<' + m.role + '>' + m.content + '</turn>' }}{% endif %}"
     "{% endfor %}{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
 
+constexpr std::string_view kBareHistory =
+    "{% for m in messages %}{% if m.role == 'assistant' %}"
+    "{{ '<assistant>' }}{% if 'tool_calls' in m %}"
+    "{% set call = m.tool_calls[0].function %}"
+    "{{ '{\"name\":' }}{{ call.name|tojson }}"
+    "{{ ',\"arguments\":' }}{% if call.arguments is mapping %}{{ '{' }}"
+    "{% for k, v in call.arguments|items %}"
+    "{{ k|tojson }}{{ ':' }}{{ v|tojson }}"
+    "{% if not loop.last %}{{ ',' }}{% endif %}{% endfor %}{{ '}' }}"
+    "{% else %}{{ call.arguments|tojson }}{% endif %}{{ '}T!' }}"
+    "{% else %}{{ m.content + 'P!' }}{% endif %}"
+    "{% else %}{{ '<user>' + m.content + 'P!' }}{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+
+std::string ContextHistory(std::string_view name) {
+  std::string source(kBareHistory);
+  const std::string opening = "{{ '{\"name\":' }}";
+  const auto offset = source.find(opening);
+  source.insert(offset,
+                "{% if " + std::string(name) + " is defined and call.name in " +
+                    std::string(name) + " %}{{ 'context:' }}{% endif %}");
+  const std::string terminal = "{{ '}T!' }}";
+  source.replace(source.find(terminal), terminal.size(),
+                 "{{ '}' }}{% if " + std::string(name) +
+                     " is defined %}{{ 'X!' }}{% else %}{{ 'T!' }}{% endif %}");
+  return source;
+}
+
 class CompletionTest : public ::testing::TestWithParam<bool> {
 protected:
   // Every hook implementation comes from the actual owned module. The wrapper
@@ -76,7 +104,8 @@ protected:
   void Prepare(std::string_view source, std::string_view content,
                std::string_view reasoning = "", std::string_view calls = "",
                int candidate = 1, bool inspect_formatter = false,
-               std::string_view response = "", bool replay = false) {
+               std::string_view response = "", bool replay = false,
+               int formatter_ordinal = 0) {
     // Release the old native program before constructing a replacement.
     prepared_.reset();
     Diagnostic diagnostic;
@@ -84,7 +113,8 @@ protected:
     // identical. Keep only this fixture's current product, not a shared cache.
     if (controls_.source.empty() || source_ != source) {
       TextFormatAnalysis analysis;
-      GeneratedTemplate renderer, selector, adaptation, adapters, output, turn;
+      GeneratedTemplate renderer, selector, adaptation, adapters, output;
+      TextTurnControls turn;
       ASSERT_TRUE(
           CompileTemplate(source, "completion.jinja", &renderer, &diagnostic))
           << diagnostic.message;
@@ -99,19 +129,21 @@ protected:
           source, "completion.jinja", analysis.adaptation_selector_template,
           &adaptation, &diagnostic, TemplateSelectorKind::Adaptation))
           << diagnostic.message;
-      ASSERT_TRUE(EmitRequestAdapters("completion.jinja", analysis, adaptation,
-                                      {}, {}, &adapters, &diagnostic))
-          << diagnostic.message;
       ASSERT_TRUE(
           EmitOutputParser("completion.jinja", analysis, &output, &diagnostic))
           << diagnostic.message;
       ASSERT_TRUE(EmitTextTurnControls(source, "completion.jinja", analysis, {},
                                        &turn, &diagnostic))
           << diagnostic.message;
+      omitted_ = turn.omitted_request_bindings;
+      ASSERT_TRUE(EmitRequestAdapters("completion.jinja", analysis, adaptation,
+                                      {}, turn.omitted_request_bindings,
+                                      &adapters, &diagnostic))
+          << diagnostic.message;
       GeneratedTemplate controls;
       ASSERT_TRUE(CombineGeneratedTemplates(
-          {renderer, selector, adapters, output, turn}, renderer.entrypoint,
-          &controls, &diagnostic))
+          {renderer, selector, adapters, output, turn.renderer},
+          renderer.entrypoint, &controls, &diagnostic))
           << diagnostic.message;
       controls_ = std::move(controls);
       source_ = source;
@@ -171,8 +203,9 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 )";
     }
     if (inspect_formatter) {
+      wrapper.source += "  %ordinal = scalar.constant " +
+                        std::to_string(formatter_ordinal) + " : i64\n";
       wrapper.source += R"(
-  %ordinal = scalar.constant 0 : i64
   %name = buffer.constant utf8("lookup") : buffer
   %result, %ignored = func.call @render_tool(%name, %content, %ordinal) : (buffer, buffer, i64) -> (buffer, i64)
   func.return %result : buffer
@@ -211,6 +244,35 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
   void PrepareReplay(std::string_view source) {
     Prepare(source, "", "", "", 1, false, "", true);
   }
+  void PrepareLive(std::string_view source) {
+    ASSERT_NO_FATAL_FAILURE(Prepare(source, ""));
+    GeneratedTemplate wrapper;
+    wrapper.entrypoint = "test.begin";
+    wrapper.helper_requirements = {"lib/text/generated_input/host.loom"};
+    wrapper.source = hrx::loomify_gguf::EmitTerminalMarkerSource("</turn>");
+    wrapper.source += R"(
+func.decl @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64)
+func.def public @test.begin(%request: buffer) -> (buffer) {
+  %tools = buffer.constant utf8("") : buffer
+  %prompt, %state = func.call @chat_begin(%request, %tools) : (buffer, buffer) -> (buffer, i64)
+  func.return %prompt : buffer
+}
+)";
+    GeneratedTemplate combined;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CombineGeneratedTemplates(
+        {controls_, wrapper}, wrapper.entrypoint, &combined, &diagnostic))
+        << diagnostic.message;
+    const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                       Required("TEST_WORKSPACE"))
+                          .string();
+    std::string error;
+    prepared_.reset();
+    ASSERT_TRUE(PreparedTemplate::Prepare(combined, root,
+                                          Required("TEST_TMPDIR"), GetParam(),
+                                          &prepared_, &error))
+        << error;
+  }
   bool Replay(std::string_view request, std::string_view content,
               std::string_view reasoning, std::string_view calls, int candidate,
               std::string_view response, std::string *out, std::string *error) {
@@ -244,6 +306,7 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
   std::string source_;
   GeneratedTemplate controls_;
   std::unique_ptr<PreparedTemplate> prepared_;
+  std::vector<std::string> omitted_;
 };
 
 const std::string kLastAssistantCheckpoint =
@@ -592,14 +655,14 @@ TEST(CompletionFactsTest, UnsupportedLastSensitiveRewritesFailAtTurnExport) {
     ASSERT_TRUE(
         AnalyzeTextFormat(source, "history.jinja", {}, &analysis, &diagnostic))
         << diagnostic.message;
-    GeneratedTemplate turn;
-    turn.source = "preserved";
+    TextTurnControls turn;
+    turn.renderer.source = "preserved";
     EXPECT_FALSE(EmitTextTurnControls(source, "history.jinja", analysis, {},
                                       &turn, &diagnostic));
     EXPECT_NE(diagnostic.message.find(expected_diagnostic), std::string::npos)
         << diagnostic.message;
     EXPECT_EQ(diagnostic.source_name, "history.jinja");
-    EXPECT_EQ(turn.source, "preserved");
+    EXPECT_EQ(turn.renderer.source, "preserved");
   }
 }
 
@@ -759,6 +822,61 @@ TEST_P(CompletionTest, ToolCompletionUsesOrdinaryWireStringProjection) {
       "<assistant><call>{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":1.2500e+02}\"}</call></turn><tool>found</turn><assistant>None<call>{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":1.2500e+02}\"}</call></turn>");
 }
 
+TEST_P(CompletionTest, GuardedCallLengthObservesPresenceNotCardinality) {
+  std::string source(kTools);
+  const std::string guard = "{% if m.tool_calls %}";
+  source.replace(source.find(guard), guard.size(),
+                 "{% if m.tool_calls is defined and m.tool_calls is iterable "
+                 "and m.tool_calls|length > 0 %}");
+  constexpr std::string_view arguments = u8R"({"value":"café"})";
+  Prepare(source, arguments, "", "", 0, true);
+  const auto first = Render("{}");
+  ASSERT_FALSE(first.empty());
+  Prepare(source, arguments, "", "", 0, true, "", false, 1);
+  const auto second = Render("{}");
+  ASSERT_FALSE(second.empty());
+  constexpr std::string_view request =
+      R"({"messages":[{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]})";
+  for (const auto &calls : {std::string(), first, first + second}) {
+    SCOPED_TRACE(calls);
+    for (const auto *content : {"", "answer"}) {
+      SCOPED_TRACE(content);
+      // Available tool definitions do not prevent reuse of an exact plain
+      // reply.
+      Prepare(source, content, "", calls, calls.empty() ? 1 : 0);
+      EXPECT_EQ(Render(request),
+                std::string("<user>Hi</turn><assistant>") +
+                    (*content || calls.empty() ? content : "None") + calls +
+                    "</turn>");
+    }
+  }
+}
+
+TEST(CompletionFactsTest, PresenceAdmissionDoesNotExposeCallCounts) {
+  const std::string guard = "{% if m.tool_calls %}";
+  for (const auto *condition :
+       {"m.tool_calls|length == 1", "m.tool_calls|length > 1",
+        "(m.tool_calls|length) + 1 > 0",
+        "m.tool_calls|default([])|length > 0"}) {
+    SCOPED_TRACE(condition);
+    std::string source(kTools);
+    source.replace(source.find(guard), guard.size(),
+                   std::string("{% if ") + condition + " %}");
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "count-sensitive.jinja", {},
+                                  &analysis, &diagnostic))
+        << diagnostic.message;
+    TextTurnControls turn;
+    turn.renderer.source = "preserved";
+    EXPECT_FALSE(EmitTextTurnControls(source, "count-sensitive.jinja", analysis,
+                                      {}, &turn, &diagnostic));
+    EXPECT_NE(diagnostic.message.find("not call-list count"), std::string::npos)
+        << diagnostic.message;
+    EXPECT_EQ(turn.renderer.source, "preserved");
+  }
+}
+
 TEST_P(CompletionTest, CanonicalToolOnlyContentReachesSourceNullLoopFailure) {
   std::string source(kTools);
   const auto content = source.find("{{ m.content }}");
@@ -796,6 +914,275 @@ TEST_P(CompletionTest, CanonicalToolOnlyContentReachesSourceNullLoopFailure) {
           "answer", "", calls, 0),
       "<assistant>" + calls + "</turn><user>Hi</turn><assistant>answer" +
           calls + "</turn>");
+}
+
+TEST_P(CompletionTest,
+       BareHistoryFormatterKeepsSharedFramingAndContentClosure) {
+  const std::string source(kBareHistory);
+  // The retained singleton formatter removes the source's shared frame (!),
+  // while ordinary assistant completion owns its complete content closure.
+  for (const auto &[arguments, expected] :
+       std::vector<std::pair<std::string_view, std::string_view>>{
+           {"{}", R"({"name":"lookup","arguments":{}}T)"},
+           {R"({"a":"x"})", R"({"name":"lookup","arguments":{"a":"x"}}T)"},
+           {R"({"a":"x","b":"y"})",
+            R"({"name":"lookup","arguments":{"a":"x","b":"y"}}T)"}}) {
+    SCOPED_TRACE(arguments);
+    Prepare(source, arguments, "", "", 0, true);
+    EXPECT_EQ(Render("{}"), expected);
+  }
+  std::string value_alias(source);
+  const std::string last_test = "{% if not loop.last %}";
+  const auto alias_at = value_alias.find(last_test);
+  ASSERT_NE(alias_at, std::string::npos);
+  value_alias.replace(alias_at, last_test.size(),
+                      "{% set final_arg = loop.last %}{% if not final_arg %}");
+  Prepare(value_alias, R"({"a":"x","b":"y"})", "", "", 0, true);
+  EXPECT_EQ(Render("{}"),
+            R"({"name":"lookup","arguments":{"a":"x","b":"y"}}T)");
+  Prepare(source, "answer", "", "", 0);
+  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hi"}]})"),
+            "<user>HiP!<assistant>answerP!");
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"assistant","content":"old","tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"user","content":"Hi"}]})"),
+      R"(<assistant>{"name":"lookup","arguments":"{}"}T!<user>HiP!<assistant>answerP!)");
+}
+
+TEST_P(CompletionTest, AbsentHookContextPreservesSourceAndRejectsPresence) {
+  for (const auto *name : {"tool_context", "renamed_context"}) {
+    SCOPED_TRACE(name);
+    const auto source = ContextHistory(name);
+    Prepare(source, "{}", "", "", 0, true);
+    ASSERT_EQ(omitted_, std::vector<std::string>{name});
+    EXPECT_EQ(Render("{}"), R"({"name":"lookup","arguments":{}}T)");
+
+    Prepare(source, "answer", "", "", 0);
+    const std::string history =
+        R"({"role":"assistant","content":"old","tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"user","content":"Hi","tool_context":["lookup"]})";
+    const auto request =
+        "{\"messages\":[" + history + "],\"unrelated_option\":true}";
+    const std::string expected =
+        R"(<assistant>{"name":"lookup","arguments":"{}"}T!<user>HiP!<assistant>answerP!)";
+    EXPECT_EQ(Render(request), expected);
+    for (const char *value :
+         {"null", "false", "\"\"", "[]", "{}", "[\"lookup\"]"}) {
+      for (int location : {0, 1, 2}) {
+        const auto binding = "\"" + std::string(name) + "\":" + value;
+        const auto supplied =
+            "{\"messages\":[" + history + "]," +
+            (location == 0 ? binding
+             : location == 1
+                 ? "\"model_options\":{" + binding + "}"
+                 : binding + ",\"model_options\":{" + binding + "}") +
+            "}";
+        SCOPED_TRACE(supplied);
+        std::string actual = "preserved", error;
+        ASSERT_NE(prepared_, nullptr);
+        EXPECT_FALSE(prepared_->Render(supplied, &actual, &error));
+        EXPECT_EQ(actual, "preserved");
+        EXPECT_NE(error.find(name), std::string::npos) << error;
+      }
+    }
+    // A rejected request does not poison a subsequent admitted turn.
+    EXPECT_EQ(Render(request), expected);
+  }
+}
+
+TEST_P(CompletionTest, AbsentHookContextRejectsBeforeLivePromptPublication) {
+  const auto source = ContextHistory("tool_context");
+  ASSERT_NO_FATAL_FAILURE(PrepareLive(source));
+  ASSERT_EQ(omitted_, std::vector<std::string>{"tool_context"});
+  const std::string request =
+      R"({"messages":[{"role":"user","content":"Hi"}]})";
+  EXPECT_EQ(Render(request), "<user>HiP!<assistant>");
+  for (
+      const auto *supplied : {
+          R"({"messages":[],"tool_context":null})",
+          R"({"messages":[],"model_options":{"tool_context":false}})",
+          R"({"messages":[],"tool_context":[],"model_options":{"tool_context":{}}})",
+      }) {
+    std::string prompt = "preserved", error;
+    EXPECT_FALSE(prepared_->Render(supplied, &prompt, &error));
+    EXPECT_EQ(prompt, "preserved");
+    EXPECT_NE(error.find("tool_context"), std::string::npos) << error;
+  }
+  EXPECT_EQ(Render(request), "<user>HiP!<assistant>");
+}
+
+TEST_P(CompletionTest, OmittedRequiredInputPreservesOriginalError) {
+  const auto source =
+      ContextHistory("required_context") +
+      "{% if required_context is not defined %}"
+      "{{ raise_exception('original required context error') }}{% endif %}";
+  ASSERT_NO_FATAL_FAILURE(PrepareLive(source));
+  std::string prompt = "preserved", error;
+  EXPECT_FALSE(prepared_->Render(R"({"messages":[]})", &prompt, &error));
+  EXPECT_EQ(prompt, "preserved");
+  EXPECT_NE(error.find("original required context error"), std::string::npos)
+      << error;
+}
+
+TEST(CompletionFactsTest, MacroFormalIsNotAnOmittedRequestInput) {
+  const std::string source =
+      std::string(kBareHistory) +
+      "{% macro local_context(tool_context) %}{{ tool_context }}{% endmacro %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "local-context.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  TextTurnControls turn;
+  ASSERT_TRUE(EmitTextTurnControls(source, "local-context.jinja", analysis, {},
+                                   &turn, &diagnostic))
+      << diagnostic.message;
+  EXPECT_TRUE(turn.omitted_request_bindings.empty());
+}
+
+TEST(CompletionFactsTest, EligibleOmissionDoesNotHideLaterNativeDependency) {
+  auto source = ContextHistory("a_optional");
+  const std::string predicate = "call.name in a_optional";
+  source.replace(source.find(predicate), predicate.size(),
+                 "(call.name in a_optional or call.name in tools)");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "mixed-context.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  TextTurnControls turn;
+  turn.renderer.source = "preserved";
+  turn.omitted_request_bindings = {"preserved"};
+  EXPECT_FALSE(EmitTextTurnControls(source, "mixed-context.jinja", analysis, {},
+                                    &turn, &diagnostic));
+  EXPECT_NE(
+      diagnostic.message.find("unavailable original-request binding: tools"),
+      std::string::npos)
+      << diagnostic.message;
+  EXPECT_EQ(turn.renderer.source, "preserved");
+  EXPECT_EQ(turn.omitted_request_bindings,
+            std::vector<std::string>{"preserved"});
+}
+
+TEST(CompletionFactsTest, NativeHistoryContextCannotBecomeOmittedKwargs) {
+  const auto source = ContextHistory("tools");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "native-context.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  TextTurnControls turn;
+  turn.renderer.source = "preserved";
+  turn.omitted_request_bindings = {"preserved"};
+  EXPECT_FALSE(EmitTextTurnControls(source, "native-context.jinja", analysis,
+                                    {}, &turn, &diagnostic));
+  EXPECT_NE(
+      diagnostic.message.find("unavailable original-request binding: tools"),
+      std::string::npos)
+      << diagnostic.message;
+  EXPECT_EQ(turn.renderer.source, "preserved");
+  EXPECT_EQ(turn.omitted_request_bindings,
+            std::vector<std::string>{"preserved"});
+}
+
+TEST(CompletionFactsTest, OmissionDoesNotWaiveUnknownOrSourceBoundRoutes) {
+  const auto base = ContextHistory("optional_context");
+  auto unknown = base;
+  const std::string predicate = "{% if optional_context is defined %}";
+  unknown.replace(unknown.find(predicate), predicate.size(),
+                  "{% if other_route %}");
+  // Conservatively do not use a spelling-based absence fact once any source
+  // frame binds the name, even when that frame is an unused macro.
+  const auto shadowed = base + "{% macro local_shadow(optional_context) %}"
+                               "{{ optional_context }}{% endmacro %}";
+  for (const auto &source : {unknown, shadowed}) {
+    SCOPED_TRACE(source);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "unknown-route.jinja", {}, &analysis,
+                                  &diagnostic))
+        << diagnostic.message;
+    TextTurnControls turn;
+    turn.renderer.source = "preserved";
+    turn.omitted_request_bindings = {"preserved"};
+    EXPECT_FALSE(EmitTextTurnControls(source, "unknown-route.jinja", analysis,
+                                      {}, &turn, &diagnostic));
+    EXPECT_NE(diagnostic.message.find(
+                  "source routes requiring unavailable request context"),
+              std::string::npos)
+        << diagnostic.message;
+    EXPECT_EQ(turn.renderer.source, "preserved");
+    EXPECT_EQ(turn.omitted_request_bindings,
+              std::vector<std::string>{"preserved"});
+  }
+}
+
+TEST(CompletionFactsTest, CallListLastRemainsUnavailableToNativeFormatter) {
+  std::string source(kTools);
+  const std::string close = "{{ '}</call>' }}{% endfor %}";
+  const auto at = source.find(close);
+  ASSERT_NE(at, std::string::npos);
+  source.replace(at, close.size(),
+                 "{{ '}</call>' }}{% if not loop.last %}{{ ',' }}{% endif %}"
+                 "{% endfor %}");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      AnalyzeTextFormat(source, "call-last.jinja", {}, &analysis, &diagnostic))
+      << diagnostic.message;
+  TextTurnControls generated;
+  generated.renderer.source = "preserved";
+  EXPECT_FALSE(EmitTextTurnControls(source, "call-last.jinja", analysis, {},
+                                    &generated, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("render_tool requires unavailable"),
+            std::string::npos)
+      << diagnostic.message;
+  EXPECT_EQ(generated.renderer.source, "preserved");
+}
+
+TEST(CompletionFactsTest, ArgumentLastRequiresOneLocalOwner) {
+  std::string outer_alias(kBareHistory);
+  const std::string singleton = "{% set call = m.tool_calls[0].function %}";
+  auto at = outer_alias.find(singleton);
+  ASSERT_NE(at, std::string::npos);
+  outer_alias.replace(
+      at, singleton.size(),
+      "{% for tool in m.tool_calls %}{% set outer_loop = loop %}"
+      "{% set call = tool.function %}");
+  const std::string close = "{{ '}T!' }}{% else %}";
+  at = outer_alias.find(close);
+  ASSERT_NE(at, std::string::npos);
+  outer_alias.replace(at, close.size(), "{{ '}T!' }}{% endfor %}{% else %}");
+  const std::string last_test = "{% if not loop.last %}";
+  at = outer_alias.find(last_test);
+  ASSERT_NE(at, std::string::npos);
+  outer_alias.replace(at, last_test.size(), "{% if not outer_loop.last %}");
+
+  std::string nested(kBareHistory);
+  const std::string arguments = "{% for k, v in call.arguments|items %}";
+  at = nested.find(arguments);
+  ASSERT_NE(at, std::string::npos);
+  nested.insert(at, "{% for outer_k, outer_v in call.arguments|items %}");
+  const std::string end_arguments = "{% endfor %}{{ '}' }}";
+  at = nested.find(end_arguments);
+  ASSERT_NE(at, std::string::npos);
+  nested.insert(at, "{% endfor %}");
+
+  for (const auto &source : {outer_alias, nested}) {
+    SCOPED_TRACE(source);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "argument-owner.jinja", {}, &analysis,
+                                  &diagnostic))
+        << diagnostic.message;
+    TextTurnControls generated;
+    generated.renderer.source = "preserved";
+    EXPECT_FALSE(EmitTextTurnControls(source, "argument-owner.jinja", analysis,
+                                      {}, &generated, &diagnostic));
+    EXPECT_NE(diagnostic.message.find("render_tool requires unavailable"),
+              std::string::npos)
+        << diagnostic.message;
+    EXPECT_EQ(generated.renderer.source, "preserved");
+  }
 }
 
 TEST_P(CompletionTest, NativeFormatterPreservesOriginalArgumentStringLexemes) {

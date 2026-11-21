@@ -260,6 +260,14 @@ bool TurnCallsPresence(const Expr &e, const TextFormatAnalysis &analysis,
                        bool truth_context) {
   if (TurnCallsName(e, analysis))
     return truth_context;
+  // Only the complete Boolean comparison observes presence. Successful
+  // render_tool fragments are nonempty, so their concatenation and the actual
+  // call list agree on zero/nonzero length, never on arbitrary cardinality.
+  if (e.kind == Expr::Kind::Binary && e.text == ">" && e.args.size() == 2 &&
+      e.args[1].kind == Expr::Kind::Integer && e.args[1].text == "0" &&
+      e.args[0].kind == Expr::Kind::Filter && e.args[0].text == "length" &&
+      e.args[0].args.size() == 1 && TurnCallsName(e.args[0].args[0], analysis))
+    return true;
   if (e.kind == Expr::Kind::Unary && e.text == "not" && e.args.size() == 1)
     return TurnCallsPresence(e.args[0], analysis, true);
   if (e.kind == Expr::Kind::Binary && (e.text == "and" || e.text == "or") &&
@@ -453,6 +461,37 @@ bool TurnRemoveSuffix(TurnParts *parts, std::string_view suffix) {
     }
   }
   return remaining == 0;
+}
+bool TurnAmbiguousArgumentLast(const TurnParts &parts,
+                               const TextFormatAnalysis &analysis) {
+  size_t regions = 0;
+  bool argument_last = false;
+  const auto capture = [&](auto &&self, const Expr &e) -> void {
+    const auto it = analysis.predicate_bindings.find(e.text);
+    argument_last |= e.kind == Expr::Kind::Name &&
+                     it != analysis.predicate_bindings.end() &&
+                     it->second == TextCapture::ArgumentLast;
+    for (const auto &arg : e.args)
+      self(self, arg);
+  };
+  const auto visit = [&](auto &&self, const TurnParts &items) -> void {
+    for (const auto &part : items) {
+      regions += part.capture == TextCapture::RepeatArguments;
+      for (const auto *e : {&part.predicate, &part.value_expression,
+                            &part.body_error, &part.otherwise_error})
+        capture(capture, *e);
+      for (const auto *statements :
+           {&part.body_error_statements, &part.otherwise_error_statements})
+        for (const auto &node : statements->body)
+          capture(capture, node.expression);
+      self(self, part.body);
+      self(self, part.otherwise);
+    }
+  };
+  visit(visit, parts);
+  // Local value aliases are safe in one owning argument region. Multiple
+  // regions need producer-qualified bindings before they can share last.
+  return regions > 1 && argument_last;
 }
 bool TurnForbiddenFormatter(const TurnParts &parts,
                             const TextFormatAnalysis &analysis) {
@@ -770,23 +809,86 @@ bool TurnReflow(const SourceTemplate &source,
 bool TurnAvailable(const GeneratedTemplate &product,
                    const TextFormatBindings &bindings,
                    const std::set<std::string> &runtime,
-                   std::string_view source, std::string_view name,
-                   size_t offset, Diagnostic *diagnostic) {
+                   const std::set<std::string> &request_inputs,
+                   std::set<std::string> *omitted, std::string_view source,
+                   std::string_view name, size_t offset,
+                   Diagnostic *diagnostic) {
   for (const auto &binding : product.external_bindings)
-    if (!runtime.count(binding) && !bindings.strings.count(binding))
+    if (!runtime.count(binding) && !bindings.strings.count(binding)) {
+      if (request_inputs.count(binding)) {
+        omitted->insert(binding);
+        continue;
+      }
       return Fail(
           source, name, offset,
           "a401 turn hook requires unavailable original-request binding: " +
               binding,
           diagnostic);
+    }
   return true;
+}
+
+// Only unchanged original free inputs inherit the request omission fact.
+// Any source binding with the same name makes the route unknown; this is a
+// conservative syntax query, not a lexical/dominance or expression evaluator.
+std::set<std::string> TurnSourceBindings(const SourceTemplate &source) {
+  std::set<std::string> bound;
+  const auto bind = [&](std::string_view targets) {
+    while (!targets.empty()) {
+      const auto comma = targets.find(',');
+      const auto target = targets.substr(0, comma);
+      bound.insert(std::string(target.substr(0, target.find('.'))));
+      if (comma == std::string_view::npos)
+        break;
+      targets.remove_prefix(comma + 1);
+    }
+  };
+  VisitSyntax(
+      source.ast().body,
+      [&](const Node &node) {
+        if (node.kind == Node::Kind::Set || node.kind == Node::Kind::Capture ||
+            node.kind == Node::Kind::For || node.kind == Node::Kind::Macro)
+          bind(node.text);
+        if (node.kind == Node::Kind::For)
+          bound.insert("loop");
+        if (node.kind == Node::Kind::Macro)
+          for (const auto &parameter : node.parameters)
+            bind(parameter);
+      },
+      [](const Expr &) {});
+  return bound;
+}
+
+bool TurnAbsentRoute(const std::vector<Expr> &guards,
+                     const std::set<std::string> &omitted,
+                     const std::set<std::string> &bound) {
+  for (const auto &guard : guards) {
+    const Expr *test = &guard;
+    bool negated = false;
+    while (test->kind == Expr::Kind::Unary && test->text == "not" &&
+           test->args.size() == 1) {
+      negated = !negated;
+      test = &test->args[0];
+    }
+    if (test->kind != Expr::Kind::Test || test->args.size() != 1 ||
+        test->args[0].kind != Expr::Kind::Name)
+      continue;
+    const auto &name = test->args[0].text;
+    if (!omitted.count(name) || bound.count(name))
+      continue;
+    if ((!negated && test->text == "defined") ||
+        (negated && test->text == "undefined"))
+      return true;
+  }
+  return false;
 }
 } // namespace
 
 bool internal::EmitTextTurnControls(const SourceTemplate &unit,
+                                    const GeneratedTemplate &input,
                                     const TextFormatAnalysis &analysis,
                                     const TextFormatBindings &bindings,
-                                    GeneratedTemplate *out,
+                                    TextTurnControls *out,
                                     Diagnostic *diagnostic) {
   const auto source = unit.source(), name = unit.source_name();
   if (!out || analysis.alternatives.empty())
@@ -796,6 +898,22 @@ bool internal::EmitTextTurnControls(const SourceTemplate &unit,
     return Fail(source, name, 0, "invalid append-validation dependency prefix",
                 diagnostic);
   std::vector<GeneratedTemplate> products;
+  std::set<std::string> request_inputs(input.external_bindings.begin(),
+                                       input.external_bindings.end());
+  for (const auto &binding : input.protected_bindings)
+    request_inputs.erase(binding);
+  // These inputs are supplied by native request composition, not optional
+  // kwargs. Their unavailable hook context cannot be repaired by omission.
+  for (const auto *binding :
+       {"messages", "tools", "model_options", "add_generation_prompt"})
+    request_inputs.erase(binding);
+  std::set<std::string> omitted;
+  struct FormatterCandidate {
+    GeneratedTemplate product;
+    bool mapping;
+    size_t alternative;
+  };
+  std::vector<FormatterCandidate> candidates;
   std::vector<std::string> turns;
   std::vector<std::string> append_checks, append_errors;
   GeneratedTemplate formatter;
@@ -882,7 +1000,8 @@ bool internal::EmitTextTurnControls(const SourceTemplate &unit,
           !TurnAvailable(generated_error, bindings,
                          {error_builder.assistant_binding(),
                           error_builder.formatted_tools_binding()},
-                         source, name, Offset(format), diagnostic))
+                         request_inputs, &omitted, source, name, Offset(format),
+                         diagnostic))
         return false;
       error_entry = generated_error.entrypoint;
       products.push_back(std::move(generated_error));
@@ -936,9 +1055,9 @@ bool internal::EmitTextTurnControls(const SourceTemplate &unit,
       return false;
     assistant_binding = turn_builder.assistant_binding();
     formatted_tools_binding = turn_builder.formatted_tools_binding();
-    if (!TurnAvailable(turn, bindings,
-                       {assistant_binding, formatted_tools_binding}, source,
-                       name, Offset(format), diagnostic))
+    if (!TurnAvailable(
+            turn, bindings, {assistant_binding, formatted_tools_binding},
+            request_inputs, &omitted, source, name, Offset(format), diagnostic))
       return false;
     turns.push_back(turn.entrypoint);
     products.push_back(std::move(turn));
@@ -952,7 +1071,9 @@ bool internal::EmitTextTurnControls(const SourceTemplate &unit,
       }
       auto following = TurnSimplifyParts(prefix, analysis, guards, false);
       if (TurnForbiddenFormatter(following, analysis) ||
-          TurnForbiddenFormatter(body, analysis))
+          TurnForbiddenFormatter(body, analysis) ||
+          TurnAmbiguousArgumentLast(following, analysis) ||
+          TurnAmbiguousArgumentLast(body, analysis))
         return Fail(
             source, name, Offset(format),
             "a401 render_tool requires unavailable content/reasoning/call-count context",
@@ -975,32 +1096,50 @@ bool internal::EmitTextTurnControls(const SourceTemplate &unit,
         return false;
       if (!TurnAvailable(call, bindings,
                          {call_builder.assistant_binding(), ordinal_binding},
-                         source, name, Offset(format), diagnostic))
+                         request_inputs, &omitted, source, name, Offset(format),
+                         diagnostic))
         return false;
       const bool mapping =
           TurnNeedsMapping(body) && !TurnObservesArgumentString(body, analysis);
-      if (have_formatter &&
-          (call.source != formatter.source || mapping != mapped_arguments))
-        return Fail(
-            source, name, Offset(format),
-            "a401 render_tool has source routes requiring unavailable request context",
-            diagnostic);
-      formatter = std::move(call);
-      mapped_arguments = mapping;
-      if (have_formatter &&
-          singleton_formatter != format.historical_single_call)
-        return Fail(
-            source, name, Offset(format),
-            "a401 render_tool source routes disagree about singleton call framing",
-            diagnostic);
-      singleton_formatter = format.historical_single_call;
-      if (singleton_formatter) {
-        formatter_header = format.assistant_header;
-        formatter_suffix = format.frame_suffix;
-      }
-      have_formatter = true;
+      candidates.push_back({std::move(call), mapping, id});
     }
   }
+  const auto source_bindings = TurnSourceBindings(unit);
+  for (auto &candidate : candidates) {
+    const auto id = candidate.alternative;
+    const auto &format = analysis.alternatives[id];
+    // All recipes and selector alternatives remain intact. Only an exact
+    // absence fact from the already enforced request domain can discharge a
+    // candidate from fixed-formatter agreement. Unknown routes remain strict.
+    if (id < analysis.format_route_guards.size() &&
+        TurnAbsentRoute(analysis.format_route_guards[id], omitted,
+                        source_bindings))
+      continue;
+    if (have_formatter && (candidate.product.source != formatter.source ||
+                           candidate.mapping != mapped_arguments))
+      return Fail(
+          source, name, Offset(format),
+          "a401 render_tool has source routes requiring unavailable request context",
+          diagnostic);
+    formatter = std::move(candidate.product);
+    mapped_arguments = candidate.mapping;
+    if (have_formatter && singleton_formatter != format.historical_single_call)
+      return Fail(
+          source, name, Offset(format),
+          "a401 render_tool source routes disagree about singleton call framing",
+          diagnostic);
+    singleton_formatter = format.historical_single_call;
+    if (singleton_formatter) {
+      formatter_header = format.assistant_header;
+      formatter_suffix = format.historical_frame_suffix;
+    }
+    have_formatter = true;
+  }
+  if (!candidates.empty() && !have_formatter)
+    return Fail(
+        source, name, 0,
+        "a401 render_tool has no source route in the admitted request domain",
+        diagnostic);
   if (have_formatter)
     products.push_back(formatter);
   GeneratedTemplate reflow;
@@ -1292,7 +1431,10 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   if (!CombineGeneratedTemplates(products, "complete_text", &result,
                                  diagnostic))
     return false;
-  *out = std::move(result);
+  TextTurnControls controls;
+  controls.renderer = std::move(result);
+  controls.omitted_request_bindings.assign(omitted.begin(), omitted.end());
+  *out = std::move(controls);
   if (diagnostic)
     *diagnostic = {};
   return true;
@@ -1301,10 +1443,12 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
 bool EmitTextTurnControls(std::string_view source, std::string_view source_name,
                           const TextFormatAnalysis &analysis,
                           const TextFormatBindings &bindings,
-                          GeneratedTemplate *out, Diagnostic *diagnostic) {
+                          TextTurnControls *out, Diagnostic *diagnostic) {
   std::unique_ptr<SourceTemplate> unit;
+  GeneratedTemplate input;
   return SourceTemplate::Parse(source, source_name, &unit, diagnostic) &&
-         internal::EmitTextTurnControls(*unit, analysis, bindings, out,
+         hrx::jinja::internal::CompileTemplate(*unit, &input, diagnostic) &&
+         internal::EmitTextTurnControls(*unit, input, analysis, bindings, out,
                                         diagnostic);
 }
 } // namespace hrx::text::serve

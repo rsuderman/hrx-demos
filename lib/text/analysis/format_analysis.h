@@ -59,6 +59,7 @@ enum class TextCapture {
   FunctionRecord,
   Expression,
   RepeatLast,
+  ArgumentLast,
 };
 enum class TextValueWire {
   JsonLike,
@@ -158,6 +159,9 @@ struct TextFormatAlternative {
   // Source history directly formats one call rather than iterating calls.
   // This preserves its formatter without admitting ambiguous output parsing.
   bool historical_single_call = false;
+  // Shared history framing removed by the singleton call formatter. It may
+  // differ from the terminal of the supported ordinary content branch.
+  std::string historical_frame_suffix;
   // Successful source validations discharged during completed-assistant
   // analysis. These simplify its retained error arms, not LIVE selector routes.
   std::vector<jinja::Expr> completion_guards;

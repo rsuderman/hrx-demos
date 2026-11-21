@@ -41,7 +41,8 @@ BuildTextComponents(std::string_view source, std::string_view source_name,
     return false;
   }
   jinja::Diagnostic diagnostic;
-  jinja::GeneratedTemplate renderer, adapters, output, turn, combined;
+  jinja::GeneratedTemplate renderer, adapters, output, combined;
+  hrx::text::serve::TextTurnControls turn;
   hrx::text::serve::AnalyzedTemplate analyzed;
   const auto failure = [&]() {
     *error = diagnostic.source_name + ":" + std::to_string(diagnostic.line) +
@@ -56,15 +57,19 @@ BuildTextComponents(std::string_view source, std::string_view source_name,
   if (!hrx::text::serve::AnalyzeTemplate(source, source_name, renderer, globals,
                                          {runfiles.string(), scratch, false},
                                          &analyzed, &diagnostic) ||
-      !hrx::text::serve::EmitRequestAdapters(
+      !hrx::text::serve::EmitTextTurnControls(
+          source, source_name, analyzed.format, globals, &turn, &diagnostic))
+    return failure();
+  protected_names.insert(protected_names.end(),
+                         turn.omitted_request_bindings.begin(),
+                         turn.omitted_request_bindings.end());
+  if (!hrx::text::serve::EmitRequestAdapters(
           source_name, analyzed.format, analyzed.adaptation_selector, globals,
           protected_names, &adapters, &diagnostic) ||
       !hrx::text::serve::EmitOutputParser(source_name, analyzed.format, &output,
                                           &diagnostic) ||
-      !hrx::text::serve::EmitTextTurnControls(
-          source, source_name, analyzed.format, globals, &turn, &diagnostic) ||
       !jinja::CombineGeneratedTemplates(
-          {renderer, analyzed.selector, adapters, output, turn},
+          {renderer, analyzed.selector, adapters, output, turn.renderer},
           renderer.entrypoint, &combined, &diagnostic)) {
     return failure();
   }
