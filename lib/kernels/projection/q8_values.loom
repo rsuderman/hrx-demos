@@ -1,0 +1,34 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Packed access is shared; callers choose F16 or F32 multiplication.
+func.def public inline @ggml.q8_0.codes16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xi8>, f16) {
+  %zero = index.constant 0 : index
+  %thirty_two = index.constant 32 : index
+  %two = index.constant 2 : offset
+  %stride = index.constant 34 : offset
+  %block = index.div %column, %thirty_two : index
+  %within = index.rem %column, %thirty_two : index
+  %relative = index.scale %block, %stride : index, offset -> offset
+  %origin = index.add %row_origin, %relative : offset
+  %header = buffer.view %weight[%origin] : buffer -> view<1xf16>
+  %scale = view.load %header[%zero] : view<1xf16> -> f16
+  %payload_origin = index.add %origin, %two : offset
+  %payload = buffer.view %weight[%payload_origin] : buffer -> view<32xi8>
+  %codes = vector.load %payload[%within] : view<32xi8> -> vector<16xi8>
+  func.return %codes, %scale : vector<16xi8>, f16
+}
+
+func.def public inline @ggml.q8_0.values32(%weight: buffer, %row_origin: offset, %group: index) -> (vector<32xf32>) {
+  %v32 = index.constant 32 : index
+  %v16 = index.constant 16 : index
+  %column = index.mul %group, %v32 : index
+  %column1 = index.add %column, %v16 : index
+  %lo, %scale = func.call @ggml.q8_0.codes16(%weight, %row_origin, %column) : (buffer, offset, index) -> (vector<16xi8>, f16)
+  %hi, %unused = func.call @ggml.q8_0.codes16(%weight, %row_origin, %column1) : (buffer, offset, index) -> (vector<16xi8>, f16)
+  %codes = vector.concat<0> %lo, %hi : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  %values = vector.sitofp %codes : vector<32xi8> to vector<32xf32>
+  %d = scalar.extf %scale : f16 to f32
+  %scales = vector.splat %d : vector<32xf32>
+  %result = vector.mulf %values, %scales : vector<32xf32>
+  func.return %result : vector<32xf32>
+}

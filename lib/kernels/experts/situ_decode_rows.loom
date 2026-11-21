@@ -1,0 +1,67 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.def public inline @llm.experts.decode_selected(%count: buffer, %ids: buffer, %slot: index) -> (i1, index) {
+  %origin = index.constant 0 : offset
+  %packet = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %n = view.load %packet[0] : view<3xi32> -> i32
+  %one = scalar.constant 1 : i32
+  %active = scalar.cmpi eq, %n, %one : i32
+  %valid, %expert = scf.if %active -> (i1, index) {
+    %table = buffer.view %ids[%origin] : buffer -> view<8xi32>
+    %id = view.load %table[%slot] : view<8xi32> -> i32
+    %zero = scalar.constant 0 : i32
+    %last = scalar.constant 127 : i32
+    %lo = scalar.cmpi sge, %id, %zero : i32
+    %hi = scalar.cmpi sle, %id, %last : i32
+    %ok = scalar.andi %lo, %hi : i1
+    %e = scf.if %ok -> (index) {
+      %bounded = scalar.assume %id [range(%id, 0, 127)] : i32
+      %value = index.cast %bounded : i32 to index
+      scf.yield %value : index
+    } else {
+      %z = index.constant 0 : index
+      scf.yield %z : index
+    }
+    scf.yield %ok, %e : i1, index
+  } else {
+    %false = scalar.constant false : i1
+    %z = index.constant 0 : index
+    scf.yield %false, %z : i1, index
+  }
+  func.return %valid, %expert : i1, index
+}
+
+kernel.def @llm.experts.combine_decode() {
+  %nine = index.constant 9 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%nine, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %ids: buffer, %weights: buffer, %input: buffer, %output: buffer) {
+  %block = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %c0 = index.madd %block, %step, %lane : index
+  %column = index.assume %c0 [range(%c0, 0, 2303)] : index
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %zf = scalar.constant 0.0 : f32
+  %dest = buffer.view %output[%origin] : buffer -> view<2304xf32>
+  %sum = scf.for %slot = [%zero to %eight step %one](%acc = %zf : f32) -> (f32) {
+    %live, %expert = func.call @llm.experts.decode_selected(%count, %ids, %slot) : (buffer, buffer, index) -> (i1, index)
+    %next = scf.if %live -> (f32) {
+      %mix = buffer.view %weights[%origin] : buffer -> view<8xf32>
+      %source = buffer.view %input[%origin] : buffer -> view<8x2304xf32>
+      %m = view.load %mix[%slot] : view<8xf32> -> f32
+      %v = view.load %source[%slot, %column] : view<8x2304xf32> -> f32
+      %updated = scalar.fmaf %m, %v, %acc : f32
+      scf.yield %updated : f32
+    } else {
+      scf.yield %acc : f32
+    }
+    scf.yield %next : f32
+  }
+  view.store %sum, %dest[%column] : f32, view<2304xf32>
+  kernel.return
+}

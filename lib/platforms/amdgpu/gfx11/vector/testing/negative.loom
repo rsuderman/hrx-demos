@@ -1,0 +1,35 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+target.decl @llm.platform.experts.wave32
+
+template.decl @llm.platform.gfx11.dot_f32_wave_sum(%waves: index, %parts: view<[%waves]x8xf32>, %row: index) -> (f32)
+
+kernel.def target(@llm.platform.experts.wave32) @reject_waves() {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %W = index.constant 5 : index
+  %row = index.constant 7 : index
+  %origin = index.constant 0 : offset
+  %v = buffer.view %input[%origin] : buffer -> view<5x8xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<1xf32>
+  %sum = template.apply<@llm.platform.gfx11.dot_f32_wave_sum>(%W, %v, %row) : (index, view<5x8xf32>, index) -> (f32)
+  view.store %sum, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @reject_row() {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %W = index.constant 2 : index
+  %row = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %v = buffer.view %input[%origin] : buffer -> view<2x8xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<1xf32>
+  %sum = template.apply<@llm.platform.gfx11.dot_f32_wave_sum>(%W, %v, %row) : (index, view<2x8xf32>, index) -> (f32)
+  view.store %sum, %out[0] : f32, view<1xf32>
+  kernel.return
+}

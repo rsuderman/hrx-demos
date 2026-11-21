@@ -1,0 +1,57 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @decode_fixture.capacity : index
+
+config.decl @decode_fixture.cache_base : offset
+
+// Test-only ordinary family: execution rows differ while state origin is fixed.
+kernel.def @decode_fixture.write(%rows: index, %base: offset) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%rows: index, %base: offset, %state: buffer, %epoch: buffer, %selected: buffer) {
+  %zero = index.constant 0 : offset
+  %s = buffer.view %state[%base] : buffer -> view<5xi32>
+  %old = view.load %s[0] : view<5xi32> -> i32
+  %one = scalar.constant 1 : i32
+  %next = scalar.addi %old, %one : i32
+  view.store %next, %s[0] : i32, view<5xi32>
+  %out = buffer.view %selected[%zero] : buffer -> view<4xi32>
+  %e = buffer.view %epoch[%zero] : buffer -> view<3xi32>
+  %begin = view.load %e[1] : view<3xi32> -> i32
+  %n = index.cast %rows : index to i32
+  %step0 = index.cast %next : i32 to index
+  %step = index.assume %step0 [range(%step0, 1, 4)] : index
+  view.store %n, %s[%step] : i32, view<5xi32>
+  %b = index.cast %base : offset to i32
+  view.store %n, %out[0] : i32, view<4xi32>
+  view.store %next, %out[1] : i32, view<4xi32>
+  view.store %b, %out[2] : i32, view<4xi32>
+  view.store %begin, %out[3] : i32, view<4xi32>
+  kernel.return
+}
+
+command.def @loomify.decode_fixture.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
+  %T = config.get @decode_fixture.capacity : index
+  %base = config.get @decode_fixture.cache_base : offset
+  kernel.launch @decode_fixture.write[%T, %base](%T, %base, %state, %epoch, %selected_ids) : [index, offset](index, offset, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.decode_fixture.decode_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
+  %T = index.constant 1 : index
+  %base = config.get @decode_fixture.cache_base : offset
+  kernel.launch @decode_fixture.write[%T, %base](%T, %base, %state, %epoch, %selected_ids) : [index, offset](index, offset, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @decode_fixture_publish_epoch_id() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%epoch: buffer, %selected: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %s = buffer.view %selected[%zero] : buffer -> view<4xi32>
+  %o = buffer.view %output[%zero] : buffer -> view<4xi32>
+  %v = vector.load %s[0] : view<4xi32> -> vector<4xi32>
+  vector.store %v, %o[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}

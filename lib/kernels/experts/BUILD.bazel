@@ -6,6 +6,8 @@ exports_files([
     "assignment_grouping.loom",
     "common.loom",
     "compressed_f16.loom",
+    "compressed_f32.loom",
+    "situ_decode_rows.loom",
     "formats.loom",
     "grouped_scaled_f16.loom",
     "indexed.loom",

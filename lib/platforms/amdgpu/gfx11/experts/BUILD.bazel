@@ -1,8 +1,13 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["compressed_mma.loom"])
+exports_files([
+    "compressed_mma.loom",
+    "compressed_decode.loom",
+])
 
 filegroup(
     name = "sources",
@@ -10,4 +15,22 @@ filegroup(
         "compressed_mma.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
     ],
+)
+
+filegroup(
+    name = "decode_sources",
+    srcs = [
+        "compressed_decode.loom",
+        "//lib/platforms/amdgpu/gfx11/vector:sources",
+        "//lib/kernels/experts:compressed_f32.loom",
+        "//lib/kernels/experts:nvfp4.loom",
+        "//lib/kernels/experts:situ.loom",
+        "//lib/kernels/experts:situ_decode_rows.loom",
+        "//lib/kernels/projection:q8_values.loom",
+    ],
+)
+
+loom_merge(
+    name = "decode_implementation",
+    srcs = [":decode_sources"],
 )

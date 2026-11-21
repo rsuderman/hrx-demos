@@ -1,0 +1,32 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+kernel.decl @llm.platform.experts.situ_gate_up_decode() launch(%nv: i1, %raw: i1, %count: buffer, %ids: buffer, %input: buffer, %outer: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.platform.experts.situ_down_decode() launch(%nv: i1, %count: buffer, %ids: buffer, %input: buffer, %outer: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.experts.combine_decode() launch(%count: buffer, %ids: buffer, %weights: buffer, %input: buffer, %output: buffer)
+
+template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
+
+template.decl @llm.ffn.direct_situ_experts(%nv: i1, %G: index, %D: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate_up: view<[%G]xi8>, %down: view<[%D]xi8>, %gate_up_scale: buffer, %down_scale: buffer, %output: buffer)
+
+template.def<@llm.ffn.direct_situ_experts> @direct_situ_experts(%nv: i1, %G: index, %D: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate_up: view<[%G]xi8>, %down: view<[%D]xi8>, %gate_up_scale: buffer, %down_scale: buffer, %output: buffer) {
+  %gn = index.constant 382205952 : index
+  %gq = index.constant 721944576 : index
+  %dn = index.constant 191102976 : index
+  %dq = index.constant 360972288 : index
+  %expected_g = scf.select %nv, %gn, %gq : index
+  %expected_d = scf.select %nv, %dn, %dq : index
+  %one = index.constant 1 : index
+  template.apply<@llm.projection.contract>(%G, %expected_g, %one, %one, %one, %one) : (index, index, index, index, index, index)
+  template.apply<@llm.projection.contract>(%D, %expected_d, %one, %one, %one, %one) : (index, index, index, index, index, index)
+  %fused = scalar.constant false : i1
+  %a_bytes = index.constant 36864 : offset
+  %d_bytes = index.constant 73728 : offset
+  %a = buffer.alloca<global> align(256) %a_bytes : buffer
+  %d = buffer.alloca<global> align(256) %d_bytes : buffer
+  kernel.launch @llm.platform.experts.situ_gate_up_decode(%nv, %fused, %count, %ids, %input, %gate_up_scale, %gate_up, %a) : (i1, i1, buffer, buffer, buffer, buffer, view<[%G]xi8>, buffer)
+  kernel.launch @llm.platform.experts.situ_down_decode(%nv, %count, %ids, %a, %down_scale, %down, %d) : (i1, buffer, buffer, buffer, buffer, view<[%D]xi8>, buffer)
+  kernel.launch @llm.experts.combine_decode(%count, %ids, %weights, %d, %output) : (buffer, buffer, buffer, buffer, buffer)
+  template.return
+}

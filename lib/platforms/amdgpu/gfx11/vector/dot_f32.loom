@@ -1,0 +1,26 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Keep lane-local accumulation separate from the collective finalization.
+func.def public inline @llm.platform.gfx11.dot32_f32_accumulate(%lhs: vector<32xf32>, %rhs: vector<32xf32>, %initial: f32) -> (f32) {
+  %result = vector.dotf<reassoc|contract> %lhs, %rhs, %initial : vector<32xf32>, vector<32xf32>, f32
+  func.return %result : f32
+}
+
+func.def public inline @llm.platform.gfx11.dot_f32_subgroup_sum(%local: f32) -> (f32) {
+  %sum = kernel.subgroup.reduce<addf> %local : f32
+  func.return %sum : f32
+}
+
+template.decl @llm.platform.gfx11.dot_f32_wave_sum(%waves: index, %partials: view<[%waves]x8xf32>, %row: index) -> (f32)
+
+template.def<@llm.platform.gfx11.dot_f32_wave_sum> @gfx11_dot_f32_wave_sum(%waves: index, %partials: view<[%waves]x8xf32>, %row: index) -> (f32) where [range(%waves, 1, 4), range(%row, 0, 7)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %sum = scf.for %w = [%zero to %waves step %one](%acc = %zero_f : f32) -> (f32) {
+    %value = view.load %partials[%w, %row] : view<[%waves]x8xf32> -> f32
+    %next = scalar.addf %acc, %value : f32
+    scf.yield %next : f32
+  }
+  template.return %sum : f32
+}

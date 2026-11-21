@@ -35,7 +35,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, publisher_symbol = None, source_facts_symbol = None):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, publisher_symbol = None, source_facts_symbol = None, specialized_decode = False):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
@@ -50,8 +50,8 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, arch
         unsupported = unsupported,
         publisher_symbol = publisher_symbol or family + "_publish_epoch_id",
         source_facts_symbol = source_facts_symbol,
-        roots = ["generated." + family + "_epoch"],
-        decode_root = None,
+        roots = ["generated." + family + "_epoch"] + (["generated." + family + "_decode_epoch"] if specialized_decode else []),
+        decode_root = "generated." + family + "_decode_epoch" if specialized_decode else None,
         products = ["//lib/architectures/" + family + ":" + name for name in ["implementation", "prepare_library", "execution"]],
         ordinary = True,
     )
@@ -194,8 +194,8 @@ func.def public inline @ordinary.unsupported() -> (buffer) {
 }
 '''.replace("ROOT_HEX", _hex_ascii(entry.roots[0])).replace("DIAGNOSTIC_HEX", _hex_ascii(entry.unsupported))
 
-def _epoch(entry):
-    return _BANNER + """command.decl @loomify.FAMILY.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer)
+def _epoch(entry, decode = False):
+    source = _BANNER + """command.decl @loomify.FAMILY.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer)
 kernel.decl @PUBLISHER() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 command.def public @generated.FAMILY_epoch() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
   %selected_bytes = index.constant 16 : offset
@@ -205,6 +205,11 @@ command.def public @generated.FAMILY_epoch() launch(%parameters: buffer, %residu
   command.return
 }
 """.replace("FAMILY", entry.family).replace("PUBLISHER", entry.publisher_symbol)
+
+    if decode:
+        source = source.replace("@loomify." + entry.family + ".model", "@loomify." + entry.family + ".decode_model")
+        source = source.replace("@generated." + entry.family + "_epoch", "@generated." + entry.family + "_decode_epoch")
+    return source
 
 def _control(entry):
     slots = {
@@ -252,6 +257,9 @@ def ordinary_products(entry):
     _write_loom(name = "ordinary_epoch_source", out = "generated_epoch.loom", content = _epoch(entry))
     _write_loom(name = "ordinary_control_source", out = "generated_control_core.loom", content = _control(entry))
     architecture_srcs = entry.architecture_srcs + [":ordinary_epoch_source"]
+    if entry.decode_root:
+        _write_loom(name = "ordinary_decode_epoch_source", out = "generated_decode_epoch.loom", content = _epoch(entry, decode = True))
+        architecture_srcs.append(":ordinary_decode_epoch_source")
     native.filegroup(name = "architecture_sources", srcs = architecture_srcs)
     srcs = architecture_srcs + entry.implementation_srcs
     loom_merge(name = "implementation", srcs = srcs)

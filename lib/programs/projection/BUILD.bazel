@@ -71,6 +71,7 @@ filegroup(
     srcs = [
         "q8_matrix.loom",
         "//lib/kernels/projection:q8_f16_staging.loom",
+        "//lib/kernels/projection:q8_values.loom",
     ],
 )
 

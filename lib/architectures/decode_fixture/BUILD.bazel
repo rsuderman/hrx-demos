@@ -1,0 +1,47 @@
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:model_assembly.bzl", "ordinary_products")
+load(":assembly.bzl", "DECODE_ENTRY")
+
+package(default_visibility = ["//visibility:private"])
+
+ordinary_products(DECODE_ENTRY)
+
+[loom_merge(
+    name = "provider_" + format,
+    testonly = True,
+    srcs = [":architecture_sources"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "checks_t" + str(t),
+    testonly = True,
+    srcs = [
+        "testing/fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["checks_t" + str(t) + ".loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location testing/fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) " + str(t) + " $@",
+) for t in [
+    1,
+    128,
+    512,
+]]
+
+[loom_checks(
+    name = "shell_t" + str(t),
+    checks = [":checks_t" + str(t)],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for t in [
+    1,
+    128,
+    512,
+]]

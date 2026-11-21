@@ -141,7 +141,18 @@ filegroup(
         "//lib/kernels/experts:situ.loom",
         "//lib/kernels/experts:situ_rows.loom",
         "//lib/kernels/projection:q8_f16_staging.loom",
+        "//lib/kernels/projection:q8_values.loom",
         "//lib/kernels/projection:scaled_f16_policy.loom",
+        "//lib/programs/projection:contract.loom",
+    ],
+)
+
+exports_files(["direct_situ_experts.loom"])
+
+filegroup(
+    name = "direct_situ_experts_sources",
+    srcs = [
+        "direct_situ_experts.loom",
         "//lib/programs/projection:contract.loom",
     ],
 )

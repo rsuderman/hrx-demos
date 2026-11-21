@@ -1,5 +1,7 @@
 load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary", "iree_cc_library")
 load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+load("//build_tools:model_assembly.bzl", "native_registry")
+load("//lib/architectures/decode_fixture:assembly.bzl", "DECODE_ENTRY", "DEFAULT_ENTRY")
 
 package(default_visibility = ["//visibility:private"])
 # Copyright 2026 AMD ROCm™ Software
@@ -562,6 +564,36 @@ cc_test(
         "//lib/loomify:configuration",
         "//lib/loomify:gguf_model_builder",
         "//tools/model:model_descriptor",
+        "@googletest//:gtest_main",
+    ],
+)
+
+native_registry(
+    name = "decode_fixture_registry",
+    entries = [
+        DECODE_ENTRY,
+        DEFAULT_ENTRY,
+    ],
+)
+
+cc_test(
+    name = "ordinary_decode_registry_test",
+    size = "small",
+    srcs = [
+        "ordinary_decode_registry_test.cc",
+        "assembly_registry.cc",
+        "assembly_registry.h",
+    ],
+    copts = [
+        "-std=c++17",
+        "-include",
+        "lib/loomify/testing/assembly_registry.h",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:architecture_selection",
+        "//lib/loomify:architecture_types",
+        "//lib/serving:library_resources",
         "@googletest//:gtest_main",
     ],
 )

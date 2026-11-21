@@ -69,6 +69,7 @@ iree_cc_library(
     visibility = [
         "//lib/text/testing:__pkg__",
         "//lib/loomify:__pkg__",
+        "//lib/loomify/testing:__pkg__",
         "//tools/loomify-gguf:__pkg__",
     ],
 )
