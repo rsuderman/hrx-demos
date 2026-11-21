@@ -241,6 +241,7 @@ cc_test(
         "//lib/programs/projection/testing:ffn_capability_config",
     ],
     linkstatic = True,
+    shard_count = 2,
     deps = [
         "//lib/loomify:native_linking",
         "@googletest//:gtest",
