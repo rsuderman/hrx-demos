@@ -608,10 +608,12 @@ INSTANTIATE_TEST_SUITE_P(ActualOperations, ProjectionMaterializationTest,
                          ::testing::Combine(::testing::ValuesIn(Inputs()),
                                             ::testing::Bool()));
 
-TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
+class ProjectionComponents : public ::testing::TestWithParam<bool> {};
+TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
   // Each input is already independently merged. Supplying configuration here
   // exercises actual cross-product references, not a flattened source closure.
-  for (bool bytecode : {false, true}) {
+  const bool bytecode = GetParam();
+  {
     SCOPED_TRACE(bytecode);
     loomc_target_environment_t *raw_environment = nullptr;
     auto status = loomc_target_environment_create_amdgpu(
@@ -881,4 +883,8 @@ TEST(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
     }
   }
 }
+INSTANTIATE_TEST_SUITE_P(Forms, ProjectionComponents, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
+                           return info.param ? "Bytecode" : "Source";
+                         });
 } // namespace

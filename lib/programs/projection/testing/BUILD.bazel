@@ -66,6 +66,7 @@ cc_test(
         "//lib/programs/projection:prepared_rows_text",
     ],
     linkstatic = True,
+    shard_count = 2,
     deps = [
         "//lib/loomify:native_linking",
         "@googletest//:gtest",
