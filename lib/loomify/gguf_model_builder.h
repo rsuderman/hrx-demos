@@ -72,8 +72,9 @@ public:
   // and may outlive this configuration and caller's context/workspace
   // references.
   bool BuildModule(loomc_context_t *, loomc_workspace_t *,
-                   std::unique_ptr<BuiltGgufModule> *out,
-                   std::string *error) const;
+                   std::unique_ptr<BuiltGgufModule> *out, std::string *error,
+                   bool *resources_unavailable = nullptr,
+                   bool *internal_error = nullptr) const;
   // Uses the package options copied by Configure. Numerical and companion LINK
   // consume the prepared sources, without deriving configuration again.
   bool WritePackage(loomc_context_t *, loomc_workspace_t *,

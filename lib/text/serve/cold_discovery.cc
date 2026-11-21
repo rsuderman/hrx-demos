@@ -300,17 +300,19 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
            {&input, &renderer},
            {&format_selector, &selector},
            {&adaptation, &adaptation_selector}})
-    if (!PreparedTemplate::Prepare(*generated, options.helper_root,
-                                   options.scratch_parent, options.bytecode,
-                                   prepared, &error))
+    if (!PreparedTemplate::Prepare(
+            *generated, options.helper_root, options.scratch_parent,
+            options.bytecode, prepared, &error, nullptr,
+            options.resources_unavailable, options.internal_error))
       return Fail(source, source_name, 0,
                   "cannot prepare compiled template analysis: " + error,
                   diagnostic);
 
   std::unique_ptr<PreparedTemplate> effort_selector;
-  if (!PreparedTemplate::Prepare(generated, options.helper_root,
-                                 options.scratch_parent, options.bytecode,
-                                 &effort_selector, &error))
+  if (!PreparedTemplate::Prepare(
+          generated, options.helper_root, options.scratch_parent,
+          options.bytecode, &effort_selector, &error, nullptr,
+          options.resources_unavailable, options.internal_error))
     return Fail(source, source_name, guard.offset,
                 "cannot prepare source effort guard: " + error, diagnostic);
   bool found = false;

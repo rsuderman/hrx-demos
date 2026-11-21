@@ -13,7 +13,10 @@ namespace hrx::loomify_gguf {
 namespace {
 template <class T, void (*Release)(T *)>
 using Owner = std::unique_ptr<T, decltype(Release)>;
-bool Status(loomc_status_t status, std::string *error) {
+bool Status(loomc_status_t status, std::string *error,
+            bool *internal_error = nullptr) {
+  if (!loomc_status_is_ok(status) && internal_error)
+    *internal_error = true;
   const bool ok = loomc_status_is_ok(status);
   if (!ok && error) {
     auto message = loomc_status_message(status);
@@ -42,7 +45,8 @@ bool LinkNumericalProducts(loomc_context_t *context,
                            const std::string &configuration,
                            const ArchitectureFiles &architecture,
                            const PlatformFiles &platform, loomc_module_t **out,
-                           std::string *error, bool retain_source_identity) {
+                           std::string *error, bool retain_source_identity,
+                           bool *resources_unavailable, bool *internal_error) {
   const auto fail = [&](const char *reason) {
     if (error)
       *error = std::string("numerical composition for ") + architecture.family +
@@ -85,7 +89,8 @@ bool LinkNumericalProducts(loomc_context_t *context,
   if (retain_source_identity)
     roots.push_back("loomify.source_identity");
   return LinkConfiguredProducts(context, workspace, configuration, paths, roots,
-                                true, out, error);
+                                true, out, error, resources_unavailable,
+                                internal_error);
 }
 bool LinkConfiguredProducts(loomc_context_t *context,
                             loomc_workspace_t *workspace,
@@ -93,16 +98,17 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                             const std::vector<std::string> &product_paths,
                             const std::vector<const char *> &roots,
                             bool normalize_numerical, loomc_module_t **out,
-                            std::string *error) {
+                            std::string *error, bool *resources_unavailable,
+                            bool *internal_error) {
   if (!context || !workspace || !out || roots.empty()) {
     if (error)
       *error = "native link requires context, workspace, roots and output";
     return false;
   }
   loomc_module_t *raw_linked = nullptr;
-  if (!hrx::loom::LinkConfiguredProducts(context, workspace, configuration,
-                                         product_paths, roots, &raw_linked,
-                                         error))
+  if (!hrx::loom::LinkConfiguredProducts(
+          context, workspace, configuration, product_paths, roots, &raw_linked,
+          error, resources_unavailable, internal_error))
     return false;
   Owner<loomc_module_t, loomc_module_release> linked(raw_linked,
                                                      loomc_module_release);
@@ -116,6 +122,8 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     // template providers remain needed while family applications are pending.
     const auto *pass_files = materialize_source_create();
     if (materialize_source_size() != 1) {
+      if (resources_unavailable)
+        *resources_unavailable = true;
       if (error)
         *error = "native materialization asset is missing";
       return false;
@@ -131,7 +139,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     loomc_source_t *raw_pass_source = nullptr;
     if (!Status(loomc_source_create(&pass_source_options,
                                     loomc_allocator_system(), &raw_pass_source),
-                error))
+                error, internal_error))
       return false;
     Owner<loomc_source_t, loomc_source_release> pass_source(
         raw_pass_source, loomc_source_release);
@@ -143,7 +151,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     Owner<loomc_module_t, loomc_module_release> pass_module(
         raw_pass_module, loomc_module_release);
     result.reset(raw_result);
-    if (!Status(status, error) || !Result(result.get(), error))
+    if (!Status(status, error, internal_error) || !Result(result.get(), error))
       return false;
     loomc_pass_program_t *raw_passes = nullptr;
     raw_result = nullptr;
@@ -153,17 +161,18 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     Owner<loomc_pass_program_t, loomc_pass_program_release> passes(
         raw_passes, loomc_pass_program_release);
     result.reset(raw_result);
-    if (!Status(status, error) || !Result(result.get(), error))
+    if (!Status(status, error, internal_error) || !Result(result.get(), error))
       return false;
     raw_result = nullptr;
     status =
         loomc_pass_program_run(passes.get(), workspace, linked.get(), nullptr,
                                loomc_allocator_system(), &raw_result);
     result.reset(raw_result);
-    if (!Status(status, error) || !Result(result.get(), error))
+    if (!Status(status, error, internal_error) || !Result(result.get(), error))
       return false;
   }
-  if (!hrx::loom::RequireRootDefinitions(context, linked.get(), roots, error))
+  if (!hrx::loom::RequireRootDefinitions(context, linked.get(), roots, error,
+                                         internal_error))
     return false;
   *out = linked.release();
   if (error)

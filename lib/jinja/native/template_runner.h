@@ -33,7 +33,9 @@ public:
                       const std::string &scratch_parent, bool bytecode,
                       std::unique_ptr<PreparedTemplate> *out,
                       std::string *error,
-                      const iree_tokenizer_t *tokenizer = nullptr);
+                      const iree_tokenizer_t *tokenizer = nullptr,
+                      bool *resources_unavailable = nullptr,
+                      bool *internal_error = nullptr);
 
   // Invokes the same prepared program. Copies result bytes before releasing VM
   // variants, including when the return aliases an argument. Failure preserves

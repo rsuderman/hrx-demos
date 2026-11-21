@@ -350,6 +350,7 @@ iree_cc_library(
     hdrs = ["linking.h"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//tools/loomify-gguf:__pkg__",
         "//lib/text/serve/testing:__pkg__",
         "//lib/architectures:__subpackages__",
         "//lib/kernels/embedding/testing:__pkg__",
@@ -446,6 +447,7 @@ iree_cc_library(
     hdrs = ["chat_policy.h"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//tools/loomify-gguf:__pkg__",
         "//lib/text/serve/testing:__pkg__",
         "//lib/loomify:__subpackages__",
         "//lib/serving/testing:__pkg__",

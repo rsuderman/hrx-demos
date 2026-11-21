@@ -210,7 +210,9 @@ bool GgufModelBuilder::ConfigureNumerical(
 bool GgufConfiguration::BuildModule(loomc_context_t *context,
                                     loomc_workspace_t *workspace,
                                     std::unique_ptr<BuiltGgufModule> *out,
-                                    std::string *error) const {
+                                    std::string *error,
+                                    bool *resources_unavailable,
+                                    bool *internal_error) const {
   std::string ignored_error;
   if (!error)
     error = &ignored_error;
@@ -224,7 +226,8 @@ bool GgufConfiguration::BuildModule(loomc_context_t *context,
   if (!LinkNumericalProducts(context, workspace, impl_->options.library_root,
                              impl_->numerical.source, architecture,
                              *impl_->platform, &module, error,
-                             !impl_->members.empty()))
+                             !impl_->members.empty(), resources_unavailable,
+                             internal_error))
     return false;
   auto built_impl = std::make_unique<BuiltGgufModule::Impl>();
   built_impl->module.reset(module);

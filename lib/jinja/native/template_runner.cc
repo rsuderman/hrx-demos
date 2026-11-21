@@ -51,11 +51,15 @@ bool CompilerOk(loomc_status_t status, std::string *error) {
 }
 
 bool ResolveHelpers(const GeneratedTemplate &generated, const std::string &root,
-                    std::vector<std::string> *out, std::string *error) {
+                    std::vector<std::string> *out, std::string *error,
+                    bool *resources_unavailable, bool *internal_error) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  if (root.empty() || !fs::is_directory(root, ec) || ec)
+  if (root.empty() || !fs::is_directory(root, ec) || ec) {
+    if (resources_unavailable)
+      *resources_unavailable = true;
     return Fail("template helper root must be an existing directory", error);
+  }
   for (const auto &helper : generated.helper_requirements) {
     const fs::path relative(helper);
     if (relative.empty() || relative.is_absolute() || relative.has_root_path())
@@ -67,8 +71,11 @@ bool ResolveHelpers(const GeneratedTemplate &generated, const std::string &root,
     // root authorizes those resources; template source never supplies paths.
     const fs::path path = fs::path(root) / relative;
     ec.clear();
-    if (!fs::is_regular_file(path, ec) || ec)
+    if (!fs::is_regular_file(path, ec) || ec) {
+      if (resources_unavailable)
+        *resources_unavailable = true;
       return Fail("missing template helper resource: " + path.string(), error);
+    }
     out->push_back(path.string());
   }
   return true;
@@ -93,12 +100,16 @@ struct PreparedTemplate::Impl {
   bool Initialize(const GeneratedTemplate &generated,
                   const std::string &helper_root,
                   const std::string &scratch_parent, bool bytecode,
-                  std::string *error, const iree_tokenizer_t *tokenizer) {
+                  std::string *error, const iree_tokenizer_t *tokenizer,
+                  bool *resources_unavailable, bool *internal_error) {
     if (generated.source.empty() || generated.entrypoint.empty())
       return Fail("template source and entrypoint must be nonempty", error);
     std::vector<std::string> helpers;
-    if (!ResolveHelpers(generated, helper_root, &helpers, error))
+    if (!ResolveHelpers(generated, helper_root, &helpers, error,
+                        resources_unavailable, internal_error))
       return false;
+    if (internal_error)
+      *internal_error = true;
     std::error_code ec;
     if (scratch_parent.empty() ||
         !std::filesystem::is_directory(scratch_parent, ec) || ec)
@@ -129,15 +140,21 @@ struct PreparedTemplate::Impl {
                                            &workspace),
                     error))
       return false;
+    if (internal_error)
+      *internal_error = false;
     const std::vector<const char *> roots{generated.entrypoint.c_str()};
     loomc_module_t *raw_linked = nullptr;
-    if (!hrx::loom::LinkConfiguredProducts(context, workspace, generated.source,
-                                           helpers, roots, &raw_linked, error))
+    if (!hrx::loom::LinkConfiguredProducts(
+            context, workspace, generated.source, helpers, roots, &raw_linked,
+            error, resources_unavailable, internal_error))
       return false;
     std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> linked(
         raw_linked, loomc_module_release);
-    if (!hrx::loom::RequireRootDefinitions(context, linked.get(), roots, error))
+    if (!hrx::loom::RequireRootDefinitions(context, linked.get(), roots, error,
+                                           internal_error))
       return false;
+    if (internal_error)
+      *internal_error = true;
     loomc_module_serialize_options_t options{};
     options.format =
         bytecode ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT;
@@ -181,6 +198,8 @@ struct PreparedTemplate::Impl {
         iree_vm_module_span_from_array(libraries), &report,
         iree_allocator_system(), &program);
     if (!RuntimeOk(status, error)) {
+      if (internal_error && report.diagnostic_count)
+        *internal_error = false;
       if (error)
         for (iree_host_size_t i = 0; i < report.diagnostic_count; ++i) {
           const auto &entry = report.diagnostics[i];
@@ -216,16 +235,21 @@ bool PreparedTemplate::Prepare(const GeneratedTemplate &generated,
                                const std::string &scratch_parent, bool bytecode,
                                std::unique_ptr<PreparedTemplate> *out,
                                std::string *error,
-                               const iree_tokenizer_t *tokenizer) {
+                               const iree_tokenizer_t *tokenizer,
+                               bool *resources_unavailable,
+                               bool *internal_error) {
   if (error)
     error->clear();
   if (!out)
     return Fail("template output must not be null", error);
   std::unique_ptr<PreparedTemplate> prepared(new PreparedTemplate());
   if (!prepared->impl_->Initialize(generated, helper_root, scratch_parent,
-                                   bytecode, error, tokenizer))
+                                   bytecode, error, tokenizer,
+                                   resources_unavailable, internal_error))
     return false;
   *out = std::move(prepared);
+  if (internal_error)
+    *internal_error = false;
   return true;
 }
 

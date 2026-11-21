@@ -17,6 +17,8 @@ struct TemplateAnalysisOptions {
   std::string helper_root;
   std::string scratch_parent;
   bool bytecode = false;
+  bool *resources_unavailable = nullptr;
+  bool *internal_error = nullptr;
 };
 
 // Cold native discovery facts, not request-option admission rules. Effort bits

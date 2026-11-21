@@ -4,12 +4,16 @@
 #include "loomc/link.h"
 #include "loomc/link_index.h"
 #include <memory>
+#include <fstream>
 
 namespace hrx::loom {
 namespace {
 template <class T, void (*Release)(T *)>
 using Owner = std::unique_ptr<T, decltype(Release)>;
-bool Status(loomc_status_t status, std::string *error) {
+bool Status(loomc_status_t status, std::string *error,
+            bool *internal_error = nullptr) {
+  if (!loomc_status_is_ok(status) && internal_error)
+    *internal_error = true;
   const bool ok = loomc_status_is_ok(status);
   if (!ok && error) {
     auto message = loomc_status_message(status);
@@ -35,19 +39,19 @@ bool Result(loomc_result_t *result, std::string *error) {
 bool RequireRootDefinitions(loomc_context_t *context,
                             const loomc_module_t *module,
                             const std::vector<const char *> &roots,
-                            std::string *error) {
+                            std::string *error, bool *internal_error) {
   // Native LINK permits declaration-only global roots in relocatable modules.
   // This constructor promises concrete requested outputs, including data roots.
   loomc_link_index_builder_t *raw_builder = nullptr;
   if (!Status(loomc_link_index_builder_allocate(
                   context, nullptr, loomc_allocator_system(), &raw_builder),
-              error))
+              error, internal_error))
     return false;
   Owner<loomc_link_index_builder_t, loomc_link_index_builder_free> builder(
       raw_builder, loomc_link_index_builder_free);
   if (!Status(loomc_link_index_builder_add_module(builder.get(), module,
                                                   nullptr, nullptr),
-              error))
+              error, internal_error))
     return false;
   loomc_link_index_t *raw_index = nullptr;
   loomc_result_t *raw_result = nullptr;
@@ -57,7 +61,7 @@ bool RequireRootDefinitions(loomc_context_t *context,
       raw_index, loomc_link_index_release);
   Owner<loomc_result_t, loomc_result_release> result(raw_result,
                                                      loomc_result_release);
-  if (!Status(status, error) || !Result(result.get(), error))
+  if (!Status(status, error, internal_error) || !Result(result.get(), error))
     return false;
   for (const char *root : roots) {
     loomc_link_index_symbol_t symbol{};
@@ -78,7 +82,8 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                             const std::string &configuration,
                             const std::vector<std::string> &product_paths,
                             const std::vector<const char *> &roots,
-                            loomc_module_t **out, std::string *error) {
+                            loomc_module_t **out, std::string *error,
+                            bool *resources_unavailable, bool *internal_error) {
   if (!context || !workspace || !out || roots.empty()) {
     if (error)
       *error = "native link requires context, workspace, roots and output";
@@ -94,7 +99,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   loomc_source_t *raw_source = nullptr;
   if (!Status(loomc_source_create(&source_options, loomc_allocator_system(),
                                   &raw_source),
-              error))
+              error, internal_error))
     return false;
   Owner<loomc_source_t, loomc_source_release> source(raw_source,
                                                      loomc_source_release);
@@ -107,7 +112,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                                                      loomc_module_release);
   Owner<loomc_result_t, loomc_result_release> parsed(raw_result,
                                                      loomc_result_release);
-  if (!Status(status, error) || !Result(parsed.get(), error))
+  if (!Status(status, error, internal_error) || !Result(parsed.get(), error))
     return false;
   std::vector<Owner<loomc_module_t, loomc_module_release>> products;
   std::vector<loomc_link_module_provider_t> providers;
@@ -116,6 +121,13 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   providers.push_back({config.get(), loomc_make_cstring_view("configuration"),
                        LOOMC_LINK_PROVIDER_ROLE_INPUT});
   for (const auto &path : product_paths) {
+    if (!std::ifstream(path, std::ios::binary)) {
+      if (resources_unavailable)
+        *resources_unavailable = true;
+      if (error)
+        *error = "cannot read selected Loom resource: " + path;
+      return false;
+    }
     loomc_module_t *raw_product = nullptr;
     raw_result = nullptr;
     status = loomc_module_deserialize_from_path(
@@ -124,7 +136,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     products.emplace_back(raw_product, loomc_module_release);
     Owner<loomc_result_t, loomc_result_release> loaded(raw_result,
                                                        loomc_result_release);
-    if (!Status(status, error) || !Result(loaded.get(), error))
+    if (!Status(status, error, internal_error) || !Result(loaded.get(), error))
       return false;
     providers.push_back({products.back().get(),
                          loomc_make_cstring_view(path.c_str()),
@@ -133,7 +145,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   loomc_linker_t *raw_linker = nullptr;
   if (!Status(loomc_linker_create(context, nullptr, loomc_allocator_system(),
                                   &raw_linker),
-              error))
+              error, internal_error))
     return false;
   Owner<loomc_linker_t, loomc_linker_release> linker(raw_linker,
                                                      loomc_linker_release);
@@ -157,7 +169,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                                                      loomc_module_release);
   Owner<loomc_result_t, loomc_result_release> result(raw_result,
                                                      loomc_result_release);
-  if (!Status(status, error) || !Result(result.get(), error))
+  if (!Status(status, error, internal_error) || !Result(result.get(), error))
     return false;
   *out = linked.release();
   if (error)
