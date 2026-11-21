@@ -4071,5 +4071,226 @@ TEST(TextFormatAnalysisTest,
   }
 }
 
+const std::string kRecursiveArgumentMacro =
+    R"JINJA({%- macro format_argument(argument, escape_keys=True) -%}
+    {%- if argument is none -%}
+        {{- 'null' -}}
+    {%- elif argument is string -%}
+        {{- '<|"|>' + argument + '<|"|>' -}}
+    {%- elif argument is boolean -%}
+        {{- 'true' if argument else 'false' -}}
+    {%- elif argument is mapping -%}
+        {{- '{' -}}
+        {%- set ns = namespace(found_first=false) -%}
+        {%- for key, value in argument | dictsort -%}
+            {%- if ns.found_first %},{% endif -%}
+            {%- set ns.found_first = true -%}
+            {%- if escape_keys -%}
+                {{- '<|"|>' + key + '<|"|>' -}}
+            {%- else -%}
+                {{- key -}}
+            {%- endif -%}
+            :{{- format_argument(value, escape_keys=escape_keys) -}}
+        {%- endfor -%}
+        {{- '}' -}}
+    {%- elif argument is sequence -%}
+        {{- '[' -}}
+        {%- for item in argument -%}
+            {{- format_argument(item, escape_keys=escape_keys) -}}
+            {%- if not loop.last %},{% endif -%}
+        {%- endfor -%}
+        {{- ']' -}}
+    {%- else -%}
+        {{- argument -}}
+    {%- endif -%}
+{%- endmacro -%})JINJA";
+
+std::string RecursiveArgumentSource(std::string_view macro,
+                                    std::string_view invocation) {
+  return std::string(macro) +
+         Frame(
+             "{{ m.content }}{% if m.tool_calls %}{% for c in m.tool_calls %}"
+             "{{ '<call>run:' + c.function.name + '{' }}"
+             "{% if c.function.arguments is mapping %}"
+             "{% set state=namespace(first=true) %}"
+             "{% for k,v in c.function.arguments|dictsort %}"
+             "{% if not state.first %},{% endif %}{% set state.first=false %}"
+             "{{ k }}:{{ " +
+             std::string(invocation) +
+             " }}{% endfor %}"
+             "{% elif c.function.arguments is string %}{{ c.function.arguments }}"
+             "{% elif c.function.arguments is none %}"
+             "{% else %}{{ raise_exception('mapping required') }}{% endif %}"
+             "{{ '}<call/>' }}{% endfor %}{% endif %}");
+}
+void ReplaceRecursiveFixture(std::string *text, std::string_view before,
+                             std::string_view after) {
+  size_t position = 0;
+  while ((position = text->find(before, position)) != std::string::npos) {
+    text->replace(position, before.size(), after);
+    position += after.size();
+  }
+}
+TEST(TextFormatAnalysisTest,
+     RecursiveArgumentCodecRetainsOriginalForwardCalls) {
+  for (int variant : {0, 1, 2, 3}) {
+    SCOPED_TRACE(variant);
+    auto macro = kRecursiveArgumentMacro;
+    std::string invocation = "format_argument(v, escape_keys=False)";
+    std::string frame = "<|\"|>";
+    if (variant == 1) {
+      ReplaceRecursiveFixture(&macro, "argument", "payload");
+      ReplaceRecursiveFixture(&macro, "value", "element");
+      ReplaceRecursiveFixture(&macro, "found_first", "seen");
+      invocation = "format_payload(escape_keys=False, payload=v)";
+    } else if (variant == 2) {
+      frame = "<string>";
+      ReplaceRecursiveFixture(&macro, "<|\"|>", frame);
+    } else if (variant == 3) {
+      ReplaceRecursiveFixture(&macro, "escape_keys=True", "escape_keys=False");
+      invocation = "format_argument(v)";
+    }
+    const auto source = RecursiveArgumentSource(macro, invocation);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "recursive-arguments.jinja", {},
+                                  &analysis, &diagnostic))
+        << diagnostic.message;
+    const auto selected = std::find_if(
+        analysis.alternatives.begin(), analysis.alternatives.end(),
+        [](const auto &format) {
+          return format.tools.kind == TextToolKind::JsonLikeMapping;
+        });
+    ASSERT_NE(selected, analysis.alternatives.end());
+    EXPECT_EQ(selected->tools.tagged.value_codec.wire, TextValueWire::JsonLike);
+    EXPECT_EQ(selected->tools.tagged.value_codec.string_open, frame);
+    EXPECT_EQ(selected->tools.tagged.value_codec.string_close, frame);
+    EXPECT_EQ(selected->tools.open, "<call>");
+    EXPECT_EQ(selected->tools.close, "<call/>");
+    EXPECT_EQ(selected->tools.tagged.before_name, "<call>run:");
+    hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+    Template recipe;
+    std::string error;
+    ASSERT_TRUE(builder.Build(*selected, &recipe, &error)) << error;
+    GeneratedTemplate original, retained;
+    ASSERT_TRUE(
+        CompileTemplate(source, "original.jinja", &original, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(CompileTemplateRenderer(source, "retained.jinja", recipe,
+                                        &retained, &diagnostic))
+        << diagnostic.message;
+    for (bool bytecode : {false, true}) {
+      SCOPED_TRACE(bytecode ? "bytecode" : "source");
+      auto reference = PrepareProduct(original, bytecode);
+      auto prepared = PrepareProduct(retained, bytecode);
+      ASSERT_NE(reference, nullptr);
+      ASSERT_NE(prepared, nullptr);
+      for (
+          const char *arguments :
+          {R"({"z":{"b":[null,true,false,3,-2.5,"café\\path\"quote\n"],"a":[]},"a":{}})",
+           "{}", R"("{\"raw\":1}")", "null"}) {
+        SCOPED_TRACE(arguments);
+        const std::string assistant =
+            R"({"role":"assistant","content":"answer","tool_calls":[{"function":{"name":"lookup","arguments":)" +
+            std::string(arguments) + "}}]}";
+        const std::string fields =
+            R"("add_generation_prompt":false,"messages":[)" + assistant + "]";
+        std::string expected, actual;
+        ASSERT_TRUE(reference->Render("{" + fields + "}", &expected, &error))
+            << error;
+        if (std::string_view(arguments) == "null") {
+          // Original history admits NULL. Native generated call recipes admit
+          // STRING/mapping, with JSON null still supported inside their values.
+          EXPECT_EQ(expected,
+                    "<turn>assistant:answer<call>run:lookup{}<call/></turn>");
+          continue;
+        }
+        ASSERT_TRUE(prepared->Render("{" + fields + "," +
+                                         Quote(builder.assistant_binding()) +
+                                         ":" + assistant + "}",
+                                     &actual, &error))
+            << error;
+        EXPECT_EQ(actual, expected);
+      }
+    }
+  }
+}
+TEST(TextFormatAnalysisTest, RecursiveArgumentCodecRejectsUnprovedSource) {
+  for (const auto &[before, after] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"format_argument(value, escape_keys=escape_keys)",
+            "format_argument(argument, escape_keys=escape_keys)"},
+           {"format_argument(item, escape_keys=escape_keys)",
+            "format_argument(argument, escape_keys=escape_keys)"},
+           {"format_argument(value, escape_keys=escape_keys)",
+            "format_argument(value, escape_keys=True)"},
+           {"format_argument(value, escape_keys=escape_keys)",
+            "format_argument(value)"},
+           {"'<|\"|>' + key + '<|\"|>'", "'<|\"|>' + external_key + '<|\"|>'"},
+           {"{{- 'null' -}}", "{{- 'None' -}}"},
+           {"{{- argument -}}", "{{- '' + argument -}}"},
+           {":{{- format_argument(value", ";{{- format_argument(value"},
+           {"elif argument is mapping", "elif argument is sequence"},
+           {"for key, value in argument", "for key, argument in argument"},
+           {"for key, value in argument", "for key, key in argument"},
+           {"<|\"|>", ":"},
+           {"if ns.found_first", "if not ns.found_first"},
+           {"namespace(found_first=false)",
+            "external_namespace(found_first=false)"}}) {
+    SCOPED_TRACE(before);
+    SCOPED_TRACE(after);
+    auto macro = kRecursiveArgumentMacro;
+    ASSERT_NE(macro.find(before), std::string::npos);
+    ReplaceRecursiveFixture(&macro, before, after);
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(
+        RecursiveArgumentSource(macro, "format_argument(v, escape_keys=False)"),
+        "bad-recursive-arguments.jinja", {}, &result, &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+  for (const char *invocation :
+       {"format_argument(v)", "format_argument(v, escape_keys=True)",
+        "format_argument(v, escape_keys=option)",
+        "format_argument(v, extra=False)",
+        "format_argument(v, escape_keys=False, escape_keys=False)"}) {
+    SCOPED_TRACE(invocation);
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(
+        RecursiveArgumentSource(kRecursiveArgumentMacro, invocation),
+        "bad-recursive-binding.jinja", {}, &result, &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+  const auto source = RecursiveArgumentSource(
+      kRecursiveArgumentMacro, "format_argument(v, escape_keys=False)");
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(AnalyzeTextFormat("{% set namespace=external %}" + source,
+                                 "shadowed-constructor.jinja", {}, &result,
+                                 &diagnostic));
+}
+
+TEST(TextFormatAnalysisTest, RecursiveArgumentSeparatorCannotEscapeAnIf) {
+  for (const char *observation :
+       {"{{ state.first }}", "{% set escaped=state %}{{ escaped.first }}"}) {
+    SCOPED_TRACE(observation);
+    auto source = RecursiveArgumentSource(
+        kRecursiveArgumentMacro, "format_argument(v, escape_keys=False)");
+    const std::string initial = "{% set state=namespace(first=true) %}";
+    const auto begin = source.find(initial);
+    ASSERT_NE(begin, std::string::npos);
+    source.insert(begin, "{% if true %}");
+    const auto end =
+        source.find("{% elif c.function.arguments is string %}", begin);
+    ASSERT_NE(end, std::string::npos);
+    source.insert(end, "{% endif %}" + std::string(observation));
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "escaped-separator.jinja", {},
+                                   &result, &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
 } // namespace
 } // namespace hrx::text::analysis

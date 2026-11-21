@@ -33,7 +33,13 @@ enum class TextStartupMode {
   ReasoningOpen = 1,
   ReasoningMayOpen = 2
 };
-enum class TextToolKind { None, JsonEnvelope, TaggedNamed, TaggedKeyValue };
+enum class TextToolKind {
+  None,
+  JsonEnvelope,
+  TaggedNamed,
+  TaggedKeyValue,
+  JsonLikeMapping
+};
 enum class TextJsonArgumentWire { RawJson, Json };
 enum class TextCapture {
   Literal,
@@ -55,6 +61,7 @@ enum class TextCapture {
   RepeatLast,
 };
 enum class TextValueWire {
+  JsonLike,
   RawScalar,
   Json,
   StringElseJson,
@@ -65,6 +72,8 @@ struct TextValueCodec {
   TextValueWire wire = TextValueWire::RawScalar;
   // Observed default-whitespace trimming of the raw scalar branch.
   bool trim = false;
+  // Only JsonLike uses these literal source string boundaries.
+  std::string string_open, string_close;
 };
 
 // A bounded source pattern consumed by output emission. Repeats own the one
@@ -97,6 +106,8 @@ struct TextFormatPart {
   // existing compiler rather than reimplementing JSON/string semantics.
   // For RepeatArguments, this instead retains the resolved source iterator.
   jinja::Expr value_expression;
+  // Owned proof of a retained recursive ArgumentValue invocation.
+  std::optional<TextValueCodec> value_codec;
   std::vector<TextFormatPart> otherwise;
   SourceRange source;
 };

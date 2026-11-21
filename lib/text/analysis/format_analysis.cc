@@ -295,11 +295,18 @@ bool SameErrorStatements(const Template &a, const Template &b) {
       return false;
   return true;
 }
+bool SameCodec(const TextValueCodec &a, const TextValueCodec &b) {
+  return a.wire == b.wire && a.trim == b.trim &&
+         a.string_open == b.string_open && a.string_close == b.string_close;
+}
 bool SameErrorPattern(const Parts &a, const Parts &b) {
   if (a.size() != b.size())
     return false;
   for (size_t i = 0; i < a.size(); ++i)
     if (a[i].capture != b[i].capture || a[i].literal != b[i].literal ||
+        a[i].value_codec.has_value() != b[i].value_codec.has_value() ||
+        (a[i].value_codec &&
+         !SameCodec(*a[i].value_codec, *b[i].value_codec)) ||
         !SameExpressionIgnoringLocations(a[i].predicate, b[i].predicate) ||
         !SameExpressionIgnoringLocations(a[i].value_expression,
                                          b[i].value_expression) ||
@@ -398,8 +405,7 @@ bool SameTaggedSteps(const std::vector<TaggedStep> &a,
     return false;
   for (size_t i = 0; i < a.size(); ++i)
     if (a[i].capture != b[i].capture || a[i].literal != b[i].literal ||
-        a[i].codec.wire != b[i].codec.wire ||
-        a[i].codec.trim != b[i].codec.trim ||
+        !SameCodec(a[i].codec, b[i].codec) ||
         !SameTaggedSteps(a[i].body, b[i].body))
       return false;
   return true;
@@ -553,6 +559,576 @@ bool DescribeTagged(const TextToolFormat &tools,
     return false;
   }
   out->value_codec = *value;
+  return true;
+}
+
+// A finite source proof, not a renderer: recurrence is accepted only for an
+// immediate child with unchanged literal controls. Native Jinja executes it.
+class JsonLikeProof {
+  enum Kind { String, Null, Boolean, Number, List, Map };
+  enum AtomKind { Literal, Value, Key, Bool, Items, Entries, Child };
+  using Atom = std::pair<AtomKind, std::string>;
+  using Atoms = std::vector<Atom>;
+  using Flags = std::map<std::string, bool>;
+
+public:
+  JsonLikeProof(const Node &macro, Flags controls)
+      : macro_(macro), controls_(std::move(controls)) {}
+  bool Run(TextValueCodec *out) {
+    if (macro_.parameters.empty())
+      return false;
+    subject_ = macro_.parameters.front();
+    std::set<std::string> bound{subject_, macro_.text, "namespace", "loop"};
+    for (const auto &control : controls_)
+      bound.insert(control.first);
+    for (const auto &parameter : macro_.parameters)
+      if (parameter == macro_.text || parameter == "namespace" ||
+          parameter == "loop")
+        return false;
+    if (!Syntax(macro_.body, bound, {}))
+      return false;
+    TextValueCodec codec;
+    for (Kind kind : {String, Null, Boolean, Number, List, Map}) {
+      kind_ = kind;
+      Flags flags = controls_;
+      Atoms atoms;
+      if (!Nodes(macro_.body, &flags, &atoms, false))
+        return false;
+      if (kind == String) {
+        if (atoms.size() != 3 || atoms[0].first != Literal ||
+            atoms[1] != Atom{Value, ""} || atoms[2].first != Literal)
+          return false;
+        codec.string_open = atoms[0].second;
+        codec.string_close = atoms[2].second;
+      } else {
+        Atoms expected;
+        if (kind == Null)
+          Add(&expected, Literal, "null");
+        if (kind == Boolean)
+          Add(&expected, Bool);
+        if (kind == Number)
+          Add(&expected, Value);
+        if (kind == List) {
+          Add(&expected, Literal, "[");
+          Add(&expected, Items);
+          Add(&expected, Literal, "]");
+        }
+        if (kind == Map) {
+          Add(&expected, Literal, "{");
+          Add(&expected, Entries);
+          Add(&expected, Literal, "}");
+        }
+        if (atoms != expected)
+          return false;
+      }
+    }
+    auto frame = [](const std::string &value) {
+      return !value.empty() &&
+             std::string("{}[],:-0123456789tfn \t\r\n\"").find(value[0]) ==
+                 std::string::npos;
+    };
+    if (!frame(codec.string_open) || !frame(codec.string_close))
+      return false;
+    codec.wire = TextValueWire::JsonLike;
+    *out = std::move(codec);
+    return true;
+  }
+
+private:
+  static bool Named(const Expr &e, std::string_view name) {
+    return e.kind == Expr::Kind::Name && e.text == name;
+  }
+  static void Add(Atoms *out, AtomKind kind, std::string bytes = {}) {
+    if (kind == Literal && bytes.empty())
+      return;
+    if (kind == Literal && !out->empty() && out->back().first == Literal)
+      out->back().second += bytes;
+    else
+      out->emplace_back(kind, std::move(bytes));
+  }
+  static void AppendAtoms(Atoms *out, const Atoms &values) {
+    for (const auto &value : values)
+      Add(out, value.first, value.second);
+  }
+  // Check all branches, including ones excluded by a literal control. Only
+  // parameters and lexically local loop/namespace values may be captured.
+  bool Syntax(const std::vector<Node> &nodes, std::set<std::string> bound,
+              std::set<std::string> namespaces) const {
+    for (const auto &node : nodes) {
+      bool local = true;
+      jinja::VisitSyntax(node.expression, [&](const Expr &e) {
+        if (e.kind == Expr::Kind::Name && !bound.count(e.text))
+          local = false;
+      });
+      if (!local || node.predicate || !node.defaults.empty())
+        return false;
+      if (node.kind == Node::Kind::Set) {
+        const auto dot = node.text.find('.');
+        if (dot == std::string::npos) {
+          if (bound.count(node.text) ||
+              node.expression.kind != Expr::Kind::Call ||
+              node.expression.args.empty() ||
+              !Named(node.expression.args[0], "namespace"))
+            return false;
+          bound.insert(node.text);
+          namespaces.insert(node.text);
+        } else if (!namespaces.count(node.text.substr(0, dot)))
+          return false;
+      } else if (node.kind == Node::Kind::For) {
+        auto inner = bound;
+        const auto comma = node.text.find(',');
+        for (const auto &name :
+             {node.text.substr(0, comma), comma == std::string::npos
+                                              ? std::string()
+                                              : node.text.substr(comma + 1)}) {
+          if (name.empty())
+            continue;
+          if (bound.count(name) || !inner.insert(name).second)
+            return false;
+        }
+        if (!node.otherwise.empty() ||
+            !Syntax(node.body, std::move(inner), namespaces))
+          return false;
+        continue;
+      } else if (node.kind != Node::Kind::If &&
+                 node.kind != Node::Kind::Output &&
+                 node.kind != Node::Kind::Text)
+        return false;
+      if (!Syntax(node.body, bound, namespaces) ||
+          !Syntax(node.otherwise, bound, namespaces))
+        return false;
+    }
+    return true;
+  }
+  std::optional<bool> Predicate(const Expr &e, const Flags &flags) const {
+    if (e.kind == Expr::Kind::Boolean)
+      return e.text == "true";
+    if (e.kind == Expr::Kind::Name) {
+      const auto it = flags.find(e.text);
+      if (it != flags.end())
+        return it->second;
+    }
+    if (e.kind == Expr::Kind::GetAttr && e.args.size() == 1 &&
+        e.args[0].kind == Expr::Kind::Name) {
+      const auto it = flags.find(e.args[0].text + '.' + e.text);
+      if (it != flags.end())
+        return it->second;
+    }
+    if (e.kind == Expr::Kind::Unary && e.text == "not" && e.args.size() == 1) {
+      if (const auto value = Predicate(e.args[0], flags))
+        return !*value;
+    }
+    if (e.kind == Expr::Kind::Test && e.args.size() == 1 &&
+        Named(e.args[0], subject_)) {
+      if (e.text == "string")
+        return kind_ == String;
+      if (e.text == "none")
+        return kind_ == Null;
+      if (e.text == "boolean")
+        return kind_ == Boolean;
+      if (e.text == "number")
+        return kind_ == Number || kind_ == Boolean;
+      if (e.text == "mapping")
+        return kind_ == Map;
+      if (e.text == "sequence" || e.text == "iterable")
+        return kind_ == String || kind_ == List || kind_ == Map;
+    }
+    return std::nullopt;
+  }
+  bool RecursiveChild(const Expr &call) const {
+    if (child_.empty() || call.args.empty() ||
+        !Named(call.args[0], macro_.text))
+      return false;
+    std::vector<const Expr *> actual(macro_.parameters.size());
+    size_t positional = 0;
+    bool keyword_seen = false;
+    for (size_t i = 1; i < call.args.size(); ++i) {
+      size_t parameter;
+      if (i < call.keywords.size() && !call.keywords[i].empty()) {
+        keyword_seen = true;
+        parameter = std::find(macro_.parameters.begin(),
+                              macro_.parameters.end(), call.keywords[i]) -
+                    macro_.parameters.begin();
+      } else {
+        if (keyword_seen)
+          return false;
+        parameter = positional++;
+      }
+      if (parameter >= actual.size() || actual[parameter])
+        return false;
+      actual[parameter] = &call.args[i];
+    }
+    if (!actual[0] || !Named(*actual[0], child_))
+      return false;
+    const auto first_default =
+        macro_.parameters.size() - macro_.defaults.size();
+    for (size_t p = 1; p < actual.size(); ++p) {
+      const Expr *value = actual[p];
+      if (!value) {
+        if (p < first_default)
+          return false;
+        value = &macro_.defaults[p - first_default];
+        if (value->kind != Expr::Kind::Boolean)
+          return false;
+      }
+      const auto boolean = Predicate(*value, controls_);
+      if (!boolean || *boolean != controls_.at(macro_.parameters[p]))
+        return false;
+    }
+    return true;
+  }
+  bool Expression(const Expr &e, const Flags &flags, Atoms *out) {
+    if (e.kind == Expr::Kind::String) {
+      Add(out, Literal, e.text);
+      return true;
+    }
+    if (Named(e, subject_)) {
+      Add(out, Value);
+      return true;
+    }
+    if (!key_.empty() && Named(e, key_)) {
+      Add(out, Key);
+      return true;
+    }
+    if (e.kind == Expr::Kind::Binary && (e.text == "+" || e.text == "~") &&
+        e.args.size() == 2) {
+      // '+' is not a string coercion for a numeric subject, even if one
+      // literal operand is empty and would disappear from the atom sequence.
+      if (kind_ == Number && e.text == "+")
+        return false;
+      return Expression(e.args[0], flags, out) &&
+             Expression(e.args[1], flags, out);
+    }
+    if (e.kind == Expr::Kind::Conditional && e.args.size() == 3) {
+      if (kind_ == Boolean && Named(e.args[0], subject_) &&
+          e.args[1].kind == Expr::Kind::String && e.args[1].text == "true" &&
+          e.args[2].kind == Expr::Kind::String && e.args[2].text == "false") {
+        Add(out, Bool);
+        return true;
+      }
+      if (const auto choice = Predicate(e.args[0], flags))
+        return Expression(e.args[*choice ? 1 : 2], flags, out);
+      return false;
+    }
+    if (e.kind == Expr::Kind::Call && RecursiveChild(e)) {
+      Add(out, Child);
+      return true;
+    }
+    return false;
+  }
+  bool Nodes(const std::vector<Node> &nodes, Flags *flags, Atoms *out,
+             bool in_loop) {
+    for (const auto &node : nodes) {
+      const auto &e = node.expression;
+      if (node.kind == Node::Kind::Text)
+        Add(out, Literal, node.text);
+      else if (node.kind == Node::Kind::Output) {
+        if (!Expression(e, *flags, out))
+          return false;
+      } else if (node.kind == Node::Kind::If) {
+        const auto choice = Predicate(e, *flags);
+        if (!choice ||
+            !Nodes(*choice ? node.body : node.otherwise, flags, out, in_loop))
+          return false;
+      } else if (node.kind == Node::Kind::Set) {
+        if (!in_loop && e.kind == Expr::Kind::Call && !e.args.empty() &&
+            Named(e.args[0], "namespace") &&
+            node.text.find('.') == std::string::npos) {
+          for (size_t i = 1; i < e.args.size(); ++i) {
+            if (e.args[i].kind != Expr::Kind::Boolean ||
+                i >= e.keywords.size() || e.keywords[i].empty() ||
+                !flags
+                     ->emplace(node.text + '.' + e.keywords[i],
+                               e.args[i].text == "true")
+                     .second)
+              return false;
+          }
+        } else if (in_loop && flags->count(node.text) &&
+                   !controls_.count(node.text) && e.kind == Expr::Kind::Boolean)
+          (*flags)[node.text] = e.text == "true";
+        else
+          return false;
+      } else if (node.kind == Node::Kind::For && !in_loop && !node.predicate &&
+                 node.otherwise.empty()) {
+        if (!Loop(node, flags, out))
+          return false;
+      } else
+        return false;
+    }
+    return true;
+  }
+  bool Loop(const Node &node, Flags *flags, Atoms *out) {
+    if (kind_ == Map) {
+      const auto &e = node.expression;
+      if (e.kind != Expr::Kind::Filter || e.args.size() != 1 ||
+          (e.text != "dictsort" && e.text != "items") ||
+          !Named(e.args[0], subject_))
+        return false;
+      const auto comma = node.text.find(',');
+      if (comma == std::string::npos || comma != node.text.rfind(','))
+        return false;
+      key_ = node.text.substr(0, comma);
+      child_ = node.text.substr(comma + 1);
+    } else if (kind_ == List) {
+      if (!Named(node.expression, subject_) ||
+          node.text.find(',') != std::string::npos)
+        return false;
+      child_ = node.text;
+    } else
+      return false;
+    // A two-state separator has an initial and stable state. Check singleton,
+    // first/middle/last emissions and that another middle step cannot change
+    // it.
+    auto iteration = [&](Flags *state, bool last, Atoms *atoms) {
+      (*state)["loop.last"] = last;
+      return Nodes(node.body, state, atoms, true);
+    };
+    Flags first = *flags, single = *flags;
+    Atoms a, b, c, d;
+    if (!iteration(&single, true, &d) || !iteration(&first, false, &a))
+      return false;
+    Flags middle = first;
+    if (!iteration(&middle, false, &b) || middle != first)
+      return false;
+    Flags last = middle;
+    if (!iteration(&last, true, &c))
+      return false;
+    Atoms item;
+    if (kind_ == Map) {
+      Add(&item, Key);
+      Add(&item, Literal, ":");
+    }
+    Add(&item, Child);
+    Atoms two = a;
+    AppendAtoms(&two, c);
+    Atoms expected = item;
+    Add(&expected, Literal, ",");
+    AppendAtoms(&expected, item);
+    if (d != item || two != expected)
+      return false;
+    Atoms three = a;
+    AppendAtoms(&three, b);
+    AppendAtoms(&three, c);
+    Add(&expected, Literal, ",");
+    AppendAtoms(&expected, item);
+    if (three != expected)
+      return false;
+    // No post-loop value of a flag is assumed for an arbitrary empty/nonempty
+    // loop. A later flag read therefore cannot accidentally prove more source.
+    *flags = controls_;
+    key_.clear();
+    child_.clear();
+    Add(out, kind_ == Map ? Entries : Items);
+    return true;
+  }
+  const Node &macro_;
+  Flags controls_;
+  std::string subject_, key_, child_;
+  Kind kind_ = String;
+};
+
+// Project source type/loop guards only to describe the generated mapping wire.
+// The original parts, including STRING/NULL history arms, remain intact.
+enum class JsonLikeArguments { Mapping, String, Null };
+std::optional<bool> JsonLikePredicate(const Expr &e,
+                                      const TextFormatAnalysis &analysis,
+                                      JsonLikeArguments arguments, bool first,
+                                      bool last) {
+  if (e.kind == Expr::Kind::Boolean)
+    return e.text == "true";
+  if (e.kind == Expr::Kind::Name) {
+    const auto found = analysis.predicate_bindings.find(e.text);
+    if (found != analysis.predicate_bindings.end()) {
+      if (found->second == TextCapture::RepeatFirst)
+        return first;
+      if (found->second == TextCapture::RepeatLast)
+        return last;
+    }
+  }
+  if (e.kind == Expr::Kind::Unary && e.text == "not" && e.args.size() == 1) {
+    if (auto value =
+            JsonLikePredicate(e.args[0], analysis, arguments, first, last))
+      return !*value;
+  }
+  if (e.kind == Expr::Kind::Test && e.args.size() == 1 &&
+      e.args[0].kind == Expr::Kind::Name) {
+    const auto found = analysis.predicate_bindings.find(e.args[0].text);
+    if (found != analysis.predicate_bindings.end() &&
+        found->second == TextCapture::Arguments) {
+      if (e.text == "mapping")
+        return arguments == JsonLikeArguments::Mapping;
+      if (e.text == "string")
+        return arguments == JsonLikeArguments::String;
+      if (e.text == "none")
+        return arguments == JsonLikeArguments::Null;
+      if (e.text == "defined")
+        return true;
+      if (e.text == "undefined")
+        return false;
+    }
+  }
+  return std::nullopt;
+}
+bool JsonLikeSteps(const Parts &parts, const TextFormatAnalysis &analysis,
+                   JsonLikeArguments arguments, bool first, bool last,
+                   std::vector<TaggedStep> *out, bool *rejected) {
+  for (const auto &part : parts) {
+    if (part.capture == TextCapture::Choice) {
+      const auto choice =
+          JsonLikePredicate(part.predicate, analysis, arguments, first, last);
+      if (!choice)
+        return false;
+      if (*choice ? part.HasBodyError() : part.HasOtherwiseError()) {
+        *rejected = true;
+        return true;
+      }
+      if (!JsonLikeSteps(*choice ? part.body : part.otherwise, analysis,
+                         arguments, first, last, out, rejected))
+        return false;
+      if (*rejected)
+        return true;
+    } else if (part.capture == TextCapture::RepeatArguments) {
+      TaggedStep step{part.capture, {}, {}};
+      if (!JsonLikeSteps(part.body, analysis, arguments, first, last,
+                         &step.body, rejected))
+        return false;
+      if (*rejected)
+        return true;
+      out->push_back(std::move(step));
+    } else if (part.capture == TextCapture::Literal ||
+               part.capture == TextCapture::FunctionName ||
+               part.capture == TextCapture::Arguments ||
+               part.capture == TextCapture::ArgumentKey ||
+               part.capture == TextCapture::ArgumentValue) {
+      TaggedStep step{part.capture, part.literal, {}};
+      std::string error;
+      if (part.capture != TextCapture::Literal &&
+          part.capture != TextCapture::Arguments &&
+          !ClassifyTextValueCodec(part, analysis, &step.codec, &error))
+        return false;
+      AppendTaggedStep(std::move(step), out);
+    } else
+      return false;
+  }
+  return true;
+}
+bool SplitJsonLike(const std::vector<TaggedStep> &steps,
+                   TextTaggedFormat *shape,
+                   const std::vector<TaggedStep> **entries) {
+  int position = 0;
+  for (const auto &step : steps) {
+    if (step.capture == TextCapture::Literal)
+      (position == 0   ? shape->before_name
+       : position == 1 ? shape->after_name
+                       : shape->after_arguments) += step.literal;
+    else if (step.capture == TextCapture::FunctionName && position == 0 &&
+             step.codec.wire == TextValueWire::RawScalar && !step.codec.trim)
+      position = 1;
+    else if (step.capture == TextCapture::RepeatArguments && position == 1) {
+      *entries = &step.body;
+      position = 2;
+    } else
+      return false;
+  }
+  return position == 2 && shape->after_name == "{" &&
+         shape->after_arguments.size() > 1 && shape->after_arguments[0] == '}';
+}
+bool DescribeJsonLike(TextToolFormat *tools,
+                      const TextFormatAnalysis &analysis) {
+  std::vector<TaggedStep> singleton;
+  bool rejected = false;
+  if (!JsonLikeSteps(tools->call_body, analysis, JsonLikeArguments::Mapping,
+                     true, true, &singleton, &rejected) ||
+      rejected)
+    return false;
+  TextTaggedFormat shape;
+  const std::vector<TaggedStep> *item = nullptr;
+  if (!SplitJsonLike(singleton, &shape, &item) || !item || item->size() != 3 ||
+      (*item)[0].capture != TextCapture::ArgumentKey ||
+      (*item)[0].codec.wire != TextValueWire::RawScalar ||
+      (*item)[0].codec.trim || (*item)[1].capture != TextCapture::Literal ||
+      (*item)[1].literal != ":" ||
+      (*item)[2].capture != TextCapture::ArgumentValue ||
+      (*item)[2].codec.wire != TextValueWire::JsonLike)
+    return false;
+  shape.value_codec = (*item)[2].codec;
+  auto project = [&](bool first, bool last, std::vector<TaggedStep> *entries) {
+    std::vector<TaggedStep> steps;
+    bool error = false;
+    if (!JsonLikeSteps(tools->call_body, analysis, JsonLikeArguments::Mapping,
+                       first, last, &steps, &error) ||
+        error)
+      return false;
+    TextTaggedFormat candidate;
+    const std::vector<TaggedStep> *body = nullptr;
+    if (!SplitJsonLike(steps, &candidate, &body) || !body ||
+        candidate.before_name != shape.before_name ||
+        candidate.after_name != shape.after_name ||
+        candidate.after_arguments != shape.after_arguments)
+      return false;
+    *entries = *body;
+    return true;
+  };
+  std::vector<TaggedStep> first, middle, last;
+  if (!project(true, false, &first) || !project(false, false, &middle) ||
+      !project(false, true, &last))
+    return false;
+  auto append = [](auto *out, const auto &parts) {
+    for (const auto &part : parts)
+      AppendTaggedStep(part, out);
+  };
+  auto expected = *item;
+  AppendTaggedStep({TextCapture::Literal, ",", {}}, &expected);
+  append(&expected, *item);
+  auto two = first;
+  append(&two, last);
+  if (!SameTaggedSteps(two, expected))
+    return false;
+  AppendTaggedStep({TextCapture::Literal, ",", {}}, &expected);
+  append(&expected, *item);
+  auto three = first;
+  append(&three, middle);
+  append(&three, last);
+  if (!SameTaggedSteps(three, expected))
+    return false;
+  // Non-mapping history may fail, pass raw arguments, or contain an
+  // unconditional mapping loop. It cannot silently change the call envelope.
+  for (auto domain : {JsonLikeArguments::String, JsonLikeArguments::Null}) {
+    std::vector<TaggedStep> history;
+    bool error = false;
+    if (!JsonLikeSteps(tools->call_body, analysis, domain, true, true, &history,
+                       &error))
+      return false;
+    if (error)
+      continue;
+    std::string before, after;
+    int position = 0;
+    for (const auto &step : history) {
+      if (step.capture == TextCapture::Literal)
+        (position ? after : before) += step.literal;
+      else if (step.capture == TextCapture::FunctionName && position == 0 &&
+               step.codec.wire == TextValueWire::RawScalar && !step.codec.trim)
+        position = 1;
+      else if ((step.capture == TextCapture::Arguments ||
+                step.capture == TextCapture::RepeatArguments) &&
+               position == 1 && after == "{")
+        position = 2;
+      else
+        return false;
+    }
+    if (before != shape.before_name ||
+        after != shape.after_name + shape.after_arguments ||
+        (domain == JsonLikeArguments::String && position != 2))
+      return false;
+  }
+  const auto end = shape.before_name.find('>');
+  if (shape.before_name.empty() || shape.before_name[0] != '<' ||
+      end == std::string::npos)
+    return false;
+  tools->open = shape.before_name.substr(0, end + 1);
+  tools->close = shape.after_arguments.substr(1);
+  tools->kind = TextToolKind::JsonLikeMapping;
+  tools->tagged = std::move(shape);
   return true;
 }
 
@@ -4221,6 +4797,7 @@ private:
         const Node &definition = *macro->second;
         const auto prior_bindings = path.bindings;
         std::vector<std::optional<Value>> actuals(definition.parameters.size());
+        Expr invocation = expression;
         size_t positional = 0;
         for (size_t argument = 1; argument < expression.args.size();
              ++argument) {
@@ -4243,6 +4820,7 @@ private:
           // shadowing in this invocation cannot affect another actual.
           actuals[parameter] =
               Resolve(expression.args[argument], path, context);
+          invocation.args[argument] = actuals[parameter]->expression;
         }
         // Free macro captures use the module frame, never a same-spelled
         // message-loop local. Actuals above were evaluated in the caller.
@@ -4256,6 +4834,37 @@ private:
             if (i >= first_default)
               path.bindings[definition.parameters[i]] = Resolve(
                   definition.defaults[i - first_default], path, context);
+          }
+        }
+        const auto subject = definition.parameters.empty()
+                                 ? path.bindings.end()
+                                 : path.bindings.find(definition.parameters[0]);
+        if (subject != path.bindings.end() &&
+            subject->second.origin == Origin::ArgumentValue &&
+            recursive_macros_.count(name) && !prior_bindings.count(name) &&
+            !path.module_bindings.count("namespace") &&
+            !macros_.count("namespace")) {
+          std::map<std::string, bool> controls;
+          for (size_t i = 1; i < definition.parameters.size(); ++i) {
+            const auto value = path.bindings.find(definition.parameters[i]);
+            if (value != path.bindings.end() && value->second.boolean)
+              controls.emplace(definition.parameters[i],
+                               *value->second.boolean);
+          }
+          TextValueCodec codec;
+          if (controls.size() + 1 == definition.parameters.size() &&
+              JsonLikeProof(definition, std::move(controls)).Run(&codec)) {
+            path.bindings = prior_bindings;
+            if (!projection_mode_) {
+              TextFormatPart part;
+              part.capture = TextCapture::ArgumentValue;
+              part.source = Range(expression);
+              part.value_expression = std::move(invocation);
+              part.value_codec = std::move(codec);
+              Append(&path.parts, std::move(part));
+            }
+            macro_stack_.erase(name);
+            return {std::move(path)};
           }
         }
         Context macro_context = context;
@@ -4849,6 +5458,99 @@ private:
     own.insert(context.target_loop);
     return true;
   }
+  // Lower just a private, adjacent first-item separator to loop.first. Treating
+  // its namespace field as request data would discard commas from the recipe.
+  std::vector<Node> ArgumentSeparator(const std::vector<Node> &siblings,
+                                      size_t index, const Path &path) const {
+    if (!index || path.bindings.count("namespace") ||
+        macros_.count("namespace"))
+      return {};
+    const auto &initial = siblings[index - 1], &loop = siblings[index];
+    const auto &e = initial.expression;
+    if (initial.kind != Node::Kind::Set ||
+        initial.text.find('.') != std::string::npos ||
+        path.module_bindings.count(initial.text) ||
+        e.kind != Expr::Kind::Call || e.args.size() != 2 ||
+        e.args[0].kind != Expr::Kind::Name || e.args[0].text != "namespace" ||
+        e.args[1].kind != Expr::Kind::Boolean || e.keywords.size() != 2 ||
+        e.keywords[1].empty() || loop.body.size() < 3 ||
+        !loop.otherwise.empty())
+      return {};
+    const auto field = initial.text + '.' + e.keywords[1];
+    const auto &guard = loop.body[0], &update = loop.body[1];
+    const Expr *condition = &guard.expression;
+    const bool negate = condition->kind == Expr::Kind::Unary &&
+                        condition->text == "not" && condition->args.size() == 1;
+    if (negate)
+      condition = &condition->args[0];
+    const bool value = e.args[1].text == "true";
+    if (guard.kind != Node::Kind::If || Access(*condition) != field ||
+        value != negate || !guard.otherwise.empty() || guard.body.size() != 1 ||
+        update.kind != Node::Kind::Set || update.text != field ||
+        update.expression.kind != Expr::Kind::Boolean ||
+        (update.expression.text == "true") == value)
+      return {};
+    const auto &comma = guard.body[0];
+    if (!((comma.kind == Node::Kind::Text && comma.text == ",") ||
+          (comma.kind == Node::Kind::Output &&
+           comma.expression.kind == Expr::Kind::String &&
+           comma.expression.text == ",")))
+      return {};
+    const auto split = loop.text.find(',');
+    if (loop.text.substr(0, split) == initial.text ||
+        (split != std::string::npos &&
+         loop.text.substr(split + 1) == initial.text))
+      return {};
+    // Require a source-unique local, not merely an unused following sibling.
+    // In particular, an If does not isolate a namespace from its continuation.
+    // Unrelated same-spelled locals conservatively disable this normalization.
+    if (condition->args.empty() ||
+        condition->args[0].kind != Expr::Kind::Name ||
+        condition->args[0].text != initial.text)
+      return {};
+    bool owned = true;
+    const Expr *read = &condition->args[0];
+    jinja::VisitSyntax(
+        ast_.body,
+        [&](const Node &node) {
+          if (&node == &initial || &node == &update)
+            return;
+          if ((node.kind == Node::Kind::Set ||
+               node.kind == Node::Kind::Macro) &&
+              (node.text == initial.text ||
+               node.text.rfind(initial.text + '.', 0) == 0))
+            owned = false;
+          if (node.kind == Node::Kind::Macro &&
+              std::find(node.parameters.begin(), node.parameters.end(),
+                        initial.text) != node.parameters.end())
+            owned = false;
+          if (node.kind == Node::Kind::For) {
+            size_t begin = 0;
+            do {
+              const auto end = node.text.find(',', begin);
+              if (node.text.substr(begin, end == std::string::npos
+                                              ? end
+                                              : end - begin) == initial.text)
+                owned = false;
+              if (end == std::string::npos)
+                break;
+              begin = end + 1;
+            } while (true);
+          }
+        },
+        [&](const Expr &e) {
+          if (e.kind == Expr::Kind::Name && e.text == initial.text &&
+              &e != read)
+            owned = false;
+        });
+    if (!owned)
+      return {};
+    auto body = loop.body;
+    body[0].expression =
+        MakeUnary("not", jinja::MakeMember(Name("loop"), "first"));
+    body.erase(body.begin() + 1);
+    return body;
+  }
   std::vector<Path> Walk(const std::vector<Node> &nodes,
                          std::vector<Path> paths, const Context &context) {
     for (const auto &node : nodes) {
@@ -5152,7 +5854,12 @@ private:
                 "assistant body contains an unsupported repeated semantic sequence");
             continue;
           }
-          auto bodies = Walk(node.body, {std::move(repeated)}, nested);
+          const auto separated =
+              sequence.origin == Origin::ArgumentItems
+                  ? ArgumentSeparator(nodes, &node - nodes.data(), path)
+                  : std::vector<Node>{};
+          auto bodies = Walk(separated.empty() ? node.body : separated,
+                             {std::move(repeated)}, nested);
           for (auto &body : bodies) {
             if (body.rejected)
               continue;
@@ -5935,6 +6642,23 @@ private:
     if (!name)
       return Fail(calls->source.begin,
                   "tool call does not expose a bounded function-name capture");
+    auto recursive_codec = [&](auto &&self, const Parts &items) -> bool {
+      for (const auto &part : items)
+        if (part.value_codec || self(self, part.body) ||
+            self(self, part.otherwise))
+          return true;
+      return false;
+    };
+    if (recursive_codec(recursive_codec, calls->body)) {
+      TextFormatAnalysis bindings;
+      bindings.predicate_bindings = predicate_bindings_;
+      if (!DescribeJsonLike(&out->tools, bindings))
+        return Fail(
+            calls->source.begin,
+            "recursive argument codec lacks a supported JSON-like call envelope");
+      out->evidence.push_back(calls->source);
+      return true;
+    }
     std::string name_before = Before(calls->body, TextCapture::FunctionName);
     const auto json_open = name_before.find('{');
     if (json_open != std::string::npos) {
@@ -6236,6 +6960,19 @@ public:
     Captures(part, &captures);
     if (captures.size() != 1)
       return Fail("value encoding must refer to exactly one semantic capture");
+    if (part.value_codec) {
+      const auto &codec = *part.value_codec;
+      if (part.capture != TextCapture::ArgumentValue ||
+          *captures.begin() != TextCapture::ArgumentValue ||
+          part.value_expression.kind != Expr::Kind::Call ||
+          codec.wire != TextValueWire::JsonLike || codec.trim ||
+          codec.string_open.empty() || codec.string_close.empty())
+        return Fail("invalid retained recursive value codec");
+      *out = codec;
+      if (error_)
+        error_->clear();
+      return true;
+    }
     capture_ = *captures.begin();
     std::vector<Encoding> encodings;
     for (int type = 0; type != 6; ++type) {

@@ -706,6 +706,21 @@ protected:
   }
 };
 
+TEST(OutputEmitterFacts, RecursiveJsonLikeNeedsDecoderBeforePublication) {
+  TextFormatAnalysis analysis;
+  analysis.alternatives.emplace_back().tools.kind =
+      TextToolKind::JsonLikeMapping;
+  GeneratedTemplate output;
+  output.source = "unchanged";
+  output.entrypoint = "sentinel";
+  Diagnostic diagnostic;
+  EXPECT_FALSE(EmitOutputParser("recognized-but-no-decoder.jinja", analysis,
+                                &output, &diagnostic));
+  EXPECT_EQ(diagnostic.message, "JSON-like output decoding is not implemented");
+  EXPECT_EQ(output.source, "unchanged");
+  EXPECT_EQ(output.entrypoint, "sentinel");
+}
+
 TEST(OutputEmitterFacts, RejectsMalformedJsonWireWithoutChangingOutput) {
   TextFormatAnalysis analysis;
   analysis.alternatives.emplace_back().tools.kind = TextToolKind::JsonEnvelope;

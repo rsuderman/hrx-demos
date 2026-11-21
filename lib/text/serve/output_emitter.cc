@@ -292,6 +292,9 @@ bool EmitOutputParser(std::string_view source_name,
     case TextToolKind::TaggedNamed:
     case TextToolKind::TaggedKeyValue:
       break;
+    case TextToolKind::JsonLikeMapping:
+      return Fail(source_name, "JSON-like output decoding is not implemented",
+                  offset, diagnostic);
     default:
       return Fail(source_name, "invalid finalized tool grammar", offset,
                   diagnostic);
