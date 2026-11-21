@@ -246,6 +246,156 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
   std::unique_ptr<PreparedTemplate> prepared_;
 };
 
+const std::string kLastAssistantCheckpoint =
+    "{% set ns = namespace(last=-1) %}"
+    "{% for m in messages %}{% if m.role == 'assistant' %}"
+    "{% set ns.last = loop.index0 %}{% endif %}{% endfor %}"
+    "{% for m in messages %}{{ '<' + m.role + '>' }}"
+    "{% set content = m.content %}"
+    "{% if m.role == 'assistant' and loop.index0 != ns.last %}"
+    "{% if '</think>' in content %}"
+    "{% set content = content.split('</think>')[-1] | trim %}"
+    "{% endif %}{% endif %}{{ content + '</turn>' }}{% endfor %}"
+    "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+
+TEST_P(CompletionTest, CompletionCheckpointRetainsNewestAssistantThinking) {
+  Prepare(kLastAssistantCheckpoint, "<think>private</think>Answer.");
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+      "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
+}
+
+TEST_P(CompletionTest, CompletionCheckpointScanOverwritesAnyInitializer) {
+  for (const std::string initial :
+       {"-1", "messages|length - 1", "messages|length"}) {
+    SCOPED_TRACE(initial);
+    std::string source = kLastAssistantCheckpoint;
+    source.replace(source.find("last=-1"), 7, "last=" + initial);
+    Prepare(source, "<think>private</think>Answer.");
+    ASSERT_NE(prepared_, nullptr);
+    EXPECT_EQ(
+        Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+        "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
+  }
+}
+
+TEST_P(CompletionTest, CompletionCheckpointScanRetainsNamespaceAliasEffects) {
+  std::string source = kLastAssistantCheckpoint;
+  const auto scan = source.find("{% for m in messages %}");
+  source.insert(scan, "{% set alias = ns %}");
+  const auto write = source.find("{% set ns.last = loop.index0 %}");
+  source.replace(
+      write, std::string("{% set ns.last = loop.index0 %}").size(),
+      "{% set ordinal = loop.index0 %}{% set alias.last = ordinal %}");
+  Prepare(source, "<think>private</think>Answer.");
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+      "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
+}
+
+TEST_P(CompletionTest,
+       CompletionCheckpointSilentScanKeepsLocalAssignmentsPrivate) {
+  std::string source = "{% set label = 'outside' %}" + kLastAssistantCheckpoint;
+  source.insert(source.find("{% set ns.last = loop.index0 %}"),
+                "{% set label = 'inside' %}");
+  source.insert(source.find("{{ content + '</turn>' }}"), "{{ label }}");
+  Prepare(source, "A", "", "", 0);
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+            "<user>outsideHello</turn><assistant>outsideA</turn>");
+}
+
+TEST_P(CompletionTest, CompletionCheckpointSilentScanLeavesDeadErrorsLazy) {
+  std::string source = kLastAssistantCheckpoint;
+  source.insert(
+      source.find("{% set ns.last = loop.index0 %}"),
+      "{% if false %}{% set unused = raise_exception('dead scan') %}{% endif %}");
+  Prepare(source, "<think>private</think>Answer.");
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+      "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
+}
+
+TEST_P(CompletionTest, CompletionCheckpointIgnoresInertSilentScans) {
+  for (
+      const std::string scan :
+      {"{% for m in messages %}{% for x in [1,2] %}{% set unused=x %}{% endfor %}{% endfor %}",
+       "{% for m in messages %}{% if m.role == 'assistant' %}{% set unused=m.content %}{% endif %}{% endfor %}",
+       "{% set unused = namespace(value=0) %}{% for m in messages %}{% set unused.value=loop.index0 %}{% endfor %}"}) {
+    SCOPED_TRACE(scan);
+    Prepare(scan + std::string(kPlain), "Answer.");
+    ASSERT_NE(prepared_, nullptr);
+    EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+              "<user>Hello</turn><assistant>Answer.</turn>");
+  }
+}
+
+TEST_P(CompletionTest,
+       CompletionCheckpointSilentScanKeepsNamespaceShadowPrivate) {
+  std::string source = kLastAssistantCheckpoint;
+  const auto scan = source.find("{% for m in messages %}");
+  source.insert(scan + std::string("{% for m in messages %}").size(),
+                "{% set ns = namespace(last=-100) %}");
+  Prepare(source, "<think>private</think>Answer.", "", "", 0);
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+            "<user>Hello</turn><assistant>Answer.</turn>");
+}
+
+TEST_P(CompletionTest, CompletionCheckpointSilentScanSeparatesAliasAndShadow) {
+  std::string source = kLastAssistantCheckpoint;
+  const auto scan = source.find("{% for m in messages %}");
+  source.insert(scan, "{% set outer = ns %}");
+  const auto write = source.find("{% set ns.last = loop.index0 %}");
+  source.replace(write, std::string("{% set ns.last = loop.index0 %}").size(),
+                 "{% set outer.last = loop.index0 %}{% set ns.last = -20 %}");
+  const auto start = source.find("{% for m in messages %}");
+  source.insert(start + std::string("{% for m in messages %}").size(),
+                "{% set ns = namespace(last=-100) %}");
+  Prepare(source, "<think>private</think>Answer.");
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+      "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
+}
+
+TEST_P(CompletionTest, CompletionCheckpointSilentScanRetainsCapturedEffects) {
+  std::string source = kLastAssistantCheckpoint;
+  const auto write = source.find("{% set ns.last = loop.index0 %}");
+  source.replace(
+      write, std::string("{% set ns.last = loop.index0 %}").size(),
+      "{% set ignored %}{% set ns.last = loop.index0 %}{% endset %}");
+  Prepare(source, "<think>private</think>Answer.");
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(R"({"messages":[{"role":"user","content":"Hello"}]})"),
+      "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
+}
+
+TEST_P(CompletionTest,
+       CompletionCheckpointSilentScanRejectsConditionalNamespaceShadow) {
+  std::string source = kLastAssistantCheckpoint;
+  const auto write = source.find("{% set ns.last = loop.index0 %}");
+  source.insert(
+      write,
+      "{% if choose_shadow %}{% set ns = namespace(last=-100) %}{% endif %}");
+  // Namespace rebinding across an If is already rejected by the source
+  // compiler. Analysis must also avoid treating equal Name(ns) spellings as
+  // object identity.
+  GeneratedTemplate renderer;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(CompileTemplate(source, "conditional-shadow.jinja", &renderer,
+                               &diagnostic));
+  EXPECT_NE(diagnostic.message.find("ambiguous identity"), std::string::npos);
+  TextFormatAnalysis analysis;
+  EXPECT_FALSE(AnalyzeTextFormat(source, "conditional-shadow.jinja", {},
+                                 &analysis, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("namespace target"), std::string::npos);
+}
+
 TEST_P(CompletionTest, RendersSameSourceForCompletionAndNextTurn) {
   Prepare(kPlain, "Hello");
   EXPECT_EQ(

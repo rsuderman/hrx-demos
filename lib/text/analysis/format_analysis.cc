@@ -75,6 +75,8 @@ struct Value {
   // Original source expression with only last-sensitive local aliases expanded.
   // This is provenance for compiler lowering, not a second evaluator.
   std::optional<Expr> last_expression;
+  // Namespace allocation identity survives aliases, but not local shadowing.
+  std::optional<size_t> namespace_identity;
 };
 std::optional<bool> Truth(const Value &value) {
   if (value.boolean)
@@ -91,6 +93,11 @@ struct Path {
     bool keeps = false;
     Expr predicate;
   };
+  struct NamespaceEffect {
+    Value value;
+    Value previous;
+  };
+  std::map<std::pair<size_t, std::string>, NamespaceEffect> namespace_effects;
   Bindings bindings;
   Bindings module_bindings;
   Parts parts;
@@ -112,6 +119,8 @@ struct Path {
 };
 struct Context {
   bool target = false;
+  // A silent history scan is evaluated once more for the appended target.
+  bool namespace_effects = false;
   bool continued_user = false;
   Expr messages;
   std::vector<std::pair<Origin, Expr>> loops;
@@ -1830,9 +1839,12 @@ private:
   }
   Value Phi(const Expr &condition, const Value &yes, const Value &no) {
     if (SameExpressionIgnoringLocations(yes.expression, no.expression) &&
-        yes.origin == no.origin)
+        yes.origin == no.origin &&
+        yes.namespace_identity == no.namespace_identity)
       return yes;
     Value value;
+    if (yes.namespace_identity == no.namespace_identity)
+      value.namespace_identity = yes.namespace_identity;
     if (yes.last_expression && no.last_expression &&
         SameExpressionIgnoringLocations(*yes.last_expression,
                                         *no.last_expression))
@@ -1985,6 +1997,8 @@ private:
           // recursively substitute its computation into every later read.
           Value reference{Origin::Request, Name(name)};
           reference.append_invariant = invariant_join;
+          if (a->second.namespace_identity == b->second.namespace_identity)
+            reference.namespace_identity = a->second.namespace_identity;
           if (a->second.boolean && b->second.boolean &&
               *a->second.boolean == *b->second.boolean)
             reference.boolean = a->second.boolean;
@@ -2009,6 +2023,31 @@ private:
         (*out)[name] = Phi(condition, a->second, {Origin::Request, Name(name)});
       else
         (*out)[name] = Phi(condition, {Origin::Request, Name(name)}, b->second);
+    }
+  }
+  void RetainNamespaceEffects(const Path &from, Path *to) {
+    std::set<size_t> visible;
+    for (const auto &[name, value] : to->bindings)
+      if (value.namespace_identity)
+        visible.insert(*value.namespace_identity);
+    for (const auto &[key, effect] : from.namespace_effects)
+      if (visible.count(key.first))
+        to->namespace_effects[key] = effect;
+  }
+  void JoinNamespaceEffects(const Expr &condition, const Path &yes,
+                            const Path &no, Path *out) {
+    auto effects = yes.namespace_effects;
+    effects.insert(no.namespace_effects.begin(), no.namespace_effects.end());
+    for (const auto &[key, effect] : effects) {
+      const auto a = yes.namespace_effects.find(key);
+      const auto b = no.namespace_effects.find(key);
+      out->namespace_effects[key] = {
+          Phi(condition,
+              a == yes.namespace_effects.end() ? effect.previous
+                                               : a->second.value,
+              b == no.namespace_effects.end() ? effect.previous
+                                              : b->second.value),
+          effect.previous};
     }
   }
   std::optional<std::string> Access(const Expr &expression) const {
@@ -4167,6 +4206,13 @@ private:
       rebuilt.args[0] = parent.expression;
       for (size_t i = 1; i < rebuilt.args.size(); ++i)
         rebuilt.args[i] = Resolve(expr.args[i], path, context).expression;
+      if (!projection_mode_ && context.target && parent.namespace_identity &&
+          member) {
+        const auto effect =
+            path.namespace_effects.find({*parent.namespace_identity, *member});
+        if (effect != path.namespace_effects.end())
+          return effect->second.value;
+      }
       // An indexed existing message is request data, not the conceptual final
       // assistant whose role/body this pass is recognizing.
       return {Origin::Request, std::move(rebuilt)};
@@ -5583,7 +5629,8 @@ private:
             next.push_back(std::move(item));
           }
         } else if (node.kind == Node::Kind::Capture) {
-          if (RequestCapture(node, path, context)) {
+          if (!context.namespace_effects &&
+              RequestCapture(node, path, context)) {
             opaque_request_captures_.insert(node.offset);
             ForgetCaptureWrites(node, &path);
             Value value{Origin::Request,
@@ -5621,6 +5668,7 @@ private:
           }
           // Ordinary capture locals do not escape. Existing namespace fields
           // remain effects, just as in renderer lowering and retained prelude.
+          RetainNamespaceEffects(body, &path);
           for (const auto &[name, value] : body.bindings)
             if (name.find('.') != std::string::npos)
               path.bindings[name] = value;
@@ -5676,8 +5724,10 @@ private:
           if (node.expression.kind == Expr::Kind::Call &&
               !node.expression.args.empty() &&
               node.expression.args[0].kind == Expr::Kind::Name &&
-              node.expression.args[0].text == "namespace")
+              node.expression.args[0].text == "namespace") {
             value.expression = Name(node.text, {node.offset, node.end});
+            value.namespace_identity = node.offset;
+          }
           if (projection_mode_ && node.expression.kind == Expr::Kind::Call &&
               !node.expression.args.empty() &&
               node.expression.args[0].kind == Expr::Kind::Name &&
@@ -5689,7 +5739,26 @@ private:
             }
             continue;
           }
-          if (node.text.find('.') == std::string::npos)
+          if (context.namespace_effects &&
+              node.text.find('.') != std::string::npos) {
+            const auto dot = node.text.find('.');
+            auto root = Resolve(Name(node.text.substr(0, dot)), path, context);
+            if (!root.namespace_identity) {
+              Fail(node.offset,
+                   "silent history scan has an unresolved namespace target");
+              continue;
+            }
+            const auto field = node.text.substr(dot + 1);
+            const auto key = std::make_pair(*root.namespace_identity, field);
+            auto found = path.namespace_effects.find(key);
+            if (found == path.namespace_effects.end()) {
+              Value previous{Origin::Request,
+                             jinja::MakeMember(root.expression, field.c_str())};
+              path.namespace_effects[key] = {std::move(value),
+                                             std::move(previous)};
+            } else
+              found->second.value = std::move(value);
+          } else if (node.text.find('.') == std::string::npos)
             path.bindings[node.text] = std::move(value);
           next.push_back(std::move(path));
         } else if (node.kind == Node::Kind::If) {
@@ -5755,6 +5824,7 @@ private:
               // product of unrelated request/representation decisions.
               JoinBindings(condition.expression, yes[0].bindings,
                            no[0].bindings, &path.bindings, false, node.offset);
+              JoinNamespaceEffects(condition.expression, yes[0], no[0], &path);
               path.adaptation.arguments_need_mapping |=
                   yes[0].adaptation.arguments_need_mapping ||
                   no[0].adaptation.arguments_need_mapping;
@@ -6069,8 +6139,10 @@ private:
           if (node.expression.kind == Expr::Kind::Call &&
               !node.expression.args.empty() &&
               node.expression.args[0].kind == Expr::Kind::Name &&
-              node.expression.args[0].text == "namespace")
+              node.expression.args[0].text == "namespace") {
             value.expression = Name(node.text, {node.offset, node.end});
+            value.namespace_identity = node.offset;
+          }
           if (value.origin == Origin::Messages)
             value.expression = Name(node.text, {node.offset, node.end});
           path.bindings[node.text] = std::move(value);
@@ -6087,8 +6159,94 @@ private:
               generations_.push_back(std::move(item));
         }
       } else if (node.kind == Node::Kind::For) {
-        if (!projection_mode_ && !HasOutput(node.body))
+        if (!projection_mode_ && !HasOutput(node.body)) {
+          auto needed_effect = [&](auto &&self,
+                                   const std::vector<Node> &body) -> bool {
+            for (const auto &statement : body) {
+              if (statement.kind == Node::Kind::Macro)
+                continue;
+              if (statement.kind == Node::Kind::Set &&
+                  statement.text.find('.') != std::string::npos &&
+                  Relevant(statement.text, analysis_needed_))
+                return true;
+              // Calls may write a captured namespace; let the existing walk
+              // qualify their effects instead of discarding them as locals.
+              std::vector<const Expr *> calls;
+              GatherCalls(statement.expression, &calls);
+              for (const auto *call : calls)
+                if (!call->args.empty() &&
+                    call->args[0].kind == Expr::Kind::Name &&
+                    macros_.count(call->args[0].text))
+                  return true;
+              if (self(self, statement.body) || self(self, statement.otherwise))
+                return true;
+            }
+            return false;
+          };
+          if (!needed_effect(needed_effect, node.body))
+            continue;
+          // Existing strict-history searches already prove their writes cannot
+          // select the appended assistant. Keep their original source snapshot.
+          std::set<std::string> historical_fields;
+          for (const auto &search : history_searches_)
+            if (search.loop_end == node.end) {
+              historical_fields.insert(search.root + "." + search.index);
+              if (!search.flag.empty())
+                historical_fields.insert(search.root + "." + search.flag);
+            }
+          auto historical = [&](auto &&self,
+                                const std::vector<Node> &body) -> bool {
+            for (const auto &statement : body) {
+              if (statement.kind == Node::Kind::Set &&
+                  statement.text.find('.') != std::string::npos &&
+                  Relevant(statement.text, analysis_needed_) &&
+                  !historical_fields.count(statement.text))
+                return false;
+              if (!self(self, statement.body) ||
+                  !self(self, statement.otherwise))
+                return false;
+            }
+            return true;
+          };
+          if (!historical_fields.empty() && historical(historical, node.body))
+            continue;
+          for (auto &path : paths) {
+            Value sequence = Resolve(node.expression, path, {});
+            // Reversed searches retain their existing history qualification;
+            // appending is not a final iteration in their traversal order.
+            if (sequence.origin != Origin::Messages ||
+                !sequence.append_preserving)
+              continue;
+            if (node.predicate) {
+              Fail(
+                  node.offset,
+                  "silent history scan requires an append-preserving message sequence");
+              return {};
+            }
+            Context effect;
+            effect.target = true;
+            effect.namespace_effects = true;
+            effect.continued_user = continuation_mode_;
+            effect.target_sequence = sequence.sequence;
+            effect.target_loop = node.offset;
+            effect.messages = sequence.expression;
+            effect.loops.push_back({Origin::Messages, sequence.expression});
+            auto iteration = path;
+            iteration.bindings[node.text] = {Origin::Message, Name(node.text)};
+            iteration.bindings["loop"] = {Origin::Loop, Name("loop")};
+            // Historical values still belong to the existing source prelude.
+            // Only the appended iteration's namespace effects escape its scope.
+            auto evaluated = Walk(node.body, {std::move(iteration)}, effect);
+            if (evaluated.size() != 1 || evaluated.front().rejected ||
+                !evaluated.front().parts.empty()) {
+              Fail(node.offset,
+                   "silent history scan has unsupported target effects");
+              return {};
+            }
+            RetainNamespaceEffects(evaluated.front(), &path);
+          }
           continue;
+        }
         for (auto path : paths) {
           Value sequence = Resolve(node.expression, path, {});
           if (sequence.origin != Origin::Messages)
@@ -6196,6 +6354,7 @@ private:
               JoinBindings(guard, yes[0].module_bindings, no[0].module_bindings,
                            &merged.module_bindings, true, node.offset,
                            invariant);
+              JoinNamespaceEffects(guard, yes[0], no[0], &merged);
               joined.push_back(std::move(merged));
             } else if (yes.empty()) {
               for (auto &item : no)
