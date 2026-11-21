@@ -25,22 +25,28 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
   if (!out || asset.empty())
     return Fail(error, "Gemma4 requires output and source identity");
   const auto E = m.embedding_width, V = m.vocabulary_size;
-  if (m.family != "gemma4" || E != 2816 || V != 262144 ||
-      m.layers.size() != 30 || m.key_head_width != 512 ||
+  const bool routed = m.routed_experts.has_value();
+  const auto P = m.layer_input_width;
+  if (m.family != "gemma4" || V != 262144 || m.key_head_width != 512 ||
       m.value_head_width != 512 || m.rope.width != 512 ||
       !m.rope.proportional_pairs || m.rope.proportional_pairs > 256 ||
       m.final_logit_softcap != 30 || !m.output_tied_to_embedding || m.ssm ||
-      m.short_convolution || m.vision_language || !m.routed_experts ||
-      m.routed_experts->expert_count != 128 ||
-      m.routed_experts->experts_per_token != 8 ||
-      m.routed_experts->feed_forward_width != 704 ||
-      m.routed_experts->shared_feed_forward_width ||
-      m.routed_experts->leading_dense_layers || !PositiveF32(m.rms_epsilon) ||
-      (!PositiveF32(m.rope.base) || m.rope.base < 1) ||
+      m.short_convolution || m.vision_language || !PositiveF32(m.rms_epsilon) ||
+      !PositiveF32(m.rope.base) || m.rope.base < 1 ||
       m.rope.scaling_factor != 1 ||
       (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear"))
-    return Fail(error,
-                "unsupported Gemma4 routed profile or missing source facts");
+    return Fail(error, "unsupported Gemma4 profile or missing source facts");
+  if (routed) {
+    const auto &e = *m.routed_experts;
+    if (E != 2816 || m.layers.size() != 30 || P || m.shared_kv_layers ||
+        e.expert_count != 128 || e.experts_per_token != 8 ||
+        e.feed_forward_width != 704 || e.shared_feed_forward_width ||
+        e.leading_dense_layers)
+      return Fail(error, "unsupported Gemma4 routed profile");
+  } else if (E != 2560 || m.layers.size() != 42 || P != 256 ||
+             m.shared_kv_layers != 18) {
+    return Fail(error, "unsupported Gemma4 dense layer-input profile");
+  }
   Producer p;
   p.model = &m;
   p.asset = asset;
@@ -60,13 +66,14 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
     const bool local = l.attention_window != 0;
-    const uint64_t H = local ? 256 : 512, KH = local ? 8 : 2;
+    const uint64_t H = local ? 256 : 512, KH = routed && local ? 8 : 2;
     if ((l.attention_window != 0) != (i % 6 != 5) || l.index != i ||
         l.kind != model::LayerKind::kAttention || l.attention_ordinal != i ||
-        l.recurrent_ordinal || l.convolution_ordinal || l.query_heads != 16 ||
-        l.kv_heads != KH || l.key_head_width != H || l.value_head_width != H ||
-        l.rope_width != H || l.feed_forward_width != 2112 ||
-        (local && l.attention_window != 1024) ||
+        l.recurrent_ordinal || l.convolution_ordinal ||
+        l.query_heads != (routed ? 16u : 8u) || l.kv_heads != KH ||
+        l.key_head_width != H || l.value_head_width != H || l.rope_width != H ||
+        l.feed_forward_width != (routed ? 2112u : 10240u) ||
+        (local && l.attention_window != (routed ? 1024u : 512u)) ||
         (!PositiveF32(l.rope_base) || l.rope_base < 1) ||
         (!local && l.rope_base != m.rope.base))
       return Fail(error, "invalid Gemma4 mixed-width layer facts");
@@ -84,57 +91,105 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
                                   error))
     return false;
   const auto M = cache.row_stride / 2;
-  std::vector<std::vector<uint64_t>> geometry, attention, ffn, experts;
+  std::vector<std::vector<uint64_t>> geometry, attention, ffn, experts, ple,
+      cache_roles;
+  const auto producers = m.layers.size() - m.shared_kv_layers;
+  std::vector<size_t> owners;
+  for (size_t i = 0; i < m.layers.size(); ++i) {
+    size_t owner = i;
+    if (i >= producers) {
+      owner = producers;
+      for (size_t j = 0; j < producers; ++j)
+        if (m.layers[j].attention_window == m.layers[i].attention_window &&
+            m.layers[j].key_head_width == m.layers[i].key_head_width &&
+            m.layers[j].kv_heads == m.layers[i].kv_heads)
+          owner = j;
+      if (owner == producers)
+        return Fail(error, "Gemma4 shared cache has no compatible producer");
+    }
+    owners.push_back(owner);
+  }
+  CanonicalProjectionFacts ple_projection;
+  OrdinaryEmbeddingFacts ple_embedding;
+  if (P && (!p.CanonicalProjection(m.globals, "layer_input_projection", E,
+                                   P * m.layers.size(), {}, &ple_projection) ||
+            !p.OrdinaryEmbedding(m.globals, "layer_input_embedding",
+                                 P * m.layers.size(), V, &ple_embedding) ||
+            !p.Tensor(m.globals, "layer_input_norm", P, 1, {0})))
+    return false;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
     const auto H = l.key_head_width, Q = H * l.query_heads, KV = H * l.kv_heads,
                F = l.feed_forward_width;
     const bool local = l.attention_window != 0;
     for (const char *role :
-         {"input_norm", "attention_post_norm", "ffn_norm", "ffn_post_norm",
-          "expert_input_norm", "dense_branch_norm", "expert_branch_norm",
-          "expert_router_scale"})
+         {"input_norm", "attention_post_norm", "ffn_norm", "ffn_post_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, l.index))
         return false;
     if (!p.Tensor(l.tensors, "layer_output_scale", 1, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "query_norm", H, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index))
       return false;
-    CanonicalProjectionFacts q, k, v, o, g, u, d;
+    CanonicalProjectionFacts q{}, k{}, v{}, o{}, g{}, u{}, d{};
     if (!p.CanonicalProjection(l.tensors, "query", E, Q, l.index, &q) ||
-        !p.CanonicalProjection(l.tensors, "key", E, KV, l.index, &k) ||
         !p.CanonicalProjection(l.tensors, "attention_output", Q, E, l.index,
                                &o))
       return false;
-    if (local) {
+    const bool publish = owners[i] == i;
+    const bool explicit_value = local || !routed;
+    if (publish && !p.CanonicalProjection(l.tensors, "key", E, KV, l.index, &k))
+      return false;
+    if (publish && explicit_value) {
       if (!p.CanonicalProjection(l.tensors, "value", E, KV, l.index, &v))
         return false;
-    } else if (Role(l.tensors, "value"))
-      return Fail(error, "Gemma4 global V must consume raw K");
+    } else if (routed && !local && Role(l.tensors, "value"))
+      return Fail(error, "Gemma4 routed global V must consume raw K");
     if (!p.CanonicalProjection(l.tensors, "ffn_gate", E, F, l.index, &g) ||
         !p.CanonicalProjection(l.tensors, "ffn_up", E, F, l.index, &u))
       return false;
-    if (!p.Tensor(l.tensors, "ffn_down", F, E, {6, 8}, l.index, 2) ||
-        !p.Tensor(l.tensors, "expert_router", E, 128, {0}, l.index, 2) ||
-        !p.Tensor(l.tensors, "expert_down_scale", 128, 1, {0}, l.index) ||
-        !p.TensorShape(l.tensors, "expert_gate_up", {E, 1408, 128}, {12},
-                       l.index) ||
-        !p.TensorShape(l.tensors, "expert_down", {704, E, 128}, {6, 8},
-                       l.index))
-      return false;
-    const auto *down = Role(l.tensors, "ffn_down"),
-               *gu = Role(l.tensors, "expert_gate_up"),
-               *ed = Role(l.tensors, "expert_down");
-    d = {down->storage_type, down->byte_size, F, E};
-    experts.push_back(
-        {gu->storage_type, ed->storage_type, gu->byte_size, ed->byte_size});
+    if (routed) {
+      for (const char *role : {"expert_input_norm", "dense_branch_norm",
+                               "expert_branch_norm", "expert_router_scale"})
+        if (!p.Tensor(l.tensors, role, E, 1, {0}, l.index))
+          return false;
+      if (!p.Tensor(l.tensors, "ffn_down", F, E, {6, 8}, l.index, 2) ||
+          !p.Tensor(l.tensors, "expert_router", E, 128, {0}, l.index, 2) ||
+          !p.Tensor(l.tensors, "expert_down_scale", 128, 1, {0}, l.index) ||
+          !p.TensorShape(l.tensors, "expert_gate_up", {E, 1408, 128}, {12},
+                         l.index) ||
+          !p.TensorShape(l.tensors, "expert_down", {704, E, 128}, {6, 8},
+                         l.index))
+        return false;
+      const auto *down = Role(l.tensors, "ffn_down"),
+                 *gu = Role(l.tensors, "expert_gate_up"),
+                 *ed = Role(l.tensors, "expert_down");
+      d = {down->storage_type, down->byte_size, F, E};
+      experts.push_back(
+          {gu->storage_type, ed->storage_type, gu->byte_size, ed->byte_size});
+      ple.push_back({0, 0, 0, 0});
+    } else {
+      CanonicalProjectionFacts pg, po;
+      if (!p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d) ||
+          !p.CanonicalProjection(l.tensors, "layer_input_gate", E, P, l.index,
+                                 &pg) ||
+          !p.CanonicalProjection(l.tensors, "layer_input_output", P, E, l.index,
+                                 &po) ||
+          !p.Tensor(l.tensors, "layer_input_post_norm", E, 1, {0}, l.index))
+        return false;
+      ple.push_back(
+          {pg.storage_tag, po.storage_tag, pg.weight_bytes, po.weight_bytes});
+      experts.push_back({0, 0, 0, 0});
+    }
+    cache_roles.push_back(
+        {owners[i], publish ? 1u : 0u, explicit_value ? 1u : 0u});
     geometry.push_back({H, l.query_heads, l.kv_heads, Q, KV, l.attention_window,
                         local ? H / 2 : m.rope.proportional_pairs,
-                        cache.planes[i][0], cache.planes[i][1]});
+                        cache.planes[owners[i]][0],
+                        cache.planes[owners[i]][1]});
     attention.push_back({q.storage_tag, k.storage_tag,
-                         local ? v.storage_tag : 0, o.storage_tag,
+                         explicit_value ? v.storage_tag : 0, o.storage_tag,
                          q.weight_bytes, k.weight_bytes,
-                         local ? v.weight_bytes : 0, o.weight_bytes});
+                         explicit_value ? v.weight_bytes : 0, o.weight_bytes});
     ffn.push_back({F, g.storage_tag, u.storage_tag, d.storage_tag,
                    g.weight_bytes, u.weight_bytes, d.weight_bytes});
   }
@@ -152,6 +207,20 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
            {"cache_bytes", cache.arena_end},
            {"map_count", (s.context_capacity + 63) / 64}})
     p.Index(std::string("gemma4.model.") + fact.first, fact.second);
+  p.Index("gemma4.model.layer_input_width", P);
+  p.Index("gemma4.model.layer_input_projection_tag",
+          P ? ple_projection.storage_tag : 0);
+  p.Index("gemma4.model.layer_input_projection_bytes",
+          P ? ple_projection.weight_bytes : 0);
+  p.Index("gemma4.model.layer_input_embedding_tag",
+          P ? ple_embedding.storage_tag : 0);
+  p.Index("gemma4.model.layer_input_embedding_bytes",
+          P ? ple_embedding.weight_bytes : 0);
+  p.Real("gemma4.model.layer_input_model_scale",
+         float(1 / std::sqrt(double(E))));
+  p.Real("gemma4.model.layer_input_embedding_scale",
+         float(std::sqrt(double(P))));
+  p.Real("gemma4.model.layer_input_combine_scale", float(1 / std::sqrt(2.0)));
   p.Index("runner.gemma4.prefill_token_count", s.token_capacity);
   p.Index("gemma4.model.map_origin", 2048, "offset");
   p.Real("gemma4.model.rms_epsilon", float(m.rms_epsilon));
@@ -169,6 +238,8 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
   p.Lookup("loomify.config.layer_attention", attention);
   p.Lookup("loomify.config.layer_ffn", ffn);
   p.Lookup("loomify.config.layer_experts", experts);
+  p.Lookup("loomify.config.layer_ple", ple);
+  p.Lookup("loomify.config.layer_cache_role", cache_roles);
   std::vector<std::pair<uint64_t, uint64_t>> ranges;
   for (const auto &x : p.identities)
     ranges.push_back({x.second.absolute_offset,

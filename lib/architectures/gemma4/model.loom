@@ -24,7 +24,11 @@ kernel.decl @gemma4_scale_embedding(%C: index, %E: index) launch(%C0: index, %E0
 
 template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 
-command.decl @loomify.gemma4.layer(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer)
+command.decl @loomify.gemma4.layer_with_inputs(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer)
+
+config.decl @gemma4.model.layer_input_width : index
+
+command.decl @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %count: buffer, %ids: buffer, %ple: buffer)
 
 command.decl @loomify.gemma4.head(%C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %selected: buffer)
 
@@ -52,8 +56,21 @@ command.def @loomify.gemma4.model() launch(%parameters: buffer, %residual: buffe
   %view = buffer.view %residual[%base] : buffer -> view<[%C]x[%E]xf32>
   template.apply<@llm.embedding.ordinary_f32>(%C, %E, %V, %tag, %bytes, %origin, %ce, %cc, %input_ids, %weight, %view) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%bytes]xi8>, view<[%C]x[%E]xf32>)
   kernel.launch @gemma4_scale_embedding[%C, %E](%C, %E, %cc, %scale, %residual) : [index, index](index, index, buffer, f32, buffer)
+  %P = config.get @gemma4.model.layer_input_width : index
+  %has_inputs = index.cmp ne, %P, %zero : index
+  %ple = scf.if %has_inputs -> (buffer) {
+    %D = index.mul %layers, %P : index
+    %ne = index.mul %C, %D : index
+    %word = index.constant 4 : offset
+    %nb = index.scale %ne, %word : index, offset -> offset
+    %inputs = buffer.alloca<global> align(256) %nb : buffer
+    command.launch @loomify.gemma4.ple_prepare[%C, %origin](%parameters, %residual, %ce, %cc, %input_ids, %inputs) : [index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.yield %inputs : buffer
+  } else {
+    scf.yield %residual : buffer
+  }
   scf.for %layer = [%zero to %layers step %one] unroll {
-    command.launch @loomify.gemma4.layer[%layer, %C, %origin](%parameters, %residual, %ce, %map, %cache, %cc) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @loomify.gemma4.layer_with_inputs[%layer, %C, %origin](%parameters, %residual, %ce, %map, %cache, %cc, %ple) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   command.launch @loomify.gemma4.head[%C](%parameters, %residual, %cc, %selected) : [index](buffer, buffer, buffer, buffer)
   command.return

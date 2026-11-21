@@ -246,7 +246,7 @@ def main():
         assert qwen and tokens_capacity == 128 and context == 512
         assert not args.decode_root or args.decode_root == layout["decode_root"]
     else:
-        assert tokens_capacity == 8
+        assert tokens_capacity in ((8, 17) if gemma4 else (8,))
         assert (
             (64 <= context <= 131072 if family == "phi3" else context in (64, 4096))
             if family in ("phi3", "minicpm3", "gemma4")
@@ -291,7 +291,7 @@ def main():
         if gemma4:
             state_begin = kv_begin = facts["loomify.serving.cache_base"]
             state_bytes = facts["gemma4.model.cache_bytes"]
-            residual_bytes = 8 * hidden * 4
+            residual_bytes = tokens_capacity * hidden * 4
             metadata_bytes = 2064
             map_origin = facts["gemma4.model.map_origin"]
             eos = facts["gemma4.publication.end_turn_id"]
@@ -308,7 +308,7 @@ def main():
                 * pool_capacity
                 * facts[prefix + ".model.kv_size"]
             )
-            residual_bytes = 8 * hidden * 4
+            residual_bytes = tokens_capacity * hidden * 4
             metadata_bytes = 2064
             map_origin = facts[prefix + ".attention.map_origin"]
             eos = (
@@ -325,16 +325,34 @@ def main():
             gdn_end = state_begin
     plane_owned_bytes = [plane_token_bytes] * plane_count
     if gemma4:
-        assert hidden == 2816 and plane_count == 60 and plane_token_bytes == 4096
-        assert layout["layer_windows"] == [1024 if i % 6 != 5 else 0 for i in range(30)]
+        layer_count = plane_count // 2
+        shared = layout.get("shared_kv_layers", 0)
+        dense_inputs = layout.get("layer_input_width", 0) != 0
+        if dense_inputs:
+            assert hidden == 2560 and layer_count == 42 and plane_token_bytes == 2048
+            assert layout["layer_input_width"] == 256 and shared == 18
+        else:
+            assert hidden == 2816 and layer_count == 30 and plane_token_bytes == 4096
+            assert shared == 0
+        local_window = 512 if dense_inputs else 1024
+        assert layout["layer_windows"] == [
+            local_window if i % 6 != 5 else 0 for i in range(layer_count)
+        ]
         assert layout["layer_kv_widths"] == [
-            2048 if i % 6 != 5 else 1024 for i in range(30)
+            (512 if dense_inputs else 2048) if i % 6 != 5 else 1024
+            for i in range(layer_count)
         ]
         assert layout["layer_rope_bases"] == [
-            10000 if i % 6 != 5 else 1000000 for i in range(30)
+            10000 if i % 6 != 5 else 1000000 for i in range(layer_count)
         ]
-        assert state_bytes == kv_begin + plane_count * context * plane_token_bytes
-        plane_owned_bytes = [2 * w for w in layout["layer_kv_widths"] for _ in range(2)]
+        assert state_bytes == kv_begin + plane_count * pool_capacity * plane_token_bytes
+        # Reserved consumer planes are never written; their reads alias the
+        # compatible producer. Preserve the entire reserved/tail region.
+        plane_owned_bytes = [
+            2 * w if i < layer_count - shared else 0
+            for i, w in enumerate(layout["layer_kv_widths"])
+            for _ in range(2)
+        ]
     if family == "phi3":
         assert facts["loomify.serving.cache_capacity"] == context
         assert facts["loomify.serving.pool_capacity"] == pool_capacity
@@ -1067,7 +1085,7 @@ def main():
             )
             run(
                 "rejected_input_span",
-                7,
+                tokens_capacity - 1,
                 0,
                 0,
                 [400, 500],

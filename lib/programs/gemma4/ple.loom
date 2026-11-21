@@ -1,0 +1,113 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Per-layer inputs use the same projection, embedding and GELU operations as
+// the ordinary path. Only the layer-slice normalization and selection are new.
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
+template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
+
+kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index, %E0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @gemma4_geglu(%C: index, %F: index) launch(%C0: index, %F0: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+config.decl @gemma4.model.hidden_size : index
+
+config.decl @gemma4.model.vocabulary_size : index
+
+config.decl @gemma4.model.layer_count : index
+
+config.decl @gemma4.model.layer_input_width : index
+
+config.decl @gemma4.model.layer_input_projection_tag : index
+
+config.decl @gemma4.model.layer_input_projection_bytes : index
+
+config.decl @gemma4.model.layer_input_embedding_tag : index
+
+config.decl @gemma4.model.layer_input_embedding_bytes : index
+
+config.decl @gemma4.model.layer_input_model_scale : f32
+
+config.decl @gemma4.model.layer_input_embedding_scale : f32
+
+config.decl @gemma4.model.layer_input_combine_scale : f32
+
+config.decl @gemma4.model.rms_epsilon : f32
+
+func.decl pure @loomify.config.layer_ple(%layer: index) -> (index, index, index, index)
+
+kernel.decl @gemma4_ple_combine(%C: index, %L: index) launch(%C0: index, %L0: index, %eps: f32, %ps: f32, %es: f32, %cs: f32, %count: buffer, %projected: buffer, %embedded: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @gemma4_ple_slice(%C: index, %L: index) launch(%C0: index, %L0: index, %layer: index, %count: buffer, %ple: buffer, %output: buffer)
+
+command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %count: buffer, %ids: buffer, %ple: buffer) {
+  %E = config.get @gemma4.model.hidden_size : index
+  %V = config.get @gemma4.model.vocabulary_size : index
+  %L = config.get @gemma4.model.layer_count : index
+  %P = config.get @gemma4.model.layer_input_width : index
+  %D = index.mul %L, %P : index
+  %pt = config.get @gemma4.model.layer_input_projection_tag : index
+  %pb = config.get @gemma4.model.layer_input_projection_bytes : index
+  %et = config.get @gemma4.model.layer_input_embedding_tag : index
+  %eb = config.get @gemma4.model.layer_input_embedding_bytes : index
+  %eps = config.get @gemma4.model.rms_epsilon : f32
+  %ps = config.get @gemma4.model.layer_input_model_scale : f32
+  %es = config.get @gemma4.model.layer_input_embedding_scale : f32
+  %cs = config.get @gemma4.model.layer_input_combine_scale : f32
+  %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %zero = index.constant 0 : offset
+  %ne = index.mul %C, %D : index
+  %nb = index.scale %ne, %word : index, offset -> offset
+  %pe = index.mul %physical, %D : index
+  %pbytes = index.scale %pe, %word : index, offset -> offset
+  %projected = buffer.alloca<global> align(256) %pbytes : buffer
+  %embedded = buffer.alloca<global> align(256) %nb : buffer
+  %pw = command.parameter %parameters, "per_layer_model_proj.weight" : view<[%pb]xi8>
+  %ew = command.parameter %parameters, "per_layer_token_embd.weight" : view<[%eb]xi8>
+  %gamma = command.parameter %parameters, "per_layer_proj_norm.weight" : view<[%P]xf32>
+  template.apply<@llm.projection.matrix>(%C, %E, %D, %pt, %pb, %count, %residual, %pw, %projected) : (index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
+  %ev = buffer.view %embedded[%zero] : buffer -> view<[%C]x[%D]xf32>
+  template.apply<@llm.embedding.ordinary_f32>(%C, %D, %V, %et, %eb, %origin, %epoch, %count, %ids, %ew, %ev) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%eb]xi8>, view<[%C]x[%D]xf32>)
+  kernel.launch @gemma4_ple_combine[%C, %L](%C, %L, %eps, %ps, %es, %cs, %count, %projected, %embedded, %gamma, %ple) : [index, index](index, index, f32, f32, f32, f32, buffer, buffer, buffer, view<[%P]xf32>, buffer)
+  command.return
+}
+
+command.def @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer) {
+  %E = config.get @gemma4.model.hidden_size : index
+  %L = config.get @gemma4.model.layer_count : index
+  %P = config.get @gemma4.model.layer_input_width : index
+  %eps = config.get @gemma4.model.rms_epsilon : f32
+  %gt, %pt, %gb, %pb = func.call pure @loomify.config.layer_ple(%layer) : (index) -> (index, index, index, index)
+  %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %ne = index.mul %C, %E : index
+  %nb = index.scale %ne, %word : index, offset -> offset
+  %pe = index.mul %physical, %P : index
+  %pbytes = index.scale %pe, %word : index, offset -> offset
+  %ae = index.mul %C, %P : index
+  %ab = index.scale %ae, %word : index, offset -> offset
+  %me = index.mul %physical, %E : index
+  %mb = index.scale %me, %word : index, offset -> offset
+  %gate = buffer.alloca<global> align(256) %pbytes : buffer
+  %slice = buffer.alloca<global> align(256) %ab : buffer
+  %active = buffer.alloca<global> align(256) %ab : buffer
+  %projected = buffer.alloca<global> align(256) %mb : buffer
+  %post = buffer.alloca<global> align(256) %nb : buffer
+  %gw = command.parameter %parameters, "blk.{}.inp_gate.weight"[%layer] : view<[%gb]xi8>
+  %pw = command.parameter %parameters, "blk.{}.proj.weight"[%layer] : view<[%pb]xi8>
+  %gamma = command.parameter %parameters, "blk.{}.post_norm.weight"[%layer] : view<[%E]xf32>
+  template.apply<@llm.projection.matrix>(%C, %E, %P, %gt, %gb, %count, %residual, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
+  kernel.launch @gemma4_ple_slice[%C, %L](%C, %L, %layer, %count, %ple, %slice) : [index, index](index, index, index, buffer, buffer, buffer)
+  kernel.launch @gemma4_geglu[%C, %P](%C, %P, %count, %gate, %slice, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.matrix>(%C, %P, %E, %pt, %pb, %count, %active, %pw, %projected) : (index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %eps, %count, %projected, %gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+  kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.return
+}

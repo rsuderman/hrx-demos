@@ -77,9 +77,15 @@ int main(int argc, char **argv) {
       "validated.gemma4.seams3",      "validated.gemma4.seams5",
       "validated.gemma4.seams6",      "validated.gemma4.seams8"};
   if (argc == 6) {
-    if (std::string(argv[5]) != "validated.gemma4.projection_replay3")
+    if (std::string(argv[5]) == "bolt_components") {
+      roots = {"validated.gemma4.ple_prepare", "validated.gemma4.ple_inject0",
+               "validated.gemma4.ple_inject41", "validated.gemma4.consumer24",
+               "validated.gemma4.consumer29"};
+    } else if (std::string(argv[5]) == "validated.gemma4.projection_replay3") {
+      roots = {"validated.gemma4.projection_replay3"};
+    } else {
       return 1;
-    roots = {"validated.gemma4.projection_replay3"};
+    }
   }
   auto product = (std::filesystem::path(argv[1]) /
                   "lib/architectures/gemma4/layer_fixture.loombc")
@@ -109,11 +115,23 @@ int main(int argc, char **argv) {
              loomc_allocator_system())) &&
          ok;
   }
+  std::ofstream(std::string(argv[3]) + "/configuration.loom") << config.source;
+  const auto fact = [&](const char *name) {
+    const std::string prefix = std::string("config.def @") + name + " = ";
+    auto pos = config.source.find(prefix);
+    if (pos == std::string::npos)
+      std::abort();
+    return std::stoull(config.source.substr(pos + prefix.size()));
+  };
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
-  layout
-      << "{\"rows\":" << C
-      << ",\"layers\":30,\"pool\":128,\"hidden\":2816,\"kv\":2048,\"cache_base\":1284,\"map_origin\":2048,\"cache_bytes\":31458564,\"map_bytes\":2056,\"epsilon\":"
-      << std::setprecision(17) << descriptor.rms_epsilon << ",\"tensors\":[";
+  layout << "{\"rows\":" << C << ",\"layers\":" << descriptor.layers.size()
+         << ",\"pool\":128,\"hidden\":" << descriptor.embedding_width
+         << ",\"kv\":" << fact("gemma4.model.padded_kv_width")
+         << ",\"cache_base\":" << fact("loomify.serving.cache_base")
+         << ",\"map_origin\":" << fact("gemma4.model.map_origin")
+         << ",\"cache_bytes\":" << fact("gemma4.model.cache_bytes")
+         << ",\"map_bytes\":2056,\"epsilon\":" << std::setprecision(17)
+         << descriptor.rms_epsilon << ",\"tensors\":[";
   std::set<std::string> names;
   bool first = true;
   for (const auto &p : config.parameters) {

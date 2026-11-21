@@ -36,3 +36,26 @@ exports_files([
 exports_files(["seam_roots.loom"])
 
 exports_files(["projection_replay.loom"])
+
+genrule(
+    name = "ple_checks",
+    testonly = True,
+    srcs = [
+        "ple_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_fixtures.py",
+    ],
+    outs = ["ple_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location ple_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/programs/ffn/testing/routed:real_weight_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "ple",
+    checks = [":ple_checks"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "ple_provider",
+    provider_srcs = [
+        "//lib/programs/gemma4:elementwise.loom",
+        "//lib/programs/decoder:padded_attention_sources",
+    ],
+)

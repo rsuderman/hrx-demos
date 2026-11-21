@@ -148,7 +148,8 @@ int main(int argc, char **argv) {
       const auto &l = descriptor.layers[i];
       layout << (i ? "," : "") << l.kv_heads * l.key_head_width;
     }
-    layout << "]";
+    layout << "],\"layer_input_width\":" << descriptor.layer_input_width
+           << ",\"shared_kv_layers\":" << descriptor.shared_kv_layers;
   }
   layout << "}\n";
   ok = bool(facts) && bool(layout) && ok;

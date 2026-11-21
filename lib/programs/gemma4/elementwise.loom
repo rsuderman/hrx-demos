@@ -11,7 +11,7 @@ kernel.def @gemma4_geglu(%C: index, %F: index) {
   kernel.launch.config workgroups(%groups, %C, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C0: index, %F0: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer) {
   %C = index.assume %C0 [range(%C0, 1, 512)] : index
-  %F = index.assume %F0 [eq(%F0, 2112)] : index
+  %F = index.assume %F0 [range(%F0, 256, 32768), multiple_of(%F0, 64)] : index
   %r0 = kernel.workgroup.id<y> : index
   %r = index.assume %r0 [lt(%r0, %C)] : index
   %wg = kernel.workgroup.id<x> : index
@@ -90,5 +90,76 @@ kernel.def @gemma4_scale_embedding(%C: index, %E: index) {
       view.store %scaled, %values[%row, %col] : f32, view<[%C]x[%E]xf32>
     }
   }
+  kernel.return
+}
+
+kernel.def @gemma4_ple_combine(%C: index, %L: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%C, %L, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C0: index, %L0: index, %epsilon: f32, %pscale: f32, %escale: f32, %cscale: f32, %count: buffer, %projected: buffer, %embedded: buffer, %gamma: buffer, %output: buffer) {
+  %C = index.assume %C0 [range(%C0, 1, 512)] : index
+  %L = index.assume %L0 [range(%L0, 1, 256)] : index
+  %r0 = kernel.workgroup.id<x> : index
+  %r = index.assume %r0 [lt(%r0, %C)] : index
+  %l0 = kernel.workgroup.id<y> : index
+  %l = index.assume %l0 [lt(%l0, %L)] : index
+  %j0 = kernel.workitem.id<x> : index
+  %j = index.assume %j0 [range(%j0, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<[%C]x[%L]x256xf32>
+  %active = func.call @llm.decoder.active_row(%r, %C, %count) : (index, index, buffer) -> (i1)
+  %value = scf.if %active -> (f32) {
+    %pp = buffer.view %projected[%zero] : buffer -> view<[%C]x[%L]x256xf32>
+    %ev = buffer.view %embedded[%zero] : buffer -> view<[%C]x[%L]x256xf32>
+    %gv = buffer.view %gamma[%zero] : buffer -> view<256xf32>
+    %raw = view.load %pp[%r, %l, %j] : view<[%C]x[%L]x256xf32> -> f32
+    %x = scalar.mulf %raw, %pscale : f32
+    %sq = scalar.mulf %x, %x : f32
+    %sum = kernel.workgroup.reduce<addf> %sq : f32
+    %n = scalar.constant 256.0 : f32
+    %mean = scalar.divf %sum, %n : f32
+    %stable = scalar.addf %mean, %epsilon : f32
+    %inv = scalar.rsqrtf %stable : f32
+    %w = view.load %gv[%j] : view<256xf32> -> f32
+    %norm = scalar.mulf %x, %inv : f32
+    %weighted = scalar.mulf %norm, %w : f32
+    %e = view.load %ev[%r, %l, %j] : view<[%C]x[%L]x256xf32> -> f32
+    %scaled = scalar.mulf %e, %escale : f32
+    %both = scalar.addf %weighted, %scaled : f32
+    %v = scalar.mulf %both, %cscale : f32
+    scf.yield %v : f32
+  } else {
+    %z = scalar.constant 0.0 : f32
+    scf.yield %z : f32
+  }
+  view.store %value, %out[%r, %l, %j] : f32, view<[%C]x[%L]x256xf32>
+  kernel.return
+}
+
+kernel.def @gemma4_ple_slice(%C: index, %L: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C0: index, %L0: index, %layer0: index, %count: buffer, %ple: buffer, %output: buffer) {
+  %C = index.assume %C0 [range(%C0, 1, 512)] : index
+  %L = index.assume %L0 [range(%L0, 1, 256)] : index
+  %layer = index.assume %layer0 [range(%layer0, 0, 255), lt(%layer0, %L)] : index
+  %r0 = kernel.workgroup.id<x> : index
+  %r = index.assume %r0 [lt(%r0, %C)] : index
+  %j0 = kernel.workitem.id<x> : index
+  %j = index.assume %j0 [range(%j0, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<[%C]x256xf32>
+  %active = func.call @llm.decoder.active_row(%r, %C, %count) : (index, index, buffer) -> (i1)
+  %value = scf.if %active -> (f32) {
+    %pv = buffer.view %ple[%zero] : buffer -> view<[%C]x[%L]x256xf32>
+    %v = view.load %pv[%r, %layer, %j] : view<[%C]x[%L]x256xf32> -> f32
+    scf.yield %v : f32
+  } else {
+    %z = scalar.constant 0.0 : f32
+    scf.yield %z : f32
+  }
+  view.store %value, %out[%r, %j] : f32, view<[%C]x256xf32>
   kernel.return
 }

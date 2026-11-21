@@ -340,11 +340,14 @@ TEST(H512Native, TypedProductionAdmission) {
   ASSERT_TRUE(input);
   std::string file((std::istreambuf_iterator<char>(input)),
                    std::istreambuf_iterator<char>());
-  auto begin = file.find("template.decl @llm.attention.padded(");
-  ASSERT_NE(begin, std::string::npos);
-  const auto declaration =
-      file.substr(begin, file.find(')', begin) - begin + 1) + "\n";
-  for (bool bc : {false, true}) {
+  for (unsigned mode = 0; mode < 4; ++mode) {
+    const bool read_only = mode / 2, bc = mode % 2;
+    const std::string operation =
+        read_only ? "llm.attention.padded_read" : "llm.attention.padded";
+    auto begin = file.find("template.decl @" + operation + "(");
+    ASSERT_NE(begin, std::string::npos);
+    const auto declaration =
+        file.substr(begin, file.find(')', begin) - begin + 1) + "\n";
     loomc_target_environment_t *raw_env = nullptr;
     ASSERT_TRUE(loomc_status_is_ok(loomc_target_environment_create_amdgpu(
         loomc_allocator_system(), &raw_env)));
@@ -365,19 +368,43 @@ TEST(H512Native, TypedProductionAdmission) {
         loomc_workspace_create(nullptr, loomc_allocator_system(), &raw_ws)));
     Owner<loomc_workspace_t, loomc_workspace_release> ws(
         raw_ws, loomc_workspace_release);
-    for (const auto &kind :
-         {"valid_global12", "valid_global26",   "valid_global31",
-          "valid_local16",  "valid_local32",    "valid_dense",
-          "valid_c17",      "valid_c512",       "short_cache",
-          "overlap",        "same_origins",     "reversed",
-          "misaligned_k",   "misaligned_v",     "overflow",
-          "bad_H",          "bad_QH",           "bad_KH",
-          "bad_M",          "bad_C0",           "bad_C513",
-          "bad_context0",   "bad_context_high", "bad_pool",
-          "bad_pool_high",  "short_pool",       "bad_map_short",
-          "bad_map_long",   "bad_q_extent",     "bad_k_rank",
-          "bad_v_type",     "bad_gamma",        "bad_out_extent",
-          "bad_control"}) {
+    for (const auto &kind : {"valid_global12",
+                             "valid_global26",
+                             "valid_global31",
+                             "valid_local16",
+                             "valid_local32",
+                             "valid_dense",
+                             "valid_bolt_local",
+                             "valid_bolt_global",
+                             "bad_bolt_window",
+                             "valid_c17",
+                             "valid_c512",
+                             "short_cache",
+                             "overlap",
+                             "same_origins",
+                             "reversed",
+                             "misaligned_k",
+                             "misaligned_v",
+                             "overflow",
+                             "bad_H",
+                             "bad_QH",
+                             "bad_KH",
+                             "bad_M",
+                             "bad_C0",
+                             "bad_C513",
+                             "bad_context0",
+                             "bad_context_high",
+                             "bad_pool",
+                             "bad_pool_high",
+                             "short_pool",
+                             "bad_map_short",
+                             "bad_map_long",
+                             "bad_q_extent",
+                             "bad_k_rank",
+                             "bad_v_type",
+                             "bad_gamma",
+                             "bad_out_extent",
+                             "bad_control"}) {
       std::string k = kind;
       SCOPED_TRACE(k);
       SCOPED_TRACE(bc);
@@ -400,6 +427,17 @@ TEST(H512Native, TypedProductionAdmission) {
         M = KH * H;
         window = 1024;
         pairs = 128;
+        vo = ko + pool * 2 * M;
+        bytes = vo + pool * 2 * M;
+      }
+      if (k == "valid_bolt_local" || k == "valid_bolt_global" ||
+          k == "bad_bolt_window") {
+        H = k == "valid_bolt_global" ? 512 : 256;
+        QH = 8;
+        KH = 2;
+        M = 1024;
+        window = H == 256 ? (k == "bad_bolt_window" ? 511 : 512) : 0;
+        pairs = H == 256 ? 128 : 64;
         vo = ko + pool * 2 * M;
         bytes = vo + pool * 2 * M;
       }
@@ -479,6 +517,18 @@ TEST(H512Native, TypedProductionAdmission) {
           {"cache", "[%bytes]xi8"},
           {"out", k == "bad_out_extent" ? "[%C]x[%QH]x513xf32"
                                         : "[%C]x[%QH]x[%H]xf32"}};
+      if (read_only) {
+        // Consumers cannot accept K/V/gamma-key operands or publish cache
+        // rows.
+        views.erase(std::remove_if(views.begin(), views.end(),
+                                   [](const auto &v) {
+                                     return v.first == "k" || v.first == "v" ||
+                                            v.first == "kg" || v.first == "key";
+                                   }),
+                    views.end());
+        if (k == "bad_k_rank" || k == "bad_v_type")
+          continue;
+      }
       std::ostringstream source;
       source << declaration << "command.def public @probe() launch(";
       for (size_t i = 0; i < views.size(); ++i) {
@@ -508,7 +558,8 @@ TEST(H512Native, TypedProductionAdmission) {
         source << " %" << name << "v = buffer.view %" << name
                << "[%origin] : buffer -> view<" << shape << ">\n";
       source
-          << " template.apply<@llm.attention.padded>(%C,%H,%QH,%KH,%M,%capacity,%pool,%window,%pairs,%maps,%bytes,%ko,%vo,%step,%eps";
+          << " template.apply<@" << operation
+          << ">(%C,%H,%QH,%KH,%M,%capacity,%pool,%window,%pairs,%maps,%bytes,%ko,%vo,%step,%eps";
       for (auto &[name, shape] : views)
         source << ",%" << name << "v";
       source

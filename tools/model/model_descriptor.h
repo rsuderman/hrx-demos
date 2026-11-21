@@ -128,6 +128,9 @@ struct ModelDescriptor {
   // Optional query-only, absolute-position attention temperature coefficient.
   double attention_temperature_scale = 0;
   double final_logit_softcap = 0;
+  // Optional per-layer input and producer-cache reuse facts (zero when absent).
+  uint64_t layer_input_width = 0;
+  uint64_t shared_kv_layers = 0;
 
   RopeDescriptor rope;
   std::optional<LowRankAttentionDescriptor> low_rank_attention;

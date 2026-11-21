@@ -166,6 +166,85 @@ TEST(Gemma4Facts, ActualBuilderReadsItsOwnFrequencyPayload) {
   ASSERT_TRUE(GgufModelBuilder::Open(p, &builder, &error)) << error;
   Check(builder->descriptor());
 }
+void CheckBolt(const model::ModelDescriptor &m) {
+  ASSERT_EQ(m.layers.size(), 42u);
+  EXPECT_EQ(m.embedding_width, 2560u);
+  EXPECT_EQ(m.layer_input_width, 256u);
+  EXPECT_EQ(m.shared_kv_layers, 18u);
+  EXPECT_FALSE(m.routed_experts);
+  EXPECT_EQ(m.globals.size(), 7u); // tied output aliases embedding
+  size_t bound = m.globals.size() - 1;
+  for (const auto &l : m.layers) {
+    EXPECT_EQ(l.query_heads, 8u);
+    EXPECT_EQ(l.kv_heads, 2u);
+    EXPECT_EQ(l.attention_window, l.index % 6 == 5 ? 0u : 512u);
+    EXPECT_EQ(l.key_head_width, l.index % 6 == 5 ? 512u : 256u);
+    EXPECT_NE(Role(l.tensors, "value"), nullptr);
+    EXPECT_NE(Role(l.tensors, "layer_input_gate"), nullptr);
+    EXPECT_EQ(l.tensors.size(), 17u);
+    bound += l.tensors.size();
+  }
+  EXPECT_EQ(bound, 720u);
+  ConfigurationFacts facts;
+  std::string error;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture.gguf", {17, 128}, &facts, &error))
+      << error;
+  EXPECT_NE(facts.source.find("@gemma4.model.layer_input_width = 256 : index"),
+            std::string::npos);
+  EXPECT_NE(facts.source.find("@gemma4.model.padded_kv_width = 1024 : index"),
+            std::string::npos);
+  EXPECT_NE(facts.source.find("@loomify.config.layer_cache_role"),
+            std::string::npos);
+  EXPECT_NE(facts.source.find("@loomify.config.layer_ple"), std::string::npos);
+  const auto roles = facts.source.substr(facts.source.find(
+      "func.def public pure inline @loomify.config.layer_cache_role"));
+  for (size_t i = 0; i < 41; ++i) {
+    const auto owner = i < 24 ? i : i % 6 == 5 ? 23u : 22u;
+    const std::string row = "%c" + std::to_string(i);
+    EXPECT_NE(roles.find(row + "_0 = index.constant " + std::to_string(owner) +
+                         " : index"),
+              std::string::npos);
+    EXPECT_NE(roles.find(row + "_1 = index.constant " + (i < 24 ? "1" : "0") +
+                         " : index"),
+              std::string::npos);
+    EXPECT_NE(roles.find(row + "_2 = index.constant 1 : index"),
+              std::string::npos);
+  }
+  EXPECT_NE(roles.find("%v0_0 = index.constant 23 : index"), std::string::npos);
+  EXPECT_NE(roles.find("%v0_1 = index.constant 0 : index"), std::string::npos);
+}
+TEST(Gemma4Facts, DenseLayerInputsBindStoredConsumerWeights) {
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(
+      model::LoadModelDescriptor(testing::Gemma4BoltCatalog(), &m, &error))
+      << error;
+  m.rope.proportional_pairs = 64;
+  CheckBolt(m);
+}
+TEST(Gemma4Facts, ActualBoltReadsItsOwnFrequencyPayload) {
+  const char *path = std::getenv("LOOMIFY_GEMMA4_BOLT_GGUF");
+  if (!path || !*path)
+    GTEST_SKIP() << "actual Bolt fixture not supplied";
+  std::unique_ptr<GgufModelBuilder> builder;
+  std::string error;
+  ASSERT_TRUE(GgufModelBuilder::Open(path, &builder, &error)) << error;
+  CheckBolt(builder->descriptor());
+}
+TEST(Gemma4Facts, DenseLayerInputsRejectMalformedBindings) {
+  for (const char *name :
+       {"per_layer_model_proj.weight", "per_layer_token_embd.weight",
+        "per_layer_proj_norm.weight", "blk.24.inp_gate.weight",
+        "blk.41.proj.weight", "blk.29.post_norm.weight"}) {
+    SCOPED_TRACE(name);
+    auto c = testing::Gemma4BoltCatalog();
+    Tensor(c, name).normalized_extents[0] += 1;
+    model::ModelDescriptor m;
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+    EXPECT_FALSE(error.empty());
+  }
+}
 TEST(Gemma4Facts, RejectsMalformedLayerRolesAndMetadata) {
   for (const std::string kind :
        {"missing", "duplicate", "headnorm", "global_v", "scale_shape",

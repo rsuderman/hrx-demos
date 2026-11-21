@@ -155,6 +155,8 @@ PROFILES = (
     (512, 16, 2, 2048, 0),
     (256, 32, 16, 4096, 1024),
     (512, 32, 4, 4096, 0),
+    (256, 8, 2, 1024, 512),
+    (512, 8, 2, 1024, 0),
 )
 
 
@@ -212,6 +214,12 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
         if C == 1
         else [(a, 63) for a in (0, 9, 17, -1, 18)] + [(17, 1080)]
     )
+    if not sink_mode and profile >= 5 and window:
+        cases += (
+            [(1, p) for p in (window - 1, window, window + 1)]
+            if C == 1
+            else [(C, window - C // 2)]
+        )
     for A, position in cases:
         valid = (
             max(0, min(A, C, capacity - position))

@@ -36,6 +36,24 @@ template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_32
   template.return
 }
 
+template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_256_8_2(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 256), eq(%QH, 8), eq(%KH, 2), eq(%M, 1024)] {
+  template.return
+}
+
+template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_8_2(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 512), eq(%QH, 8), eq(%KH, 2), eq(%M, 1024)] {
+  template.return
+}
+
+template.decl @llm.attention.padded_window(%window: index)
+
+template.def<@llm.attention.padded_window> @llm_attention_padded_window_512(%window: index) where [eq(%window, 512)] {
+  template.return
+}
+
+template.def<@llm.attention.padded_window> @llm_attention_padded_window_1024(%window: index) where [eq(%window, 1024)] {
+  template.return
+}
+
 template.decl @llm.attention.padded_exact(%actual: index, %expected: index)
 
 template.def<@llm.attention.padded_exact> @llm_attention_padded_exact(%actual: index, %expected: index) where [eq(%actual, %expected)] {
@@ -50,7 +68,8 @@ template.def<@llm.attention.padded_limit> @llm_attention_padded_limit(%actual: i
 
 template.decl @llm.attention.padded(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %k: view<[%C]x[%KH]x[%H]xf32>, %v: view<[%C]x[%KH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %k_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %key: view<[%C]x[%KH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
 
-template.def<@llm.attention.padded> @llm_attention_padded_256(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %k: view<[%C]x[%KH]x[%H]xf32>, %v: view<[%C]x[%KH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %k_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %key: view<[%C]x[%KH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>) where [eq(%H, 256), range(%C, 1, 512), range(%capacity, 1, 262144), le(%C, %capacity), range(%pool, 0, 4194304), multiple_of(%pool, 64), range(%pairs, 1, 128), eq(%window, 1024), range(%key_origin, 0, 9223372036854775807), range(%value_origin, 0, 9223372036854775807), range(%cache_bytes, 1, 9223372036854775807), multiple_of(%key_origin, 4), multiple_of(%value_origin, 4)] {
+template.def<@llm.attention.padded> @llm_attention_padded_256(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %k: view<[%C]x[%KH]x[%H]xf32>, %v: view<[%C]x[%KH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %k_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %key: view<[%C]x[%KH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>) where [eq(%H, 256), range(%C, 1, 512), range(%capacity, 1, 262144), le(%C, %capacity), range(%pool, 0, 4194304), multiple_of(%pool, 64), range(%pairs, 1, 128), range(%key_origin, 0, 9223372036854775807), range(%value_origin, 0, 9223372036854775807), range(%cache_bytes, 1, 9223372036854775807), multiple_of(%key_origin, 4), multiple_of(%value_origin, 4)] {
+  template.apply<@llm.attention.padded_window>(%window) : (index)
   template.apply<@llm.attention.padded_profile>(%H, %QH, %KH, %M) : (index, index, index, index)
   %sixty_three = index.constant 63 : index
   %sixty_four = index.constant 64 : index
@@ -112,6 +131,72 @@ template.def<@llm.attention.padded> @llm_attention_padded_512(%C: index, %H: ind
   kernel.launch @llm.attention.prepare_qk_padded_h512[%C, %QH](%C, %QH, %capacity, %pairs, %step, %epsilon, %origin, %origin, %origin, %control, %q, %q_gamma, %query) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, view<5xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>)
   kernel.launch @llm.attention.prepare_qk_padded_h512[%C, %KH](%C, %KH, %capacity, %pairs, %step, %epsilon, %origin, %origin, %origin, %control, %k, %k_gamma, %key) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, view<5xi32>, view<[%C]x[%KH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>)
   kernel.launch @llm.attention.publish_kv_padded_h512[%C, %KH](%C, %KH, %capacity, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %epsilon, %control, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, offset, f32, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%KH]x[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>, view<[%cache_bytes]xi8>)
+  kernel.launch @llm.attention.attend_padded_h512[%C, %QH](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  template.return
+}
+
+// Consumer product has no K/V operands and never publishes a cache row.
+template.decl @llm.attention.padded_read(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
+
+template.def<@llm.attention.padded_read> @llm_attention_padded_read_256(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>) where [eq(%H, 256), range(%C, 1, 512), range(%capacity, 1, 262144), le(%C, %capacity), range(%pool, 0, 4194304), multiple_of(%pool, 64), range(%pairs, 1, 128), range(%key_origin, 0, 9223372036854775807), range(%value_origin, 0, 9223372036854775807), range(%cache_bytes, 1, 9223372036854775807), multiple_of(%key_origin, 4), multiple_of(%value_origin, 4)] {
+  template.apply<@llm.attention.padded_window>(%window) : (index)
+  template.apply<@llm.attention.padded_profile>(%H, %QH, %KH, %M) : (index, index, index, index)
+  %sixty_three = index.constant 63 : index
+  %sixty_four = index.constant 64 : index
+  %padded = index.add %capacity, %sixty_three : index
+  %pages = index.div %padded, %sixty_four : index
+  template.apply<@llm.attention.padded_exact>(%map_count, %pages) : (index, index)
+  %zero_pool = index.constant 0 : index
+  %direct = index.cmp eq, %pool, %zero_pool : index
+  %physical = scf.select %direct, %capacity, %pool : index
+  %page_tokens = index.mul %pages, %sixty_four : index
+  %required = scf.select %direct, %capacity, %page_tokens : index
+  template.apply<@llm.attention.padded_limit>(%required, %physical) : (index, index)
+  %two = index.constant 2 : index
+  %plane_elements = index.mul %physical, %M : index
+  %plane_bytes = index.mul %plane_elements, %two : index
+  %key_end = index.add %key_origin, %plane_bytes : index
+  %value_end = index.add %value_origin, %plane_bytes : index
+  template.apply<@llm.attention.padded_exact>(%value_origin, %key_end) : (index, index)
+  template.apply<@llm.attention.padded_limit>(%value_end, %cache_bytes) : (index, index)
+  %origin = index.constant 0 : offset
+  %byte = index.constant 1 : offset
+  %ko = index.scale %key_origin, %byte : index, offset -> offset
+  %vo = index.scale %value_origin, %byte : index, offset -> offset
+  %half_bytes = index.constant 2 : offset
+  %stride = index.scale %M, %half_bytes : index, offset -> offset
+  kernel.launch @llm.attention.prepare_qk_padded_h256[%C, %QH](%C, %QH, %capacity, %pairs, %step, %epsilon, %origin, %origin, %origin, %control, %q, %q_gamma, %query) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, view<5xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>)
+  kernel.launch @llm.attention.attend_padded_h256[%C, %QH](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  template.return
+}
+
+template.def<@llm.attention.padded_read> @llm_attention_padded_read_512(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>) where [eq(%H, 512), range(%C, 1, 512), range(%capacity, 1, 262144), le(%C, %capacity), range(%pool, 0, 4194304), multiple_of(%pool, 64), range(%pairs, 1, 256), eq(%window, 0), range(%key_origin, 0, 9223372036854775807), range(%value_origin, 0, 9223372036854775807), range(%cache_bytes, 1, 9223372036854775807), multiple_of(%key_origin, 4), multiple_of(%value_origin, 4)] {
+  template.apply<@llm.attention.padded_profile>(%H, %QH, %KH, %M) : (index, index, index, index)
+  %sixty_three = index.constant 63 : index
+  %sixty_four = index.constant 64 : index
+  %padded = index.add %capacity, %sixty_three : index
+  %pages = index.div %padded, %sixty_four : index
+  template.apply<@llm.attention.padded_exact>(%map_count, %pages) : (index, index)
+  %zero_pool = index.constant 0 : index
+  %direct = index.cmp eq, %pool, %zero_pool : index
+  %physical = scf.select %direct, %capacity, %pool : index
+  %page_tokens = index.mul %pages, %sixty_four : index
+  %required = scf.select %direct, %capacity, %page_tokens : index
+  template.apply<@llm.attention.padded_limit>(%required, %physical) : (index, index)
+  %two = index.constant 2 : index
+  %plane_elements = index.mul %physical, %M : index
+  %plane_bytes = index.mul %plane_elements, %two : index
+  %key_end = index.add %key_origin, %plane_bytes : index
+  %value_end = index.add %value_origin, %plane_bytes : index
+  template.apply<@llm.attention.padded_exact>(%value_origin, %key_end) : (index, index)
+  template.apply<@llm.attention.padded_limit>(%value_end, %cache_bytes) : (index, index)
+  %origin = index.constant 0 : offset
+  %byte = index.constant 1 : offset
+  %ko = index.scale %key_origin, %byte : index, offset -> offset
+  %vo = index.scale %value_origin, %byte : index, offset -> offset
+  %half_bytes = index.constant 2 : offset
+  %stride = index.scale %M, %half_bytes : index, offset -> offset
+  kernel.launch @llm.attention.prepare_qk_padded_h512[%C, %QH](%C, %QH, %capacity, %pairs, %step, %epsilon, %origin, %origin, %origin, %control, %q, %q_gamma, %query) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, view<5xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>)
   kernel.launch @llm.attention.attend_padded_h512[%C, %QH](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
   template.return
 }

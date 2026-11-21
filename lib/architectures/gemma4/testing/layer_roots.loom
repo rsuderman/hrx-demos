@@ -307,3 +307,66 @@ command.def public @validated.gemma4.attention8() launch(%parameters: buffer, %r
   command.launch @gemma4.fixture.attention[%layer, %C, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
+
+// Bolt component roots expose the actual commands for independent stage
+// oracles without requiring chat compilation or copying their arithmetic.
+command.decl @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %count: buffer, %ids: buffer, %ple: buffer)
+
+command.decl @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer)
+
+command.def public @validated.gemma4.ple_prepare() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ids: buffer, %ple: buffer) {
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %cb = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %cb : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.gemma4.ple_prepare[%C, %origin](%parameters, %residual, %epoch, %count, %ids, %ple) : [index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.gemma4.ple_inject0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ple: buffer) {
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %E = config.get @gemma4.model.hidden_size : index
+  %layer = index.constant 0 : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %cb = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %cb : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.gemma4.ple_inject[%layer, %C](%parameters, %residual, %count, %ple) : [index, index](buffer, buffer, buffer, buffer)
+  %scale = command.parameter %parameters, "blk.{}.layer_output_scale.weight"[%layer] : view<1xf32>
+  kernel.launch @gemma4_scale_rows[%C, %E](%C, %E, %count, %scale, %residual) : [index, index](index, index, buffer, view<1xf32>, buffer)
+  command.return
+}
+
+command.def public @validated.gemma4.ple_inject41() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ple: buffer) {
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %E = config.get @gemma4.model.hidden_size : index
+  %layer = index.constant 41 : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %cb = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %cb : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.gemma4.ple_inject[%layer, %C](%parameters, %residual, %count, %ple) : [index, index](buffer, buffer, buffer, buffer)
+  %scale = command.parameter %parameters, "blk.{}.layer_output_scale.weight"[%layer] : view<1xf32>
+  kernel.launch @gemma4_scale_rows[%C, %E](%C, %E, %count, %scale, %residual) : [index, index](index, index, buffer, view<1xf32>, buffer)
+  command.return
+}
+
+command.def public @validated.gemma4.consumer24() launch(%parameters: buffer, %normal: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer) {
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %layer = index.constant 24 : index
+  %origin = index.constant 12 : offset
+  command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %count, %epoch, %map, %cache, %output) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.gemma4.consumer29() launch(%parameters: buffer, %normal: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer) {
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %layer = index.constant 29 : index
+  %origin = index.constant 12 : offset
+  command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %count, %epoch, %map, %cache, %output) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

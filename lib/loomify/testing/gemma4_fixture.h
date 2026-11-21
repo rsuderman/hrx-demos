@@ -106,5 +106,78 @@ inline model::GgufCatalog Gemma4Catalog() {
   c.file_size = next;
   return c;
 }
+// Dense PLE/shared-KV profile: stored consumer K/V remain part of the catalog.
+inline model::GgufCatalog Gemma4BoltCatalog() {
+  auto c = Gemma4Catalog();
+  c.name = "Gemma4 dense layer-input constructed fixture";
+  c.tensors.clear();
+  for (auto &f : c.metadata) {
+    for (const auto &v : std::vector<std::pair<const char *, uint64_t>>{
+             {"block_count", 42},
+             {"embedding_length", 2560},
+             {"feed_forward_length", 10240},
+             {"attention.head_count", 8},
+             {"attention.sliding_window", 512},
+             {"attention.shared_kv_layers", 18},
+             {"embedding_length_per_layer_input", 256},
+             {"expert_count", 0}})
+      if (f.key == std::string("gemma4.") + v.first)
+        f.scalar = v.second;
+    if (f.key == "gemma4.attention.head_count_kv") {
+      f.source_type = 4;
+      f.scalar = uint64_t(2);
+      f.elements.clear();
+      f.element_count = 0;
+    }
+    if (f.key == "gemma4.attention.sliding_window_pattern") {
+      f.elements.clear();
+      f.element_count = 42;
+      for (int i = 0; i < 42; ++i)
+        f.elements.push_back(i % 6 != 5);
+    }
+  }
+  uint64_t next = 4096;
+  auto tensor = [&](std::string name, uint32_t tag, uint64_t a,
+                    uint64_t b = 1) {
+    model::TensorRecord t;
+    t.name = std::move(name);
+    t.rank = b == 1 ? 1 : 2;
+    t.storage_type = tag;
+    t.normalized_extents = {int64_t(a), int64_t(b), 1, 1};
+    if (!model::EncodedTensorByteSize(tag, a, b, &t.byte_size))
+      std::abort();
+    t.absolute_offset = next;
+    next += (t.byte_size + 255) / 256 * 256;
+    c.tensors.push_back(t);
+  };
+  tensor("token_embd.weight", 8, 2560, 262144);
+  tensor("output_norm.weight", 0, 2560);
+  tensor("rope_freqs.weight", 0, 256);
+  tensor("per_layer_model_proj.weight", 30, 2560, 10752);
+  tensor("per_layer_token_embd.weight", 8, 10752, 262144);
+  tensor("per_layer_proj_norm.weight", 0, 256);
+  for (int i = 0; i < 42; ++i) {
+    const uint64_t H = i % 6 == 5 ? 512 : 256;
+    const auto p = "blk." + std::to_string(i) + ".";
+    for (const char *n :
+         {"attn_norm.weight", "post_attention_norm.weight", "ffn_norm.weight",
+          "post_ffw_norm.weight", "post_norm.weight"})
+      tensor(p + n, 0, 2560);
+    tensor(p + "layer_output_scale.weight", 0, 1);
+    tensor(p + "attn_q_norm.weight", 0, H);
+    tensor(p + "attn_k_norm.weight", 0, H);
+    tensor(p + "attn_q.weight", 12, 2560, 8 * H);
+    tensor(p + "attn_k.weight", 12, 2560, 2 * H);
+    tensor(p + "attn_v.weight", 14, 2560, 2 * H);
+    tensor(p + "attn_output.weight", 12, 8 * H, 2560);
+    tensor(p + "ffn_gate.weight", 12, 2560, 10240);
+    tensor(p + "ffn_up.weight", 12, 2560, 10240);
+    tensor(p + "ffn_down.weight", 14, 10240, 2560);
+    tensor(p + "inp_gate.weight", 12, 2560, 256);
+    tensor(p + "proj.weight", 12, 256, 2560);
+  }
+  c.file_size = next;
+  return c;
+}
 } // namespace hrx::loomify_gguf::testing
 #endif

@@ -8,6 +8,7 @@ _SOURCES = [
     "layer.loom",
     "elementwise.loom",
     "packet.loom",
+    "ple.loom",
     "output.loom",
     "publication.loom",
 ]
