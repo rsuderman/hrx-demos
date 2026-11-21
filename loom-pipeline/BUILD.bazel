@@ -1,4 +1,11 @@
-load(":bytecode.bzl", "bytecode_catalogs")
-load(":catalog_sources.bzl", "CATALOG_BUILDS")
+# Native contract inputs retained from the former authored serving catalog.
+# Generated model packages are built by //tools/loomify-gguf.
 
-bytecode_catalogs(name = "bytecode_catalogs", catalogs = CATALOG_BUILDS)
+exports_files(
+    [
+        "llm/qwen/kernels/qwen38/layer_decode.loom",
+        "llm/qwen/kernels/qwen38/layer_prefill.loom",
+        "llm/llama/llama_3b/bindings.loom",
+    ],
+    visibility = ["//visibility:public"],
+)

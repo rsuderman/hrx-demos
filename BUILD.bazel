@@ -15,5 +15,7 @@ alias(
 
 filegroup(
     name = "native",
-    srcs = [":loom-serve"],
+    srcs = [
+        ":loomify-gguf",
+    ],
 )
