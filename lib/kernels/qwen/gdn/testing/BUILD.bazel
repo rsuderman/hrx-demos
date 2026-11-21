@@ -5,6 +5,39 @@ load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("@hrx_system//loom/build_tools/bazel:loom_library.bzl", "loom_library")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
 
+genrule(
+    name = "gdn64_fixtures",
+    srcs = [
+        "gdn48_config.loom",
+        "gdn48_checks.loom",
+        "partial_6144_checks.loom",
+    ],
+    outs = [
+        "gdn64_config.loom",
+        "gdn64_checks.loom",
+        "partial_8192_checks.loom",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location profile_fixture.py) $(location gdn48_config.loom) $(location gdn64_config.loom) $(location gdn48_checks.loom) $(location gdn64_checks.loom) $(location partial_6144_checks.loom) $(location partial_8192_checks.loom)",
+    tools = ["profile_fixture.py"],
+)
+
+[loom_test(
+    name = name,
+    srcs = [
+        ":gdn64_config.loom",
+        source,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    deps = [
+        "//lib/kernels/qwen/gdn:core",
+        "//lib/kernels/qwen:spans",
+    ],
+) for name, source in [
+    ("gdn64_execution_test", ":gdn64_checks.loom"),
+    ("partial_8192_execution_test", ":partial_8192_checks.loom"),
+]]
+
 loom_library(
     name = "profile",
     srcs = ["gdn_config.loom"],

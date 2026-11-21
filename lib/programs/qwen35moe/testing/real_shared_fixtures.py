@@ -33,6 +33,10 @@ if isinstance(records, list):
     records = {record["name"]: record for record in records}
 layer = facts.get("witness_layer", 0)
 prefix = f"blk.{layer}."
+D, F = records[prefix + "ffn_gate_exps.weight"]["dims"][:2]
+assert (D, F) in ((2048, 512), (3072, 1024))
+if D == 3072:
+    facts = dict(facts, expert_geometry=[D, F, 256, 8])
 a = r.Actual(h, facts, records[prefix + "ffn_down_exps.weight"]["tag"])
 capacity = int(sys.argv[5]) if len(sys.argv) > 5 else 1
 active = int(sys.argv[6]) if len(sys.argv) > 6 else 1
@@ -41,15 +45,16 @@ valid = active if 0 <= active <= capacity else 0
 destination = Path(sys.argv[4])
 destination.mkdir(parents=True, exist_ok=True)
 roles = {}
-for name, dims in (("gate", [2048, 512]), ("up", [2048, 512]), ("down", [512, 2048])):
+for name, dims in (("gate", [D, F]), ("up", [D, F]), ("down", [F, D])):
     key = prefix + "ffn_" + name + "_shexp.weight"
     tag = a.records[key]["tag"]
     assert tag in (12, 14, 8)
     roles[name] = a.record(key, tag, dims, "shared_" + name)
-scalar = a.record(prefix + "ffn_gate_inp_shexp.weight", 0, [2048], "shared_router")
-gamma, gamma_bytes = a.floats(a.norm)
+scalar = a.record(prefix + "ffn_gate_inp_shexp.weight", 0, [D], "shared_router")
+norm_record = a.norm or a.record(prefix + "post_attention_norm.weight", 0, [D], "norm")
+gamma, gamma_bytes = a.floats(norm_record)
 scalar_weights, scalar_bytes = a.floats(scalar)
-residual = [h.F(0.125 * v) for v in h.xrow(0)]
+residual = [h.F(0.125 * v) for v in h.xrow(0, width=D)]
 normal = r.rms(h, residual, gamma)
 packed = a.quantize(normal)
 logit = h.F(math.fsum(x * w for x, w in zip(normal, scalar_weights)))
@@ -59,24 +64,24 @@ values = {}
 for role in ("gate", "up"):
     data = a.read(roles[role], 0, roles[role]["bytes"], "all512rows")
     chunks[role] = [(0, data)]
-    row_bytes = roles[role]["bytes"] // 512
+    row_bytes = roles[role]["bytes"] // F
     values[role] = [
         a.dot(data[i * row_bytes : (i + 1) * row_bytes], roles[role]["tag"], packed)
-        for i in range(512)
+        for i in range(F)
     ]
 hidden = [
     h.F(h.F(g / (1 + math.exp(-g))) * u) for g, u in zip(values["gate"], values["up"])
 ]
 packed_hidden = a.quantize(hidden)
-selected = (0, 1, 2047)
-shared = [0.0] * 2048
+selected = (0, 1, D - 1)
+shared = [0.0] * D
 chunks["down"] = []
-down_row_bytes = roles["down"]["bytes"] // 2048
+down_row_bytes = roles["down"]["bytes"] // D
 for channel in selected:
     data = a.read(roles["down"], channel * down_row_bytes, down_row_bytes, [channel])
     chunks["down"].append((channel * down_row_bytes, data))
     shared[channel] = a.dot(data, roles["down"]["tag"], packed_hidden)
-routed = [0.0] * 2048
+routed = [0.0] * D
 for channel in selected:
     routed[channel] = -math.copysign(0.5, shared[channel])
 merged = [h.F(math.fsum((rv, probability * sv))) for rv, sv in zip(routed, shared)]
@@ -91,6 +96,7 @@ merge_bounds = [
 ]
 merge_bound = max(merge_bounds)
 out = h.Emit()
+out.add(f"config.def @qwen.model.hidden_size = {D} : index")
 for source, needle in (
     ("lib/programs/ffn/rms_routed.loom", "kernel.decl @llm.decoder.rmsnorm_active("),
     ("lib/programs/ffn/rms_routed.loom", "kernel.decl @llm.decoder.residual("),
@@ -109,17 +115,17 @@ for source, needle in (
         )
     )
 tensors = [
-    ("residual", capacity * 2048, "f32", 99.0),
-    ("gamma", 2048, "f32", 0.0),
-    ("scalar", 2048, "f32", 0.0),
+    ("residual", capacity * D, "f32", 99.0),
+    ("gamma", D, "f32", 0.0),
+    ("scalar", D, "f32", 0.0),
     ("gate", roles["gate"]["bytes"], "i8", 0),
     ("up", roles["up"]["bytes"], "i8", 0),
     ("down", roles["down"]["bytes"], "i8", 0),
     ("count", 3, "i32", 0),
-    ("normal", capacity * 2048, "f32", 99.0),
-    ("shared", capacity * 2048, "f32", 99.0),
+    ("normal", capacity * D, "f32", 99.0),
+    ("shared", capacity * D, "f32", 99.0),
     ("logits", capacity, "f32", 99.0),
-    ("routed", capacity * 2048, "f32", 99.0),
+    ("routed", capacity * D, "f32", 99.0),
 ]
 name = f"actual_shared_c{capacity}_a{active if active >= 0 else 'negative'}"
 r.initialize(
@@ -140,8 +146,8 @@ out.command(
     args,
     f"""  %C = index.constant {capacity} : index
   %one = index.constant 1 : index
-  %D = index.constant 2048 : index
-  %F = index.constant 512 : index
+  %D = index.constant {D} : index
+  %F = index.constant {F} : index
   %gt = index.constant {roles["gate"]["tag"]} : index
   %ut = index.constant {roles["up"]["tag"]} : index
   %dt = index.constant {roles["down"]["tag"]} : index
@@ -150,19 +156,19 @@ out.command(
   %DB = index.constant {roles["down"]["bytes"]} : index
   %epsilon = scalar.constant 1.0e-6 : f32
   %origin = index.constant 0 : offset
-  %gamma_view = buffer.view %gamma[%origin] : buffer -> view<2048xf32>
-  %scalar_view = buffer.view %scalar[%origin] : buffer -> view<1x2048xf32>
+  %gamma_view = buffer.view %gamma[%origin] : buffer -> view<{D}xf32>
+  %scalar_view = buffer.view %scalar[%origin] : buffer -> view<1x{D}xf32>
   %gate_view = buffer.view %gate[%origin] : buffer -> view<[%GB]xi8>
   %up_view = buffer.view %up[%origin] : buffer -> view<[%UB]xi8>
   %down_view = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
-  kernel.launch @llm.decoder.rmsnorm_active[%C,%D](%C,%D,%epsilon,%count,%residual,%gamma_view,%normal) : [index,index](index,index,f32,buffer,buffer,view<2048xf32>,buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%C,%D](%C,%D,%epsilon,%count,%residual,%gamma_view,%normal) : [index,index](index,index,f32,buffer,buffer,view<{D}xf32>,buffer)
   template.apply<@llm.ffn.canonical_swiglu>(%C,%D,%F,%gt,%ut,%dt,%GB,%UB,%DB,%count,%normal,%gate_view,%up_view,%down_view,%shared) : (index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>,buffer)
-  template.apply<@llm.projection.f32_rows>(%C,%D,%one,%count,%normal,%scalar_view,%logits) : (index,index,index,buffer,buffer,view<1x2048xf32>,buffer)
+  template.apply<@llm.projection.f32_rows>(%C,%D,%one,%count,%normal,%scalar_view,%logits) : (index,index,index,buffer,buffer,view<1x{D}xf32>,buffer)
   kernel.launch @loomify.qwen35moe.combine[%C](%count,%logits,%shared,%routed) : [index](buffer,buffer,buffer,buffer)
   kernel.launch @llm.decoder.residual[%C,%D](%D,%count,%routed,%residual) : [index,index](index,buffer,buffer,buffer)""",
 )
 for key, data in (
-    ("normal", normal * valid + [0.0] * (2048 * (capacity - valid))),
+    ("normal", normal * valid + [0.0] * (D * (capacity - valid))),
     ("shared", shared * capacity),
     ("logits", [logit] * capacity),
     ("routed", merged * valid + routed * (capacity - valid)),
@@ -191,7 +197,7 @@ r.scenario(
     tensors,
     ["normal", "shared", "logits", "routed", "residual"],
     selected={
-        "shared": [row * 2048 + ch for row in range(valid) for ch in selected],
+        "shared": [row * D + ch for row in range(valid) for ch in selected],
         "logits": list(range(valid)),
     },
 )

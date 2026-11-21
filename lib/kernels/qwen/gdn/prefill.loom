@@ -435,7 +435,7 @@ kernel.def export("qwen38_gdn_recurrent_prefill_x4") @qwen38_gdn_recurrent_prefi
   kernel.launch.config workgroups(%value_head_count, %column_tile_count, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%token_count_data: buffer, %qkv_silu: buffer, %qk_inverse_norm: buffer, %alpha: buffer, %beta: buffer, %ssm_a: buffer, %dt_bias: buffer, %state: buffer, %raw_output: buffer) {
   %value_head0 = kernel.workgroup.id<x> : index
-  %value_head = index.assume %value_head0 [range(%value_head0, 0, 47)] : index
+  %value_head = index.assume %value_head0 [range(%value_head0, 0, 63)] : index
   %column_tile0 = kernel.workgroup.id<y> : index
   %column_tile = index.assume %column_tile0 [range(%column_tile0, 0, 31)] : index
   %lane0 = kernel.workitem.id<x> : index
@@ -451,7 +451,7 @@ template.def<@qwen38.gdn_norm_gate_prefill.body> device @qwen38_gdn_norm_gate_pr
   %shape_gdn_width = config.get @qwen.model.gdn_width : index
   %shape_gdn_head_size = config.get @qwen.model.gdn_head_size : index
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 512)] : index
-  %head = index.assume %head0 [range(%head0, 0, 47)] : index
+  %head = index.assume %head0 [range(%head0, 0, 63)] : index
   %token = index.assume %token0 [lt(%token0, %bounded_token_count)] : index
   %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
   %c128 = config.get @qwen.model.gdn_head_size : index

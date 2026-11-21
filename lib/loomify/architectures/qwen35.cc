@@ -64,12 +64,13 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       !tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
   p.Projection(*Role(m.globals, "output"), E, V);
-  if (routed &&
-      (!m.routed_experts || L != 40 || E != 2048 ||
-       m.routed_experts->expert_count != 256 ||
-       m.routed_experts->experts_per_token != 8 ||
-       m.routed_experts->feed_forward_width != 512 ||
-       m.routed_experts->shared_feed_forward_width != 512 || F != 512))
+  if (routed && (!m.routed_experts ||
+                 !((L == 40 && E == 2048 && F == 512) ||
+                   (L == 48 && E == 3072 && F == 1024)) ||
+                 m.routed_experts->expert_count != 256 ||
+                 m.routed_experts->experts_per_token != 8 ||
+                 m.routed_experts->feed_forward_width != F ||
+                 m.routed_experts->shared_feed_forward_width != F))
     return Fail(error, "unsupported Qwen35MoE routed/shared profile");
   if (!routed && m.routed_experts)
     return Fail(error, "dense Qwen35 cannot consume routed experts");

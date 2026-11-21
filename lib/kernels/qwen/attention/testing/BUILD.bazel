@@ -151,3 +151,41 @@ loom_test(
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 )
+
+genrule(
+    name = "wmma32_fixtures",
+    srcs = [
+        "wmma_checks.loom",
+        "config.loom",
+    ],
+    outs = [
+        "wmma32_checks.loom",
+        "wmma32_config.loom",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location wmma27_fixture.py) $(location wmma_checks.loom) $(location wmma32_checks.loom) 32 2 $(location config.loom) $(location wmma32_config.loom) && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location wmma32_checks.loom) $(location wmma32_config.loom)",
+    tools = [
+        "wmma27_fixture.py",
+        "@hrx_system//loom/src/loom/tools/loom-format",
+    ],
+)
+
+loom_test(
+    name = "wmma32_execution_test",
+    srcs = [
+        ":wmma32_config.loom",
+        ":wmma32_checks.loom",
+        "//lib/kernels/qwen/attention:attention_common.loom",
+        "//lib/kernels/attention:rotary.loom",
+        "//lib/kernels/attention:normalization.loom",
+        "//lib/kernels/attention:core.loom",
+        "//lib/kernels/attention:kv_position.loom",
+        "//lib/kernels/qwen/attention:attention_prefill.loom",
+        "//lib/kernels/qwen/attention:attention_prefill_wmma.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h256_schedule",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/kernels/qwen/attention:attention_spans.loom",
+        "//lib/kernels/qwen:common/spans.loom",
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+)

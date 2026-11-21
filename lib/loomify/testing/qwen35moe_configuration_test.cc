@@ -9,30 +9,35 @@
 #include <memory>
 namespace hrx::loomify_gguf {
 namespace {
-model::GgufCatalog Catalog() {
+model::GgufCatalog Catalog(uint64_t E = 2048) {
+  const uint64_t F = E == 3072 ? 1024 : 512;
+  const uint64_t L = E == 3072 ? 48 : 40;
+  const uint64_t Q = E == 3072 ? 32 : 16;
+  const uint64_t G = E == 3072 ? 64 : 32;
+  const uint64_t W = G * 128, QKV = 4096 + W;
   model::GgufCatalog c;
   c.architecture = "qwen35moe";
   auto integer = [&](const char *key, uint64_t value) {
     c.metadata.push_back({std::string("qwen35moe.") + key, 4, value});
   };
   for (auto [key, value] : std::vector<std::pair<const char *, uint64_t>>{
-           {"block_count", 40},
-           {"embedding_length", 2048},
+           {"block_count", L},
+           {"embedding_length", E},
            {"context_length", 262144},
            {"vocab_size", 248320},
-           {"attention.head_count", 16},
+           {"attention.head_count", Q},
            {"attention.head_count_kv", 2},
            {"attention.key_length", 256},
            {"attention.value_length", 256},
            {"expert_count", 256},
            {"expert_used_count", 8},
-           {"expert_feed_forward_length", 512},
-           {"expert_shared_feed_forward_length", 512},
+           {"expert_feed_forward_length", F},
+           {"expert_shared_feed_forward_length", F},
            {"ssm.conv_kernel", 4},
-           {"ssm.inner_size", 4096},
+           {"ssm.inner_size", W},
            {"ssm.state_size", 128},
            {"ssm.group_count", 16},
-           {"ssm.time_step_rank", 32},
+           {"ssm.time_step_rank", G},
            {"rope.dimension_count", 64}})
     integer(key, value);
   c.metadata.push_back({"qwen35moe.attention.layer_norm_rms_epsilon", 6, 1e-6});
@@ -60,36 +65,36 @@ model::GgufCatalog Catalog() {
     next += (t.byte_size + 31) / 32 * 32;
     c.tensors.push_back(t);
   };
-  tensor("token_embd.weight", 12, 2048, 248320);
-  tensor("output.weight", 8, 2048, 248320);
-  tensor("output_norm.weight", 0, 2048);
-  for (unsigned i = 0; i < 40; ++i) {
+  tensor("token_embd.weight", 12, E, 248320);
+  tensor("output.weight", 8, E, 248320);
+  tensor("output_norm.weight", 0, E);
+  for (unsigned i = 0; i < L; ++i) {
     auto p = "blk." + std::to_string(i) + ".";
-    tensor(p + "attn_norm.weight", 0, 2048);
-    tensor(p + "post_attention_norm.weight", 0, 2048);
-    tensor(p + "ffn_gate_inp.weight", 0, 2048, 256);
-    tensor(p + "ffn_gate_exps.weight", 12, 2048, 512, 256);
-    tensor(p + "ffn_up_exps.weight", 12, 2048, 512, 256);
-    tensor(p + "ffn_down_exps.weight", 12, 512, 2048, 256);
-    tensor(p + "ffn_gate_shexp.weight", 8, 2048, 512);
-    tensor(p + "ffn_up_shexp.weight", 8, 2048, 512);
-    tensor(p + "ffn_down_shexp.weight", 8, 512, 2048);
-    tensor(p + "ffn_gate_inp_shexp.weight", 0, 2048);
+    tensor(p + "attn_norm.weight", 0, E);
+    tensor(p + "post_attention_norm.weight", 0, E);
+    tensor(p + "ffn_gate_inp.weight", 0, E, 256);
+    tensor(p + "ffn_gate_exps.weight", 12, E, F, 256);
+    tensor(p + "ffn_up_exps.weight", 12, E, F, 256);
+    tensor(p + "ffn_down_exps.weight", 12, F, E, 256);
+    tensor(p + "ffn_gate_shexp.weight", 8, E, F);
+    tensor(p + "ffn_up_shexp.weight", 8, E, F);
+    tensor(p + "ffn_down_shexp.weight", 8, F, E);
+    tensor(p + "ffn_gate_inp_shexp.weight", 0, E);
     if ((i + 1) % 4) {
-      tensor(p + "attn_qkv.weight", 8, 2048, 8192);
-      tensor(p + "attn_gate.weight", 8, 2048, 4096);
-      tensor(p + "ssm_conv1d.weight", 0, 4, 8192);
-      tensor(p + "ssm_dt.bias", 0, 32);
-      tensor(p + "ssm_a", 0, 32);
-      tensor(p + "ssm_alpha.weight", 8, 2048, 32);
-      tensor(p + "ssm_beta.weight", 8, 2048, 32);
+      tensor(p + "attn_qkv.weight", 8, E, QKV);
+      tensor(p + "attn_gate.weight", 8, E, W);
+      tensor(p + "ssm_conv1d.weight", 0, 4, QKV);
+      tensor(p + "ssm_dt.bias", 0, G);
+      tensor(p + "ssm_a", 0, G);
+      tensor(p + "ssm_alpha.weight", 8, E, G);
+      tensor(p + "ssm_beta.weight", 8, E, G);
       tensor(p + "ssm_norm.weight", 0, 128);
-      tensor(p + "ssm_out.weight", 8, 4096, 2048);
+      tensor(p + "ssm_out.weight", 8, W, E);
     } else {
-      tensor(p + "attn_q.weight", 8, 2048, 8192);
-      tensor(p + "attn_k.weight", 8, 2048, 512);
-      tensor(p + "attn_v.weight", 8, 2048, 512);
-      tensor(p + "attn_output.weight", 8, 4096, 2048);
+      tensor(p + "attn_q.weight", 8, E, 2 * Q * 256);
+      tensor(p + "attn_k.weight", 8, E, 512);
+      tensor(p + "attn_v.weight", 8, E, 512);
+      tensor(p + "attn_output.weight", 8, Q * 256, E);
       tensor(p + "attn_q_norm.weight", 0, 256);
       tensor(p + "attn_k_norm.weight", 0, 256);
     }
@@ -125,6 +130,33 @@ void Relayout(model::GgufCatalog &c) {
     next += (t.byte_size + 31) / 32 * 32;
   }
   c.file_size = next;
+}
+
+TEST(Qwen35Moe, WiderRoutedGeometryUsesExistingConfigurationFacts) {
+  auto c = Catalog(3072);
+  model::ModelDescriptor m;
+  ConfigurationFacts f;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 128}, &f, &error))
+      << error;
+  EXPECT_EQ(m.layers.size(), 48u);
+  EXPECT_EQ(f.parameters.size(), 879u);
+  EXPECT_NE(f.source.find("@qwen.model.hidden_size = 3072"), std::string::npos);
+  EXPECT_NE(f.source.find("@qwen.model.ffn_size = 1024"), std::string::npos);
+  EXPECT_NE(f.source.find("@qwen.model.gdn_value_heads = 64"),
+            std::string::npos);
+  EXPECT_NE(f.source.find("@qwen.model.attention_heads = 32"),
+            std::string::npos);
+  EXPECT_NE(f.source.find("@qwen.model.gdn_layers = 36"), std::string::npos);
+  EXPECT_NE(f.source.find("@qwen.model.group_count = 12"), std::string::npos);
+  m.layers.pop_back();
+  EXPECT_FALSE(DeriveConfiguration(m, "fixture", {17, 128}, &f, &error));
+  c = Catalog(3072);
+  for (auto &v : c.metadata)
+    if (v.key == "qwen35moe.expert_shared_feed_forward_length")
+      v.scalar = uint64_t(512);
+  EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
 }
 
 TEST(Qwen35Moe, CorrelatedSiblingRoleTuplesRemainIndependentPerLayer) {
@@ -164,33 +196,37 @@ TEST(Qwen35Moe, CorrelatedSiblingRoleTuplesRemainIndependentPerLayer) {
     }
 }
 
-TEST(Qwen35Moe, ReusedMtpExclusionPreservesFortyOrdinaryLayers) {
-  auto c = Catalog();
-  for (auto &field : c.metadata)
-    if (field.key == "qwen35moe.block_count")
-      field.scalar = uint64_t(41);
-  c.metadata.push_back({"qwen35moe.nextn_predict_layers", 4, uint64_t(1)});
-  // An auxiliary source tensor remains physical input, never an ordinary role.
-  auto tail =
-      *std::find_if(c.tensors.begin(), c.tensors.end(), [](const auto &t) {
-        return t.name == "blk.0.ffn_down_exps.weight";
-      });
-  tail.name = "blk.40.ffn_down_exps.weight";
-  c.tensors.push_back(tail);
-  Relayout(c);
-  model::ModelDescriptor m;
-  ConfigurationFacts f;
-  std::string error;
-  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
-  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &f, &error))
-      << error;
-  EXPECT_EQ(m.stored_layer_count, 41u);
-  EXPECT_EQ(m.layers.size(), 40u);
-  EXPECT_EQ(f.parameters.size(), 733u);
-  for (const auto &p : f.parameters)
-    EXPECT_NE(p.tensor.name.find("blk.40."), 0u);
-  c.metadata.back().scalar = uint64_t(41);
-  EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+TEST(Qwen35Moe, ReusedMtpExclusionPreservesOrdinaryLayers) {
+  for (uint64_t width : {2048u, 3072u}) {
+    const uint64_t layers = width == 3072 ? 48 : 40;
+    auto c = Catalog(width);
+    for (auto &field : c.metadata)
+      if (field.key == "qwen35moe.block_count")
+        field.scalar = uint64_t(layers + 1);
+    c.metadata.push_back({"qwen35moe.nextn_predict_layers", 4, uint64_t(1)});
+    // An auxiliary source tensor remains physical input, never an ordinary
+    // role.
+    auto tail =
+        *std::find_if(c.tensors.begin(), c.tensors.end(), [](const auto &t) {
+          return t.name == "blk.0.ffn_down_exps.weight";
+        });
+    tail.name = "blk." + std::to_string(layers) + ".ffn_down_exps.weight";
+    c.tensors.push_back(tail);
+    Relayout(c);
+    model::ModelDescriptor m;
+    ConfigurationFacts f;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+    ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &f, &error))
+        << error;
+    EXPECT_EQ(m.stored_layer_count, layers + 1);
+    EXPECT_EQ(m.layers.size(), layers);
+    EXPECT_EQ(f.parameters.size(), width == 3072 ? 879u : 733u);
+    for (const auto &p : f.parameters)
+      EXPECT_NE(p.tensor.name.find("blk." + std::to_string(layers) + "."), 0u);
+    c.metadata.back().scalar = uint64_t(layers + 1);
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+  }
 }
 
 TEST(Qwen35Moe, ValidEncodedBytesCannotBypassRoleSpecificTypePolicy) {

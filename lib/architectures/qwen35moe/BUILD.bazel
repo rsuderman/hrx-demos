@@ -62,7 +62,7 @@ cc_binary(
         "//lib/platforms/amdgpu/gfx11:targets",
     ],
     deps = [
-        "//lib/loomify:configuration",
+        "//lib/loomify:gguf_numerical_builder",
         "//lib/loomify:native_linking",
         "//tools/model:model_descriptor",
         "@hrx_system//loom/binding/c/target/amdgpu",

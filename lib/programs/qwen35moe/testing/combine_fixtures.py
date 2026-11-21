@@ -8,13 +8,16 @@ import math
 import sys
 from pathlib import Path
 
-helper, output, capacity = sys.argv[1:]
+helper, output, capacity = sys.argv[1:4]
+D = int(sys.argv[4]) if len(sys.argv) > 4 else 2048
+assert D in (2048, 3072)
 spec = importlib.util.spec_from_file_location("routed_fixture_helpers", helper)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 c = int(capacity)
 assert c in (1, 17, 512)
 out = h.Emit()
+out.add(f"config.def @qwen.model.hidden_size = {D} : index")
 out.add(
     "kernel.decl @loomify.qwen35moe.combine(%C:index) launch(%count:buffer,%logits:buffer,%shared:buffer,%routed:buffer)"
 )
@@ -26,13 +29,13 @@ out.add(
 def fill(name, value, active):
     uid = out.serial
     out.serial += 1
-    out.view(name, c * 2048)
+    out.view(name, c * D)
     out.add(f"""  %begin{uid} = index.constant 0 : index
-  %end{uid} = index.constant {active * 2048} : index
+  %end{uid} = index.constant {active * D} : index
   %step{uid} = index.constant 1 : index
   %value{uid} = scalar.constant {float(value)!r} : f32
   scf.for %i{uid} = [%begin{uid} to %end{uid} step %step{uid}] {{
-    view.store %value{uid}, %{name}_view[%i{uid}] : f32, view<{c*2048}xf32>
+    view.store %value{uid}, %{name}_view[%i{uid}] : f32, view<{c*D}xf32>
   }}""")
 
 
@@ -54,7 +57,7 @@ for rv, sv in ((1.5, -2), (0, -2), (1.5, 0)):
                 name + ".actual",
                 args,
                 f"""  %C = index.constant {c} : index
-   %D = index.constant 2048 : index
+   %D = index.constant {D} : index
    kernel.launch @loomify.qwen35moe.combine[%C](%count,%logits,%shared,%routed) : [index](buffer,buffer,buffer,buffer)
    kernel.launch @llm.decoder.residual[%C,%D](%D,%count,%routed,%residual) : [index,index](index,buffer,buffer,buffer)""",
             )
@@ -70,9 +73,9 @@ for rv, sv in ((1.5, -2), (0, -2), (1.5, 0)):
                 [
                     ("count", 3, "i32", 0),
                     ("logits", c, "f32", float(logit)),
-                    ("shared", c * 2048, "f32", float(sv)),
-                    ("routed", c * 2048, "f32", 99.0),
-                    ("residual", c * 2048, "f32", 99.0),
+                    ("shared", c * D, "f32", float(sv)),
+                    ("routed", c * D, "f32", 99.0),
+                    ("residual", c * D, "f32", 99.0),
                 ],
                 ["routed", "residual"],
                 approx=approximate,

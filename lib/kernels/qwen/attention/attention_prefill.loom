@@ -112,7 +112,7 @@ kernel.def export("qwen38_attention_query_prepare_prefill") @qwen38_attention_qu
   kernel.launch.config workgroups(%head_count, %bounded_token_count, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%control: buffer, %epsilon: f32, %query_gate_projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer) {
   %head0 = kernel.workgroup.id<x> : index
-  %head = index.assume %head0 [range(%head0, 0, 23)] : index
+  %head = index.assume %head0 [range(%head0, 0, 31)] : index
   %token = kernel.workgroup.id<y> : index
   %lane0 = kernel.workitem.id<x> : index
   %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index

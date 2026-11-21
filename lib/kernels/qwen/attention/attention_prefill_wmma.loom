@@ -67,7 +67,7 @@ kernel.def target(@llm.platform.attention.h256_prefill.wave64) export("qwen38_at
 } launch(%control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer) {
   %query_tile = kernel.workgroup.id<x> : index
   %query_head0 = kernel.workgroup.id<y> : index
-  %query_head = index.assume %query_head0 [range(%query_head0, 0, 23)] : index
+  %query_head = index.assume %query_head0 [range(%query_head0, 0, 31)] : index
   %workitem = kernel.workitem.id<x> : index
   %subgroup0 = kernel.subgroup.id : index
   %subgroup = index.assume %subgroup0 [range(%subgroup0, 0, 3)] : index

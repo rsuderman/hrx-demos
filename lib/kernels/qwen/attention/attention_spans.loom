@@ -46,7 +46,7 @@ kernel.def export("qwen38_attention_query_prepare_spans") @qwen38_attention_quer
   %active = func.call @qwen38_span_active(%epoch, %span) : (buffer, index) -> (i1)
   scf.if %active {
     %head_value = kernel.workgroup.id<x> : index
-    %head = index.assume %head_value [range(%head_value, 0, 23)] : index
+    %head = index.assume %head_value [range(%head_value, 0, 31)] : index
     %token = kernel.workgroup.id<y> : index
     %lane_value = kernel.workitem.id<x> : index
     %lane = index.assume %lane_value [range(%lane_value, 0, 255)] : index
@@ -124,7 +124,7 @@ kernel.def target(@llm.platform.attention.h256_spans.wave64) export("qwen38_atte
     %tile_active = index.cmp ult, %tile_begin, %count : index
     scf.if %tile_active {
       %head_value = kernel.workgroup.id<y> : index
-      %head = index.assume %head_value [range(%head_value, 0, 23)] : index
+      %head = index.assume %head_value [range(%head_value, 0, 31)] : index
       %workitem = kernel.workitem.id<x> : index
       %subgroup_value = kernel.subgroup.id : index
       %subgroup = index.assume %subgroup_value [range(%subgroup_value, 0, 3)] : index

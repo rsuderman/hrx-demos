@@ -3,7 +3,7 @@
 // Actual GGUF facts plus maintained wrappers; arithmetic/state oracles live in
 // the existing kernel tests. Old-versus-new parity is external migration
 // evidence.
-#include "lib/loomify/configuration.h"
+#include "lib/loomify/gguf_model_builder.h"
 #include "lib/loomify/linking.h"
 #include "tools/model/model_descriptor.h"
 #include <fstream>
@@ -25,22 +25,28 @@ bool Ok(loomc_status_t status) {
 }
 } // namespace
 int main(int argc, char **argv) {
-  if (argc != 4)
+  if (argc < 4)
     return 1;
   std::filesystem::create_directories(argv[3]);
-  std::unique_ptr<FILE, decltype(&std::fclose)> input(std::fopen(argv[2], "rb"),
-                                                      std::fclose);
-  model::ModelDescriptor descriptor;
+  std::unique_ptr<GgufModelBuilder> builder;
   std::string error;
-  model::GgufCatalog catalog;
-  if (!input || !model::ReadGgufCatalog(input.get(), &catalog, &error) ||
-      !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
-      descriptor.family != "qwen35moe") {
+  std::vector<std::string> members{argv[2]};
+  for (int i = 4; i < argc; ++i)
+    members.emplace_back(argv[i]);
+  if (!(members.size() == 1
+            ? GgufModelBuilder::Open(members.front(), &builder, &error)
+            : GgufModelBuilder::OpenSplit(members, &builder, &error)) ||
+      builder->descriptor().family != "qwen35moe") {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
-  ConfigurationFacts config;
-  if (!DeriveConfiguration(descriptor, argv[2], {3, 64}, &config, &error)) {
+  const auto &descriptor = builder->descriptor();
+  GgufBuildOptions build;
+  build.library_root = argv[1];
+  build.prefill_capacity = 3;
+  build.context_capacity = 64;
+  std::unique_ptr<GgufConfiguration> config;
+  if (!builder->ConfigureNumerical(build, &config, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -71,7 +77,7 @@ int main(int argc, char **argv) {
                      .string();
   loomc_module_t *module = nullptr;
   if (!LinkConfiguredProducts(
-          context, workspace, config.source,
+          context, workspace, config->configuration_source(),
           {product,
            (std::filesystem::path(argv[1]) /
             "lib/platforms/amdgpu/gfx11/targets.loombc")
@@ -96,7 +102,7 @@ int main(int argc, char **argv) {
   }
   // Test allocation geometry from the admitted descriptor. No alternate
   // production configuration or model sequence is emitted by this fixture.
-  if (!descriptor.ssm || descriptor.embedding_width != 2048)
+  if (!descriptor.ssm)
     return 1;
   const uint64_t history = 4 * descriptor.ssm->convolution_history_elements;
   const uint64_t recurrent = 4 * descriptor.ssm->recurrent_state_elements;
@@ -120,13 +126,12 @@ int main(int argc, char **argv) {
       layout << ",";
     layout << "\"" << layer << "\":[";
     bool first = true;
-    for (const auto &binding : config.parameters)
-      if (binding.layer == layer) {
-        if (!first)
-          layout << ",";
-        first = false;
-        layout << "\"" << binding.tensor.name << "\"";
-      }
+    for (const auto &binding : descriptor.layers.at(layer).tensors) {
+      if (!first)
+        layout << ",";
+      first = false;
+      layout << "\"" << binding.tensor.name << "\"";
+    }
     layout << "]";
   }
   layout << "}}\n";
