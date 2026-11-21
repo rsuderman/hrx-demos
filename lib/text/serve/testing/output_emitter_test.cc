@@ -115,6 +115,46 @@ func.decl @text.range(%text: buffer, %begin: i64, %length: i64) -> (buffer)
   return product;
 }
 
+// Exercise the value helper through the existing buffer ABI, with an
+// independent assertion on the exact byte boundary. No call framing or compiler
+// inference.
+GeneratedTemplate JsonLikeDecoder(int64_t begin = 0, int64_t suffix = 0,
+                                  std::string_view open = "~s~",
+                                  std::string_view close = "~s~") {
+  GeneratedTemplate product;
+  product.entrypoint = "test.decode";
+  product.helper_requirements = {
+      "lib/text/common/strings.loom", "lib/text/common/json.loom",
+      "lib/text/output/stream.loom", "lib/text/output/json_calls.loom",
+      "lib/text/output/schema.loom"};
+  product.source = R"(
+func.decl @output_json.transcode_like(%response: buffer, %begin: offset, %open: buffer, %close: buffer) -> (buffer, offset)
+func.decl @text.output_check(%condition: i1)
+)";
+  product.source +=
+      "global.rodata.def @test.open = bytes(\"" + Hex(open) + "\")\n";
+  product.source +=
+      "global.rodata.def @test.close = bytes(\"" + Hex(close) + "\")\n";
+  product.source += R"(
+func.def public @test.decode(%response: buffer) -> (buffer) {
+  %open = global.load @test.open : buffer
+  %close = global.load @test.close : buffer
+)";
+  product.source += "  %begin = index.constant " + std::to_string(begin) +
+                    " : offset\n  %suffix = index.constant " +
+                    std::to_string(suffix) + " : offset\n";
+  product.source += R"(
+  %json, %end = func.call @output_json.transcode_like(%response, %begin, %open, %close) : (buffer, offset, buffer, buffer) -> (buffer, offset)
+  %length = buffer.length %response
+  %expected = index.sub %length, %suffix : offset
+  %exact = index.cmp eq, %end, %expected : offset
+  func.call @text.output_check(%exact) : (i1)
+  func.return %json : buffer
+}
+)";
+  return product;
+}
+
 GeneratedTemplate JsonParser(const TextToolFormat &format) {
   GeneratedTemplate result;
   result.entrypoint = "test.parse";
@@ -705,6 +745,109 @@ protected:
     EXPECT_EQ(result, expected);
   }
 };
+
+TEST_P(OutputEmitterTest, JsonLikeValuesPreserveTypesAndRawBytes) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  std::unique_ptr<PreparedTemplate> prepared;
+  std::string error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(JsonLikeDecoder(), root,
+                                        Required("TEST_TMPDIR"), GetParam(),
+                                        &prepared, &error))
+      << error;
+  for (
+      const auto &[wire, json] :
+      std::vector<std::pair<std::string, std::string>>{
+          {"{}", "{}"},
+          // This wire also has a one-string preimage containing the unescaped
+          // close/comma/key/open bytes. Lexical first-close means two entries.
+          {"{a:~s~x~s~,b:~s~y~s~}", R"({"a":"x","b":"y"})"},
+          {"{b:[true,~s~hello~s~],a:null}", R"({"b":[true,"hello"],"a":null})"},
+          {"{z:{x:[],y:{}},a:[false,null,-0,1.2300,2E+03,~s~42~s~,~s~true~s~]}",
+           R"({"z":{"x":[],"y":{}},"a":[false,null,-0,1.2300,2E+03,"42","true"]})"},
+          {"{:~s~~s~, spaced key :\t42\n}",
+           "{\"\":\"\",\" spaced key \":\t42\n}"},
+          {"{é\\\":~s~雪\\n\n\"{[,]}>~s~}",
+           "{\"é\\\\\\\"\":\"雪\\\\n\\n\\\"{[,]}>\"}"},
+          {"{key:~s~literal ~s marker and true:null~s~}",
+           R"({"key":"literal ~s marker and true:null"})"}}) {
+    SCOPED_TRACE(wire);
+    Expect(*prepared, wire, json);
+  }
+}
+
+TEST_P(OutputEmitterTest, JsonLikeValuesLeaveCallerSuffixAtExactByteOffset) {
+  // The multibyte prefix proves offsets are bytes. Distinct frames are inputs;
+  // marker-like punctuation inside the raw payload does not end the object.
+  Expect(JsonLikeDecoder(2, 10, "<q>", "</q>"), "é{k:<q>}[raw]</q>} trailing{",
+         R"({"k":"}[raw]"})");
+}
+
+TEST_P(OutputEmitterTest, JsonLikeValuesRejectMalformedAndIncompleteInput) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  std::unique_ptr<PreparedTemplate> prepared;
+  std::string error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(JsonLikeDecoder(), root,
+                                        Required("TEST_TMPDIR"), GetParam(),
+                                        &prepared, &error))
+      << error;
+  for (const auto *wire : {"",
+                           "[]",
+                           " {a:1}",
+                           "{",
+                           "{a:1",
+                           "{a:~s~open}",
+                           "{a:1,a:2}",
+                           "{a:[{x:1,x:2}]}",
+                           "{a:1 b:2}",
+                           "{a:1,}",
+                           "{a:[1,]}",
+                           "{a:[1 2]}",
+                           "{a:[1}}",
+                           "{a:{]}",
+                           "{a:}",
+                           "{a:01}",
+                           "{a:True}",
+                           "{a:1~s~x~s~}",
+                           "{a:~s~x~s~1}",
+                           "{a:~s~x~s~~s~y~s~}",
+                           "{a:[1{}]}",
+                           "{a:[true[]]}",
+                           "{a:\"raw JSON string\"}",
+                           "{a:/*comment*/1}",
+                           "{a:NaN}",
+                           "{a:1e}",
+                           "{a:~s~first~s~tail~s~}"}) {
+    SCOPED_TRACE(wire);
+    std::string result = "unchanged";
+    EXPECT_FALSE(prepared->Render(wire, &result, &error));
+    EXPECT_EQ(result, "unchanged");
+    EXPECT_FALSE(error.empty());
+  }
+  // A checked failure must not poison a subsequent invocation.
+  Expect(*prepared, "{ok:true}", R"({"ok":true})");
+}
+
+TEST_P(OutputEmitterTest, JsonLikeValuesCheckBeginAndNonemptyFrames) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  for (const auto &product :
+       {JsonLikeDecoder(2), JsonLikeDecoder(3), JsonLikeDecoder(0, 0, "", "q"),
+        JsonLikeDecoder(0, 0, "q", "")}) {
+    std::unique_ptr<PreparedTemplate> prepared;
+    std::string error, result = "unchanged";
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        product, root, Required("TEST_TMPDIR"), GetParam(), &prepared, &error))
+        << error;
+    EXPECT_FALSE(prepared->Render("{}", &result, &error));
+    EXPECT_EQ(result, "unchanged");
+    EXPECT_FALSE(error.empty());
+  }
+}
 
 TEST(OutputEmitterFacts, RecursiveJsonLikeNeedsDecoderBeforePublication) {
   TextFormatAnalysis analysis;
