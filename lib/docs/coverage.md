@@ -488,9 +488,14 @@ The Serve witness uses T17/C512, four generated tokens, chunked prompts longer
 than17, dependent decode, complete-history follow-up, reset/replay, accounting
 and public shutdown. This qualifies that exact split checkpoint, without a
 full-model accuracy, diverse-batch, throughput or shipping-wheel claim.
-Both Coder publications have numerical facts/binding coverage but
-remain blocked at their original chat-template export; they are not qualified
-full-model additions. The shared head consumes the generated physical output
+Both exact Qwen3-Coder-30B-A3B-Instruct publications (ggml-org and Unsloth)
+have numerical facts/binding and bounded original-template package/Serve coverage
+in SOURCE and true-control bytecode. The T17/C512 witness covers prompts longer
+than17, dependent decode, complete-history follow-up, reset/replay, accounting,
+SOURCE/bytecode response parity and public shutdown. Original-template controls
+also have byte/full-token-ID and zero/one/two-call completion/follow-up checks.
+This does not establish full-model accuracy, diverse-batch throughput or arbitrary
+context support. The shared head consumes the generated physical output
 tag and existing policy selector: Q6_K retains compatible policy0 and Q8_0 uses
 canonical policy1.
 
