@@ -238,42 +238,75 @@ def smoke(args, paths, converter, serve):
                         status.get("server", {}).get("resources", {}).get("devices", [])
                     )
                     case["stage"] = "request"
-                    body = {
-                        "model": model["name"],
-                        "messages": [{"role": "user", "content": args.prompt}],
-                        "temperature": 0,
-                        "max_tokens": args.max_tokens,
-                    }
-                    counted = request(port, "/v1/chat/completions/input_tokens", body)[
-                        "input_tokens"
-                    ]
-                    response = request(port, "/v1/chat/completions", body)
-                    choice = response["choices"][0]
-                    usage = response["usage"]
-                    if usage["prompt_tokens"] != counted:
-                        raise RuntimeError(
-                            "Input count and completion accounting disagree"
+
+                    def complete(messages):
+                        body = {
+                            "model": model["name"],
+                            "messages": messages,
+                            "temperature": 0,
+                            "max_tokens": args.max_tokens,
+                        }
+                        counted = request(
+                            port, "/v1/chat/completions/input_tokens", body
+                        )["input_tokens"]
+                        if counted < args.minimum_prompt_tokens:
+                            raise RuntimeError(
+                                "Prompt did not reach the required token boundary"
+                            )
+                        response = request(port, "/v1/chat/completions", body)
+                        choice = response["choices"][0]
+                        usage = response["usage"]
+                        if usage["prompt_tokens"] != counted:
+                            raise RuntimeError(
+                                "Input count and completion accounting disagree"
+                            )
+                        generated = usage["completion_tokens"]
+                        if (
+                            type(generated) is not int
+                            or not 0 < generated <= args.max_tokens
+                        ):
+                            raise RuntimeError(
+                                "No generation progress or invalid completion count"
+                            )
+                        if usage["total_tokens"] != counted + generated:
+                            raise RuntimeError("Invalid total token accounting")
+                        if not isinstance(choice["message"], dict) or not choice.get(
+                            "finish_reason"
+                        ):
+                            raise RuntimeError("Incomplete completion response")
+                        return dict(
+                            message=choice["message"],
+                            usage=usage,
+                            finish_reason=choice["finish_reason"],
+                            decode_exercised=generated > 1,
                         )
-                    generated = usage["completion_tokens"]
-                    if (
-                        type(generated) is not int
-                        or not 0 < generated <= args.max_tokens
-                    ):
-                        raise RuntimeError(
-                            "No generation progress or invalid completion count"
+
+                    messages = [{"role": "user", "content": args.prompt}]
+                    first = complete(messages)
+                    case.update(first)
+                    if args.check_lifecycle:
+                        if not first["decode_exercised"]:
+                            raise RuntimeError(
+                                "Lifecycle check requires dependent decode"
+                            )
+                        second = complete(
+                            [
+                                *messages,
+                                dict(first["message"], role="assistant"),
+                                {
+                                    "role": "user",
+                                    "content": "Continue with one short sentence.",
+                                },
+                            ]
                         )
-                    if usage["total_tokens"] != counted + generated:
-                        raise RuntimeError("Invalid total token accounting")
-                    if not isinstance(choice["message"], dict) or not choice.get(
-                        "finish_reason"
-                    ):
-                        raise RuntimeError("Incomplete completion response")
-                    case.update(
-                        message=choice["message"],
-                        usage=usage,
-                        finish_reason=choice["finish_reason"],
-                        decode_exercised=generated > 1,
-                    )
+                        replay = complete(messages)
+                        if replay != first:
+                            raise RuntimeError(
+                                "Fresh request replay differs after second turn"
+                            )
+                        case["lifecycle"] = dict(
+                            second_turn=second, fresh_replay=replay
+                        )
                 finally:
                     stop(server)
             case["stage"] = "shutdown"
@@ -289,6 +322,8 @@ def smoke(args, paths, converter, serve):
                 raise RuntimeError(
                     f"SOURCE/bytecode {field} differs under identical greedy settings"
                 )
+        if args.check_lifecycle and a["lifecycle"] != b["lifecycle"]:
+            raise RuntimeError("SOURCE/bytecode lifecycle differs")
         result["success"] = True
     except (Exception, KeyboardInterrupt) as error:
         result["error"] = str(error) or "Interrupted"
@@ -352,6 +387,17 @@ def main():
         )
     parser.add_argument("--prompt", default="Write a short greeting.")
     parser.add_argument("--max-tokens", type=int, default=32)
+    parser.add_argument(
+        "--check-lifecycle",
+        action="store_true",
+        help="check second turn and fresh request replay after dependent decode",
+    )
+    parser.add_argument(
+        "--minimum-prompt-tokens",
+        type=int,
+        default=1,
+        help="require measured input count to reach this boundary",
+    )
     parser.add_argument("--prefill-capacity", type=int, default=8)
     parser.add_argument("--context-capacity", type=int, default=256)
     parser.add_argument("--timeout", type=float, default=120)
@@ -360,6 +406,8 @@ def main():
     pool_sizes = (args.memory_bytes, args.weight_slab_bytes, args.state_slab_bytes)
     if any(value is not None and value <= 0 for value in pool_sizes):
         parser.error("elastic pool byte counts must be positive")
+    if args.minimum_prompt_tokens < 1:
+        parser.error("--minimum-prompt-tokens must be positive")
     if args.pool_backing == "fixed" and any(value is not None for value in pool_sizes):
         parser.error("pool byte counts require --pool-backing=elastic")
     if args.max_tokens < 1 or args.timeout <= 0:

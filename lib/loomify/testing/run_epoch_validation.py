@@ -11,6 +11,9 @@ unconsumed residual rows, mapped-page boundaries and dependent mixed epochs.
 """
 
 import argparse
+import ast
+import hashlib
+import mmap
 import fcntl
 import importlib.util
 import json
@@ -31,6 +34,77 @@ helper_path = (
 spec = importlib.util.spec_from_file_location("epoch_capture_bytes", helper_path)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
+
+
+class MappedState:
+    """File-backed byte state; slices and comparisons use bounded host memory.
+
+    Mappings remain valid after unlink, allowing each completed capture file to
+    be retired while a dependent invocation still owns its state. Small slices
+    return bytes for existing scalar/guard assertions; large slices retain a view.
+    """
+
+    chunk = 1024 * 1024
+
+    def __init__(self, data):
+        self.data = data
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            value = self.data[key]
+            return bytes(value) if len(value) <= self.chunk else MappedState(value)
+        return self.data[key]
+
+    def __eq__(self, other):
+        if len(self) != len(other):
+            return False
+        return all(
+            bytes(self.data[i : i + self.chunk]) == bytes(other[i : i + self.chunk])
+            for i in range(0, len(self), self.chunk)
+        )
+
+    @classmethod
+    def create(cls, path, length):
+        with path.open("w+b") as file:
+            file.truncate(length)
+            data = mmap.mmap(file.fileno(), length)
+        return cls(memoryview(data))
+
+    @classmethod
+    def load(cls, path):
+        with path.open("rb") as file:
+            assert file.read(8) == b"\x93NUMPY\x01\x00"
+            length = int.from_bytes(file.read(2), "little")
+            info = ast.literal_eval(file.read(length).decode())
+            assert info["descr"] == "|i1" and not info["fortran_order"]
+            data = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
+        assert len(data) == 10 + length + info["shape"][0]
+        return cls(memoryview(data)[10 + length :])
+
+    def digest(self):
+        digest = hashlib.sha256()
+        for i in range(0, len(self), self.chunk):
+            digest.update(self.data[i : i + self.chunk])
+        return digest.hexdigest()
+
+    def save(self, path):
+        with path.open("wb") as file:
+            file.write(h.npy_header(len(self)))
+            zero = bytes(self.chunk)
+            for i in range(0, len(self), self.chunk):
+                block = bytes(self.data[i : i + self.chunk])
+                if block == zero[: len(block)]:
+                    file.seek(len(block), os.SEEK_CUR)
+                else:
+                    file.write(block)
+            file.truncate()
+
+
+def state_digest(state):
+    return state.digest() if isinstance(state, MappedState) else h.digest(state)
 
 
 def gemma_window_witness(module, windows):
@@ -118,7 +192,20 @@ def main():
         type=Path,
         help="explicit original bytecode product with emitted layout",
     )
+    parser.add_argument(
+        "--phi-late-history",
+        action="store_true",
+        help="bounded full-model Phi late history, append and sensitivity checks",
+    )
+    parser.add_argument(
+        "--phi-preflight",
+        action="store_true",
+        help="execute just the first bounded late Phi query in each form",
+    )
+    parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
+    assert args.execution_timeout > 0
+    assert not args.phi_preflight or args.phi_late_history
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert sys.byteorder == "little"
     assert not os.environ.get("PYTHONPATH") and not os.environ.get("PYTHONHOME")
@@ -150,7 +237,9 @@ def main():
     gemma4 = family == "gemma4"
     windowed = gemma or routed_window or flint or gptoss or (gemma4 and context > 1024)
     local_window = max(layout["layer_windows"]) if windowed else 0
-    assert context % 64 == 0
+    pool_capacity = (context + 63) // 64 * 64
+    assert family == "phi3" or pool_capacity == context
+    assert not args.phi_late_history or (family == "phi3" and context >= 4097)
     tokens_capacity = layout["tokens"]
     if args.specialized_qwen:
         assert qwen and tokens_capacity == 128 and context == 512
@@ -215,7 +304,7 @@ def main():
                 kv_begin
                 + 4
                 * facts[prefix + ".model.layer_count"]
-                * context
+                * pool_capacity
                 * facts[prefix + ".model.kv_size"]
             )
             residual_bytes = 8 * hidden * 4
@@ -245,8 +334,12 @@ def main():
         ]
         assert state_bytes == kv_begin + plane_count * context * plane_token_bytes
         plane_owned_bytes = [2 * w for w in layout["layer_kv_widths"] for _ in range(2)]
+    if family == "phi3":
+        assert facts["loomify.serving.cache_capacity"] == context
+        assert facts["loomify.serving.pool_capacity"] == pool_capacity
+        assert state_bytes == kv_begin + plane_count * pool_capacity * plane_token_bytes
     assert vocabulary > 400
-    page_count = context // 64
+    page_count = pool_capacity // 64
     page_map = [
         (
             (page + 3) % page_count
@@ -271,9 +364,20 @@ def main():
     )
     for page, physical in enumerate(page_map):
         struct.pack_into("<i", rows, map_origin + page * 4, physical)
-    initial_state = (
-        bytes([91]) * state_begin + bytes(state_bytes - state_begin) + bytes([91]) * 256
-    )
+    mapped_state = family == "phi3" and context >= 32768
+    if mapped_state:
+        initial_state = MappedState.create(
+            args.output / "initial-state.raw", state_bytes + 256
+        )
+        initial_state.data[:state_begin] = bytes([91]) * state_begin
+        initial_state.data[state_bytes:] = bytes([91]) * 256
+        (args.output / "initial-state.raw").unlink()
+    else:
+        initial_state = (
+            bytes([91]) * state_begin
+            + bytes(state_bytes - state_begin)
+            + bytes([91]) * 256
+        )
     root = (
         "generated.qwen_epoch"
         if qwen
@@ -460,6 +564,7 @@ def main():
             )
             assert decode_roots == roots
         observations = {}
+        last_residual = {}
 
         def run(
             name,
@@ -523,7 +628,10 @@ def main():
                 output_ids,
             ]
             for i, data in enumerate(buffers, 1):
-                h.save(case / f"arg{i}.npy", data)
+                if isinstance(data, MappedState):
+                    data.save(case / f"arg{i}.npy")
+                else:
+                    h.save(case / f"arg{i}.npy", data)
             declarations = ",".join(f"%a{i}:buffer" for i in range(7))
             tensors = ",".join(
                 [f"tensor<{length}xi8>"] + [f"tensor<{len(x)}xi8>" for x in buffers]
@@ -560,10 +668,13 @@ def main():
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     pass_fds=(fd,),
+                    timeout=args.execution_timeout,
                 )
             assert result.returncode == 0, case / "execution.log"
             actual = {
-                i: h.load(captures / f"product0_call0_after_arg{i}.npy")
+                i: (MappedState.load if mapped_state and i == 4 else h.load)(
+                    captures / f"product0_call0_after_arg{i}.npy"
+                )
                 for i in range(1, 7)
             }
             assert actual[1][residual_bytes:] == residual[residual_bytes:]
@@ -586,10 +697,18 @@ def main():
             permitted += [
                 (
                     kv_begin
-                    + (plane * context + page_map[logical // 64] * 64 + logical % 64)
+                    + (
+                        plane * pool_capacity
+                        + page_map[logical // 64] * 64
+                        + logical % 64
+                    )
                     * plane_token_bytes,
                     kv_begin
-                    + (plane * context + page_map[logical // 64] * 64 + logical % 64)
+                    + (
+                        plane * pool_capacity
+                        + page_map[logical // 64] * 64
+                        + logical % 64
+                    )
                     * plane_token_bytes
                     + plane_owned_bytes[plane],
                 )
@@ -628,6 +747,7 @@ def main():
             active = actual[1][
                 active_begin * hidden * 4 : (active_begin + len(tokens)) * hidden * 4
             ]
+            last_residual[name] = h.digest(active[-hidden * 4 :])
             values = h.floats(active)
             assert all(math.isfinite(value) for value in values), (
                 form,
@@ -681,10 +801,10 @@ def main():
                 assert 0 <= struct.unpack("<i", selected_id)[0] < vocabulary
             proof = (
                 h.digest(active),
-                h.digest(actual[4]),
+                state_digest(actual[4]),
                 selected_id.hex() if selected_id else None,
             )
-            if windowed:
+            if windowed or args.phi_late_history:
                 observations[name] = (
                     h.digest(active),
                     selected_id,
@@ -694,18 +814,18 @@ def main():
                                 actual[4][
                                     kv_begin
                                     + (
-                                        plane * context
+                                        plane * pool_capacity
                                         + physical_position(position + row)
                                     )
                                     * plane_token_bytes : kv_begin
                                     + (
-                                        plane * context
+                                        plane * pool_capacity
                                         + physical_position(position + row)
                                         + 1
                                     )
                                     * plane_token_bytes
                                 ]
-                                for row in range(len(tokens))
+                                for row in (range(len(tokens)) if not rejected else ())
                             )
                         )
                         for plane in range(plane_count)
@@ -730,8 +850,8 @@ def main():
                 "full_state_sha256": proof[1],
                 "selected_i32_bytes": proof[2],
             }
-            if windowed:
-                comparison["input_state_sha256"] = h.digest(state)
+            if windowed or args.phi_late_history:
+                comparison["input_state_sha256"] = state_digest(state)
                 comparison["written_kv_sha256"] = observations[name][2]
             record["comparisons"].append(comparison)
             publish()
@@ -740,6 +860,112 @@ def main():
             for path in case.glob("arg*.npy"):
                 path.unlink()
             return proof, actual[4]
+
+        if args.phi_late_history:
+            # Defined zero keys plus distinct finite early/far V bands. Every
+            # prior slot is initialized; this is synthetic state, not text.
+            history = initial_state
+
+            def copied_state(name, source):
+                if mapped_state:
+                    target = MappedState.create(work / (name + ".raw"), len(source))
+                    if source is initial_state:
+                        target.data[:state_begin] = source[:state_begin]
+                        target.data[state_bytes:] = source[state_bytes:]
+                    else:
+                        zero = bytes(MappedState.chunk)
+                        for i in range(0, len(source), MappedState.chunk):
+                            block = source[i : i + MappedState.chunk]
+                            # Preserve sparse zero pages in the synthetic history;
+                            # no prior state byte is left undefined.
+                            if block != zero[: len(block)]:
+                                target.data[i : i + len(block)] = block
+                    (work / (name + ".raw")).unlink()
+                    return target
+                return bytearray(source)
+
+            def fill_band(target, low, high, value):
+                # Original first-layer V plane; end-to-end output must witness
+                # this attention input, while remaining layers execute normally.
+                row = struct.pack(
+                    "<" + "e" * (plane_token_bytes // 2),
+                    *([value] * (plane_token_bytes // 2)),
+                )
+                for position in range(low, high):
+                    offset = (
+                        kv_begin
+                        + (pool_capacity + physical_position(position))
+                        * plane_token_bytes
+                    )
+                    (target.data if mapped_state else target)[
+                        offset : offset + plane_token_bytes
+                    ] = row
+
+            history = copied_state("history", initial_state)
+            position = context - 2
+            width = min(128, position // 4)
+            fill_band(history, 0, width, 1.0)
+            fill_band(history, position - width, position, -1.0)
+            if not mapped_state:
+                history = bytes(history)
+            first, first_state = run("late_first", 0, 0, position, [100], history)
+            if args.phi_preflight:
+                del first_state, history
+                os.close(fd)
+                continue
+            dependent = struct.unpack("<i", bytes.fromhex(first[2]))[0]
+            late_tokens = [100, dependent]
+            whole, whole_state = run("late_whole", 0, 0, position, late_tokens, history)
+            appended, appended_state = run(
+                "late_append", 0, 0, position + 1, [dependent], first_state
+            )
+            assert whole[1:] == appended[1:], (form, "late append state/output")
+            # Only the final residual row is shared by the two call shapes.
+            assert last_residual["late_whole"] == last_residual["late_append"]
+            del whole_state, first_state, appended_state
+            for name, low, high in (
+                ("early", 0, width),
+                ("far", position - width, position),
+            ):
+                perturbed = copied_state("perturbed_" + name, history)
+                fill_band(perturbed, low, high, 64.0)
+                if not mapped_state:
+                    perturbed = bytes(perturbed)
+                run("late_" + name, 0, 0, position, late_tokens, perturbed)
+                assert (
+                    observations["late_" + name][0] != observations["late_whole"][0]
+                ), (form, name, "history had no observable effect")
+                del perturbed
+            run("late_rejected_position", 0, 0, context, [400], history, rejected=True)
+            run(
+                "late_rejected_crossing",
+                0,
+                0,
+                context - 1,
+                [400, 500],
+                history,
+                rejected=True,
+            )
+            run("late_rejected_input_span", 7, 0, 0, [400, 500], history, rejected=True)
+            run(
+                "late_rejected_row_count",
+                0,
+                0,
+                0,
+                [400] * (tokens_capacity + 1),
+                history,
+                rejected=True,
+            )
+            run("late_rejected_negative_slot", 0, -1, 0, [400], history, rejected=True)
+            run("late_fresh", 0, 0, 0, [100, 200, 300], initial_state)
+            run("late_reset", 0, 0, 0, [100, 200, 300], history)
+            assert observations["late_fresh"] == observations["late_reset"], (
+                form,
+                "active reset replay",
+            )
+            del history
+            os.close(fd)
+            continue
 
         if args.specialized_qwen:
 
@@ -873,7 +1099,7 @@ def main():
                 and reset_origin[2] == fresh_origin[2]
             )
             for plane in range(plane_count):
-                offset = kv_begin + plane * context * plane_token_bytes
+                offset = kv_begin + plane * pool_capacity * plane_token_bytes
                 size = 3 * plane_token_bytes
                 assert (
                     reset_state[offset : offset + size]
@@ -894,7 +1120,7 @@ def main():
                     ]
                     offset = (
                         kv_begin
-                        + (plane * context + physical_position(position))
+                        + (plane * pool_capacity + physical_position(position))
                         * plane_token_bytes
                     )
                     history[offset : offset + plane_token_bytes] = struct.pack(
@@ -933,7 +1159,7 @@ def main():
                     ):  # P=W+2 includes [3, W+2], excluding [0, 2].
                         offset = (
                             kv_begin
-                            + (plane * context + physical_position(position))
+                            + (plane * pool_capacity + physical_position(position))
                             * plane_token_bytes
                         )
                         excluded[offset : offset + plane_token_bytes] = struct.pack(
@@ -984,7 +1210,7 @@ def main():
             for position in range(3):
                 offset = (
                     kv_begin
-                    + (plane * context + physical_position(position))
+                    + (plane * pool_capacity + physical_position(position))
                     * plane_token_bytes
                 )
                 global_prefix[offset : offset + plane_token_bytes] = struct.pack(

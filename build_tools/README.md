@@ -148,6 +148,24 @@ already present in a Hugging Face snapshot cache. Resolution honors `HF_HUB_CACH
 `HUGGINGFACE_HUB_CACHE`, `HF_HOME`, then `XDG_CACHE_HOME`/the user cache default;
 no asset download or model management is performed.
 
+Use `--check-lifecycle` to require dependent decode, a second conversation turn,
+and identical fresh-request replay after that turn. `--minimum-prompt-tokens=N`
+requires the measured input count to reach N; use it for an actual context-boundary
+crossing rather than estimating tokens from prompt length. The report compares
+HTTP message/accounting results between SOURCE and bytecode. Raw generated IDs
+need a separate native check because the pinned HTTP response does not expose them.
+
+The actual-model epoch runner `lib/loomify/testing/run_epoch_validation.py` accepts
+`--phi-late-history` for bounded full-model Phi cache-history sensitivity,
+greedy-dependent append/chunk equality, reset and invalid-packet ownership checks.
+`--phi-preflight` restricts that mode to the first late query in each form;
+`--execution-timeout` bounds each device invocation. Large Phi states use mapped
+files and bounded host copies. These are synthetic K/V histories, independent of
+real-text prefill and the separate first-layer arithmetic oracle. Run its host
+storage tests with `python3 -m unittest discover -s lib/loomify/testing -p
+'run_epoch_validation_test.py'`, then use emitted actual-model roots for hardware
+qualification under the shared GPU lock.
+
 Smoke defaults to fixed backing. Select `--pool-backing=elastic` and explicit
 `--memory-bytes`, `--weight-slab-bytes`, and `--state-slab-bytes` to validate an
 elastic deployment; the report records that policy. The pinned server derives

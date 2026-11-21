@@ -78,7 +78,8 @@ class LocalRecipeInputsTest(unittest.TestCase):
 
 
 class PlatformForwardingTest(unittest.TestCase):
-    def run_smoke(self, arguments=(), export_status=0):
+    def run_smoke(self, arguments=(), export_status=0, completion_texts=None):
+        completion_texts = iter(completion_texts or ["ok"] * 6)
         commands = []
 
         def launch(command, **_kwargs):
@@ -110,7 +111,10 @@ class PlatformForwardingTest(unittest.TestCase):
             else:
                 data = {
                     "choices": [
-                        {"message": {"content": "ok"}, "finish_reason": "length"}
+                        {
+                            "message": {"content": next(completion_texts)},
+                            "finish_reason": "length",
+                        }
                     ],
                     "usage": {
                         "prompt_tokens": 3,
@@ -156,6 +160,32 @@ class PlatformForwardingTest(unittest.TestCase):
                 socket.return_value.__enter__.return_value.connect_ex.return_value = 1
                 status = smoke.main()
         return status, json.loads(output.getvalue()), commands
+
+    def test_lifecycle_second_turn_and_fresh_replay(self):
+        status, report, _ = self.run_smoke(
+            ["--check-lifecycle"], completion_texts=["ok", "second", "ok"] * 2
+        )
+        self.assertEqual(status, 0)
+        self.assertTrue(report["success"])
+        for case in report["cases"]:
+            self.assertEqual(
+                case["lifecycle"]["second_turn"]["message"]["content"], "second"
+            )
+            self.assertEqual(
+                case["lifecycle"]["fresh_replay"]["message"], case["message"]
+            )
+
+    def test_lifecycle_rejects_dirty_replay(self):
+        status, report, _ = self.run_smoke(
+            ["--check-lifecycle"], completion_texts=["ok", "second", "stale"]
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("replay differs", report["error"])
+
+    def test_measured_prompt_boundary_is_required(self):
+        status, report, _ = self.run_smoke(["--minimum-prompt-tokens=4097"])
+        self.assertEqual(status, 1)
+        self.assertIn("required token boundary", report["error"])
 
     def test_default_recipe_reaches_both_exports(self):
         status, result, commands = self.run_smoke()
