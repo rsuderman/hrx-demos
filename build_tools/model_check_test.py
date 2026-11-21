@@ -110,6 +110,114 @@ class CheckTest(unittest.TestCase):
         self.weights.write_bytes(b"changed after hashing")
         self.assertEqual(self.check("architecture")["reason_code"], "input_changed")
 
+    def split_selection(self):
+        first, second = self.root / "cache-a", self.root / "cache-b"
+        first.write_bytes(b"first member")
+        second.write_bytes(b"second member")
+        self.selection["weights"] = [
+            dict(path=str(first), logical_name="../../escape.gguf"),
+            dict(path=str(second)),
+        ]
+        return first, second
+
+    def test_split_cache_objects_have_live_format_aliases_in_both_stages(self):
+        first, second = self.split_selection()
+        record = self.root / "invoked.json"
+        self.converter.write_text(
+            "#!" + sys.executable + "\nimport json,sys\nfrom pathlib import Path\n"
+            "members=[Path(a.split('=',1)[1]) for a in sys.argv[1:] "
+            "if a.startswith(('--gguf=','--gguf-part='))]\n"
+            f"Path({str(record)!r}).write_text(json.dumps([dict(path=str(p),"
+            "target=str(p.resolve()),symlink=p.is_symlink(),"
+            "content=p.read_text()) for p in members]))\n"
+            "report=next(a.split('=',1)[1] for a in sys.argv if a.startswith('--check-result='))\n"
+            "Path(report).write_text(json.dumps(dict(version=1,outcome='compiled',diagnostic='')))\n"
+        )
+        for stage in ("architecture", "control"):
+            with self.subTest(stage=stage):
+                value = self.check(stage)
+                self.assertEqual(value["state"], "pass", value)
+                observed = json.loads(record.read_text())
+                self.assertEqual(
+                    [p["target"] for p in observed], [str(first), str(second)]
+                )
+                self.assertEqual(
+                    [p["content"] for p in observed], ["first member", "second member"]
+                )
+                self.assertTrue(
+                    all(
+                        p["symlink"] and Path(p["path"]).suffix == ".gguf"
+                        for p in observed
+                    )
+                )
+                self.assertTrue(all(not Path(p["path"]).exists() for p in observed))
+                self.assertFalse(list(self.root.glob("check-*")))
+        self.assertEqual(first.read_bytes(), b"first member")
+        self.assertEqual(second.read_bytes(), b"second member")
+
+    def test_single_file_keeps_its_original_path(self):
+        value = self.check("architecture")
+        self.assertEqual(value["state"], "pass")
+        self.assertIn("--gguf=" + str(self.weights), value["argv"])
+
+    def test_split_mutation_and_missing_input_check_original_objects(self):
+        _, second = self.split_selection()
+        self.converter.write_text(
+            self.converter.read_text()
+            + f"Path({str(second)!r}).write_bytes(b'changed')\n"
+        )
+        self.assertEqual(self.check("architecture")["reason_code"], "input_changed")
+        second.unlink()
+        self.assertEqual(self.check("architecture")["reason_code"], "missing_input")
+        self.assertFalse(list(self.root.glob("check-*")))
+
+    def test_split_aliases_cleaned_after_failure_timeout_and_cancellation(self):
+        self.split_selection()
+        original = self.converter.read_text()
+        for reason in ("compilation_failed", "timeout", "interrupted"):
+            with self.subTest(reason=reason):
+                self.converter.write_text(
+                    original.replace(
+                        'outcome="compiled"', 'outcome="compilation_failed"'
+                    )
+                    + (
+                        "raise SystemExit(1)\n"
+                        if reason == "compilation_failed"
+                        else "import time\ntime.sleep(5)\n"
+                    )
+                )
+                stop = threading.Event()
+                if reason == "interrupted":
+                    stop.set()
+                value = m.check_stage(
+                    self.selection,
+                    "architecture",
+                    self.converter,
+                    dict(self.options, timeout=0.1),
+                    stop,
+                    self.root,
+                )
+                self.assertEqual(value["reason_code"], reason, value)
+                aliases = [
+                    a.split("=", 1)[1]
+                    for a in value["argv"]
+                    if a.startswith(("--gguf=", "--gguf-part="))
+                ]
+                self.assertEqual(len(aliases), 2)
+                self.assertTrue(all(not Path(p).exists() for p in aliases))
+                self.assertFalse(list(self.root.glob("check-*")))
+
+    def test_split_alias_setup_failure_is_not_a_model_failure(self):
+        self.split_selection()
+        with mock.patch.object(
+            Path, "symlink_to", side_effect=PermissionError("aliases denied")
+        ):
+            value = self.check("architecture")
+        self.assertEqual(value["state"], "untested")
+        self.assertEqual(value["reason_code"], "tooling_unavailable")
+        self.assertIn("aliases denied", value["diagnostic"])
+        self.assertFalse(list(self.root.glob("check-*")))
+
     def test_cli_missing_input_emits_complete_untested_row(self):
         self.weights.unlink()
         selected = dict(

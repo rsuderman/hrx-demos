@@ -140,12 +140,27 @@ def check_stage(
     started, start = utc(), time.monotonic()
     with tempfile.TemporaryDirectory(prefix="check-", dir=scratch_parent) as scratch:
         report = Path(scratch) / "result.json"
+        member_paths = [w["path"] for w in weights]
+        if len(member_paths) > 1:
+            # Native split inputs retain format-bearing aliases even when their
+            # verified storage objects are named only by content hash.
+            try:
+                inputs = Path(scratch) / "inputs"
+                inputs.mkdir()
+                aliases = []
+                for i, path in enumerate(member_paths):
+                    alias = inputs / f"member-{i:05d}.gguf"
+                    alias.symlink_to(Path(path).absolute())
+                    aliases.append(str(alias))
+                member_paths = aliases
+            except OSError as exc:
+                return result("untested", "tooling_unavailable", str(exc))
         command = [
             str(converter),
-            "--gguf=" + paths[0],
+            "--gguf=" + member_paths[0],
             "--check-result=" + str(report),
         ]
-        command += ["--gguf-part=" + w["path"] for w in weights[1:]]
+        command += ["--gguf-part=" + path for path in member_paths[1:]]
         if stage == "architecture":
             command += [
                 "--output=" + scratch + "/model.loombc",
