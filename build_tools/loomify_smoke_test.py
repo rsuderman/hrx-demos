@@ -183,6 +183,46 @@ class PlatformForwardingTest(unittest.TestCase):
         for command in commands[1::2]:
             self.assertIn("--device=fixture-device", command)
 
+    def test_elastic_budget_reaches_serve_and_report(self):
+        status, result, commands = self.run_smoke(
+            [
+                "--pool-backing=elastic",
+                "--memory-bytes=805306368",
+                "--weight-slab-bytes=2097152",
+                "--state-slab-bytes=2097152",
+            ]
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            result["pool"],
+            {
+                "backing": "elastic",
+                "memory_bytes": 805306368,
+                "weight_slab_bytes": 2097152,
+                "state_slab_bytes": 2097152,
+            },
+        )
+        for command in commands[1::2]:
+            self.assertIn("--pool_backing=elastic", command)
+            self.assertIn("--memory_bytes=805306368", command)
+            self.assertIn("--weight_slab_bytes=2097152", command)
+            self.assertIn("--state_slab_bytes=2097152", command)
+        for command in commands[::2]:
+            self.assertFalse(any(a.startswith("--memory_bytes=") for a in command))
+
+    def test_rejects_invalid_pool_configuration_before_launch(self):
+        for arguments in (
+            ["--memory-bytes=1"],
+            ["--pool-backing=elastic", "--memory-bytes=0"],
+            ["--pool-backing=elastic", "--state-slab-bytes=-1"],
+        ):
+            with (
+                self.subTest(arguments=arguments),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                self.run_smoke(arguments)
+            self.assertEqual(raised.exception.code, 2)
+
     def test_export_failure_retains_requested_recipe_and_device(self):
         status, result, commands = self.run_smoke(
             ["--platform=unsupported-fixture", "--device=fixture-device"],

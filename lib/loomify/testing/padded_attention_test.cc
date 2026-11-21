@@ -265,6 +265,8 @@ TEST(H512Native, OrdinaryThirteenWordGeometry) {
         const int L = profile[0], M = profile[2] * 256, C = requested_context,
                   P = (C + 63) / 64 * 64, T = 17, B = 1284;
         std::ostringstream config;
+        config
+            << "config.def @loomify.serving.recurrent_origin = 256 : offset\n";
         for (auto p : std::vector<std::pair<const char *, int>>{
                  {"hidden_size", L == 48   ? 3840
                                  : L == 60 ? 5376
@@ -275,7 +277,7 @@ TEST(H512Native, OrdinaryThirteenWordGeometry) {
                  {"token_capacity", T},
                  {"cache_capacity", C},
                  {"pool_capacity", P},
-                 {"trailing_state_bytes", 0}})
+                 {"recurrent_bytes", 4}})
           config << "config.def @loomify.serving." << p.first << " = "
                  << p.second << " : index\n";
         config << "config.def @loomify.serving.cache_base = " << B

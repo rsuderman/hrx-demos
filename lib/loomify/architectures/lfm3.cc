@@ -181,13 +181,15 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
   } else {
     const auto history = std::max<uint64_t>(s.token_capacity, 129),
                pool = (s.context_capacity + 63) / 64 * 64;
-    const auto base = 768 + 4 * history;
-    uint64_t kvbytes, historybytes, historybase;
+    const auto header = 768 + 4 * history;
+    uint64_t kvbytes, historybytes, historybase, base, arena_end;
     if (!Product(na, 2 * pool * KV * 2, &kvbytes) ||
-        !Sum(base, kvbytes, &historybase) ||
         !Product(nc, 6 * E * 4, &historybytes) ||
-        historybytes > uint64_t(INT64_MAX) - historybase)
+        !Sum(header, 255, &historybase) ||
+        !Sum(historybase & ~uint64_t(255), historybytes, &base) ||
+        !Sum(base, kvbytes, &arena_end))
       return Fail(error, "LFM3 state extent overflow");
+    historybase &= ~uint64_t(255);
     p.Index("lfm3.model.history_capacity", history);
     p.Index("runner.lfm3.prefill_token_count", s.token_capacity);
     p.Index("lfm3.shortconv.taps", 7);
@@ -198,7 +200,8 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
     p.Index("lfm3.attention.map_origin", 2048, "offset");
     p.Index("qwen38.greedy_argmax.output_capacity", V);
     p.OrdinaryPreparation(E, na, KV, history, s.token_capacity,
-                          s.context_capacity, pool, base, 2048, historybytes);
+                          s.context_capacity, pool, base, 2048, historybase,
+                          historybytes);
   }
   p.ProjectionCapacities();
   p.Lookup("loomify.config.layer_info", info);

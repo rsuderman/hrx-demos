@@ -204,13 +204,15 @@ TEST(ConfigurationFactsTest, OrdinaryPreparationUsesSharedTypedFacts) {
           {"pool_capacity", 576},
           {"cache_base", 768 + 4 * history},
           {"map_origin", 2048},
-          {"trailing_state_bytes", 0}};
+          {"recurrent_bytes", 4},
+          {"recurrent_origin", 256}};
       for (const auto &[field, value] : expected) {
         const auto &actual = values.at(std::string("loomify.serving.") + field);
         EXPECT_EQ(std::stoull(actual.first), value)
             << models[family].family << field;
         EXPECT_EQ(actual.second, (std::string(field) == "cache_base" ||
-                                  std::string(field) == "map_origin")
+                                  std::string(field) == "map_origin" ||
+                                  std::string(field) == "recurrent_origin")
                                      ? "offset"
                                      : "index");
       }

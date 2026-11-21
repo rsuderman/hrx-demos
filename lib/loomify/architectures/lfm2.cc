@@ -137,13 +137,15 @@ bool EmitLfm2Backbone(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(error, "LFM2 requires attention and convolution layers");
   const auto history = std::max<uint64_t>(s.token_capacity, 129),
              pool = (s.context_capacity + 63) / 64 * 64;
-  const auto base = 768 + 4 * history;
-  uint64_t kvbytes, historybytes, historybase;
+  const auto header = 768 + 4 * history;
+  uint64_t kvbytes, historybytes, historybase, base, arena_end;
   if (!Product(na, 2 * pool * KV * 2, &kvbytes) ||
-      !Sum(base, kvbytes, &historybase) ||
       !Product(nc, 2 * E * 4, &historybytes) ||
-      historybytes > uint64_t(INT64_MAX) - historybase)
+      !Sum(header, 255, &historybase) ||
+      !Sum(historybase & ~uint64_t(255), historybytes, &base) ||
+      !Sum(base, kvbytes, &arena_end))
     return Fail(error, "LFM2 state extent overflow");
+  historybase &= ~uint64_t(255);
   for (const auto &fact : std::vector<std::pair<const char *, uint64_t>>{
            {"hidden_size", E},
            {"vocabulary_size", V},
@@ -173,7 +175,8 @@ bool EmitLfm2Backbone(const model::ModelDescriptor &m, const std::string &asset,
   p.Index("lfm2.attention.map_origin", 2048, "offset");
   p.Index("qwen38.greedy_argmax.output_capacity", V);
   p.OrdinaryPreparation(E, na, KV, history, s.token_capacity,
-                        s.context_capacity, pool, base, 2048, historybytes);
+                        s.context_capacity, pool, base, 2048, historybase,
+                        historybytes);
   p.ProjectionCapacities();
   p.Lookup("loomify.config.layer_info", info);
   p.Lookup("loomify.config.layer_attention", attention);

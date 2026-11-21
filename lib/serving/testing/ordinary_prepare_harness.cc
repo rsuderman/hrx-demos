@@ -211,9 +211,14 @@ public:
     // values or call a production geometry builder to compute expected records.
     const int64_t t = request.prefill, c = request.context;
     const int64_t p = ((c + 63) / 64) * 64;
-    const int64_t h = std::max<int64_t>(t, 129), b = 768 + 4 * h;
-    const int64_t residual = 4 * t * hidden,
-                  arena = b + 4 * layers * p * kv + case_.trailing_state_bytes;
+    const int64_t h = std::max<int64_t>(t, 129);
+    const int64_t header = 768 + 4 * h;
+    const int64_t recurrence = case_.recurrent_state_bytes;
+    const int64_t recurrent_origin =
+        recurrence ? ((header + 255) / 256) * 256 : 256;
+    const int64_t recurrent_bytes = recurrence ? recurrence : 4;
+    const int64_t b = recurrence ? recurrent_origin + recurrence : header;
+    const int64_t residual = 4 * t * hidden, arena = b + 4 * layers * p * kv;
     const int64_t sizes[] = {residual, arena, 2064, 2048 + 4 * ((c + 63) / 64),
                              4 * h,    64,    0,    0,
                              0,        0,     0};
@@ -228,13 +233,14 @@ public:
         Words<int64_t>(observed.buffers[3]),
         (std::vector<int64_t>{0, 12, 512, 0, 512, 4 * h, 512 + 4 * h, 32}));
     std::vector<int64_t> origins(64, 0);
-    origins[0] = origins[1] = 256;
+    origins[0] = origins[1] = recurrent_origin;
     origins[2] = b;
     EXPECT_EQ(Words<int64_t>(observed.buffers[4]), origins);
     EXPECT_TRUE(observed.buffers[5].empty());
     EXPECT_EQ(Words<int64_t>(observed.buffers[6]),
-              (std::vector<int64_t>{64, 2048, 0, 64, 256, b, 4, 1, 1, b,
-                                    2 * layers, 2 * p * kv, 128 * kv}));
+              (std::vector<int64_t>{64, 2048, 0, 64, recurrent_origin, b,
+                                    recurrent_bytes, 1, 1, b, 2 * layers,
+                                    2 * p * kv, 128 * kv}));
     EXPECT_EQ(
         std::string(observed.buffers[1].begin(), observed.buffers[1].end()),
         marker);
@@ -417,7 +423,8 @@ void CheckMissingPreparationConfig(const OrdinaryPreparationCase &test_case) {
   PreparationContext context(test_case);
   ASSERT_NO_FATAL_FAILURE(context.Init());
   for (bool bytecode : {false, true})
-    for (const char *fact : {"history_capacity", "trailing_state_bytes"})
+    for (const char *fact :
+         {"history_capacity", "recurrent_origin", "recurrent_bytes"})
       EXPECT_FALSE(context.Build(128, 512, bytecode, fact));
 }
 

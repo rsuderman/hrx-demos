@@ -22,7 +22,7 @@ const OrdinaryPreparationCase kCase{
     "generated.lfm3_epoch",
     "<|im_end|>",
     6 * 2048 * 4};
-TEST(Lfm3Preparation, CompactKvPlanesAndAppendedHistory) {
+TEST(Lfm3Preparation, RetainedHistoryPrecedesDisjointKvPlanes) {
   CheckPreparationRecords(kCase, {{1, 64}, {8, 256}, {17, 256}, {128, 512}});
 }
 TEST(Lfm3Preparation, RejectsCheckpointsAndUnsupportedRequests) {

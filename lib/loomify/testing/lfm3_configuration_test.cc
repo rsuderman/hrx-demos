@@ -93,11 +93,11 @@ TEST(Lfm3Configuration, DerivesVaryingShapesMixedFormatsAndHybridStorage) {
                 std::string::npos);
       EXPECT_NE(facts.source.find("@loomify.serving.layer_count = 2 : index"),
                 std::string::npos);
-      EXPECT_NE(facts.source.find("@loomify.serving.trailing_state_bytes = " +
+      EXPECT_NE(facts.source.find("@loomify.serving.recurrent_bytes = " +
                                   std::to_string(6 * hidden * 4)),
                 std::string::npos);
       EXPECT_NE(
-          facts.source.find("@lfm3.shortconv.history_base = 1049860 : offset"),
+          facts.source.find("@lfm3.shortconv.history_base = 1536 : offset"),
           std::string::npos);
       EXPECT_NE(facts.source.find("@loomify.config.layer_info"),
                 std::string::npos);
@@ -368,9 +368,9 @@ TEST(Lfm3Configuration, ActualPinnedHeaderGeneratesAllConsumedBindings) {
   EXPECT_EQ(m.embedding_width, 2048u);
   EXPECT_NE(facts.source.find("@lfm3.model.attention_layer_count = 11 : index"),
             std::string::npos);
-  EXPECT_NE(facts.source.find(
-                "@loomify.serving.trailing_state_bytes = 638976 : index"),
-            std::string::npos);
+  EXPECT_NE(
+      facts.source.find("@loomify.serving.recurrent_bytes = 638976 : index"),
+      std::string::npos);
   EXPECT_NE(facts.source.find("@lfm3.model.embedding_tag = 13 : index"),
             std::string::npos);
   EXPECT_GT(facts.parameters.size(), 200u);

@@ -16,7 +16,9 @@ config.decl @loomify.serving.cache_base : offset
 
 config.decl @loomify.serving.map_origin : offset
 
-config.decl @loomify.serving.trailing_state_bytes : index
+config.decl @loomify.serving.recurrent_origin : offset
+
+config.decl @loomify.serving.recurrent_bytes : index
 
 func.decl @loomify.tokens.terminal_marker() -> (buffer)
 
@@ -109,10 +111,11 @@ func.def @ordinary_storage() -> (buffer, buffer, buffer, buffer, buffer) {
   %pooled_kv = scalar.muli %pool, %kv : i64
   %plane_stride = scalar.muli %pooled_kv, %two64 : i64
   %arena_kv = scalar.muli %planes, %plane_stride : i64
-  %arena_end = scalar.addi %base, %arena_kv : i64
-  %trailing_i = config.get @loomify.serving.trailing_state_bytes : index
-  %trailing = index.cast %trailing_i : index to i64
-  %arena = scalar.addi %arena_end, %trailing : i64
+  %arena = scalar.addi %base, %arena_kv : i64
+  %recurrent_origin_i = config.get @loomify.serving.recurrent_origin : offset
+  %recurrent_origin = index.cast %recurrent_origin_i : offset to i64
+  %recurrent_bytes_i = config.get @loomify.serving.recurrent_bytes : index
+  %recurrent_bytes = index.cast %recurrent_bytes_i : index to i64
   %page_size = scalar.constant 64 : i64
   %page_bias = scalar.constant 63 : i64
   %rounded = scalar.addi %context, %page_bias : i64
@@ -160,8 +163,8 @@ func.def @ordinary_storage() -> (buffer, buffer, buffer, buffer, buffer) {
     view.store %zero64, %origins_view[%slot] : i64, view<64xi64>
   }
   %alignment = scalar.constant 256 : i64
-  view.store %alignment, %origins_view[0] : i64, view<64xi64>
-  view.store %alignment, %origins_view[1] : i64, view<64xi64>
+  view.store %recurrent_origin, %origins_view[0] : i64, view<64xi64>
+  view.store %recurrent_origin, %origins_view[1] : i64, view<64xi64>
   view.store %base, %origins_view[2] : i64, view<64xi64>
   %geometry_bytes = index.constant 104 : offset
   %geometry = buffer.alloca<private> align(8) %geometry_bytes : buffer
@@ -173,9 +176,9 @@ func.def @ordinary_storage() -> (buffer, buffer, buffer, buffer, buffer) {
   view.store %map, %geometry_view[1] : i64, view<13xi64>
   view.store %zero64, %geometry_view[2] : i64, view<13xi64>
   view.store %page_size, %geometry_view[3] : i64, view<13xi64>
-  view.store %alignment, %geometry_view[4] : i64, view<13xi64>
+  view.store %recurrent_origin, %geometry_view[4] : i64, view<13xi64>
   view.store %base, %geometry_view[5] : i64, view<13xi64>
-  view.store %four64, %geometry_view[6] : i64, view<13xi64>
+  view.store %recurrent_bytes, %geometry_view[6] : i64, view<13xi64>
   view.store %one64, %geometry_view[7] : i64, view<13xi64>
   view.store %one64, %geometry_view[8] : i64, view<13xi64>
   view.store %base, %geometry_view[9] : i64, view<13xi64>

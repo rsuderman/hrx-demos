@@ -292,11 +292,12 @@ its distinct hybrid-storage suite and the existing preparation VM support.
 
 Ordinary preparation reads the generated `loomify.serving.*` facts:
 `hidden_size`, `layer_count`, `kv_size`, `history_capacity`, `token_capacity`,
-`cache_capacity`, `pool_capacity`, `cache_base`, `map_origin` and
-`trailing_state_bytes`. Cache base and map origin are offsets; the other eight
-are index values. Spark uses all attention layers and zero trailing state;
-LFM3 appends convolution history after its attention KV planes. The common configuration writer
-serializes already-admitted family geometry. The architecture adapter supplies
+`cache_capacity`, `pool_capacity`, `cache_base`, `map_origin`, `recurrent_origin`
+and `recurrent_bytes`. Cache base, map origin and recurrent origin are offsets;
+the other eight are index values. Spark uses all attention layers and the
+existing four-byte dummy recurrent slot. LFM2 and ordinary LFM3 place their
+complete convolution history before the attention K/V planes. The common
+configuration writer serializes already-admitted family geometry. The architecture adapter supplies
 only `ordinary.epoch_root` and `ordinary.unsupported`; token policy
 supplies the terminal marker. These feed the existing single-request pooled
 allocation/stage records, not an arbitrary state layout. The concrete epoch and
@@ -781,6 +782,20 @@ uses reflected parameter bindings and runtime-generated sparse weights for
 independent mixer/FFN/state and gamma-sensitive head checks. LFM2 and LFM2.5
 share a numerical recipe; their actual GGUF weights remain independent inputs.
 
+Ordinary LFM2/LFM2MoE and LFM3 preparation describes the complete convolution
+history as one retained recurrent slot before the disjoint K/V planes. This lets
+the existing native row owner commit and retain history under elastic backing,
+including live trimming and reset/regrowth. Attention-only families retain their
+existing dummy-slot geometry. The profile remains one row without checkpoints.
+The [manual actual-package regression](../architectures/lfm2/testing/retained_state_test.cc)
+compares nonrepetitive LFM2 history bytes against fixed backing across append,
+trim and reset. SOURCE/bytecode LFM2-1.2B validation also covers the original
+129-ID prefill/decode case and bounded public elastic Serve. The larger reserved
+context used to match the public pool budget does not qualify long requests.
+LFM3 and LFM2MoE share the corrected preparation contract and retain their
+configuration/materialization checks; this repair adds no full-model claim for
+those families.
+
 These are numerical construction and staged execution interfaces. They do not
 enable new chat-template policies or establish independent whole-model fidelity.
 
@@ -892,12 +907,12 @@ This is projection support, not full raw-F16 embedding/head coverage. The shared
 [contract definition](../programs/projection/contract.loom) can link without pulling
 the entire quantized projection closure into F16-only consumers.
 
-[Ordinary preparation](../serving/ordinary_prepare.loom) now takes ten generated
-facts: the existing nine plus `trailing_state_bytes`, zero for previous ordinary
-models. LFM3 passes compact attention count for KV planes and appends derived
-history bytes. Total model layers remain a separate numerical fact. Existing
-generated packages disable session/prefix caches and checkpoint pins; no claim is
-made that appended private history supports nonzero checkpoint restoration.
+[Ordinary preparation](../serving/ordinary_prepare.loom) takes eleven generated
+facts, including explicit recurrent origin and byte length. LFM3 passes compact
+attention count for K/V planes and declares derived convolution history in the
+private prefix. Total model layers remain a separate numerical fact. Existing
+generated packages disable session/prefix caches and checkpoint pins; the
+corrected recurrent description does not add checkpoint restoration support.
 Fresh/reset and short-chunk commits must fully define logical history.
 [Preparation tests](../architectures/lfm3/testing/prepare_test.cc) reuse the
 existing cold-record harness and preserve zero-extra-state records.

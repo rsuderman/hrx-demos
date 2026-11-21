@@ -144,7 +144,8 @@ TEST(SparkConfiguration, DerivesGeometryPerOperandTagsAndOrdinaryState) {
     fact("loomify.serving.cache_capacity", 1025);
     fact("loomify.serving.pool_capacity", 1088);
     fact("loomify.serving.cache_base", 1284);
-    fact("loomify.serving.trailing_state_bytes", 0);
+    fact("loomify.serving.recurrent_bytes", 4);
+    fact("loomify.serving.recurrent_origin", 256);
     EXPECT_EQ(facts.parameters.size(), 3 + 8 * s.l);
     EXPECT_NE(facts.source.find("@loomify.config.layer_attention"),
               std::string::npos);

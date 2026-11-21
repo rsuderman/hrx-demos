@@ -148,6 +148,22 @@ already present in a Hugging Face snapshot cache. Resolution honors `HF_HUB_CACH
 `HUGGINGFACE_HUB_CACHE`, `HF_HOME`, then `XDG_CACHE_HOME`/the user cache default;
 no asset download or model management is performed.
 
+Smoke defaults to fixed backing. Select `--pool-backing=elastic` and explicit
+`--memory-bytes`, `--weight-slab-bytes`, and `--state-slab-bytes` to validate an
+elastic deployment; the report records that policy. The pinned server derives
+cache addressability from the shared memory budget, so match the generated
+package profile and account for weights, workspace and active state before
+running hardware checks.
+
+The manual `//lib/architectures/lfm2:retained_state_test` consumes an existing
+LFM2-1.2B T128/C512 generated package through `LFM2_RETAINED_MODEL`. Build this
+target alone with `--check_visibility=false`: it inspects pinned private native
+model/test APIs to compare actual history across fixed/elastic backing, append,
+trim and reset. Run the executable under the established external GPU lock and
+repeat for SOURCE and bytecode packages. It requires its package input and does
+not download weights. Ordinary product builds and the maintained test gate use
+normal visibility checking; this manual target is excluded from wildcard runs.
+
 For numerical/performance work, read the
 [benchmarking workflow](../lib/docs/benchmarking.md) and use the
 [kernel benchmark packs](performance/kernels/README.md). Preserve independent

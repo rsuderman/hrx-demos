@@ -110,6 +110,12 @@ def smoke(args, paths, converter, serve):
         "serve": serve,
         "platform": args.platform,
         "device": args.device,
+        "pool": {
+            "backing": args.pool_backing,
+            "memory_bytes": args.memory_bytes,
+            "weight_slab_bytes": args.weight_slab_bytes,
+            "state_slab_bytes": args.state_slab_bytes,
+        },
         "cases": [],
     }
     env = dict(os.environ, PYTHONNOUSERSITE="1")
@@ -181,7 +187,16 @@ def smoke(args, paths, converter, serve):
                     [
                         serve,
                         f"--device={args.device}",
-                        "--pool_backing=fixed",
+                        f"--pool_backing={args.pool_backing}",
+                        *[
+                            f"--{name}={getattr(args, name)}"
+                            for name in (
+                                "memory_bytes",
+                                "weight_slab_bytes",
+                                "state_slab_bytes",
+                            )
+                            if getattr(args, name) is not None
+                        ],
                         f"--listen=127.0.0.1:{port}",
                         f"--model={package / 'model.json'}",
                     ],
@@ -330,6 +345,11 @@ def main():
         help="maintained generation recipe, independent of the runtime device",
     )
     parser.add_argument("--device", default="amdgpu")
+    parser.add_argument("--pool-backing", choices=("fixed", "elastic"), default="fixed")
+    for name in ("memory-bytes", "weight-slab-bytes", "state-slab-bytes"):
+        parser.add_argument(
+            f"--{name}", type=int, help="positive elastic pool byte count"
+        )
     parser.add_argument("--prompt", default="Write a short greeting.")
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("--prefill-capacity", type=int, default=8)
@@ -337,6 +357,11 @@ def main():
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--report", type=Path, help="also save the JSON result here")
     args = parser.parse_args()
+    pool_sizes = (args.memory_bytes, args.weight_slab_bytes, args.state_slab_bytes)
+    if any(value is not None and value <= 0 for value in pool_sizes):
+        parser.error("elastic pool byte counts must be positive")
+    if args.pool_backing == "fixed" and any(value is not None for value in pool_sizes):
+        parser.error("pool byte counts require --pool-backing=elastic")
     if args.max_tokens < 1 or args.timeout <= 0:
         parser.error("--max-tokens and --timeout must be positive")
     try:

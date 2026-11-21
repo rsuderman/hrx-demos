@@ -198,10 +198,10 @@ def main():
         "pool": 256,
         "hidden": 2048,
         "kv": 512,
-        "cache_base": 1284,
-        "history_base": 3147012,
+        "cache_base": 165376,
+        "history_base": 1536,
         "map_origin": 2048,
-        "cache_bytes": 3310852,
+        "cache_bytes": 3311104,
         "map_bytes": 2064,
     }
     env = dict(os.environ, PARAMETER_GGUF=str(args.gguf), PYTHONNOUSERSITE="1")
@@ -272,7 +272,7 @@ def main():
                     else:
                         weight_recipe(fd, len(preamble) + int(offset), name, int(size))
             poisoned = bytearray([0x33]) * (geometry["cache_bytes"] + 64)
-            poisoned[geometry["history_base"] : geometry["cache_bytes"]] = struct.pack(
+            poisoned[geometry["history_base"] : geometry["cache_base"]] = struct.pack(
                 "<I", 0x7FC00000
             ) * (163840 // 4)
             initial_cache = bytes(poisoned)

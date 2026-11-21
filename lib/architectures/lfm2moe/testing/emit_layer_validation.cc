@@ -96,8 +96,8 @@ int main(int argc, char **argv) {
   }
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
   layout << "{\"rows\":4,\"layers\":40,\"pool\":256,\"hidden\":2048,"
-            "\"kv\":512,\"cache_base\":1284,\"history_base\":5244164,"
-            "\"map_origin\":2048,\"cache_bytes\":5735684,\"map_bytes\":2064}\n";
+            "\"kv\":512,\"cache_base\":493056,\"history_base\":1536,"
+            "\"map_origin\":2048,\"cache_bytes\":5735936,\"map_bytes\":2064}\n";
   ok = bool(layout) && ok;
   loomc_module_release(module);
   loomc_workspace_release(workspace);

@@ -128,8 +128,8 @@ TEST(Lfm2Configuration, ExactFormatsFinalGammaAndStateExtent) {
         "@lfm2.model.output_tag = 14 : index",
         "@lfm2.model.embedding_weight_bytes = 110100480 : index",
         "@lfm2.model.attention_scale = 1.250000000e-01",
-        "@lfm2.shortconv.history_base = 3147012 : offset",
-        "@loomify.serving.trailing_state_bytes = 163840 : index"})
+        "@lfm2.shortconv.history_base = 1536 : offset",
+        "@loomify.serving.recurrent_bytes = 163840 : index"})
     EXPECT_NE(facts.source.find(fragment), std::string::npos) << fragment;
   EXPECT_EQ(facts.source.find("post_rms"), std::string::npos);
   EXPECT_EQ(facts.source.find("rope_freqs.weight"), std::string::npos);
