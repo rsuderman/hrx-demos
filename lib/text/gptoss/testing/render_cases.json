@@ -1,0 +1,821 @@
+[
+  {
+    "id": "user",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "multi-turn",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "unicode",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "é é 🙂 한글"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "empty-history",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    },
+    "error_contains": "list object has no element 0"
+  },
+  {
+    "id": "system-extraction",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "developer-extraction",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "developer",
+          "content": "Be brief"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "developer-override",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "system",
+          "content": "Keep original"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      },
+      "developer_instructions": "Override"
+    }
+  },
+  {
+    "id": "generation-false",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": false,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "thinking-final",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer",
+          "thinking": "Reason"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": false,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "thinking-history",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer",
+          "thinking": "Reason"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "call-content-retained",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Investigate",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "call-thinking-retained",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ],
+          "thinking": "Investigate"
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "call-content-dropped",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Investigate",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "call-thinking-dropped",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ],
+          "thinking": "Investigate"
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "later-call-not-final",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Keep first",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Keep second",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "two-rounds-final",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Drop first",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Drop second",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "training-call",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Keep",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": false,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "call-map-arguments",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "function": {
+                "name": "lookup",
+                "arguments": {
+                  "q": "é",
+                  "n": 2
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "call-flat-record",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "lookup",
+              "arguments": "{}",
+              "content_type": "text"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "call-explicit-content-type",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "function": {
+                "name": "lookup",
+                "arguments": "{}",
+                "content_type": "text"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "tool-object-content",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": {
+            "result": 2
+          }
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "tool-header",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup",
+            "description": "Find things",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "q": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "q"
+              ]
+            }
+          }
+        }
+      ],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    }
+  },
+  {
+    "id": "conflicting-analysis",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Content",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":\"é\"}"
+              }
+            }
+          ],
+          "thinking": "Thought"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    },
+    "error_contains": "Cannot pass both content and thinking"
+  },
+  {
+    "id": "tagged-thinking",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "assistant",
+          "content": "Answer",
+          "thinking": "<|channel|>analysis<|message|>Secret"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    },
+    "error_contains": "You have passed a message containing"
+  },
+  {
+    "id": "orphan-tool",
+    "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello"
+        },
+        {
+          "role": "tool",
+          "content": "Found"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "__loomify_strftime_now": {
+        "format": "%Y-%m-%d",
+        "result": "2026-11-20"
+      }
+    },
+    "error_contains": "tool"
+  }
+]

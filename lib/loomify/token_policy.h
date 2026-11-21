@@ -70,8 +70,11 @@ bool PrepareTokenBindings(const std::vector<std::string> &external_names,
 // differ, runtime EOS comes from numerical publication or the declared GGUF
 // EOS; the optional common-frame reuse flag is false. Exactly empty suffixes
 // use the validated declared GGUF EOS without adding it to rendered prompts.
-// Ordinary text delimiters add no atomic obligations; only actual native
-// consumers contribute required_atomic_markers.
+// An exact, explicitly non-special HF added token with all matching flags false
+// may close a frame without becoming a stop. Its GGUF/native identity must
+// match; runtime EOS still comes from publication or declared EOS and reuse is
+// disabled. Ordinary text delimiters add no atomic obligations; only actual
+// native consumers contribute required_atomic_markers.
 bool FinalizeTokenPolicy(
     FILE *gguf, const PreparedTokenBindings &, const model::TextMetadata &,
     const std::optional<PublicationTokenFacts> &,

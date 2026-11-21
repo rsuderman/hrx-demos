@@ -510,6 +510,95 @@ bool TurnForbiddenFormatter(const TurnParts &parts,
   }
   return false;
 }
+bool TurnGuarantees(const TurnParts &parts, TextCapture capture) {
+  for (const auto &part : parts) {
+    if (part.capture == capture)
+      return true;
+    if (part.capture == TextCapture::Choice &&
+        !(part.HasBodyError() && part.HasOtherwiseError()) &&
+        (part.HasBodyError() || TurnGuarantees(part.body, capture)) &&
+        (part.HasOtherwiseError() || TurnGuarantees(part.otherwise, capture)))
+      return true;
+  }
+  return false;
+}
+std::optional<size_t> TurnCaptureCount(const TurnParts &parts,
+                                       TextCapture capture) {
+  size_t count = 0;
+  for (const auto &part : parts) {
+    if (part.capture == capture) {
+      ++count;
+    } else if (part.capture == TextCapture::Choice) {
+      const auto yes = part.HasBodyError()
+                           ? std::optional<size_t>()
+                           : TurnCaptureCount(part.body, capture);
+      const auto no = part.HasOtherwiseError()
+                          ? std::optional<size_t>()
+                          : TurnCaptureCount(part.otherwise, capture);
+      if ((!part.HasBodyError() && !yes) ||
+          (!part.HasOtherwiseError() && !no) || (yes && no && yes != no))
+        return std::nullopt;
+      count += yes.value_or(no.value_or(0));
+    } else if (!part.body.empty() || !part.otherwise.empty()) {
+      return std::nullopt;
+    }
+  }
+  return count;
+}
+bool TurnHasError(const TurnParts &parts) {
+  for (const auto &part : parts)
+    if (part.HasBodyError() || part.HasOtherwiseError() ||
+        TurnHasError(part.body) || TurnHasError(part.otherwise))
+      return true;
+  return false;
+}
+// Keep the content-owned source prefix exactly where it was. Only an entire
+// call-only suffix becomes a native fragment insertion; it is never replayed.
+bool TurnFactorSingleton(TurnParts *parts, const TextFormatAnalysis &analysis,
+                         TurnParts *call, bool *found, bool guarded = false) {
+  for (size_t i = 0; i < parts->size(); ++i) {
+    auto &part = (*parts)[i];
+    if (!TurnCallDependent(part, analysis))
+      continue;
+    if (part.capture == TextCapture::Choice &&
+        !TurnExprCapture(part.predicate, analysis, true)) {
+      // Restrict the new path to a source call-presence gate. Unknown request
+      // guards alone cannot establish that a native fragment belongs here.
+      const auto absent =
+          TurnTruth(TurnSimplify(part.predicate, analysis, {}, {}, 0));
+      const auto present =
+          TurnTruth(TurnSimplify(part.predicate, analysis, {}, {}, 1));
+      const bool yes_call = absent == false && present == true;
+      const bool no_call = absent == true && present == false;
+      if (guarded && !yes_call && !no_call &&
+          (!TurnGuarantees({part}, TextCapture::FunctionName) ||
+           !TurnGuarantees({part}, TextCapture::Arguments)))
+        return false;
+      if (!TurnFactorSingleton(&part.body, analysis, call, found,
+                               guarded || yes_call) ||
+          !TurnFactorSingleton(&part.otherwise, analysis, call, found,
+                               guarded || no_call))
+        return false;
+      continue;
+    }
+    TurnParts body(parts->begin() + i, parts->end());
+    if (!guarded || TurnCaptureCount(body, TextCapture::FunctionName) != 1 ||
+        TurnCaptureCount(body, TextCapture::Arguments) != 1 ||
+        TurnForbiddenFormatter(body, analysis) || TurnHasError(body) ||
+        (*found && !TurnPartsSame(*call, body)))
+      return false;
+    *call = body;
+    *found = true;
+    TextFormatPart fragment;
+    fragment.capture = TextCapture::RepeatCalls;
+    fragment.source = part.source;
+    fragment.body = std::move(body);
+    parts->erase(parts->begin() + i, parts->end());
+    parts->push_back(std::move(fragment));
+    return true;
+  }
+  return true;
+}
 bool TurnNeedsMapping(const TurnParts &parts) {
   for (const auto &part : parts)
     if (part.capture == TextCapture::RepeatArguments ||
@@ -913,6 +1002,7 @@ bool internal::EmitTextTurnControls(
     GeneratedTemplate product;
     bool mapping;
     size_t alternative;
+    bool factored_singleton = false;
   };
   std::vector<FormatterCandidate> candidates;
   std::vector<std::string> turns;
@@ -923,6 +1013,7 @@ bool internal::EmitTextTurnControls(
   std::string formatted_tools_binding, ordinal_binding;
   bool mapped_arguments = false;
   bool singleton_formatter = false;
+  bool factored_formatter = false;
   std::string formatter_header, formatter_suffix;
   GeneratedTemplate wrapper;
   wrapper.entrypoint = "complete_text";
@@ -1017,6 +1108,20 @@ bool internal::EmitTextTurnControls(
         format.assistant_pattern, analysis, guards, {},
         format.tools.kind == TextToolKind::None ? std::optional<int>(0)
                                                 : std::nullopt);
+    bool factored_singleton = false;
+    TurnParts singleton_body;
+    if (format.historical_single_call &&
+        TurnForbiddenFormatter(TurnSimplifyParts(format.assistant_pattern,
+                                                 analysis, guards, {}, 1),
+                               analysis)) {
+      pattern = TurnSimplifyParts(format.assistant_pattern, analysis, guards);
+      if (!TurnFactorSingleton(&pattern, analysis, &singleton_body,
+                               &factored_singleton) ||
+          !factored_singleton)
+        return Fail(source, name, Offset(format),
+                    "a401 singleton call cannot factor content-owned prefix",
+                    diagnostic);
+    }
     size_t unavailable_offset = 0;
     if (!TurnCallsRepresentable(pattern, analysis, &unavailable_offset))
       return Fail(
@@ -1066,7 +1171,9 @@ bool internal::EmitTextTurnControls(
                         format.generation_prefix, &code);
     if (format.tools.kind != TextToolKind::None ||
         format.historical_single_call || !format.tools.call_body.empty()) {
-      if (format.historical_single_call) {
+      if (factored_singleton) {
+        body = std::move(singleton_body);
+      } else if (format.historical_single_call) {
         body = TurnSimplifyParts(format.assistant_pattern, analysis, guards, {},
                                  1);
       }
@@ -1102,7 +1209,7 @@ bool internal::EmitTextTurnControls(
         return false;
       const bool mapping =
           TurnNeedsMapping(body) && !TurnObservesArgumentString(body, analysis);
-      candidates.push_back({std::move(call), mapping, id});
+      candidates.push_back({std::move(call), mapping, id, factored_singleton});
     }
   }
   const auto source_bindings = TurnSourceBindings(unit);
@@ -1117,7 +1224,8 @@ bool internal::EmitTextTurnControls(
                         source_bindings))
       continue;
     if (have_formatter && (candidate.product.source != formatter.source ||
-                           candidate.mapping != mapped_arguments))
+                           candidate.mapping != mapped_arguments ||
+                           candidate.factored_singleton != factored_formatter))
       return Fail(
           source, name, Offset(format),
           "a401 render_tool has source routes requiring unavailable request context",
@@ -1130,6 +1238,7 @@ bool internal::EmitTextTurnControls(
           "a401 render_tool source routes disagree about singleton call framing",
           diagnostic);
     singleton_formatter = format.historical_single_call;
+    factored_formatter = candidate.factored_singleton;
     if (singleton_formatter) {
       formatter_header = format.assistant_header;
       formatter_suffix = format.historical_frame_suffix;
@@ -1409,6 +1518,9 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   %zero64 = scalar.constant 0 : i64
   %first = scalar.cmpi eq, %ordinal, %zero64 : i64
   func.call @text.turn_check(%first) : (i1)
+ )";
+      if (!factored_formatter) {
+        code += R"(
   %header = global.load @turn.call_header : buffer
   %suffix = global.load @turn.call_suffix : buffer
   %without_suffix = func.call @text.turn_prefix(%rendered_call, %suffix) : (buffer, buffer) -> (buffer)
@@ -1422,9 +1534,11 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   func.call @text.turn_check(%same_header) : (i1)
   %result = func.call @text.slice(%without_suffix, %header_length, %full_length) : (buffer, offset, offset) -> (buffer)
 )";
+      }
     }
-    const std::string result_name =
-        singleton_formatter ? "%result" : "%rendered_call";
+    const std::string result_name = singleton_formatter && !factored_formatter
+                                        ? "%result"
+                                        : "%rendered_call";
     code += "  %length = buffer.length " + result_name + "\n";
     code += "  %zero_length = index.constant 0 : offset\n";
     code += "  %nonempty = index.cmp ne, %length, %zero_length : offset\n";

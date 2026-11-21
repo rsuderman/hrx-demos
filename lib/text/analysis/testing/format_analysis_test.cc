@@ -1702,6 +1702,43 @@ TEST(TextFormatAnalysisTest, FrameEndingsPreserveChoicesAndOpaqueTransforms) {
   }
 }
 
+TEST(TextFormatAnalysisTest, OrdinarySuffixExcludesToolBranchWithContent) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role=='assistant' %}{{ '<assistant>' }}"
+      "{% if m.tool_calls %}{{ m.content }}{% set c=m.tool_calls[0].function %}"
+      "{{ '<call>{\"name\":' }}{{ c.name|tojson }}"
+      "{{ ',\"arguments\":' }}{{ c.arguments|tojson }}{{ '}</call>' }}"
+      "{{ '<wait>' }}{% else %}{{ m.content+'</turn>' }}{% endif %}"
+      "{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "content-handoff.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  for (const auto &format : analysis.alternatives)
+    EXPECT_EQ(format.frame_suffix, "</turn>");
+}
+
+TEST(TextFormatAnalysisTest, OptionalCallsDoNotHideOrdinaryContentEnding) {
+  for (
+      const char *call :
+      {"{% if 'x' in m.content %}{{ c.name|tojson }}{{ c.arguments|tojson }}{% endif %}",
+       "{% if 'x' in m.content %}{{ c.name|tojson }}{% else %}{{ c.arguments|tojson }}{% endif %}"}) {
+    const std::string source =
+        "{% for m in messages %}{% if m.role=='assistant' %}{{ '<assistant>' }}"
+        "{% if m.tool_calls %}{{ m.content }}{% set c=m.tool_calls[0].function %}" +
+        std::string(call) +
+        "{{ '<wait>' }}{% else %}{{ m.content+'</turn>' }}"
+        "{% endif %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "optional-handoff.jinja", {},
+                                   &result, &diagnostic))
+        << source;
+  }
+}
+
 TEST(TextFormatAnalysisTest, NamespaceDefaultsRequireSafeLiteralProof) {
   const auto source = [](std::string_view initializer,
                          std::string_view middle) {
@@ -1737,6 +1774,49 @@ TEST(TextFormatAnalysisTest, NamespaceDefaultsRequireSafeLiteralProof) {
     EXPECT_FALSE(can_lower(source("'end'", middle)));
   }
   EXPECT_FALSE(can_lower(source("external", "")));
+}
+
+TEST(TextFormatAnalysisTest,
+     FinalTargetTailSlicesKeepLiteralNamespaceDefaults) {
+  for (const char *tail : {"messages[loop.index:]", "messages[loop.index0+1:]",
+                           "messages[loop.index::1]"}) {
+    const auto source = Frame(
+        "{{ m.content }}{% set state=namespace(value='end') %}{% for later in " +
+        std::string(tail) +
+        " %}{% set state.value='history' %}{% endfor %}{{ state.value }}");
+    TextFormatAnalysis analysis;
+    TextTurnControls controls;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "tail-slice.jinja", {}, &analysis,
+                                  &diagnostic))
+        << tail << ": " << diagnostic.message;
+    ASSERT_TRUE(EmitTextTurnControls(source, "tail-slice.jinja", analysis, {},
+                                     &controls, &diagnostic))
+        << diagnostic.message;
+  }
+}
+
+TEST(TextFormatAnalysisTest, TailSliceDeclinesUnownedOrLiveIterators) {
+  for (const auto &[prelude, iterator] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"", "messages[loop.index0:]"},
+           {"", "messages[loop.index::-1]"},
+           {"", "messages[loop.index::0]"},
+           {"", "messages[loop.index::step]"},
+           {"", "other[loop.index:]"},
+           {"{% set loop=namespace(index=0) %}", "messages[loop.index:]"},
+           {"{% set alias=messages[::-1] %}", "alias[loop.index:]"},
+           {"", "messages[raise_exception('bound'):]"}}) {
+    const auto source =
+        Frame("{{ m.content }}{% set state=namespace(value='end') %}" +
+              prelude + "{% for later in " + iterator +
+              " %}{% set state.value='live' %}{% endfor %}{{ state.value }}");
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "unowned-tail.jinja", {}, &result,
+                                   &diagnostic))
+        << source;
+  }
 }
 
 TEST(TextFormatAnalysisTest, IndexedHistorySearchRequiresTheProtectedOrdinal) {
@@ -1976,6 +2056,52 @@ TEST(TextFormatAnalysisTest, OnlyCanonicalFutureReasoningDefinesCapture) {
       EXPECT_TRUE(format.reasoning_close.empty());
       EXPECT_EQ(format.assistant_header, "<turn>assistant:");
     }
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     GeneratedFunctionRecordUsesOriginalAbsentFieldFallback) {
+  const std::string source = Frame(
+      "{{ m.content }}{% if m.tool_calls %}{% for c in m.tool_calls %}"
+      "{{ c.function.content_type if c.function.content_type is defined else 'json' }}"
+      "{{ '<call>{\"name\":' }}{{ c.function.name|tojson }}"
+      "{{ ',\"arguments\":' }}{{ c.function.arguments|tojson }}{{ '}</call>' }}"
+      "{% endfor %}{% endif %}");
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "function-shape.jinja", {}, &result,
+                                &diagnostic))
+      << diagnostic.message;
+}
+
+TEST(TextFormatAnalysisTest, GeneratedFunctionShapeNeedsAnExistingCall) {
+  const auto source = Frame(
+      "{% set f=m.tool_calls[0].function %}"
+      "{{ f.content_type if f.content_type is defined else 'json' }}{{ m.content }}");
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(AnalyzeTextFormat(source, "missing-first-call.jinja", {},
+                                 &result, &diagnostic));
+}
+
+TEST(TextFormatAnalysisTest,
+     FunctionShapeDeclinesConditionalAndEffectfulReceivers) {
+  for (const char *receiver :
+       {"(c.function if option else supplied)", "(c.function if option else c)",
+        "m.tool_calls[raise_exception('index effect')].function"}) {
+    const auto source =
+        Frame("{{ m.content }}{% if m.tool_calls %}{% for c in m.tool_calls %}"
+              "{% set f=" +
+              std::string(receiver) +
+              " %}"
+              "{{ f.content_type if f.content_type is defined else 'json' }}"
+              "{{ c.function.name|tojson }}{{ c.function.arguments|tojson }}"
+              "{% endfor %}{% endif %}");
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "unproved-function.jinja", {},
+                                   &result, &diagnostic))
+        << source;
   }
 }
 

@@ -809,6 +809,89 @@ TEST_F(TokenPolicyTest, MixedCanonicalEndsKeepRuntimePublicationIdentity) {
   EXPECT_EQ(bound.text_source, "unchanged");
 }
 
+TEST_F(TokenPolicyTest, OrdinaryAddedFrameMarkerKeepsRealStop) {
+  Open();
+  PreparedTokenBindings prepared;
+  ASSERT_TRUE(
+      PrepareTokenBindings({}, text, Json(false, false), &prepared, &error));
+  for (bool publication : {false, true}) {
+    BoundTokenPolicy bound;
+    const std::optional<PublicationTokenFacts> facts =
+        publication ? std::optional<PublicationTokenFacts>(
+                          {{{2, "<|end_of_text|>"}}, 0, {}})
+                    : std::nullopt;
+    ASSERT_TRUE(FinalizeTokenPolicy(file.get(), prepared, text, facts,
+                                    {"<|header|>"}, {}, &bound, &error))
+        << error;
+    EXPECT_FALSE(bound.common_frame_terminal);
+    EXPECT_NE(bound.terminal.id, 5);
+    EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, facts,
+                                     {"<|header|>"}, {"<|header|>"}, &bound,
+                                     &error));
+  }
+}
+
+TEST_F(TokenPolicyTest, OrdinaryAddedFrameRequiresExactUnnormalizedEntry) {
+  Open();
+  for (const char *flag : {"single_word", "lstrip", "rstrip", "normalized"}) {
+    auto json = Json(false, false);
+    const auto at = json.find("\"special\":false");
+    const std::string needle = "\"" + std::string(flag) + "\":false";
+    json.replace(json.find(needle, at), needle.size(),
+                 "\"" + std::string(flag) + "\":true");
+    PreparedTokenBindings prepared;
+    ASSERT_TRUE(PrepareTokenBindings({}, text, json, &prepared, &error))
+        << error;
+    BoundTokenPolicy bound;
+    EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, {},
+                                     {"<|header|>"}, {}, &bound, &error));
+  }
+}
+
+TEST_F(TokenPolicyTest,
+       OrdinaryAddedFrameRejectsMissingAndAmbiguousProvenance) {
+  Open();
+  const auto original = Json(false, false);
+  for (int variant = 0; variant < 3; ++variant) {
+    auto json = original;
+    const auto marker = json.find("\"special\":false");
+    if (variant == 0) {
+      const auto at = json.find(",\"normalized\":false", marker);
+      json.erase(at, std::string(",\"normalized\":false").size());
+    } else if (variant == 1) {
+      json.insert(marker, "\"special\":false,");
+    } else {
+      const auto begin = json.rfind('{', marker);
+      const auto end = json.find('}', marker) + 1;
+      const auto entry = json.substr(begin, end - begin);
+      json.insert(end, "," + entry);
+    }
+    PreparedTokenBindings prepared;
+    if (!PrepareTokenBindings({}, text, json, &prepared, &error))
+      continue; // Native rejection is also a safe refusal of the ambiguous
+                // input.
+    BoundTokenPolicy bound;
+    EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, {},
+                                     {"<|header|>"}, {}, &bound, &error));
+  }
+}
+
+TEST_F(TokenPolicyTest, UnusedOrdinaryTokenTailDoesNotConstrainSpecialClosure) {
+  Open(false, true, false, {}, false, false, false, false, false, "id|>");
+  // Only the ordinary substring has a different GGUF/native identity. The
+  // actual complete SPECIAL closure still agrees at ID4.
+  std::swap(pieces[5], pieces[6]);
+  PreparedTokenBindings prepared;
+  ASSERT_TRUE(
+      PrepareTokenBindings({}, text, Json(false, false), &prepared, &error));
+  BoundTokenPolicy bound;
+  EXPECT_TRUE(FinalizeTokenPolicy(file.get(), prepared, text, {},
+                                  {"<|eot_id|>"}, {}, &bound, &error))
+      << error;
+  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, {}, {"id|>"}, {},
+                                   &bound, &error));
+}
+
 TEST_F(TokenPolicyTest, EmptyAssistantSuffixRejectsInvalidDeclaredEos) {
   for (int invalid = 0; invalid < 8; ++invalid) {
     SCOPED_TRACE(invalid);

@@ -818,6 +818,31 @@ TEST_P(CompletionTest, TargetNamespaceKeepsHistoryAndLiteralUpdates) {
   }
 }
 
+TEST_P(CompletionTest, TargetTailSliceKeepsHistoryAndLoopElseEffects) {
+  for (bool use_else : {false, true}) {
+    const std::string middle =
+        use_else ? "{% for later in messages[loop.index:] %}{% else %}"
+                   "{% set local.value='empty' %}{% endfor %}"
+                 : "{% for later in messages[loop.index:] %}"
+                   "{% set local.value='history' %}{% endfor %}";
+    const std::string source =
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "{{ '<assistant>'+m.content }}{% set local=namespace(value='end') %}" +
+        middle +
+        "{{ '['+local.value+']</turn>' }}{% else %}"
+        "{{ '<'+m.role+'>'+m.content+'</turn>' }}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+    Prepare(source, "A", "", "", 0);
+    ASSERT_NE(prepared_, nullptr);
+    EXPECT_EQ(
+        Render(
+            R"({"messages":[{"role":"assistant","content":"old"},{"role":"user","content":"Hi"}]})"),
+        std::string("<assistant>old[") + (use_else ? "end" : "history") +
+            "]</turn><user>Hi</turn><assistant>A[" +
+            (use_else ? "empty" : "end") + "]</turn>");
+  }
+}
+
 TEST_P(CompletionTest, IndexedHistoricalRoleScanPreservesOriginalHistory) {
   const std::string source =
       "{% set records=messages %}{% set scan=namespace(position=-1) %}"
@@ -886,6 +911,27 @@ TEST_P(CompletionTest, GeneratedOptionalFieldsKeepHistoryAndGetSemantics) {
       Render(
           R"({"messages":[{"role":"assistant","content":"old","auxiliary_data":"kept"},{"role":"user","content":"Hi"}]})"),
       "<assistant>keptold</turn><user>Hi</turn><assistant>A</turn>");
+}
+
+TEST_P(CompletionTest, GeneratedFunctionFallbackDoesNotEraseHistoricalFields) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}{{ '<assistant>'+m.content }}"
+      "{% if m.tool_calls %}{% for c in m.tool_calls %}"
+      "{{ c.function.content_type if c.function.content_type is defined else 'json' }}"
+      "{{ '<call>{\"name\":' }}{{ c.function.name|tojson }}"
+      "{{ ',\"arguments\":' }}{{ c.function.arguments|tojson }}{{ '}</call>' }}"
+      "{% endfor %}{% endif %}{{ '</turn>' }}{% else %}"
+      "{{ '<'+m.role+'>'+m.content+'</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  const std::string calls =
+      R"(json<call>{"name":"lookup","arguments":"{}"}</call>)";
+  Prepare(source, "A", "", calls, 0);
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"assistant","content":"old","tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}","content_type":"custom"}}]},{"role":"user","content":"Hi"}]})"),
+      "<assistant>oldcustom<call>{\"name\":\"lookup\",\"arguments\":\"{}\"}</call></turn><user>Hi</turn><assistant>A" +
+          calls + "</turn>");
 }
 
 TEST_P(CompletionTest, LiteralTargetFieldSelectsToolHandoffAfterHistory) {
@@ -1092,6 +1138,74 @@ TEST_P(CompletionTest,
       Render(
           R"({"messages":[{"role":"assistant","content":"old","tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"user","content":"Hi"}]})"),
       R"(<assistant>{"name":"lookup","arguments":"{}"}T!<user>HiP!<assistant>answerP!)");
+}
+
+TEST_P(CompletionTest, SingletonCallKeepsContentPrefixInCompletion) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role=='assistant' %}{{ '<assistant>' }}"
+      "{% if m.tool_calls %}"
+      "{% if m.content and m.reasoning_content %}{{ raise_exception('conflicting analysis') }}{% endif %}"
+      "{% if m.content %}{{ '[analysis]'+m.content+'[/analysis]' }}{% endif %}"
+      "{% set c=m.tool_calls[0].function %}{{ '<call>{\"name\":' }}{{ c.name|tojson }}"
+      "{{ ',\"arguments\":' }}{{ c.arguments|tojson }}{{ '}</call><wait>' }}"
+      "{% else %}{{ m.content+'</turn>' }}{% endif %}"
+      "{% else %}{{ '<user>'+m.content+'</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  Prepare(source, "{}", "", "", 0, true);
+  EXPECT_EQ(Render("{}"), R"("lookup","arguments":"{}"}</call><wait>)");
+  Prepare(source, "{}", "", "", 0, true, "", false, 1);
+  std::string preserved = "prior", error;
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_FALSE(prepared_->Render("{}", &preserved, &error));
+  EXPECT_EQ(preserved, "prior");
+  Prepare(source, "answer", "", "", 1);
+  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hi"}]})"),
+            "<user>Hi</turn><assistant>answer</turn>");
+  PrepareReplay(source);
+  ASSERT_NE(prepared_, nullptr);
+  // The fragment begins at the exact source name capture. Completion owns its
+  // preceding literal and content-dependent analysis; neither is replayed.
+  EXPECT_EQ(RenderReplay(R"({"messages":[{"role":"user","content":"Hi"}]})",
+                         "Investigate", "",
+                         R"("lookup","arguments":{}}</call><wait>)", 0),
+            "<user>Hi</turn><assistant>[analysis]Investigate[/analysis]"
+            R"(<call>{"name":"lookup","arguments":{}}</call><wait>)");
+  const std::string rejected =
+      "{\"request\":" +
+      JsonQuote(R"({"messages":[{"role":"user","content":"Hi"}]})") +
+      ",\"content\":\"X\",\"reasoning\":\"R\",\"calls\":" +
+      JsonQuote(R"("lookup","arguments":{}}</call><wait>)") +
+      ",\"response\":\"X\",\"expected_candidate\":\"0\"}";
+  preserved = "prior";
+  EXPECT_FALSE(prepared_->Render(rejected, &preserved, &error));
+  EXPECT_EQ(preserved, "prior");
+  EXPECT_NE(error.find("conflicting analysis"), std::string::npos) << error;
+}
+
+TEST(CompletionFactsTest, SingletonPrefixDeclinesUnsafeCallRegions) {
+  for (
+      const char *body :
+      {"{{ c.name|tojson }}{{ m.content }}{{ c.arguments|tojson }}",
+       "{% if 'x' in m.content %}{{ c.name|tojson }}{{ c.arguments|tojson }}{% endif %}",
+       "{{ c.name|tojson }}{{ c.arguments|tojson }}{{ c.name|tojson }}",
+       "{{ c.name|tojson }}{% if c.arguments %}{{ raise_exception('call error') }}{% endif %}{{ c.arguments|tojson }}"}) {
+    const std::string source =
+        "{% for m in messages %}{% if m.role=='assistant' %}{{ '<assistant>' }}"
+        "{% if m.tool_calls %}{{ m.content }}{% set c=m.tool_calls[0].function %}" +
+        std::string(body) +
+        "{{ '<wait>' }}{% else %}{{ m.content+'</turn>' }}"
+        "{% endif %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+    TextFormatAnalysis analysis;
+    TextTurnControls controls;
+    Diagnostic diagnostic;
+    const bool accepted =
+        AnalyzeTextFormat(source, "unsafe-singleton.jinja", {}, &analysis,
+                          &diagnostic) &&
+        EmitTextTurnControls(source, "unsafe-singleton.jinja", analysis, {},
+                             &controls, &diagnostic);
+    EXPECT_FALSE(accepted) << source;
+  }
 }
 
 TEST_P(CompletionTest, AbsentHookContextPreservesSourceAndRejectsPresence) {

@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/token_policy.h"
+#include "iree/base/internal/json.h"
 #include "lib/loomify/publication_internal.h"
 #include "tools/model/text_metadata.h"
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
@@ -42,11 +43,95 @@ bool CheckNative(const iree_tokenizer_vocab_t *vocab,
                 "tokenizer does not recognize special piece " + token.piece);
   return true;
 }
+// Only explicit, byte-exact non-special added tokens can be framing-only.
+// Ordinary model vocabulary entries never acquire this provenance.
+bool ReadOrdinaryAddedTokens(std::string_view json,
+                             std::map<std::string, int32_t> *out) {
+  struct Entries {
+    std::map<std::string, int32_t> eligible;
+    std::map<std::string, size_t> pieces;
+    std::map<int32_t, size_t> ids;
+  } entries;
+  iree_string_view_t array;
+  auto status = iree_json_try_lookup_object_value(
+      iree_make_string_view(json.data(), json.size()), IREE_SV("added_tokens"),
+      &array);
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
+    return false;
+  }
+  if (!array.size)
+    return true;
+  status = iree_json_enumerate_array(
+      array,
+      [](void *user, iree_host_size_t,
+         iree_string_view_t value) -> iree_status_t {
+        auto &entries = *static_cast<Entries *>(user);
+        bool unambiguous = true;
+        std::set<std::string> keys;
+        struct ObjectKeys {
+          bool *unambiguous;
+          std::set<std::string> *keys;
+        } object_keys{&unambiguous, &keys};
+        IREE_RETURN_IF_ERROR(iree_json_enumerate_object(
+            value,
+            [](void *user, iree_string_view_t key,
+               iree_string_view_t) -> iree_status_t {
+              auto &state = *static_cast<ObjectKeys *>(user);
+              if (!state.keys->emplace(key.data, key.size).second)
+                *state.unambiguous = false;
+              return iree_ok_status();
+            },
+            &object_keys));
+        iree_string_view_t raw_id;
+        IREE_RETURN_IF_ERROR(
+            iree_json_lookup_object_value(value, IREE_SV("id"), &raw_id));
+        int64_t id;
+        IREE_RETURN_IF_ERROR(iree_json_parse_int64(raw_id, &id));
+        if (id < 0 || id > std::numeric_limits<int32_t>::max())
+          return iree_status_from_code(IREE_STATUS_OUT_OF_RANGE);
+        std::string piece(value.size, '\0');
+        iree_host_size_t length;
+        IREE_RETURN_IF_ERROR(iree_json_lookup_string(
+            value, IREE_SV("content"),
+            iree_make_mutable_string_view(piece.data(), piece.size()),
+            &length));
+        piece.resize(length);
+        ++entries.pieces[piece];
+        ++entries.ids[static_cast<int32_t>(id)];
+        bool eligible = unambiguous;
+        for (const char *key :
+             {"special", "normalized", "single_word", "lstrip", "rstrip"}) {
+          bool flag = true;
+          auto flag_status =
+              iree_json_lookup_bool(value, iree_make_cstring_view(key), &flag);
+          if (!iree_status_is_ok(flag_status)) {
+            iree_status_ignore(flag_status);
+            eligible = false;
+          } else if (flag) {
+            eligible = false;
+          }
+        }
+        if (eligible)
+          entries.eligible.emplace(piece, static_cast<int32_t>(id));
+        return iree_ok_status();
+      },
+      &entries);
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
+    return false;
+  }
+  for (const auto &[piece, id] : entries.eligible)
+    if (entries.pieces[piece] == 1 && entries.ids[id] == 1)
+      out->emplace(piece, id);
+  return true;
+}
 } // namespace
 struct PreparedTokenBindings::Impl {
   std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> tokenizer{
       nullptr, iree_tokenizer_free};
   NativeTokenFacts facts;
+  std::map<std::string, int32_t> ordinary_added_tokens;
   std::map<std::string, TokenIdentity> roles;
   std::map<std::string, std::string> globals;
   std::string globals_json = "{}";
@@ -140,6 +225,8 @@ bool PrepareTokenBindings(const std::vector<std::string> &external_names,
     return Fail(error, "native tokenizer JSON: " + std::string(message));
   }
   result.tokenizer.reset(raw);
+  if (!ReadOrdinaryAddedTokens(tokenizer_json, &result.ordinary_added_tokens))
+    return Fail(error, "invalid tokenizer added-token provenance");
   result.facts = {text.tokenizer_model, text.pre_tokenizer};
   for (const auto &role : text.tokens) {
     TokenIdentity identity;
@@ -215,7 +302,7 @@ bool FinalizeTokenPolicy(
     TokenIdentity identity;
     if (!eos || eos->id >= text.vocabulary->count() ||
         !internal::ReadTokenIdentity(text, *eos, &identity, error))
-      return Fail(error, "empty assistant suffix requires valid declared EOS");
+      return Fail(error, "assistant framing requires valid declared EOS");
     if (!CheckNative(vocab, identity, error))
       return false;
     declared_eos = std::move(identity);
@@ -226,6 +313,7 @@ bool FinalizeTokenPolicy(
       !resolve_declared_eos())
     return false;
   std::vector<std::optional<TokenIdentity>> terminals(frame_suffixes.size());
+  std::vector<bool> framing_only(frame_suffixes.size(), false);
   std::map<std::string, TokenIdentity> markers;
   const std::set<std::string> requested(required_atomic_markers.begin(),
                                         required_atomic_markers.end());
@@ -259,8 +347,27 @@ bool FinalizeTokenPolicy(
                 vocab, iree_make_string_view(piece.data(), piece.size()));
             if (native_id < 0 ||
                 !(iree_tokenizer_vocab_token_attrs(vocab, native_id) &
-                  IREE_TOKENIZER_TOKEN_ATTR_SPECIAL))
+                  IREE_TOKENIZER_TOKEN_ATTR_SPECIAL)) {
+              if (std::find(frame_suffixes.begin(), frame_suffixes.end(),
+                            piece) == frame_suffixes.end())
+                return true;
+              const auto added =
+                  prepared.impl_->ordinary_added_tokens.find(identity.piece);
+              if (added == prepared.impl_->ordinary_added_tokens.end())
+                return true;
+              if (added->second != identity.id || native_id != identity.id ||
+                  !iree_string_view_equal(
+                      iree_tokenizer_vocab_token_text(vocab, identity.id),
+                      iree_make_string_view(piece.data(), piece.size())))
+                return Fail(issue, "framing-only tokenizer identity mismatch");
+              for (size_t i = 0; i < frame_suffixes.size(); ++i)
+                if (frame_suffixes[i] == piece) {
+                  if (framing_only[i])
+                    return Fail(issue, "ambiguous GGUF framing-only marker");
+                  framing_only[i] = true;
+                }
               return true;
+            }
             if (!CheckNative(vocab, identity, issue))
               return false;
             for (size_t i = 0; i < frame_suffixes.size(); ++i) {
@@ -293,7 +400,12 @@ bool FinalizeTokenPolicy(
       return Fail(error, "GGUF missing required atomic marker: " + marker);
   BoundTokenPolicy policy;
   policy.roles = prepared.impl_->roles;
-  for (const auto &terminal : terminals) {
+  for (size_t i = 0; i < terminals.size(); ++i) {
+    const auto &terminal = terminals[i];
+    if (framing_only[i]) {
+      policy.common_frame_terminal = false;
+      continue;
+    }
     if (!terminal)
       return Fail(error,
                   "analyzed assistant frame has no native special terminal");

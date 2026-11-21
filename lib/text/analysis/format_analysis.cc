@@ -73,6 +73,10 @@ struct Value {
   // Derived from source, never from Origin::Request or folded truth alone.
   bool append_invariant = false;
   bool root_index_identity = false;
+  // Producer of a native Loop value, not an alias inferred from its spelling.
+  std::optional<size_t> loop_owner;
+  // Exact completed-record provenance; lost on conditional/transformed views.
+  bool generated_record = false;
   std::vector<Expr> target_survival;
   // Original source expression with only last-sensitive local aliases expanded.
   // This is provenance for compiler lowering, not a second evaluator.
@@ -1887,9 +1891,13 @@ private:
     if (SameExpressionIgnoringLocations(yes.expression, no.expression) &&
         yes.origin == no.origin &&
         yes.namespace_identity == no.namespace_identity &&
-        yes.literal_namespace == no.literal_namespace)
+        yes.literal_namespace == no.literal_namespace &&
+        yes.loop_owner == no.loop_owner &&
+        yes.generated_record == no.generated_record)
       return yes;
     Value value;
+    if (yes.loop_owner == no.loop_owner)
+      value.loop_owner = yes.loop_owner;
     if (yes.namespace_identity == no.namespace_identity)
       value.namespace_identity = yes.namespace_identity;
     if (yes.last_expression && no.last_expression &&
@@ -4162,11 +4170,60 @@ private:
                   "absent completed member requires a direct message receiver");
     return true;
   }
+  bool MissingGeneratedFunctionMember(const Value &parent,
+                                      std::string_view member,
+                                      const Context &context) const {
+    // output_json.call_record owns exactly these two function fields. This
+    // proof never applies to worker projection or original request history.
+    return context.target && !projection_mode_ && !context.continued_user &&
+           !context.namespace_effects && parent.origin == Origin::Function &&
+           parent.generated_record && DirectSemantic(parent) &&
+           member != "name" && member != "arguments";
+  }
   bool DirectTarget(const Context &context) const {
     return context.target && !context.namespace_effects && !projection_mode_ &&
            !context.continued_user && macro_stack_.empty() &&
            !context.loops.empty() &&
            context.loops.back().first == Origin::Messages;
+  }
+  bool EmptyTargetTail(const Expr &iterator, Path &path,
+                       const Context &context) {
+    if (!DirectTarget(context) || iterator.kind != Expr::Kind::Slice ||
+        iterator.args.size() != 4 ||
+        iterator.args[0].kind != Expr::Kind::Name ||
+        iterator.args[2].kind != Expr::Kind::None ||
+        (iterator.args[3].kind != Expr::Kind::None &&
+         !IntegerIs(iterator.args[3], 1)))
+      return false;
+    const auto loop = path.bindings.find("loop");
+    if (loop == path.bindings.end() || loop->second.origin != Origin::Loop ||
+        loop->second.loop_owner != context.target_loop)
+      return false;
+    const auto ordinal = [](const Expr &value, const char *name) {
+      return MemberName(value) == name && !value.args.empty() &&
+             value.args[0].kind == Expr::Kind::Name &&
+             value.args[0].text == "loop";
+    };
+    const auto &start = iterator.args[1];
+    // Restrict eager evaluation to the owned loop ordinal and literal addition;
+    // resolving an arbitrary macro/call first could erase its source effects.
+    if (!ordinal(start, "index") &&
+        !(start.kind == Expr::Kind::Binary && start.text == "+" &&
+          start.args.size() == 2 && ordinal(start.args[0], "index0") &&
+          IntegerIs(start.args[1], 1)))
+      return false;
+    // Resolve the base before Slice assigns its own derived sequence identity.
+    const Value base = Resolve(iterator.args[0], path, context);
+    if (base.origin != Origin::Messages || !base.append_preserving ||
+        base.sequence != context.target_sequence)
+      return false;
+    const auto count = sequence_counts_.find(base.sequence);
+    if (count == sequence_counts_.end())
+      return false;
+    const auto bound = Resolve(start, path, context);
+    const auto length =
+        TargetCounts(Name(count_definitions_[count->second].ordinary));
+    return CountComparison("==", bound.expression, length) == true;
   }
   void MarkUnreachable(const std::vector<Node> &nodes, Path *path,
                        const Context &context) const {
@@ -4449,7 +4506,9 @@ private:
         access.args[0] = std::move(parent.expression);
         return {Origin::Request, std::move(access)};
       }
-      if (member && MissingCompletedMember(parent, *member, context)) {
+      if (member &&
+          (MissingCompletedMember(parent, *member, context) ||
+           MissingGeneratedFunctionMember(parent, *member, context))) {
         Expr missing = expr;
         missing.kind = Expr::Kind::Undefined;
         missing.args.clear();
@@ -4480,6 +4539,8 @@ private:
           return Semantic(Origin::Reasoning, expr);
         if (*member == "tool_calls") {
           Value calls = Semantic(Origin::Calls, expr);
+          calls.generated_record = parent.generated_record &&
+                                   parent.expression.kind == Expr::Kind::Name;
           if (const auto truth = path.future_truth.find(Origin::Calls);
               truth != path.future_truth.end())
             calls.truth = truth->second;
@@ -4488,16 +4549,32 @@ private:
       }
       if (member && (parent.origin == Origin::Call ||
                      parent.origin == Origin::Function)) {
-        if (*member == "function")
-          return Semantic(Origin::Function, expr);
+        if (*member == "function") {
+          Value function = Semantic(Origin::Function, expr);
+          function.generated_record = parent.origin == Origin::Call &&
+                                      parent.generated_record &&
+                                      DirectSemantic(parent);
+          if (function.generated_record) {
+            function.defined = true;
+            function.truth = true;
+          }
+          return function;
+        }
         if (*member == "arguments")
           return Semantic(Origin::Arguments, expr);
         if (*member == "name") {
           return Semantic(Origin::FunctionName, expr);
         }
       }
-      if (parent.origin == Origin::Calls)
-        return Semantic(Origin::Call, expr);
+      if (parent.origin == Origin::Calls) {
+        Value call = Semantic(Origin::Call, expr);
+        call.generated_record =
+            parent.generated_record && DirectSemantic(parent) &&
+            Domain(Origin::Calls, path) == 64 &&
+            expr.kind == Expr::Kind::GetItem && expr.args.size() == 2 &&
+            IntegerIs(expr.args[1], 0);
+        return call;
+      }
       if (parent.origin == Origin::Arguments) {
         ObserveProjection(0, path);
         if (projection_mode_) {
@@ -4626,6 +4703,7 @@ private:
     }
     if (expr.kind == Expr::Kind::Slice) {
       Value result = Resolve(expr.args[0], path, context);
+      result.generated_record = false;
       result.truth.reset();
       result.expression = expr;
       for (size_t i = 0; i < expr.args.size(); ++i)
@@ -6187,6 +6265,8 @@ private:
             continue;
           }
           Value value = Resolve(node.expression, path, context);
+          if (node.text == "loop")
+            value.loop_owner.reset();
           if (value.last_expression &&
               node.text.find('.') != std::string::npos && !projection_mode_ &&
               context.target && !context.continued_user)
@@ -6354,6 +6434,13 @@ private:
                 "filtered repetition is unsupported in output format analysis");
             continue;
           }
+          if (EmptyTargetTail(node.expression, path, context)) {
+            MarkUnreachable(node.body, &path, context);
+            auto empty = Walk(node.otherwise, {std::move(path)}, context);
+            for (auto &item : empty)
+              next.push_back(std::move(item));
+            continue;
+          }
           Context iteration_context = context;
           if (node.text.find(',') != std::string::npos)
             iteration_context.argument_iteration = &node.expression;
@@ -6416,10 +6503,13 @@ private:
           Path repeated = path;
           repeated.parts.clear();
           repeated.bindings["loop"] = {Origin::Loop, Name("loop")};
+          repeated.bindings["loop"].loop_owner = node.offset;
           TextCapture repeat = TextCapture::RepeatArguments;
           if (sequence.origin == Origin::Calls) {
             repeated.bindings[node.text] =
                 Semantic(Origin::Call, node.expression);
+            repeated.bindings[node.text].generated_record =
+                sequence.generated_record && DirectSemantic(sequence);
             if (projection_mode_) {
               Expr present;
               present.kind = Expr::Kind::Test;
@@ -6756,6 +6846,7 @@ private:
             auto iteration = path;
             iteration.bindings[node.text] = {Origin::Message, Name(node.text)};
             iteration.bindings["loop"] = {Origin::Loop, Name("loop")};
+            iteration.bindings["loop"].loop_owner = node.offset;
             // Historical values still belong to the existing source prelude.
             // Only the appended iteration's namespace effects escape its scope.
             auto evaluated = Walk(node.body, {std::move(iteration)}, effect);
@@ -6816,7 +6907,10 @@ private:
           path.bindings[node.text] = {
               Origin::Message,
               Name(projection_mode_ ? worker_message_ : node.text)};
+          path.bindings[node.text].generated_record =
+              !projection_mode_ && !continuation_mode_;
           path.bindings["loop"] = {Origin::Loop, Name("loop")};
+          path.bindings["loop"].loop_owner = node.offset;
           path.parts.clear();
           auto emitted = Walk(node.body, {std::move(path)}, context);
           for (auto &item : emitted)
@@ -7252,6 +7346,20 @@ private:
     }
     return states;
   }
+  // Repeated bodies may execute zero times; transformed expressions are opaque.
+  bool GuaranteedCapture(const Parts &parts, TextCapture capture) const {
+    for (const auto &part : parts) {
+      if (part.capture == capture)
+        return true;
+      if (part.capture == TextCapture::Choice &&
+          !(part.HasBodyError() && part.HasOtherwiseError()) &&
+          (part.HasBodyError() || GuaranteedCapture(part.body, capture)) &&
+          (part.HasOtherwiseError() ||
+           GuaranteedCapture(part.otherwise, capture)))
+        return true;
+    }
+    return false;
+  }
   std::string Trailing(const Parts &parts, bool ordinary_content = false) {
     std::string result;
     for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
@@ -7274,15 +7382,23 @@ private:
           const bool content_body = HasCapture(part.body, TextCapture::Content);
           const bool content_other =
               HasCapture(part.otherwise, TextCapture::Content);
-          if (content_body != content_other) {
-            const auto &excluded = content_body ? part.otherwise : part.body;
-            // Unsupported bare-tool history has its own closure; its common
-            // bytes with the content closure are not an assistant terminal.
-            if (HasCapture(excluded, TextCapture::FunctionName) &&
-                HasCapture(excluded, TextCapture::Arguments))
-              return Trailing(content_body ? part.body : part.otherwise, true) +
-                     result;
-          }
+          const auto tool_body = [](const Parts &body) {
+            return HasCapture(body, TextCapture::FunctionName) &&
+                   HasCapture(body, TextCapture::Arguments);
+          };
+          const bool calls_body = tool_body(part.body);
+          const bool calls_other = tool_body(part.otherwise);
+          // A tool handoff can carry analysis/content before its call. Its
+          // closure is still not the ordinary assistant-content terminal.
+          if (calls_body != calls_other &&
+              (calls_body ? content_other : content_body) &&
+              (!(calls_body ? content_body : content_other) ||
+               (GuaranteedCapture(calls_body ? part.body : part.otherwise,
+                                  TextCapture::FunctionName) &&
+                GuaranteedCapture(calls_body ? part.body : part.otherwise,
+                                  TextCapture::Arguments))))
+            return Trailing(calls_body ? part.otherwise : part.body, true) +
+                   result;
           if (content_body && content_other) {
             const auto a = Trailing(part.body, true);
             const auto b = Trailing(part.otherwise, true);

@@ -423,6 +423,7 @@ iree_cc_library(
         ":architecture_types",
         "//tools/model:text_metadata",
         "@hrx_system//runtime/src/iree/base",
+        "@hrx_system//runtime/src/iree/base/internal:json",
         "@hrx_system//runtime/src/iree/tokenizer",
         "@hrx_system//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
         "@hrx_system//runtime/src/iree/tokenizer/vocab",
