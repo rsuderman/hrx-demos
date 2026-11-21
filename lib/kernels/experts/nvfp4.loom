@@ -1,0 +1,91 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// GGML NVFP4: four UE4M3 bytes, then four eight-byte E2M1 payloads.
+// The E2M1 table below is doubled, so scales include the compensating half.
+func.def public inline @llm.experts.nvfp4_half_scale(%wire: i8) -> (f32) {
+  %byte = scalar.extui %wire : i8 to i32
+  %three = scalar.constant 3 : i32
+  %seven = scalar.constant 7 : i32
+  %fifteen = scalar.constant 15 : i32
+  %zero_i = scalar.constant 0 : i32
+  %nan_byte = scalar.constant 127 : i32
+  %shifted = scalar.shrui %byte, %three : i32
+  %exponent = scalar.andi %shifted, %fifteen : i32
+  %mantissa = scalar.andi %byte, %seven : i32
+  %subnormal = scalar.cmpi eq, %exponent, %zero_i : i32
+  %m = scalar.uitofp %mantissa : i32 to f32
+  %unit = scalar.constant 0.0009765625 : f32
+  %tiny = scalar.mulf %m, %unit : f32
+  %bias = scalar.constant 119 : i32
+  %c23 = scalar.constant 23 : i32
+  %c20 = scalar.constant 20 : i32
+  %biased = scalar.addi %exponent, %bias : i32
+  %e_bits = scalar.shli %biased, %c23 : i32
+  %m_bits = scalar.shli %mantissa, %c20 : i32
+  %bits = scalar.ori %e_bits, %m_bits : i32
+  %normal = scalar.bitcast %bits : i32 to f32
+  %value = scf.select %subnormal, %tiny, %normal : f32
+  // Preserve the pinned scalar decoder's reserved-byte convention.
+  %is_zero = scalar.cmpi eq, %byte, %zero_i : i32
+  %is_nan = scalar.cmpi eq, %byte, %nan_byte : i32
+  %special = scalar.ori %is_zero, %is_nan : i1
+  %zero = scalar.constant 0.0 : f32
+  %result = scf.select %special, %zero, %value : f32
+  func.return %result : f32
+}
+
+func.def inline @llm.experts.nvfp4_subblock(%payload: vector<8xi8>, %scale: i8) -> (vector<16xf32>) {
+  %mask = vector.splati 15 : vector<8xi8>
+  %four = vector.splati 4 : vector<8xi8>
+  %low = vector.andi %payload, %mask : vector<8xi8>
+  %shifted = vector.shrui %payload, %four : vector<8xi8>
+  %high = vector.andi %shifted, %mask : vector<8xi8>
+  %p0 = scalar.constant 0 : i8
+  %p1 = scalar.constant 1 : i8
+  %p2 = scalar.constant 2 : i8
+  %p3 = scalar.constant 3 : i8
+  %p4 = scalar.constant 4 : i8
+  %p6 = scalar.constant 6 : i8
+  %p8 = scalar.constant 8 : i8
+  %p12 = scalar.constant 12 : i8
+  %n1 = scalar.constant -1 : i8
+  %n2 = scalar.constant -2 : i8
+  %n3 = scalar.constant -3 : i8
+  %n4 = scalar.constant -4 : i8
+  %n6 = scalar.constant -6 : i8
+  %n8 = scalar.constant -8 : i8
+  %n12 = scalar.constant -12 : i8
+  %table = vector.from_elements %p0, %p1, %p2, %p3, %p4, %p6, %p8, %p12, %p0, %n1, %n2, %n3, %n4, %n6, %n8, %n12 : vector<16xi8>
+  %low_codes = vector.table.lookup %table[%low] : vector<16xi8>, vector<8xi8> -> vector<8xi8>
+  %high_codes = vector.table.lookup %table[%high] : vector<16xi8>, vector<8xi8> -> vector<8xi8>
+  %codes = vector.concat<0> %low_codes, %high_codes : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+  %values = vector.sitofp %codes : vector<16xi8> to vector<16xf32>
+  %half_scale = func.call @llm.experts.nvfp4_half_scale(%scale) : (i8) -> (f32)
+  %scales = vector.splat %half_scale : vector<16xf32>
+  %result = vector.mulf %values, %scales : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+// Decode either 32-value half, preserving low8/high8 order in each subblock.
+func.def public inline @llm.experts.nvfp4_values(%weight: buffer, %block_origin: offset, %half0: index) -> (vector<32xf32>) {
+  %half = index.assume %half0 [range(%half0, 0, 1)] : index
+  %two = index.constant 2 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : offset
+  %four = index.constant 4 : offset
+  %first = index.mul %half, %two : index
+  %second = index.add %first, %one : index
+  %scale_view = buffer.view %weight[%block_origin] : buffer -> view<4xi8>
+  %scale0 = view.load %scale_view[%first] : view<4xi8> -> i8
+  %scale1 = view.load %scale_view[%second] : view<4xi8> -> i8
+  %relative = index.scale %first, %eight : index, offset -> offset
+  %payload_base = index.add %block_origin, %four : offset
+  %payload_origin = index.add %payload_base, %relative : offset
+  %payload_view = buffer.view %weight[%payload_origin] : buffer -> view<16xi8>
+  %payload0 = vector.load %payload_view[0] : view<16xi8> -> vector<8xi8>
+  %payload1 = vector.load %payload_view[8] : view<16xi8> -> vector<8xi8>
+  %values0 = func.call @llm.experts.nvfp4_subblock(%payload0, %scale0) : (vector<8xi8>, i8) -> (vector<16xf32>)
+  %values1 = func.call @llm.experts.nvfp4_subblock(%payload1, %scale1) : (vector<8xi8>, i8) -> (vector<16xf32>)
+  %result = vector.concat<0> %values0, %values1 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  func.return %result : vector<32xf32>
+}

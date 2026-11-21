@@ -11,6 +11,7 @@ exports_files([
     "rows.loom",
     "matrix.loom",
     "prepared_rows.loom",
+    "q8_matrix.loom",
 ])
 
 # Definition-owning fragments. Dependencies are supplied once by the final
@@ -50,6 +51,7 @@ filegroup(
         "//lib/kernels/projection:qk_common.loom",
         "//lib/kernels/projection:qk_mmvq_compat.loom",
         "//lib/kernels/projection:scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
         "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/kernels/quantization:q8_1_x4_canonical.loom",
         "//lib/kernels/quantization:q8_1_x4_mmvq_compat.loom",
@@ -61,6 +63,14 @@ filegroup(
     srcs = [
         "matrix.loom",
         "//lib/kernels/projection:f16_staging.loom",
+    ],
+)
+
+filegroup(
+    name = "q8_matrix_sources",
+    srcs = [
+        "q8_matrix.loom",
+        "//lib/kernels/projection:q8_f16_staging.loom",
     ],
 )
 

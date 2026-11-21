@@ -1,0 +1,38 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Tile-local conversion only; no expanded checkpoint copy is retained.
+func.decl @ggml.q8_0.f16_values16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+func.decl @llm.experts.nvfp4_values(%weight: buffer, %origin: offset, %half: index) -> (vector<32xf32>)
+
+func.def public inline @llm.experts.compressed_f16_values16(%weight: buffer, %row_origin: offset, %column: index, %nvfp4: i1) -> (vector<16xf16>) {
+  %c0 = index.constant 0 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %values = scf.if %nvfp4 -> (vector<16xf16>) {
+    %stride = index.constant 36 : offset
+    %block = index.div %column, %c64 : index
+    %within = index.rem %column, %c64 : index
+    %half0 = index.div %within, %c32 : index
+    %half = index.assume %half0 [range(%half0, 0, 1)] : index
+    %relative = index.scale %block, %stride : index, offset -> offset
+    %origin = index.add %row_origin, %relative : offset
+    %decoded = func.call @llm.experts.nvfp4_values(%weight, %origin, %half) : (buffer, offset, index) -> (vector<32xf32>)
+    %position = index.rem %within, %c32 : index
+    %first = index.cmp eq, %position, %c0 : index
+    %slice = scf.if %first -> (vector<16xf32>) {
+      %low = vector.slice %decoded[0] : vector<32xf32> -> vector<16xf32>
+      scf.yield %low : vector<16xf32>
+    } else {
+      %high = vector.slice %decoded[16] : vector<32xf32> -> vector<16xf32>
+      scf.yield %high : vector<16xf32>
+    }
+    %half_values = vector.fptrunc %slice : vector<16xf32> to vector<16xf16>
+    scf.yield %half_values : vector<16xf16>
+  } else {
+    %half_values = func.call @ggml.q8_0.f16_values16(%weight, %row_origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+    scf.yield %half_values : vector<16xf16>
+  }
+  func.return %values : vector<16xf16>
+}

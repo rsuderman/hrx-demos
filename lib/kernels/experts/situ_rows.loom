@@ -1,0 +1,105 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl @llm.experts.situ(%gate: f32, %up: f32) -> (f32)
+
+kernel.def @llm.experts.situ_grouped(%rows: index) {
+  %one = index.constant 1 : index
+  %tiles = index.constant 5 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %inverse_map: buffer, %gate_up: buffer, %output: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 16, 6016), multiple_of(%rows_arg, 16)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %block = kernel.workgroup.id<y> : index
+  %thread = kernel.workitem.id<x> : index
+  %stride = index.constant 256 : index
+  %width = index.constant 1152 : index
+  %column0 = index.madd %block, %stride, %thread : index
+  %in_width = index.cmp ult, %column0, %width : index
+  scf.if %in_width {
+    %column = index.assume %column0 [range(%column0, 0, 1151)] : index
+    %up_column = index.add %column, %width : index
+    %origin = index.constant 0 : offset
+    %map = buffer.view %inverse_map[%origin] : buffer -> view<[%rows]xi32>
+    %assignment = view.load %map[%row] : view<[%rows]xi32> -> i32
+    %zero32 = scalar.constant 0 : i32
+    %live = scalar.cmpi sge, %assignment, %zero32 : i32
+    %destination = buffer.view %output[%origin] : buffer -> view<[%rows]x1152xf32>
+    %value = scf.if %live -> (f32) {
+      %source = buffer.view %gate_up[%origin] : buffer -> view<[%rows]x2304xf32>
+      %gate = view.load %source[%row, %column] : view<[%rows]x2304xf32> -> f32
+      %up = view.load %source[%row, %up_column] : view<[%rows]x2304xf32> -> f32
+      %activated = func.call @llm.experts.situ(%gate, %up) : (f32, f32) -> (f32)
+      scf.yield %activated : f32
+    } else {
+      %zero = scalar.constant 0.0 : f32
+      scf.yield %zero : f32
+    }
+    view.store %value, %destination[%row, %column] : f32, view<[%rows]x1152xf32>
+  }
+  kernel.return
+}
+
+// Gather in original top8 slot order before the mixture. Grouping order must
+// not reorder the floating-point sum or move down's outer scale after mixing.
+kernel.def @llm.experts.combine_grouped(%tokens: index, %rows: index) {
+  %one = index.constant 1 : index
+  %tiles = index.constant 9 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %rows_arg: index, %count: buffer, %forward_map: buffer, %weights: buffer, %down: buffer, %output: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 16, 6016), multiple_of(%rows_arg, 16)] : index
+  %token0 = kernel.workgroup.id<x> : index
+  %token = index.assume %token0 [lt(%token0, %tokens)] : index
+  %block = kernel.workgroup.id<y> : index
+  %thread = kernel.workitem.id<x> : index
+  %stride = index.constant 256 : index
+  %column0 = index.madd %block, %stride, %thread : index
+  %column = index.assume %column0 [range(%column0, 0, 2303)] : index
+  %origin = index.constant 0 : offset
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active32 = view.load %control[0] : view<3xi32> -> i32
+  %token32 = index.cast %token : index to i32
+  %zero32 = scalar.constant 0 : i32
+  %capacity32 = index.cast %tokens : index to i32
+  %nonnegative = scalar.cmpi sge, %active32, %zero32 : i32
+  %bounded = scalar.cmpi sle, %active32, %capacity32 : i32
+  %valid = scalar.andi %nonnegative, %bounded : i1
+  %in_active = scalar.cmpi slt, %token32, %active32 : i32
+  %live = scalar.andi %valid, %in_active : i1
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %zero_f32 = scalar.constant 0.0 : f32
+  %destination = buffer.view %output[%origin] : buffer -> view<[%tokens]x2304xf32>
+  %value = scf.if %live -> (f32) {
+    %map = buffer.view %forward_map[%origin] : buffer -> view<[%tokens]x8xi32>
+    %mixture = buffer.view %weights[%origin] : buffer -> view<[%tokens]x8xf32>
+    %source = buffer.view %down[%origin] : buffer -> view<[%rows]x2304xf32>
+    %sum = scf.for %slot = [%zero to %eight step %one](%acc = %zero_f32 : f32) -> (f32) {
+      %selected = index.assume %slot [range(%slot, 0, 7)] : index
+      %row32 = view.load %map[%token, %selected] : view<[%tokens]x8xi32> -> i32
+      %row0 = index.cast %row32 : i32 to index
+      %nonnegative_row = scalar.cmpi sge, %row32, %zero32 : i32
+      %bounded_row = index.cmp ult, %row0, %rows : index
+      %valid_row = scalar.andi %nonnegative_row, %bounded_row : i1
+      %next = scf.if %valid_row -> (f32) {
+        %row = index.assume %row0 [range(%row0, 0, 6015), lt(%row0, %rows)] : index
+        %weight = view.load %mixture[%token, %selected] : view<[%tokens]x8xf32> -> f32
+        %projected = view.load %source[%row, %column] : view<[%rows]x2304xf32> -> f32
+        %updated = scalar.fmaf %weight, %projected, %acc : f32
+        scf.yield %updated : f32
+      } else {
+        scf.yield %acc : f32
+      }
+      scf.yield %next : f32
+    }
+    scf.yield %sum : f32
+  } else {
+    scf.yield %zero_f32 : f32
+  }
+  view.store %value, %destination[%token, %column] : f32, view<[%tokens]x2304xf32>
+  kernel.return
+}

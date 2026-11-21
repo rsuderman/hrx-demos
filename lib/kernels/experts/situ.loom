@@ -1,0 +1,19 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Projection/expert scales must be applied before this nonlinear operation.
+func.def public inline @llm.experts.situ(%gate: f32, %up: f32) -> (f32) {
+  %four = scalar.constant 4.0 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %twenty_five = scalar.constant 25.0 : f32
+  %inv_twenty_five = scalar.constant 0.040000000000000001 : f32
+  %g = scalar.mulf %gate, %quarter : f32
+  %u = scalar.mulf %up, %inv_twenty_five : f32
+  %gt = scalar.tanhf<afn> %g : f32
+  %ut = scalar.tanhf<afn> %u : f32
+  %sigmoid = scalar.logisticf<afn> %gate : f32
+  %clipped_g = scalar.mulf %gt, %four : f32
+  %clipped_u = scalar.mulf %ut, %twenty_five : f32
+  %activated = scalar.mulf %clipped_g, %sigmoid : f32
+  %result = scalar.mulf %activated, %clipped_u : f32
+  func.return %result : f32
+}

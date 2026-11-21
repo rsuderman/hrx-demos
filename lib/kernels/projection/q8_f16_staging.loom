@@ -1,0 +1,22 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Q8_0 codes and encoded half scale multiply with one final half rounding.
+func.def public inline @ggml.q8_0.f16_values16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) {
+  %zero = index.constant 0 : index
+  %thirty_two = index.constant 32 : index
+  %two = index.constant 2 : offset
+  %stride = index.constant 34 : offset
+  %block = index.div %column, %thirty_two : index
+  %within = index.rem %column, %thirty_two : index
+  %relative = index.scale %block, %stride : index, offset -> offset
+  %origin = index.add %row_origin, %relative : offset
+  %header = buffer.view %weight[%origin] : buffer -> view<1xf16>
+  %scale = view.load %header[%zero] : view<1xf16> -> f16
+  %payload_origin = index.add %origin, %two : offset
+  %payload = buffer.view %weight[%payload_origin] : buffer -> view<32xi8>
+  %codes = vector.load %payload[%within] : view<32xi8> -> vector<16xi8>
+  %float_codes = vector.sitofp %codes : vector<16xi8> to vector<16xf16>
+  %scales = vector.splat %scale : vector<16xf16>
+  %half_values = vector.mulf %float_codes, %scales : vector<16xf16>
+  func.return %half_values : vector<16xf16>
+}

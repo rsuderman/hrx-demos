@@ -199,7 +199,10 @@ genrule(
 
 loom_library(
     name = "preparation_provider",
-    srcs = ["//lib/kernels/projection:scaled_f16.loom"],
+    srcs = [
+        "//lib/kernels/projection:scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
+    ],
 )
 
 loom_test(

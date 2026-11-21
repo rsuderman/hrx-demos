@@ -3,13 +3,19 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "assignment_grouping.loom",
     "common.loom",
+    "compressed_f16.loom",
     "formats.loom",
+    "grouped_scaled_f16.loom",
     "indexed.loom",
     "mxfp4.loom",
     "mxfp4_biased.loom",
+    "nvfp4.loom",
     "pack_split_q8.loom",
     "swiglu.loom",
+    "situ.loom",
+    "situ_rows.loom",
 ])
 
 filegroup(

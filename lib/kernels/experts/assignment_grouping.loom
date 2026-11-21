@@ -1,0 +1,209 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Stable token-major assignment grouping. No atomics or host per-expert loop.
+// All public buffers are disjoint, invocation-local and ordered by launches.
+target.decl @llm.platform.experts.wave32
+
+func.def public inline @llm.experts.group_capacity(%tokens_arg: index) -> (index) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %eight = index.constant 8 : index
+  %slack_and_rounding = index.constant 1935 : index
+  %sixteen = index.constant 16 : index
+  %assignments = index.mul %tokens, %eight : index
+  %rounded = index.add %assignments, %slack_and_rounding : index
+  %tiles = index.div %rounded, %sixteen : index
+  %rows = index.mul %tiles, %sixteen : index
+  func.return %rows : index
+}
+
+func.def inline @llm.experts.group_active_assignments(%tokens: index, %count: buffer) -> (index) {
+  %origin = index.constant 0 : offset
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %n = view.load %control[0] : view<3xi32> -> i32
+  %zero = scalar.constant 0 : i32
+  %capacity = index.cast %tokens : index to i32
+  %nonnegative = scalar.cmpi sge, %n, %zero : i32
+  %bounded = scalar.cmpi sle, %n, %capacity : i32
+  %valid = scalar.andi %nonnegative, %bounded : i1
+  %safe = scf.select %valid, %n, %zero : i32
+  %active0 = index.cast %safe : i32 to index
+  %active = index.assume %active0 [range(%active0, 0, 512), le(%active0, %tokens)] : index
+  %eight = index.constant 8 : index
+  %assignments = index.mul %active, %eight : index
+  func.return %assignments : index
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_counts(%tokens: index) {
+  %experts = index.constant 128 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%experts, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %count: buffer, %ids: buffer, %counts: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %expert0 = kernel.workgroup.id<x> : index
+  %expert = index.assume %expert0 [range(%expert0, 0, 127)] : index
+  %expert32 = index.cast %expert : index to i32
+  %lane = kernel.subgroup.lane.id : index
+  %zero = index.constant 0 : index
+  %step = index.constant 32 : index
+  %eight = index.constant 8 : index
+  %capacity = index.mul %tokens, %eight : index
+  %active = func.call @llm.experts.group_active_assignments(%tokens, %count) : (index, buffer) -> (index)
+  %origin = index.constant 0 : offset
+  %selected = buffer.view %ids[%origin] : buffer -> view<[%capacity]xi32>
+  %destination = buffer.view %counts[%origin] : buffer -> view<128xi32>
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %local = scf.for %assignment0 = [%lane to %active step %step](%sum = %zero32 : i32) -> (i32) {
+    %assignment = index.assume %assignment0 [lt(%assignment0, %capacity)] : index
+    %id = view.load %selected[%assignment] : view<[%capacity]xi32> -> i32
+    %match = scalar.cmpi eq, %id, %expert32 : i32
+    %increment = scf.select %match, %one32, %zero32 : i32
+    %next = scalar.addi %sum, %increment : i32
+    scf.yield %next : i32
+  }
+  %total = kernel.subgroup.reduce<addi> %local : i32
+  %writer = index.cmp eq, %lane, %zero : index
+  scf.if %writer {
+    view.store %total, %destination[%expert] : i32, view<128xi32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.experts.group_offsets(%tokens: index, %rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %rows_arg: index, %counts: buffer, %offsets: buffer, %inverse_map: buffer, %forward_map: buffer, %tile_experts: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %required_rows = func.call @llm.experts.group_capacity(%tokens) : (index) -> (index)
+  %rows = index.assume %rows_arg [range(%rows_arg, 16, 6016), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 127)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %step = index.constant 128 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %fifteen = index.constant 15 : index
+  %capacity = index.mul %tokens, %eight : index
+  %tiles = index.div %rows, %sixteen : index
+  %origin = index.constant 0 : offset
+  %source = buffer.view %counts[%origin] : buffer -> view<128xi32>
+  %destination = buffer.view %offsets[%origin] : buffer -> view<128xi32>
+  %inverse = buffer.view %inverse_map[%origin] : buffer -> view<[%rows]xi32>
+  %forward = buffer.view %forward_map[%origin] : buffer -> view<[%capacity]xi32>
+  %tile_map = buffer.view %tile_experts[%origin] : buffer -> view<[%tiles]xi32>
+  %start = scf.for %e0 = [%zero to %thread step %one](%sum = %zero : index) -> (index) {
+    %e = index.assume %e0 [range(%e0, 0, 127)] : index
+    %n32 = view.load %source[%e] : view<128xi32> -> i32
+    %n0 = index.cast %n32 : i32 to index
+    %n = index.assume %n0 [range(%n0, 0, 4096)] : index
+    %rounded = index.add %n, %fifteen : index
+    %chunks = index.div %rounded, %sixteen : index
+    %padded = index.mul %chunks, %sixteen : index
+    %next = index.add %sum, %padded : index
+    scf.yield %next : index
+  }
+  %start32 = index.cast %start : index to i32
+  view.store %start32, %destination[%thread] : i32, view<128xi32>
+  %hole = scalar.constant -1 : i32
+  scf.for %r0 = [%thread to %rows step %step] {
+    %r = index.assume %r0 [lt(%r0, %rows)] : index
+    view.store %hole, %inverse[%r] : i32, view<[%rows]xi32>
+  }
+  scf.for %a0 = [%thread to %capacity step %step] {
+    %a = index.assume %a0 [lt(%a0, %capacity)] : index
+    view.store %hole, %forward[%a] : i32, view<[%capacity]xi32>
+  }
+  scf.for %t0 = [%thread to %tiles step %step] {
+    %t = index.assume %t0 [lt(%t0, %tiles)] : index
+    view.store %hole, %tile_map[%t] : i32, view<[%tiles]xi32>
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack(%tokens: index, %rows: index) {
+  %experts = index.constant 128 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%experts, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %rows_arg: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse_map: buffer, %forward_map: buffer, %tile_experts: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %required_rows = func.call @llm.experts.group_capacity(%tokens) : (index) -> (index)
+  %rows = index.assume %rows_arg [range(%rows_arg, 16, 6016), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
+  %expert0 = kernel.workgroup.id<x> : index
+  %expert = index.assume %expert0 [range(%expert0, 0, 127)] : index
+  %expert32 = index.cast %expert : index to i32
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %lane32 = index.cast %lane : index to i32
+  %zero = index.constant 0 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %fifteen = index.constant 15 : index
+  %step = index.constant 32 : index
+  %capacity = index.mul %tokens, %eight : index
+  %tiles = index.div %rows, %sixteen : index
+  %active = func.call @llm.experts.group_active_assignments(%tokens, %count) : (index, buffer) -> (index)
+  %origin = index.constant 0 : offset
+  %selected = buffer.view %ids[%origin] : buffer -> view<[%capacity]xi32>
+  %count_view = buffer.view %counts[%origin] : buffer -> view<128xi32>
+  %offset_view = buffer.view %offsets[%origin] : buffer -> view<128xi32>
+  %inverse = buffer.view %inverse_map[%origin] : buffer -> view<[%rows]xi32>
+  %forward = buffer.view %forward_map[%origin] : buffer -> view<[%capacity]xi32>
+  %tile_map = buffer.view %tile_experts[%origin] : buffer -> view<[%tiles]xi32>
+  %start32 = view.load %offset_view[%expert] : view<128xi32> -> i32
+  %start0 = index.cast %start32 : i32 to index
+  %start = index.assume %start0 [range(%start0, 0, 6016), le(%start0, %rows), multiple_of(%start0, 16)] : index
+  %n32 = view.load %count_view[%expert] : view<128xi32> -> i32
+  %n0 = index.cast %n32 : i32 to index
+  %n = index.assume %n0 [range(%n0, 0, 4096)] : index
+  %rounded = index.add %n, %fifteen : index
+  %group_tiles = index.div %rounded, %sixteen : index
+  %first_tile = index.div %start, %sixteen : index
+  scf.for %local_tile = [%lane to %group_tiles step %step] {
+    %tile0 = index.add %first_tile, %local_tile : index
+    %tile = index.assume %tile0 [lt(%tile0, %tiles)] : index
+    view.store %expert32, %tile_map[%tile] : i32, view<[%tiles]xi32>
+  }
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %bit = scalar.shli %one32, %lane32 : i32
+  %lower_bits = scalar.subi %bit, %one32 : i32
+  %end = scf.for %base = [%zero to %active step %step](%written = %zero : index) -> (index) {
+    %assignment0 = index.add %base, %lane : index
+    %in_active = index.cmp ult, %assignment0, %active : index
+    %match = scf.if %in_active -> (i1) {
+      %assignment = index.assume %assignment0 [lt(%assignment0, %capacity)] : index
+      %id = view.load %selected[%assignment] : view<[%capacity]xi32> -> i32
+      %equal = scalar.cmpi eq, %id, %expert32 : i32
+      scf.yield %equal : i1
+    } else {
+      %no = scalar.constant false : i1
+      scf.yield %no : i1
+    }
+    %vote = scf.select %match, %bit, %zero32 : i32
+    %mask = kernel.subgroup.reduce<ori> %vote : i32
+    %preceding = scalar.andi %mask, %lower_bits : i32
+    %rank32 = scalar.ctpopi %preceding : i32
+    %total32 = scalar.ctpopi %mask : i32
+    %rank0 = index.cast %rank32 : i32 to index
+    %rank = index.assume %rank0 [range(%rank0, 0, 31)] : index
+    %total0 = index.cast %total32 : i32 to index
+    %total = index.assume %total0 [range(%total0, 0, 32)] : index
+    scf.if %match {
+      %relative = index.add %written, %rank : index
+      %row0 = index.add %start, %relative : index
+      %row = index.assume %row0 [range(%row0, 0, 6015), lt(%row0, %rows)] : index
+      %assignment = index.assume %assignment0 [lt(%assignment0, %capacity)] : index
+      %assignment32 = index.cast %assignment : index to i32
+      %row32 = index.cast %row : index to i32
+      view.store %assignment32, %inverse[%row] : i32, view<[%rows]xi32>
+      view.store %row32, %forward[%assignment] : i32, view<[%capacity]xi32>
+    }
+    %next = index.add %written, %total : index
+    scf.yield %next : index
+  }
+  kernel.return
+}

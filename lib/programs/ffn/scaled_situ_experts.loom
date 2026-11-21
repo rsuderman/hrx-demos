@@ -1,0 +1,85 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One invocation owns grouping, scale restoration, SITU and slot-ordered mix.
+func.decl @llm.experts.group_capacity(%T: index) -> (index)
+
+kernel.decl @llm.experts.group_counts(%T$2: index) launch(%T$3: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+kernel.decl @llm.experts.group_offsets(%T$7: index, %R$8: index) launch(%T$9: index, %R$10: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.experts.group_pack(%T$16: index, %R$17: index) launch(%T$18: index, %R$19: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.experts.prepare_grouped_scaled_f16(%T$27: index, %R$28: index, %K$29: index) launch(%T$30: index, %R$31: index, %K$32: index, %grouped: i1, %count: buffer, %inverse: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+kernel.decl @llm.platform.experts.compressed_mma(%R$39: index, %K$40: index, %N$41: index) launch(%R$42: index, %K$43: index, %N$44: index, %nv: i1, %tiles: buffer, %inverse: buffer, %input: buffer, %scales: buffer, %outer: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.experts.situ_grouped(%R$53: index) launch(%R$54: index, %inverse: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.experts.combine_grouped(%T$58: index, %R$59: index) launch(%T$60: index, %R$61: index, %count: buffer, %forward: buffer, %weights: buffer, %input: buffer, %output: buffer)
+
+template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
+
+template.decl @llm.ffn.scaled_situ_experts(%T: index, %nv: i1, %gate_up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate_up_weight: view<[%gate_up_bytes]xi8>, %down_weight: view<[%down_bytes]xi8>, %gate_up_scale: buffer, %down_scale: buffer, %output: buffer)
+
+template.def<@llm.ffn.scaled_situ_experts> @llm_ffn_scaled_situ_experts(%T: index, %nv: i1, %gate_up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate_up_weight: view<[%gate_up_bytes]xi8>, %down_weight: view<[%down_bytes]xi8>, %gate_up_scale: buffer, %down_scale: buffer, %output: buffer) where [range(%T, 1, 512)] {
+  %R = func.call @llm.experts.group_capacity(%T) : (index) -> (index)
+  %E = index.constant 2304 : index
+  %F = index.constant 1152 : index
+  %X = index.constant 128 : index
+  %block = index.constant 64 : index
+  %nv_block_bytes = index.constant 36 : index
+  %q8_block_bytes = index.constant 68 : index
+  %unit = scf.select %nv, %nv_block_bytes, %q8_block_bytes : index
+  %gate_up_blocks = index.div %E, %block : index
+  %down_blocks = index.div %F, %block : index
+  %output_rows = index.mul %E, %X : index
+  %gate_up_row_bytes = index.mul %gate_up_blocks, %unit : index
+  %down_row_bytes = index.mul %down_blocks, %unit : index
+  %expected_gate_up = index.mul %output_rows, %gate_up_row_bytes : index
+  %expected_down = index.mul %output_rows, %down_row_bytes : index
+  %row_limit = index.constant 512 : index
+  template.apply<@llm.projection.contract>(%gate_up_bytes, %expected_gate_up, %T, %row_limit, %E, %E) : (index, index, index, index, index, index)
+  template.apply<@llm.projection.contract>(%down_bytes, %expected_down, %T, %row_limit, %F, %F) : (index, index, index, index, index, index)
+  %four = index.constant 4 : offset
+  %eight = index.constant 8 : offset
+  %two = index.constant 2 : offset
+  %sixteen = index.constant 16 : index
+  %fanout = index.constant 8 : index
+  %assignments = index.mul %T, %fanout : index
+  %tile_count = index.div %R, %sixteen : index
+  %fixed_bytes = index.constant 512 : offset
+  %map_bytes = index.scale %R, %four : index, offset -> offset
+  %assignment_bytes = index.scale %assignments, %four : index, offset -> offset
+  %tile_bytes = index.scale %tile_count, %four : index, offset -> offset
+  %scale_bytes = index.scale %R, %eight : index, offset -> offset
+  %gate_up_elements = index.mul %R, %E : index
+  %down_elements = index.mul %R, %F : index
+  %gate_up_half_bytes = index.scale %gate_up_elements, %two : index, offset -> offset
+  %gate_up_float_bytes = index.scale %gate_up_elements, %four : index, offset -> offset
+  %down_half_bytes = index.scale %down_elements, %two : index, offset -> offset
+  %down_float_bytes = index.scale %down_elements, %four : index, offset -> offset
+  %counts = buffer.alloca<global> align(256) %fixed_bytes : buffer
+  %offsets = buffer.alloca<global> align(256) %fixed_bytes : buffer
+  %inverse = buffer.alloca<global> align(256) %map_bytes : buffer
+  %forward = buffer.alloca<global> align(256) %assignment_bytes : buffer
+  %tiles = buffer.alloca<global> align(256) %tile_bytes : buffer
+  %gate_up_half = buffer.alloca<global> align(256) %gate_up_half_bytes : buffer
+  %gate_up_metadata = buffer.alloca<global> align(256) %scale_bytes : buffer
+  %gate_up = buffer.alloca<global> align(256) %gate_up_float_bytes : buffer
+  %activated = buffer.alloca<global> align(256) %down_float_bytes : buffer
+  %down_half = buffer.alloca<global> align(256) %down_half_bytes : buffer
+  %down_metadata = buffer.alloca<global> align(256) %scale_bytes : buffer
+  %down = buffer.alloca<global> align(256) %gate_up_float_bytes : buffer
+  %gather = scalar.constant false : i1
+  %grouped = scalar.constant true : i1
+  kernel.launch @llm.experts.group_counts[%T](%T, %count, %ids, %counts) : [index](index, buffer, buffer, buffer)
+  kernel.launch @llm.experts.group_offsets[%T, %R](%T, %R, %counts, %offsets, %inverse, %forward, %tiles) : [index, index](index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.group_pack[%T, %R](%T, %R, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : [index, index](index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.prepare_grouped_scaled_f16[%T, %R, %E](%T, %R, %E, %gather, %count, %inverse, %input, %gate_up_metadata, %gate_up_half) : [index, index, index](index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.platform.experts.compressed_mma[%R, %E, %E](%R, %E, %E, %nv, %tiles, %inverse, %gate_up_half, %gate_up_metadata, %gate_up_scale, %gate_up_weight, %gate_up) : [index, index, index](index, index, index, i1, buffer, buffer, buffer, buffer, buffer, view<[%gate_up_bytes]xi8>, buffer)
+  kernel.launch @llm.experts.situ_grouped[%R](%R, %inverse, %gate_up, %activated) : [index](index, buffer, buffer, buffer)
+  kernel.launch @llm.experts.prepare_grouped_scaled_f16[%T, %R, %F](%T, %R, %F, %grouped, %count, %inverse, %activated, %down_metadata, %down_half) : [index, index, index](index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.platform.experts.compressed_mma[%R, %F, %E](%R, %F, %E, %nv, %tiles, %inverse, %down_half, %down_metadata, %down_scale, %down_weight, %down) : [index, index, index](index, index, index, i1, buffer, buffer, buffer, buffer, buffer, view<[%down_bytes]xi8>, buffer)
+  kernel.launch @llm.experts.combine_grouped[%T, %R](%T, %R, %count, %forward, %weights, %down, %output) : [index, index](index, index, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}

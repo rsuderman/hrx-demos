@@ -1,0 +1,25 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Shared numerical policy; callers own row selection and valid input domains.
+func.def public inline @llm.projection.scaled_f16_factors(%maximum: f32) -> (f32, f32) {
+  %bits = scalar.bitcast %maximum : f32 to i32
+  %c23 = scalar.constant 23 : i32
+  %c255 = scalar.constant 255 : i32
+  %c127 = scalar.constant 127 : i32
+  %c13 = scalar.constant 13 : i32
+  %c0 = scalar.constant 0 : i32
+  %c100 = scalar.constant 100 : i32
+  %shifted = scalar.shrui %bits, %c23 : i32
+  %biased = scalar.andi %shifted, %c255 : i32
+  %unbiased = scalar.subi %biased, %c127 : i32
+  %raw = scalar.subi %unbiased, %c13 : i32
+  %positive = scalar.maxsi %raw, %c0 : i32
+  %exponent = scalar.minsi %positive, %c100 : i32
+  %scale_exponent = scalar.subi %c127, %exponent : i32
+  %inverse_exponent = scalar.addi %c127, %exponent : i32
+  %scale_bits = scalar.shli %scale_exponent, %c23 : i32
+  %inverse_bits = scalar.shli %inverse_exponent, %c23 : i32
+  %scale = scalar.bitcast %scale_bits : i32 to f32
+  %inverse = scalar.bitcast %inverse_bits : i32 to f32
+  func.return %scale, %inverse : f32, f32
+}

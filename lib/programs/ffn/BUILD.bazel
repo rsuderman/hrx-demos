@@ -127,3 +127,21 @@ filegroup(
     "text",
     "bc",
 ]]
+
+exports_files(["scaled_situ_experts.loom"])
+
+filegroup(
+    name = "scaled_situ_experts_sources",
+    srcs = [
+        "scaled_situ_experts.loom",
+        "//lib/kernels/experts:assignment_grouping.loom",
+        "//lib/kernels/experts:compressed_f16.loom",
+        "//lib/kernels/experts:grouped_scaled_f16.loom",
+        "//lib/kernels/experts:nvfp4.loom",
+        "//lib/kernels/experts:situ.loom",
+        "//lib/kernels/experts:situ_rows.loom",
+        "//lib/kernels/projection:q8_f16_staging.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
+        "//lib/programs/projection:contract.loom",
+    ],
+)

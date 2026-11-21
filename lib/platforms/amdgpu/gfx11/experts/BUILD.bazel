@@ -1,0 +1,13 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["compressed_mma.loom"])
+
+filegroup(
+    name = "sources",
+    srcs = [
+        "compressed_mma.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:sources",
+    ],
+)

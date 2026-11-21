@@ -1,0 +1,82 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// The inverse map contains original token*8+slot assignments, or -1 holes.
+// Gate/up gathers input tokens; down reads SITU at the same grouped row.
+func.decl @llm.projection.scaled_f16_factors(%maximum: f32) -> (f32, f32)
+
+kernel.def @llm.experts.prepare_grouped_scaled_f16(%tokens: index, %rows: index, %width: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %rows_arg: index, %width_arg: index, %grouped_input: i1, %count: buffer, %inverse_map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 6016)] : index
+  %width = index.assume %width_arg [range(%width_arg, 1152, 2304), multiple_of(%width_arg, 1152)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %lane = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %step = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %map = buffer.view %inverse_map[%origin] : buffer -> view<[%rows]xi32>
+  %assignment32 = view.load %map[%row] : view<[%rows]xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %nonnegative = scalar.cmpi sge, %assignment32, %zero32 : i32
+  %assignment = index.cast %assignment32 : i32 to index
+  %limit = index.mul %tokens, %eight : index
+  %bounded = index.cmp ult, %assignment, %limit : index
+  %valid = scalar.andi %nonnegative, %bounded : i1
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active32 = view.load %control[%zero] : view<3xi32> -> i32
+  %active = index.cast %active32 : i32 to index
+  %active_assignments = index.mul %active, %eight : index
+  %in_active = index.cmp ult, %assignment, %active_assignments : index
+  %live = scalar.andi %valid, %in_active : i1
+  %zero_f32 = scalar.constant 0.0 : f32
+  %zero_f16 = scalar.constant 0.0 : f16
+  %one_f32 = scalar.constant 1.0 : f32
+  %destination = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf16>
+  %metadata = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
+  scf.if %live {
+    %bounded_assignment = index.assume %assignment [range(%assignment, 0, 4095), lt(%assignment, %limit)] : index
+    %token = index.div %bounded_assignment, %eight : index
+    %source_capacity = scf.select %grouped_input, %rows, %tokens : index
+    %source_row0 = scf.select %grouped_input, %row, %token : index
+    %source_row = index.assume %source_row0 [lt(%source_row0, %source_capacity)] : index
+    %source = buffer.view %input[%origin] : buffer -> view<[%source_capacity]x[%width]xf32>
+    %local = scf.for %column = [%lane to %width step %step](%maximum = %zero_f32 : f32) -> (f32) {
+      %bounded_column = index.assume %column [lt(%column, %width)] : index
+      %value = view.load %source[%source_row, %bounded_column] : view<[%source_capacity]x[%width]xf32> -> f32
+      %magnitude = scalar.absf %value : f32
+      %next = scalar.maxnumf %maximum, %magnitude : f32
+      scf.yield %next : f32
+    }
+    %maximum = kernel.workgroup.reduce<maxnumf> %local : f32
+    %scale, %inverse = func.call @llm.projection.scaled_f16_factors(%maximum) : (f32) -> (f32, f32)
+    scf.for %column = [%lane to %width step %step] {
+      %bounded_column = index.assume %column [lt(%column, %width)] : index
+      %value = view.load %source[%source_row, %bounded_column] : view<[%source_capacity]x[%width]xf32> -> f32
+      %scaled = scalar.mulf %value, %scale : f32
+      %half = scalar.fptrunc %scaled : f32 to f16
+      view.store %half, %destination[%row, %bounded_column] : f16, view<[%rows]x[%width]xf16>
+    }
+    %writer = index.cmp eq, %lane, %zero : index
+    scf.if %writer {
+      view.store %scale, %metadata[%row, %zero] : f32, view<[%rows]x2xf32>
+      view.store %inverse, %metadata[%row, %one] : f32, view<[%rows]x2xf32>
+    }
+  } else {
+    scf.for %column = [%lane to %width step %step] {
+      %bounded_column = index.assume %column [lt(%column, %width)] : index
+      view.store %zero_f16, %destination[%row, %bounded_column] : f16, view<[%rows]x[%width]xf16>
+    }
+    %writer = index.cmp eq, %lane, %zero : index
+    scf.if %writer {
+      view.store %one_f32, %metadata[%row, %zero] : f32, view<[%rows]x2xf32>
+      view.store %one_f32, %metadata[%row, %one] : f32, view<[%rows]x2xf32>
+    }
+  }
+  kernel.return
+}

@@ -3,7 +3,110 @@
 load("//build_tools:loom_merge.bzl", "loom_merge")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
 
+genrule(
+    name = "nvfp4_codec_fixtures",
+    testonly = True,
+    srcs = [
+        "nvfp4_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["nvfp4_codec_checks.loom"],
+    cmd = "python3 $(location nvfp4_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "nvfp4_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/experts:nvfp4.loom",
+        "//lib/kernels/experts:situ.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "nvfp4_codec",
+    checks = [":nvfp4_codec_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "nvfp4_provider",
+)
+
 package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "grouping_fixtures",
+    testonly = True,
+    srcs = [
+        "grouping_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["grouping_checks.loom"],
+    cmd = "python3 $(location grouping_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "grouping_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/kernels/experts:assignment_grouping.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "grouping",
+    checks = [":grouping_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "grouping_provider",
+)
+
+genrule(
+    name = "compressed_mma_fixtures",
+    testonly = True,
+    srcs = [
+        "compressed_mma_fixtures.py",
+        "nvfp4_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["compressed_mma_checks.loom"],
+    cmd = "python3 $(location compressed_mma_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location nvfp4_fixtures.py) $(location //lib/programs/projection/testing:fixture_config.py) $@",
+)
+
+[loom_merge(
+    name = "compressed_mma_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:sources",
+        "//lib/platforms/amdgpu/gfx11/projection:q8_sources",
+        "//lib/kernels/experts:compressed_f16.loom",
+        "//lib/programs/projection:q8_matrix_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:nvfp4.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "compressed_mma",
+    checks = [":compressed_mma_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "compressed_mma_provider",
+)
 
 genrule(
     name = "mxfp4_codec_fixtures",
@@ -75,3 +178,64 @@ loom_checks(
     1,
     17,
 ]]
+
+genrule(
+    name = "grouped_preparation_fixtures",
+    testonly = True,
+    srcs = ["grouped_preparation_fixtures.py"],
+    outs = ["grouped_preparation_checks.loom"],
+    cmd = "python3 $(location grouped_preparation_fixtures.py) $@",
+)
+
+[loom_merge(
+    name = "grouped_preparation_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/experts:grouped_scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "grouped_preparation",
+    checks = [":grouped_preparation_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "grouped_preparation_provider",
+)
+
+genrule(
+    name = "scaled_situ_fixtures",
+    testonly = True,
+    srcs = [
+        "scaled_situ_fixtures.py",
+        "nvfp4_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["scaled_situ_checks.loom"],
+    cmd = "python3 $(location scaled_situ_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location nvfp4_fixtures.py) $@",
+)
+
+[loom_merge(
+    name = "scaled_situ_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:sources",
+        "//lib/programs/ffn:scaled_situ_experts_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "scaled_situ",
+    checks = [":scaled_situ_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "scaled_situ_provider",
+)
