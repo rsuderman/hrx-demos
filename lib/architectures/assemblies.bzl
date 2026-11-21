@@ -39,7 +39,7 @@ ASSEMBLIES = [
         publication = "text_and_turn",
         context_limit = 262144,
         required_operations = ["kScaledF16ProjectionV1"],
-        unsupported = "Gemma4 requires the checked routed profile and actual frequency source facts",
+        unsupported = "Gemma4 requires a checked dense or routed profile and actual frequency source facts",
         architecture_srcs = [
             "//lib/architectures/gemma4:model.loom",
             "//lib/programs/gemma4:implementation_sources",

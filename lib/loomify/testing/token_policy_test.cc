@@ -2032,6 +2032,24 @@ TEST_F(TokenPolicyTest, Gemma4RoutedStopsResolveRelocatedVocabularyIdentities) {
     }
   }
 }
+TEST_F(TokenPolicyTest, Gemma4TurnEosKeepsBothSourceStops) {
+  Open(false, true, false, {}, true, false, false, false, false, "<turn|>");
+  for (auto &token : text.tokens)
+    if (token.source_key == "tokenizer.ggml.eos_token_id")
+      token.id = 7;
+  text.token_pieces[7] = "<turn|>";
+  std::optional<PublicationTokenFacts> facts;
+  ASSERT_TRUE(internal::DeriveSourcePublication(file.get(),
+                                                PublicationLayout::kTextAndTurn,
+                                                "gemma4", text, &facts, &error))
+      << error;
+  ASSERT_TRUE(facts);
+  ASSERT_EQ(facts->raw_stops.size(), 2u);
+  EXPECT_EQ(facts->raw_stops[0].piece, "<eos>");
+  EXPECT_EQ(facts->raw_stops[1].piece, "<turn|>");
+  EXPECT_EQ(facts->raw_stops[1].id, 7);
+  EXPECT_EQ(facts->terminal_index, 1u);
+}
 TEST_F(TokenPolicyTest, GemmaSourceStopsAreIndependentOfChatAndCheckpointIds) {
   Open(false, true, false, {}, true);
   ASSERT_FALSE(text.template_issues.empty());

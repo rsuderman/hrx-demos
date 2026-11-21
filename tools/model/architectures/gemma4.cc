@@ -71,14 +71,22 @@ void Load(const Loader &l, ModelDescriptor &m) {
       m.key_head_width != m.value_head_width)
     l.Fail("Gemma4 requires full-width equal K/V head geometry per kind");
   m.final_logit_softcap = l.Real("final_logit_softcapping");
-  RoutedExpertsDescriptor e;
-  e.expert_count = l.Int("expert_count", 0, false);
-  if (e.expert_count) {
+  const auto count = l.Int("expert_count", 0, false);
+  if (count) {
+    RoutedExpertsDescriptor e;
+    e.expert_count = count;
     e.experts_per_token = l.Int("expert_used_count");
     e.feed_forward_width = l.Int("expert_feed_forward_length");
-    if (!e.experts_per_token || e.experts_per_token > e.expert_count)
+    if (!e.experts_per_token || !e.feed_forward_width ||
+        e.experts_per_token > e.expert_count)
       l.Fail("invalid Gemma4 selected expert count");
     m.routed_experts = e;
+  } else if (!m.layer_input_width && (l.Field("expert_used_count") ||
+                                      l.Field("expert_feed_forward_length") ||
+                                      l.Field("expert_count"))) {
+    // Existing layer-input catalogs may explicitly declare zero experts.
+    // Plain profiles must not silently reinterpret malformed routed metadata.
+    l.Fail("incomplete Gemma4 routed metadata");
   }
   BindGlobals(l, m);
   l.Bind(m, m.globals, "rope_frequencies", {m.rope.width / 2});
@@ -121,6 +129,7 @@ void Load(const Loader &l, ModelDescriptor &m) {
       l.Bind(m, d.tensors, "layer_input_post_norm", {E}, d.index);
     }
     if (m.routed_experts) {
+      const auto &e = *m.routed_experts;
       for (const char *role : {"expert_input_norm", "dense_branch_norm",
                                "expert_branch_norm", "expert_router_scale"})
         l.Bind(m, d.tensors, role, {E}, d.index);

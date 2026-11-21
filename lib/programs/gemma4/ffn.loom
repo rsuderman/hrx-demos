@@ -10,7 +10,7 @@ func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 kernel.decl @gemma4_geglu(%C: index, %F: index) launch(%C0: index, %F0: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
 
-config.decl @gemma4.model.layer_input_width : index
+config.decl @gemma4.model.ffn_kind : index
 
 config.decl @gemma4.model.hidden_size : index
 
@@ -67,9 +67,9 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
   template.apply<@llm.projection.matrix>(%C, %E, %F, %gt, %gb, %count, %normal, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
   template.apply<@llm.projection.matrix>(%C, %E, %F, %ut, %ub, %count, %normal, %uw, %up) : (index, index, index, index, index, buffer, buffer, view<[%ub]xi8>, buffer)
   kernel.launch @gemma4_geglu[%C, %F](%C, %F, %count, %gate, %up, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
-  %P = config.get @gemma4.model.layer_input_width : index
-  %none = index.constant 0 : index
-  %routed = index.cmp eq, %P, %none : index
+  %kind = config.get @gemma4.model.ffn_kind : index
+  %routed_kind = index.constant 1 : index
+  %routed = index.cmp eq, %kind, %routed_kind : index
   scf.if %routed {
     %q8 = index.constant 8 : index
     %dense_q8 = index.cmp eq, %dt, %q8 : index

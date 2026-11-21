@@ -179,5 +179,80 @@ inline model::GgufCatalog Gemma4BoltCatalog() {
   c.file_size = next;
   return c;
 }
+// Plain profiles share the family metadata, but carry no expert tensors.
+inline model::GgufCatalog Gemma4DenseCatalog(bool large = false,
+                                             uint32_t matrix_tag = 12) {
+  auto c = Gemma4Catalog();
+  const uint64_t L = large ? 60 : 48, E = large ? 5376 : 3840,
+                 F = large ? 21504 : 15360, QH = large ? 32 : 16;
+  c.name = "Gemma4 plain dense constructed fixture";
+  c.metadata.erase(std::remove_if(c.metadata.begin(), c.metadata.end(),
+                                  [](const auto &f) {
+                                    return f.key.find("gemma4.expert_") == 0;
+                                  }),
+                   c.metadata.end());
+  for (auto &f : c.metadata) {
+    if (f.key == "gemma4.block_count")
+      f.scalar = L;
+    if (f.key == "gemma4.embedding_length")
+      f.scalar = E;
+    if (f.key == "gemma4.feed_forward_length")
+      f.scalar = F;
+    if (f.key == "gemma4.attention.head_count")
+      f.scalar = QH;
+    if (f.key == "gemma4.attention.head_count_kv" ||
+        f.key == "gemma4.attention.sliding_window_pattern") {
+      f.element_count = L;
+      f.elements.clear();
+      for (uint64_t i = 0; i < L; ++i)
+        if (f.element_type == 7)
+          f.elements.push_back(i % 6 != 5);
+        else
+          f.elements.push_back(
+              uint64_t(i % 6 == 5 ? (large ? 4 : 1) : (large ? 16 : 8)));
+    }
+  }
+  c.tensors.clear();
+  uint64_t next = 4096;
+  auto tensor = [&](std::string name, uint32_t tag, uint64_t a,
+                    uint64_t b = 1) {
+    model::TensorRecord t;
+    t.name = name;
+    t.rank = b == 1 ? 1 : 2;
+    t.storage_type = tag;
+    t.normalized_extents = {int64_t(a), int64_t(b), 1, 1};
+    if (!model::EncodedTensorByteSize(tag, a, b, &t.byte_size))
+      std::abort();
+    t.absolute_offset = next;
+    next += (t.byte_size + 255) / 256 * 256;
+    c.tensors.push_back(t);
+  };
+  tensor("token_embd.weight", matrix_tag, E, 262144);
+  tensor("output_norm.weight", 0, E);
+  tensor("rope_freqs.weight", 0, 256);
+  for (uint64_t i = 0; i < L; ++i) {
+    bool local = i % 6 != 5;
+    uint64_t H = local ? 256 : 512,
+             KH = local ? (large ? 16 : 8) : (large ? 4 : 1);
+    auto p = "blk." + std::to_string(i) + ".";
+    for (const char *n : {"attn_norm.weight", "post_attention_norm.weight",
+                          "ffn_norm.weight", "post_ffw_norm.weight"})
+      tensor(p + n, 0, E);
+    tensor(p + "layer_output_scale.weight", 0, 1);
+    tensor(p + "attn_q_norm.weight", 0, H);
+    tensor(p + "attn_k_norm.weight", 0, H);
+    tensor(p + "attn_q.weight", matrix_tag, E, QH * H);
+    tensor(p + "attn_k.weight", matrix_tag, E, KH * H);
+    const auto mixed = matrix_tag == 12 && i % 2 ? 14 : matrix_tag;
+    if (local)
+      tensor(p + "attn_v.weight", mixed, E, KH * H);
+    tensor(p + "attn_output.weight", matrix_tag, QH * H, E);
+    tensor(p + "ffn_gate.weight", matrix_tag, E, F);
+    tensor(p + "ffn_up.weight", matrix_tag, E, F);
+    tensor(p + "ffn_down.weight", mixed, F, E);
+  }
+  c.file_size = next;
+  return c;
+}
 } // namespace hrx::loomify_gguf::testing
 #endif

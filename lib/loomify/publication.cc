@@ -62,6 +62,10 @@ bool SelectSourceProfile(PublicationLayout layout,
       *profile = {{"<eos>", "<turn|>"}, 1, 0};
       return true;
     }
+    if (identity.piece == "<turn|>") {
+      *profile = {{"<eos>", "<turn|>"}, 1, 1};
+      return true;
+    }
     if (identity.piece == "<|end_of_text|>") {
       *profile = {{identity.piece, "<|eot|>"}, 1, 0};
       return true;

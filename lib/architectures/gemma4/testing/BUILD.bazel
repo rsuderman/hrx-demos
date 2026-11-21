@@ -59,3 +59,8 @@ loom_provider_checks(
         "//lib/programs/decoder:padded_attention_sources",
     ],
 )
+
+exports_files([
+    "materialization_test.cc",
+    "prepare_test.cc",
+])

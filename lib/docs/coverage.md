@@ -343,6 +343,34 @@ original-template packages and Serve remain separate qualification. Recorded
 isolated dense/expert numerical discrepancies remain unresolved; bounded adapter
 passes do not establish whole-model accuracy or performance.
 
+### Plain dense Gemma4 profiles
+
+The same assembly also admits the plain 48-layer 12B and 60-layer 31B
+profiles without expert metadata, PLE or shared KV. The reader binds their actual
+per-layer shapes and encodings; configuration selects a dense GeGLU FFN while
+retaining common local/global attention, state, output and publication programs.
+Dense roots contain no router or expert parameter requirements. The existing
+FFN command shares its dense projection/GeGLU prefix and selects the routed or
+plain result using generated configuration independently of layer-input support.
+
+The selected 12B Q4_K/Q6_K, BF16 and Q8_0 checkpoints and 31B Q4_K/Q6_K checkpoint
+reuse existing projection and embedding encodings. The generated head remains
+tied to stored token embeddings. Local/global head geometry and source-payload
+rotary pairs determine the shared padded attention configuration. GeGLU accepts
+both routed and dense FFN widths; its runtime indexing must not assume the
+routed-only width. Both declared `<eos>` and `<turn|>` EOS variants resolve the
+same two raw vocabulary stops without checkpoint-specific token IDs.
+
+[Native configuration](../loomify/testing/gemma4_configuration_test.cc),
+[late materialization](../architectures/gemma4/testing/materialization_test.cc)
+and [preparation](../architectures/gemma4/testing/prepare_test.cc) tests cover the
+dense geometries and guards. The optional
+[family sequence/state checker](../architectures/gemma4/testing/run_layer_validation.py)
+uses reflected weights and public command observation. Actual-weight mode proves
+bounded state ownership, guards and SOURCE/bytecode parity, not full-model accuracy.
+Historical numerical diagnostics remain separate; this support adds no accuracy,
+throughput, media or PLE qualification.
+
 ## Text, tokenizer and serving policy
 
 The selected GGUF template owns fresh prompt structure, literal text and defaults.

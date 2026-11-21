@@ -1,4 +1,5 @@
 load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("//build_tools:loom_merge.bzl", "loom_merge")
 
 # Copyright 2026 AMD ROCm Software
@@ -39,5 +40,45 @@ cc_binary(
         "//lib/loomify:gguf_model_builder",
         "//tools/model:model_descriptor",
         "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
+cc_test(
+    name = "materialization_test",
+    size = "medium",
+    srcs = ["//lib/architectures/gemma4/testing:materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":layer_fixture",
+        "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//lib/loomify/testing:gemma4_fixture",
+        "//tools/model:model_descriptor",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "prepare_test",
+    size = "small",
+    srcs = ["//lib/architectures/gemma4/testing:prepare_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":ordinary_prepare_source",
+        ":prepare_library",
+        "//lib/serving:ordinary_prepare.loom",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/serving/testing:ordinary_prepare_harness",
+        "//lib/loomify/testing:gemma4_fixture",
+        "@googletest//:gtest_main",
     ],
 )

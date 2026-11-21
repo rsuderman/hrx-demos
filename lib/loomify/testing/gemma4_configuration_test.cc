@@ -93,6 +93,8 @@ void Check(const model::ModelDescriptor &m) {
         DeriveConfiguration(m, "fixture.gguf", {C, 1088}, &facts, &error))
         << error;
     EXPECT_EQ(facts.parameters.size(), 659u);
+    EXPECT_NE(facts.source.find("@gemma4.model.ffn_kind = 1 : index"),
+              std::string::npos);
     EXPECT_NE(
         facts.source.find("@loomify.serving.recurrent_origin = 256 : offset"),
         std::string::npos);
@@ -106,6 +108,113 @@ void Check(const model::ModelDescriptor &m) {
                                          60 * 1088 * 4096) +
                           " : index"),
         std::string::npos);
+  }
+}
+void CheckDense(const model::ModelDescriptor &m, bool large) {
+  ASSERT_FALSE(m.routed_experts);
+  ASSERT_EQ(m.layers.size(), large ? 60u : 48u);
+  EXPECT_EQ(m.embedding_width, large ? 5376u : 3840u);
+  EXPECT_EQ(m.rope.proportional_pairs, 64u);
+  EXPECT_TRUE(m.output_tied_to_embedding);
+  for (size_t i = 0; i < m.layers.size(); ++i) {
+    const auto &l = m.layers[i];
+    const bool local = i % 6 != 5;
+    EXPECT_EQ(l.query_heads, large ? 32u : 16u);
+    EXPECT_EQ(l.kv_heads, local ? (large ? 16u : 8u) : (large ? 4u : 1u));
+    EXPECT_EQ(l.key_head_width, local ? 256u : 512u);
+    EXPECT_EQ(l.feed_forward_width, large ? 21504u : 15360u);
+    EXPECT_EQ(Role(l.tensors, "value") != nullptr, local);
+    EXPECT_EQ(Role(l.tensors, "expert_router"), nullptr);
+  }
+  for (uint64_t C : {1, 17, 512}) {
+    ConfigurationFacts f;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(m, "fixture", {C, 1088}, &f, &error))
+        << error;
+    EXPECT_EQ(f.parameters.size(), large ? 834u : 668u);
+    EXPECT_NE(f.source.find("@gemma4.model.ffn_kind = 0 : index"),
+              std::string::npos);
+    EXPECT_NE(f.source.find("@gemma4.model.padded_kv_width = " +
+                            std::to_string(large ? 4096 : 2048) + " : index"),
+              std::string::npos);
+    for (const auto &p : f.parameters)
+      EXPECT_EQ(p.tensor.name.find("exps"), std::string::npos);
+  }
+}
+TEST(Gemma4Facts, PlainDenseProfilesAndStorage) {
+  for (bool large : {false, true})
+    for (uint32_t tag : {12, 30, 8}) {
+      SCOPED_TRACE(std::to_string(large) + ":" + std::to_string(tag));
+      auto c = testing::Gemma4DenseCatalog(large, tag);
+      model::ModelDescriptor m;
+      std::string error;
+      ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+      EXPECT_FALSE(m.routed_experts);
+      auto file = FrequencyFile(m);
+      ASSERT_TRUE(file);
+      ASSERT_TRUE(SelectArchitecture("gemma4")->source_facts_reader(
+          file.get(), c.file_size, &m, &error))
+          << error;
+      CheckDense(m, large);
+    }
+}
+TEST(Gemma4Facts, ActualPlainDenseBuilders) {
+  for (const char *env :
+       {"LOOMIFY_GEMMA4_DENSE12_GGUF", "LOOMIFY_GEMMA4_BF16_GGUF",
+        "LOOMIFY_GEMMA4_Q8_GGUF", "LOOMIFY_GEMMA4_DENSE31_GGUF"}) {
+    SCOPED_TRACE(env);
+    const char *path = std::getenv(env);
+    if (!path || !*path)
+      GTEST_SKIP() << "actual dense Gemma4 fixture not supplied: " << env;
+    std::unique_ptr<GgufModelBuilder> builder;
+    std::string error;
+    ASSERT_TRUE(GgufModelBuilder::Open(path, &builder, &error)) << error;
+    CheckDense(builder->descriptor(),
+               builder->descriptor().layers.size() == 60);
+  }
+}
+TEST(Gemma4Facts, DenseRejectsStrayExpertTensorAndUnsupportedGeometry) {
+  auto c = testing::Gemma4DenseCatalog();
+  auto expert = testing::Gemma4Catalog();
+  c.tensors.push_back(Tensor(expert, "blk.0.ffn_gate_inp.weight"));
+  model::ModelDescriptor m;
+  std::string error;
+  EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+  ASSERT_TRUE(
+      model::LoadModelDescriptor(testing::Gemma4DenseCatalog(), &m, &error))
+      << error;
+  m.rope.proportional_pairs = 64;
+  for (const char *mutation :
+       {"heads", "pattern", "pairs", "width", "down_bytes"}) {
+    auto bad = m;
+    if (std::string(mutation) == "heads")
+      bad.layers[5].kv_heads = 2;
+    if (std::string(mutation) == "pattern")
+      bad.layers[5].attention_window = 1024;
+    if (std::string(mutation) == "pairs")
+      bad.rope.proportional_pairs = 0;
+    if (std::string(mutation) == "width")
+      ++bad.layers[0].feed_forward_width;
+    if (std::string(mutation) == "down_bytes")
+      for (auto &binding : bad.layers[0].tensors)
+        if (binding.role == "ffn_down")
+          --binding.tensor.byte_size;
+    ConfigurationFacts out;
+    out.source = "prior";
+    EXPECT_FALSE(DeriveConfiguration(bad, "fixture", {17, 512}, &out, &error))
+        << mutation;
+    EXPECT_EQ(out.source, "prior");
+  }
+}
+TEST(Gemma4Facts, RejectsPartialOrZeroExpertMetadata) {
+  for (const char *key :
+       {"expert_count", "expert_used_count", "expert_feed_forward_length"}) {
+    auto c = testing::Gemma4DenseCatalog();
+    c.metadata.push_back({std::string("gemma4.") + key, 4, uint64_t(0)});
+    model::ModelDescriptor m;
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error)) << key;
+    EXPECT_FALSE(error.empty());
   }
 }
 TEST(Gemma4Facts, LogicalAndPayloadFactsRemainSeparate) {
@@ -189,6 +298,8 @@ void CheckBolt(const model::ModelDescriptor &m) {
   std::string error;
   ASSERT_TRUE(DeriveConfiguration(m, "fixture.gguf", {17, 128}, &facts, &error))
       << error;
+  EXPECT_NE(facts.source.find("@gemma4.model.ffn_kind = 0 : index"),
+            std::string::npos);
   EXPECT_NE(facts.source.find("@gemma4.model.layer_input_width = 256 : index"),
             std::string::npos);
   EXPECT_NE(facts.source.find("@gemma4.model.padded_kv_width = 1024 : index"),
