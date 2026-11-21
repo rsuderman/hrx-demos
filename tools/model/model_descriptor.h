@@ -31,6 +31,9 @@ struct LayerDescriptor {
   uint64_t feed_forward_width = 0;
   uint64_t query_heads = 0;
   uint64_t kv_heads = 0;
+  // Explicit per-layer widths for mixed-head families; other readers leave0.
+  uint64_t key_head_width = 0;
+  uint64_t value_head_width = 0;
   // Effective causal window (zero means full history) and per-layer RoPE base.
   uint64_t attention_window = 0;
   double rope_base = 10000;
@@ -43,6 +46,9 @@ struct LayerDescriptor {
 
 struct RopeDescriptor {
   uint64_t width = 0;
+  // Payload-derived active NeoX pairs, distinct from width/partner separation.
+  // Zero is unknown/not consumed; Gemma4 numerical setup requires source facts.
+  uint64_t proportional_pairs = 0;
   uint64_t original_context = 0;
   double base = 10000;
   double scaling_factor = 1;
@@ -121,6 +127,7 @@ struct ModelDescriptor {
   double rms_epsilon = 0;
   // Optional query-only, absolute-position attention temperature coefficient.
   double attention_temperature_scale = 0;
+  double final_logit_softcap = 0;
 
   RopeDescriptor rope;
   std::optional<LowRankAttentionDescriptor> low_rank_attention;

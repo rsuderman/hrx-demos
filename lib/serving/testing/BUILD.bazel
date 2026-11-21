@@ -14,6 +14,7 @@ iree_cc_library(
         "//lib/architectures/lfm2moe:__pkg__",
         "//lib/architectures/spark2_5:__pkg__",
         "//lib/architectures/gemma3:__pkg__",
+        "//lib/architectures/gemma4:__pkg__",
         "//lib/architectures/qwen3:__pkg__",
         "//lib/architectures/qwen2:__pkg__",
     ],

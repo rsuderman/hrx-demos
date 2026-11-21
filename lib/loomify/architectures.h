@@ -6,12 +6,17 @@
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/publication.h"
 #include <string_view>
+#include <cstdio>
 #include <vector>
 namespace hrx::loomify_gguf {
 using ConfigurationEmitter = bool (*)(const model::ModelDescriptor &,
                                       const std::string &,
                                       const ConfigurationSettings &,
                                       ConfigurationFacts *, std::string *);
+// Borrowed source FILE; commit consumed payload facts only after complete
+// validation. The builder owns and closes the file on success and failure.
+using SourceFactsReader = bool (*)(FILE *, uint64_t, model::ModelDescriptor *,
+                                   std::string *);
 // Private, finite BUILD-owned products and data-only architecture policy.
 struct ArchitectureFiles {
   const char *family;
@@ -28,6 +33,7 @@ struct ArchitectureFiles {
   // Optional numerical implementation; configuration decides whether it is
   // active.
   const char *decode_root = nullptr;
+  SourceFactsReader source_facts_reader = nullptr;
 };
 const ArchitectureFiles *SelectArchitecture(std::string_view family);
 } // namespace hrx::loomify_gguf

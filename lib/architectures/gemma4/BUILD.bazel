@@ -1,0 +1,43 @@
+load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:model_assembly.bzl", "ordinary_products")
+load("//lib/architectures:assemblies.bzl", "assembly")
+
+package(default_visibility = ["//visibility:public"])
+
+ordinary_products(assembly("gemma4"))
+
+exports_files(["model.loom"])
+
+loom_merge(
+    name = "layer_fixture",
+    testonly = True,
+    srcs = [
+        ":implementation",
+        "//lib/architectures/gemma4/testing:layer_roots.loom",
+        "//lib/architectures/gemma4/testing:seam_roots.loom",
+        "//lib/architectures/gemma4/testing:projection_replay.loom",
+    ],
+)
+
+cc_binary(
+    name = "emit_layer_validation",
+    testonly = True,
+    srcs = ["//lib/architectures/gemma4/testing:emit_layer_validation.cc"],
+    cxxopts = ["-std=c++17"],
+    data = [
+        ":layer_fixture",
+        "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
+    ],
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//lib/loomify:gguf_model_builder",
+        "//tools/model:model_descriptor",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)

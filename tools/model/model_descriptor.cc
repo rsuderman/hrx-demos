@@ -340,8 +340,9 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
         }
       if (auxiliary)
         continue;
-      if (t.name.find(".scale") != std::string::npos ||
-          t.name.find(".input_scale") != std::string::npos)
+      if ((t.name.find(".scale") != std::string::npos ||
+           t.name.find(".input_scale") != std::string::npos) &&
+          !is_bound())
         l.Fail("unsupported optional scale tensor: " + t.name);
       if (t.name.find(".bias") != std::string::npos &&
           t.name.find(".ssm_dt.bias") == std::string::npos) {

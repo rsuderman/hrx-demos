@@ -1,0 +1,309 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures.h"
+#include "lib/loomify/configuration.h"
+#include "lib/loomify/gguf_model_builder.h"
+#include "lib/loomify/testing/gemma4_fixture.h"
+#include <gtest/gtest.h>
+#include <memory>
+#include <algorithm>
+namespace hrx::loomify_gguf {
+namespace {
+using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
+model::TensorRecord &Tensor(model::GgufCatalog &c, const char *name) {
+  return *std::find_if(c.tensors.begin(), c.tensors.end(),
+                       [&](const auto &t) { return t.name == name; });
+}
+const model::TensorRecord *Role(const std::vector<model::TensorBinding> &b,
+                                const char *name) {
+  auto i = std::find_if(b.begin(), b.end(),
+                        [&](const auto &t) { return t.role == name; });
+  return i == b.end() ? nullptr : &i->tensor;
+}
+File FrequencyFile(const model::ModelDescriptor &m, bool bad = false) {
+  File file(std::tmpfile(), std::fclose);
+  if (!file)
+    return file;
+  const auto *t = Role(m.globals, "rope_frequencies");
+  if (!t)
+    return file;
+  std::vector<float> v(256, 1e30f);
+  std::fill(v.begin(), v.begin() + 64, 1.f);
+  if (bad)
+    v[0] = 2.f;
+  std::fseek(file.get(), long(t->absolute_offset), SEEK_SET);
+  std::fwrite(v.data(), 4, v.size(), file.get());
+  std::fflush(file.get());
+  return file;
+}
+void Check(const model::ModelDescriptor &m) {
+  ASSERT_EQ(m.family, "gemma4");
+  ASSERT_EQ(m.layers.size(), 30u);
+  EXPECT_EQ(m.embedding_width, 2816u);
+  EXPECT_EQ(m.vocabulary_size, 262144u);
+  EXPECT_EQ(m.key_head_width, 512u);
+  EXPECT_EQ(m.rope.width, 512u);
+  EXPECT_EQ(m.rope.proportional_pairs, 64u);
+  EXPECT_EQ(m.final_logit_softcap, 30);
+  EXPECT_TRUE(m.output_tied_to_embedding);
+  auto expected = testing::Gemma4Catalog();
+  int q4 = 0, q6 = 0, v4 = 0, v6 = 0, roles = m.globals.size();
+  for (size_t i = 0; i < m.layers.size(); ++i) {
+    const auto &l = m.layers[i];
+    bool local = i % 6 != 5;
+    uint64_t H = local ? 256 : 512;
+    EXPECT_EQ(l.key_head_width, H);
+    EXPECT_EQ(l.value_head_width, H);
+    EXPECT_EQ(l.rope_width, H);
+    EXPECT_EQ(l.attention_window, local ? 1024u : 0u);
+    EXPECT_EQ(l.kv_heads, local ? 8u : 2u);
+    EXPECT_EQ(l.query_heads, 16u);
+    EXPECT_EQ(l.attention_ordinal, i);
+    EXPECT_EQ(l.rope_base, local ? 1e4 : 1e6);
+    EXPECT_EQ(Role(l.tensors, "value") != nullptr, local);
+    for (const auto &b : l.tensors) {
+      auto t =
+          std::find_if(expected.tensors.begin(), expected.tensors.end(),
+                       [&](const auto &v) { return v.name == b.tensor.name; });
+      ASSERT_NE(t, expected.tensors.end());
+      EXPECT_EQ(b.tensor.rank, t->rank);
+      EXPECT_EQ(b.tensor.storage_type, t->storage_type);
+      EXPECT_EQ(b.tensor.normalized_extents, t->normalized_extents);
+      EXPECT_EQ(b.tensor.byte_size, t->byte_size);
+      if (b.role == "ffn_down") {
+        q4 += b.tensor.storage_type == 8;
+        q6 += b.tensor.storage_type == 6;
+      }
+      if (b.role == "value") {
+        v4 += b.tensor.storage_type == 12;
+        v6 += b.tensor.storage_type == 14;
+      }
+    }
+    roles += l.tensors.size();
+  }
+  EXPECT_EQ(roles, 659);
+  EXPECT_EQ(q4, 14);
+  EXPECT_EQ(q6, 16);
+  EXPECT_EQ(v4, 12);
+  EXPECT_EQ(v6, 13);
+  for (uint64_t C : {1, 17, 512}) {
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(
+        DeriveConfiguration(m, "fixture.gguf", {C, 1088}, &facts, &error))
+        << error;
+    EXPECT_EQ(facts.parameters.size(), 659u);
+    EXPECT_NE(facts.source.find("@gemma4.model.padded_kv_width = 2048 : index"),
+              std::string::npos);
+    EXPECT_NE(
+        facts.source.find("@gemma4.model.cache_bytes = " +
+                          std::to_string(768 + 4 * std::max<uint64_t>(C, 129) +
+                                         60 * 1088 * 4096) +
+                          " : index"),
+        std::string::npos);
+  }
+}
+TEST(Gemma4Facts, LogicalAndPayloadFactsRemainSeparate) {
+  auto c = testing::Gemma4Catalog();
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  EXPECT_EQ(m.rope.proportional_pairs, 0u);
+  ConfigurationFacts out;
+  out.source = "prior";
+  EXPECT_FALSE(DeriveConfiguration(m, "fixture", {17, 1088}, &out, &error));
+  EXPECT_EQ(out.source, "prior");
+  auto file = FrequencyFile(m);
+  ASSERT_TRUE(file);
+  auto *a = SelectArchitecture("gemma4");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(a->source_facts_reader, nullptr);
+  ASSERT_TRUE(a->source_facts_reader(file.get(), c.file_size, &m, &error))
+      << error;
+  EXPECT_EQ(std::fseek(file.get(), 0, SEEK_SET), 0);
+  Check(m);
+}
+TEST(Gemma4Facts, FailedPayloadIsTransactionalAndFileBorrowed) {
+  auto c = testing::Gemma4Catalog();
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error));
+  m.rope.proportional_pairs = 77;
+  auto file = FrequencyFile(m, true);
+  ASSERT_TRUE(file);
+  auto *a = SelectArchitecture("gemma4");
+  ASSERT_FALSE(a->source_facts_reader(file.get(), c.file_size, &m, &error));
+  EXPECT_EQ(m.rope.proportional_pairs, 77u);
+  EXPECT_FALSE(error.empty());
+  EXPECT_EQ(std::fseek(file.get(), 0, SEEK_SET), 0);
+  m.globals.erase(std::remove_if(m.globals.begin(), m.globals.end(),
+                                 [](const auto &b) {
+                                   return b.role == "rope_frequencies";
+                                 }),
+                  m.globals.end());
+  error.clear();
+  EXPECT_FALSE(a->source_facts_reader(file.get(), c.file_size, &m, &error));
+  EXPECT_FALSE(error.empty());
+}
+TEST(Gemma4Facts, ExistingFamiliesHaveNoPayloadHook) {
+  for (const char *family : {"lfm2", "lfm2moe", "llama", "qwen3", "gemma3"}) {
+    auto *a = SelectArchitecture(family);
+    ASSERT_NE(a, nullptr);
+    EXPECT_EQ(a->source_facts_reader, nullptr);
+  }
+}
+TEST(Gemma4Facts, ActualBuilderReadsItsOwnFrequencyPayload) {
+  const char *p = std::getenv("LOOMIFY_GEMMA4_ROUTED_GGUF");
+  if (!p || !*p)
+    GTEST_SKIP() << "actual Gemma4 fixture not supplied";
+  std::unique_ptr<GgufModelBuilder> builder;
+  std::string error;
+  ASSERT_TRUE(GgufModelBuilder::Open(p, &builder, &error)) << error;
+  Check(builder->descriptor());
+}
+TEST(Gemma4Facts, RejectsMalformedLayerRolesAndMetadata) {
+  for (const std::string kind :
+       {"missing", "duplicate", "headnorm", "global_v", "scale_shape",
+        "local_h", "pattern_type", "pattern_short", "kh_short", "shared", "ple",
+        "mtp", "freq_rank", "fused_rank", "fused_half", "router_scale",
+        "expert_count"}) {
+    SCOPED_TRACE(kind);
+    auto c = testing::Gemma4Catalog();
+    if (kind == "missing")
+      c.tensors.erase(c.tensors.begin() + 20);
+    if (kind == "duplicate")
+      c.tensors.push_back(c.tensors[20]);
+    if (kind == "headnorm")
+      Tensor(c, "blk.0.attn_q_norm.weight").normalized_extents[0] = 512;
+    if (kind == "global_v") {
+      auto t = Tensor(c, "blk.0.attn_v.weight");
+      t.name = "blk.5.attn_v.weight";
+      c.tensors.push_back(t);
+    }
+    if (kind == "scale_shape")
+      Tensor(c, "blk.0.layer_output_scale.weight").normalized_extents[0] = 2;
+    if (kind == "fused_rank")
+      Tensor(c, "blk.0.ffn_gate_up_exps.weight").rank = 2;
+    if (kind == "fused_half")
+      Tensor(c, "blk.0.ffn_gate_up_exps.weight").normalized_extents[1] = 704;
+    if (kind == "router_scale")
+      Tensor(c, "blk.0.ffn_gate_inp.scale").normalized_extents[0] = 1;
+    if (kind == "expert_count")
+      Tensor(c, "blk.0.ffn_down_exps.weight").normalized_extents[2] = 127;
+    if (kind == "freq_rank")
+      Tensor(c, "rope_freqs.weight").normalized_extents[0] = 255;
+    for (auto &f : c.metadata) {
+      if (kind == "local_h" && f.key == "gemma4.attention.key_length_swa")
+        f.scalar = uint64_t(512);
+      if (kind == "pattern_type" &&
+          f.key == "gemma4.attention.sliding_window_pattern")
+        f.element_type = 4;
+      if (kind == "pattern_short" &&
+          f.key == "gemma4.attention.sliding_window_pattern")
+        f.elements.pop_back();
+      if (kind == "kh_short" && f.key == "gemma4.attention.head_count_kv")
+        f.elements.pop_back();
+      if (kind == "shared" && f.key == "gemma4.attention.shared_kv_layers")
+        f.scalar = uint64_t(1);
+      if (kind == "ple" && f.key == "gemma4.embedding_length_per_layer_input")
+        f.scalar = uint64_t(256);
+    }
+    if (kind == "mtp")
+      c.metadata.push_back({"gemma4.nextn_predict_layers", 4, uint64_t(1)});
+    model::ModelDescriptor m;
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error));
+    EXPECT_FALSE(error.empty());
+  }
+}
+TEST(Gemma4Facts, ConfigurationRejectsMalformedBindingsTransactionally) {
+  model::ModelDescriptor original;
+  std::string error;
+  ASSERT_TRUE(
+      model::LoadModelDescriptor(testing::Gemma4Catalog(), &original, &error));
+  original.rope.proportional_pairs = 64;
+  for (const std::string kind : {"pairs0",
+                                 "pairs257",
+                                 "softcap",
+                                 "layer_h",
+                                 "tag",
+                                 "bytes",
+                                 "overflow",
+                                 "overlap",
+                                 "duplicate",
+                                 "scale_rank",
+                                 "global_value",
+                                 "rope_base",
+                                 "global_subunit",
+                                 "local_subunit",
+                                 "fused_bytes",
+                                 "fused_tag",
+                                 "expert_down_tag",
+                                 "expert_down_bytes",
+                                 "router_tag",
+                                 "expert_scale_shape",
+                                 "expert_geometry"}) {
+    SCOPED_TRACE(kind);
+    auto m = original;
+    auto &b = m.layers[0].tensors;
+    auto role = [&](const char *n) -> model::TensorRecord & {
+      return *const_cast<model::TensorRecord *>(Role(b, n));
+    };
+    if (kind == "fused_bytes")
+      --role("expert_gate_up").byte_size;
+    if (kind == "fused_tag")
+      role("expert_gate_up").storage_type = 14;
+    if (kind == "expert_down_tag")
+      role("expert_down").storage_type = 12;
+    if (kind == "expert_down_bytes")
+      --role("expert_down").byte_size;
+    if (kind == "router_tag")
+      role("expert_router").storage_type = 30;
+    if (kind == "expert_scale_shape")
+      role("expert_down_scale").normalized_extents[0] = 1;
+    if (kind == "expert_geometry")
+      m.routed_experts->experts_per_token = 7;
+    if (kind == "pairs0")
+      m.rope.proportional_pairs = 0;
+    if (kind == "pairs257")
+      m.rope.proportional_pairs = 257;
+    if (kind == "softcap")
+      m.final_logit_softcap = 31;
+    if (kind == "layer_h")
+      m.layers[0].key_head_width = 512;
+    if (kind == "tag")
+      role("query").storage_type = 999;
+    if (kind == "bytes")
+      --role("ffn_down").byte_size;
+    if (kind == "overflow")
+      role("ffn_up").absolute_offset = UINT64_MAX - 1;
+    if (kind == "overlap")
+      role("ffn_up").absolute_offset = role("ffn_gate").absolute_offset;
+    if (kind == "duplicate")
+      b.push_back(b.front());
+    if (kind == "scale_rank")
+      role("layer_output_scale").rank = 2;
+    if (kind == "global_value")
+      m.layers[5].tensors.push_back(*std::find_if(
+          b.begin(), b.end(), [](const auto &v) { return v.role == "value"; }));
+    if (kind == "rope_base")
+      m.layers[1].rope_base = 12345;
+    if (kind == "global_subunit") {
+      m.rope.base = 1e-40;
+      for (auto &layer : m.layers)
+        if (!layer.attention_window)
+          layer.rope_base = m.rope.base;
+    }
+    if (kind == "local_subunit") {
+      for (auto &layer : m.layers)
+        if (layer.attention_window)
+          layer.rope_base = 1e-40;
+    }
+    ConfigurationFacts out;
+    out.source = "prior";
+    EXPECT_FALSE(DeriveConfiguration(m, "fixture", {17, 1088}, &out, &error));
+    EXPECT_TRUE(out.source == "prior");
+  }
+}
+} // namespace
+} // namespace hrx::loomify_gguf

@@ -1,0 +1,41 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+config.decl @gemma4.model.rms_epsilon : f32
+
+kernel.decl @llm.decoder.output_norm_last(%capacity$1: index, %width$2: index) launch(%capacity$3: index, %width$4: index, %begin: index, %origin: offset, %epsilon: f32, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %control: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)
+
+template.def<@llm.output.norm_last> @loomify_gemma4_output_norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %control: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer) {
+  %epsilon = config.get @gemma4.model.rms_epsilon : f32
+  kernel.launch @llm.decoder.output_norm_last[%capacity, %hidden](%capacity, %hidden, %begin, %origin, %epsilon, %control, %input, %gamma, %output) : [index, index](index, index, index, offset, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  template.return
+}
+
+template.decl @llm.output.last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer)
+
+config.decl @gemma4.model.hidden_size : index
+
+config.decl @gemma4.model.vocabulary_size : index
+
+config.decl @gemma4.model.output_tag : index
+
+config.decl @gemma4.model.output_weight_bytes : index
+
+func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
+
+// The actual donor's greedy path ranks raw logits; cap30 belongs to sampling.
+command.def @loomify.gemma4.head(%C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %selected: buffer) where [range(%C, 1, 512)] {
+  %E = config.get @gemma4.model.hidden_size : index
+  %V = config.get @gemma4.model.vocabulary_size : index
+  %tag = config.get @gemma4.model.output_tag : index
+  %bytes = config.get @gemma4.model.output_weight_bytes : index
+  %gamma = command.parameter %parameters, "output_norm.weight" : view<[%E]xf32>
+  %weight = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+  %profile = index.constant 1 : index
+  %policy = func.call pure @llm.projection.policy(%profile, %tag) : (index, index) -> (index)
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  template.apply<@llm.output.last_greedy>(%C, %zero, %origin, %E, %V, %bytes, %policy, %tag, %residual, %count, %gamma, %weight, %selected) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%E]xf32>, view<[%bytes]xi8>, buffer)
+  command.return
+}

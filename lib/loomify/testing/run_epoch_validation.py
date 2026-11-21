@@ -129,6 +129,7 @@ def main():
         "llama",
         "qwen35",
         "gemma3",
+        "gemma4",
         "qwen3",
         "phi3",
         "minicpm3",
@@ -145,8 +146,9 @@ def main():
     routed_window = family in ("mellum", "laguna", "muse-glimmer")
     flint = family == "flint"
     gptoss = family == "gpt-oss"
-    windowed = gemma or routed_window or flint or gptoss
     context = layout["context"]
+    gemma4 = family == "gemma4"
+    windowed = gemma or routed_window or flint or gptoss or (gemma4 and context > 1024)
     local_window = max(layout["layer_windows"]) if windowed else 0
     assert context % 64 == 0
     tokens_capacity = layout["tokens"]
@@ -157,7 +159,7 @@ def main():
         assert tokens_capacity == 8
         assert (
             (64 <= context <= 131072 if family == "phi3" else context in (64, 4096))
-            if family in ("phi3", "minicpm3")
+            if family in ("phi3", "minicpm3", "gemma4")
             else context
             == (
                 (local_window + 127) // 64 * 64
@@ -196,33 +198,61 @@ def main():
             if flint or gptoss or family == "qwen3vl"
             else "qwen2" if family == "qwen2vl" else "gemma3" if gemma else family
         )
-        state_begin = kv_begin = facts[prefix + ".attention.cache_base"]
-        state_bytes = (
-            kv_begin
-            + 4
-            * facts[prefix + ".model.layer_count"]
-            * context
-            * facts[prefix + ".model.kv_size"]
-        )
-        residual_bytes = 8 * hidden * 4
-        metadata_bytes = 2064
-        map_origin = facts[prefix + ".attention.map_origin"]
-        eos = (
-            facts[family + ".publication.eos_id"]
-            if flint or family == "minicpm3"
-            else facts[
-                (family if family in ("qwen2vl", "qwen3vl", "gpt-oss") else prefix)
-                + ".publication.end_turn_id"
-            ]
-        )
-        vocabulary = facts[prefix + ".model.vocabulary_size"]
-        plane_count = 2 * facts[prefix + ".model.layer_count"]
-        plane_token_bytes = 2 * facts[prefix + ".model.kv_size"]
-        gdn_end = state_begin
+        if gemma4:
+            state_begin = kv_begin = facts["loomify.serving.cache_base"]
+            state_bytes = facts["gemma4.model.cache_bytes"]
+            residual_bytes = 8 * hidden * 4
+            metadata_bytes = 2064
+            map_origin = facts["gemma4.model.map_origin"]
+            eos = facts["gemma4.publication.end_turn_id"]
+            vocabulary = facts["gemma4.model.vocabulary_size"]
+            plane_count = 2 * facts["gemma4.model.layer_count"]
+            plane_token_bytes = 2 * facts["gemma4.model.padded_kv_width"]
+            gdn_end = state_begin
+        else:
+            state_begin = kv_begin = facts[prefix + ".attention.cache_base"]
+            state_bytes = (
+                kv_begin
+                + 4
+                * facts[prefix + ".model.layer_count"]
+                * context
+                * facts[prefix + ".model.kv_size"]
+            )
+            residual_bytes = 8 * hidden * 4
+            metadata_bytes = 2064
+            map_origin = facts[prefix + ".attention.map_origin"]
+            eos = (
+                facts[family + ".publication.eos_id"]
+                if flint or family == "minicpm3"
+                else facts[
+                    (family if family in ("qwen2vl", "qwen3vl", "gpt-oss") else prefix)
+                    + ".publication.end_turn_id"
+                ]
+            )
+            vocabulary = facts[prefix + ".model.vocabulary_size"]
+            plane_count = 2 * facts[prefix + ".model.layer_count"]
+            plane_token_bytes = 2 * facts[prefix + ".model.kv_size"]
+            gdn_end = state_begin
+    plane_owned_bytes = [plane_token_bytes] * plane_count
+    if gemma4:
+        assert hidden == 2816 and plane_count == 60 and plane_token_bytes == 4096
+        assert layout["layer_windows"] == [1024 if i % 6 != 5 else 0 for i in range(30)]
+        assert layout["layer_kv_widths"] == [
+            2048 if i % 6 != 5 else 1024 for i in range(30)
+        ]
+        assert layout["layer_rope_bases"] == [
+            10000 if i % 6 != 5 else 1000000 for i in range(30)
+        ]
+        assert state_bytes == kv_begin + plane_count * context * plane_token_bytes
+        plane_owned_bytes = [2 * w for w in layout["layer_kv_widths"] for _ in range(2)]
     assert vocabulary > 400
     page_count = context // 64
     page_map = [
-        ((page + 3) % page_count if args.specialized_qwen or routed_window else page)
+        (
+            (page + 3) % page_count
+            if args.specialized_qwen or routed_window or gemma4
+            else page
+        )
         for page in range(page_count)
     ]
 
@@ -559,13 +589,9 @@ def main():
                     + (plane * context + page_map[logical // 64] * 64 + logical % 64)
                     * plane_token_bytes,
                     kv_begin
-                    + (
-                        plane * context
-                        + page_map[logical // 64] * 64
-                        + logical % 64
-                        + 1
-                    )
-                    * plane_token_bytes,
+                    + (plane * context + page_map[logical // 64] * 64 + logical % 64)
+                    * plane_token_bytes
+                    + plane_owned_bytes[plane],
                 )
                 for plane in range(plane_count)
                 for logical in (
@@ -630,6 +656,7 @@ def main():
                     "qwen3",
                     "phi3",
                     "minicpm3",
+                    "gemma4",
                     "mellum",
                     "laguna",
                     "flint",
@@ -792,7 +819,7 @@ def main():
         assert reset == offset, (form, "reset replay")
         no_output, _ = run("no_output", 2, 7, 11, [100, 200, 300], initial_state, False)
         assert no_output[:2] == offset[:2], (form, "unselected computation/state")
-        if family in ("minicpm3", "phi3"):
+        if family in ("minicpm3", "phi3", "gemma4"):
             fresh_origin, fresh_state = run(
                 "fresh_origin", 0, 0, 0, [100, 200, 300], initial_state
             )

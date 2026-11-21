@@ -302,6 +302,30 @@ supplies the terminal marker. These feed the existing single-request pooled
 allocation/stage records, not an arbitrary state layout. The concrete epoch and
 publication commands remain architecture-owned.
 
+### Routed Gemma4 compute checkpoint
+
+The [Gemma4 assembly](../architectures/gemma4/model.loom) composes local/global
+attention, a dense GeGLU branch and top-eight expert routing for the admitted
+30-layer E2816/F704/X128 profile. Its
+[family adapters](../kernels/experts/gemma4_routed.loom) reuse shared projection,
+expert format and routing helpers; fused Q4 gate/up and Q8_0/Q5_0 down support
+this profile's block32 tails. Expert/router normalization consumes the same
+configured RMS epsilon as the other normalization stages. Count guards zero
+inactive rows; the [SOURCE/bytecode adapter fixtures](../architectures/gemma4/testing/BUILD.bazel)
+cover those guards, strides, output canaries and alternate epsilon values.
+
+The [GGUF reader](../../tools/model/architectures/gemma4.cc) owns logical metadata;
+the [source-facts adapter](../loomify/architectures/gemma4.cc) reads rotary payload
+facts from the borrowed input file without taking ownership. This payload path
+currently requires a single-member GGUF. Existing families retain their split
+input support. The [configuration tests](../loomify/testing/gemma4_configuration_test.cc)
+cover transactional payload reads, malformed roles and the actual checkpoint.
+Full 30-layer numerical SOURCE/bytecode modules materialize at context64/4096.
+This is a compute-source checkpoint, not whole-model support: full-model state,
+original-template packages and Serve remain separate qualification. Recorded
+isolated dense/expert numerical discrepancies remain unresolved; bounded adapter
+passes do not establish whole-model accuracy or performance.
+
 ## Text, tokenizer and serving policy
 
 The selected GGUF template owns fresh prompt structure, literal text and defaults.

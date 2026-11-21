@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
       descriptor.family != "laguna" && descriptor.family != "flint" &&
       descriptor.family != "muse-glimmer" && descriptor.family != "minicpm3" &&
       descriptor.family != "qwen2vl" && descriptor.family != "qwen3vl" &&
-      descriptor.family != "gpt-oss")
+      descriptor.family != "gpt-oss" && descriptor.family != "gemma4")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];
@@ -131,7 +131,8 @@ int main(int argc, char **argv) {
     layout << ",\"decode_root\":\"" << decode << "\"";
   if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
       descriptor.family == "laguna" || descriptor.family == "flint" ||
-      descriptor.family == "muse-glimmer" || descriptor.family == "gpt-oss") {
+      descriptor.family == "muse-glimmer" || descriptor.family == "gpt-oss" ||
+      descriptor.family == "gemma4") {
     layout << ",\"layer_windows\":[";
     for (size_t i = 0; i < descriptor.layers.size(); ++i)
       layout << (i ? "," : "") << descriptor.layers[i].attention_window;
@@ -139,6 +140,14 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < descriptor.layers.size(); ++i)
       layout << (i ? "," : "") << descriptor.layers[i].rope_base;
     layout << "],\"rope_scaling_factor\":" << descriptor.rope.scaling_factor;
+  }
+  if (descriptor.family == "gemma4") {
+    layout << ",\"layer_kv_widths\":[";
+    for (size_t i = 0; i < descriptor.layers.size(); ++i) {
+      const auto &l = descriptor.layers[i];
+      layout << (i ? "," : "") << l.kv_heads * l.key_head_width;
+    }
+    layout << "]";
   }
   layout << "}\n";
   ok = bool(facts) && bool(layout) && ok;

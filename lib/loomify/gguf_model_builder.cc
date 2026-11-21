@@ -145,6 +145,14 @@ bool GgufModelBuilder::OpenMembers(const std::vector<std::string> &paths,
       !model::ReadTextMetadata(files[0].get(), catalog, &impl->text_metadata,
                                error))
     return false;
+  const auto *architecture = SelectArchitecture(impl->descriptor.family);
+  if (architecture && architecture->source_facts_reader) {
+    if (files.size() != 1)
+      return Fail(error, "source factor facts require a single-member GGUF");
+    if (!architecture->source_facts_reader(files[0].get(), catalog.file_size,
+                                           &impl->descriptor, error))
+      return false;
+  }
   DerivePublicationTokenFacts(files[0].get(), impl->descriptor.family,
                               impl->text_metadata, &impl->publication_tokens,
                               &impl->publication_token_error);

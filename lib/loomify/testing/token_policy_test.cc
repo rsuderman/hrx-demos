@@ -1852,6 +1852,38 @@ TEST_F(TokenPolicyTest, RenderedBosIsEncodedOnceDespiteJsonPostprocessor) {
   EXPECT_EQ(ids[1], 1);
   EXPECT_EQ(ids[2], 0);
 }
+TEST_F(TokenPolicyTest, Gemma4RoutedStopsResolveRelocatedVocabularyIdentities) {
+  for (int mutation = 0; mutation < 4; ++mutation) {
+    SCOPED_TRACE(mutation);
+    Open(false, true, false, {}, true, false, false, false, mutation == 2,
+         mutation == 1 ? "other" : "<turn|>");
+    if (mutation == 3)
+      text.token_pieces[2] = "wrong";
+    std::optional<PublicationTokenFacts> facts =
+        PublicationTokenFacts{{{77, "prior"}}, 0, "prior"};
+    const bool ok = internal::DeriveSourcePublication(
+        file.get(), PublicationLayout::kTextAndTurn, "gemma4", text, &facts,
+        &error);
+    if (mutation) {
+      EXPECT_FALSE(ok);
+      ASSERT_TRUE(facts);
+      EXPECT_EQ(facts->configuration_source, "prior");
+      EXPECT_EQ(facts->raw_stops.front().id, 77);
+    } else {
+      ASSERT_TRUE(ok) << error;
+      ASSERT_TRUE(facts);
+      ASSERT_EQ(facts->raw_stops.size(), 2u);
+      EXPECT_EQ(facts->raw_stops[0].id, 2);
+      EXPECT_EQ(facts->raw_stops[0].piece, "<eos>");
+      EXPECT_EQ(facts->raw_stops[1].id, 7);
+      EXPECT_EQ(facts->raw_stops[1].piece, "<turn|>");
+      EXPECT_EQ(facts->terminal_index, 1u);
+      EXPECT_EQ(
+          facts->configuration_source,
+          "config.def @gemma4.publication.end_text_id = 2 : i32\nconfig.def @gemma4.publication.end_turn_id = 7 : i32\n");
+    }
+  }
+}
 TEST_F(TokenPolicyTest, GemmaSourceStopsAreIndependentOfChatAndCheckpointIds) {
   Open(false, true, false, {}, true);
   ASSERT_FALSE(text.template_issues.empty());

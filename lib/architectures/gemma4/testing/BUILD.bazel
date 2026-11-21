@@ -1,0 +1,38 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "adapter_checks",
+    testonly = True,
+    srcs = [
+        "adapters_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_fixtures.py",
+    ],
+    outs = ["adapter_checks.loom"],
+    cmd = "python3 $(location adapters_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/programs/ffn/testing/routed:real_weight_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "adapters",
+    checks = [":adapter_checks"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "adapters_provider",
+    provider_srcs = [
+        "//lib/kernels/experts:gemma4_routed.loom",
+        "//lib/kernels/experts:all_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+)
+
+exports_files([
+    "layer_roots.loom",
+    "emit_layer_validation.cc",
+])
+
+exports_files(["seam_roots.loom"])
+
+exports_files(["projection_replay.loom"])

@@ -35,7 +35,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, publisher_symbol = None):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, publisher_symbol = None, source_facts_symbol = None):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
@@ -49,6 +49,7 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, arch
         required_operations = required_operations,
         unsupported = unsupported,
         publisher_symbol = publisher_symbol or family + "_publish_epoch_id",
+        source_facts_symbol = source_facts_symbol,
         roots = ["generated." + family + "_epoch"],
         decode_root = None,
         products = ["//lib/architectures/" + family + ":" + name for name in ["implementation", "prepare_library", "execution"]],
@@ -149,12 +150,13 @@ def native_registry(name, entries):
     validate_assemblies(entries)
     header = _BANNER + '#pragma once\n#include "lib/loomify/configuration.h"\nnamespace hrx::loomify_gguf::internal {\n'
     signature = "(const model::ModelDescriptor &, const std::string &, const ConfigurationSettings &, ConfigurationFacts *, std::string *);"
-    header += "\n".join(["bool " + e.emitter_symbol + signature for e in entries]) + "\n}\n"
+    header += "\n".join(["bool " + e.emitter_symbol + signature for e in entries]) + "\n"
+    header += "\n".join(["bool " + e.source_facts_symbol + "(FILE *, uint64_t, model::ModelDescriptor *, std::string *);" for e in entries if getattr(e, "source_facts_symbol", None)]) + "\n}\n"
     source = _BANNER + '#include "lib/loomify/architectures.h"\n#include "lib/loomify/assembly_registry.h"\n#include "lib/serving/library_resources.h"\nnamespace hrx::loomify_gguf {\n'
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
         resources = ["resources::k" + e.resource_stem + suffix for suffix in ["Implementation", "Preparation", "Execution"]]
-        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "{" + ", ".join(["RequiredOperation::" + op for op in e.required_operations]) + "}", "internal::" + e.emitter_symbol, "PublicationLayout::" + _PUBLICATIONS[e.publication], str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr"]) + "},\n"
+        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "{" + ", ".join(["RequiredOperation::" + op for op in e.required_operations]) + "}", "internal::" + e.emitter_symbol, "PublicationLayout::" + _PUBLICATIONS[e.publication], str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr"]) + "},\n"
     source += "  };\n  for (const auto &entry : entries)\n    if (family == entry.family) return &entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 

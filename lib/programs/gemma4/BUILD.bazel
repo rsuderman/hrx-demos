@@ -1,0 +1,35 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = [
+    "attention.loom",
+    "ffn.loom",
+    "layer.loom",
+    "elementwise.loom",
+    "packet.loom",
+    "output.loom",
+    "publication.loom",
+]
+
+exports_files(_SOURCES)
+
+filegroup(
+    name = "implementation_sources",
+    srcs = _SOURCES + [
+        "//lib/programs/decoder:padded_attention_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/output:last_greedy.loom",
+        "//lib/kernels/embedding:ordinary_f32_sources",
+        "//lib/kernels/experts:gemma4_routed.loom",
+        "//lib/kernels/experts:common.loom",
+        "//lib/kernels/experts:formats.loom",
+        "//lib/kernels/routing:softmax_top8.loom",
+        "//lib/kernels/routing:project_f32.loom",
+        "//lib/kernels/routing:selected_weights.loom",
+        "//lib/kernels/routing:weighted_top8.loom",
+        "//lib/kernels/publication:epoch_two_stops.loom",
+    ],
+)

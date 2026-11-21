@@ -541,3 +541,27 @@ iree_cc_library(
     ],
     deps = ["//tools/model:model_descriptor"],
 )
+
+iree_cc_library(
+    name = "gemma4_fixture",
+    testonly = True,
+    hdrs = ["gemma4_fixture.h"],
+    visibility = ["//lib/architectures/gemma4:__pkg__"],
+    deps = ["//tools/model:model_descriptor"],
+)
+
+cc_test(
+    name = "gemma4_configuration_test",
+    srcs = ["gemma4_configuration_test.cc"],
+    cxxopts = _CXXOPTS,
+    linkstatic = True,
+    deps = [
+        ":gemma4_fixture",
+        "//lib/loomify:architecture_selection",
+        "//lib/loomify:architecture_types",
+        "//lib/loomify:configuration",
+        "//lib/loomify:gguf_model_builder",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest_main",
+    ],
+)

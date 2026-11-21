@@ -6,6 +6,26 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 
 ASSEMBLIES = [
     ordinary_assembly(
+        family = "gemma4",
+        resource_stem = "Gemma4",
+        reader_symbol = "kGemma4Architecture",
+        emitter_symbol = "EmitGemma4",
+        source_facts_symbol = "ReadGemma4SourceFacts",
+        publication = "text_and_turn",
+        context_limit = 262144,
+        required_operations = ["kScaledF16ProjectionV1"],
+        unsupported = "Gemma4 requires the checked routed profile and actual frequency source facts",
+        architecture_srcs = [
+            "//lib/architectures/gemma4:model.loom",
+            "//lib/programs/gemma4:implementation_sources",
+        ],
+        implementation_srcs = [
+            "//lib/kernels/selection:greedy_argmax.loom",
+            "//lib/kernels/epoch:count.loom",
+            "//lib/kernels/publication:two_stops.loom",
+        ],
+    ),
+    ordinary_assembly(
         family = "gpt-oss",
         publisher_symbol = "gpt_oss_publish_epoch_id",
         resource_stem = "GptOss",

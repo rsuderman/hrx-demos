@@ -24,3 +24,5 @@ filegroup(
         "//lib/kernels/projection:q5k_codec.loom",
     ],
 )
+
+exports_files(["gemma4_routed.loom"])
