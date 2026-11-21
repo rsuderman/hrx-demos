@@ -87,6 +87,18 @@ const char *ParserDifference(const TextToolFormat &a, const TextToolFormat &b) {
   }
   const auto &x = a.tagged;
   const auto &y = b.tagged;
+  if (a.kind == TextToolKind::JsonLikeMapping) {
+    if (a.open != b.open || a.close != b.close ||
+        x.before_name != y.before_name || x.after_name != y.after_name ||
+        x.after_arguments != y.after_arguments)
+      return "JSON-like boundaries";
+    if (x.value_codec.wire != y.value_codec.wire ||
+        x.value_codec.trim != y.value_codec.trim ||
+        x.value_codec.string_open != y.value_codec.string_open ||
+        x.value_codec.string_close != y.value_codec.string_close)
+      return "JSON-like string frames";
+    return nullptr;
+  }
   if (MarkerPieces(x.before_name) != MarkerPieces(y.before_name) ||
       Trim(x.after_name) != Trim(y.after_name) ||
       MarkerPieces(x.after_arguments) != MarkerPieces(y.after_arguments) ||
@@ -292,9 +304,18 @@ bool EmitOutputParser(std::string_view source_name,
     case TextToolKind::TaggedNamed:
     case TextToolKind::TaggedKeyValue:
       break;
-    case TextToolKind::JsonLikeMapping:
-      return Fail(source_name, "JSON-like output decoding is not implemented",
-                  offset, diagnostic);
+    case TextToolKind::JsonLikeMapping: {
+      const auto &shape = format.tools.tagged;
+      if (shape.before_name.empty() || shape.after_name != "{" ||
+          shape.after_arguments.size() < 2 || shape.after_arguments[0] != '}' ||
+          shape.value_codec.wire != TextValueWire::JsonLike ||
+          shape.value_codec.trim || shape.value_codec.string_open.empty() ||
+          shape.value_codec.string_close.empty())
+        return Fail(source_name,
+                    "output emission needs finalized JSON-like framing", offset,
+                    diagnostic);
+      break;
+    }
     default:
       return Fail(source_name, "invalid finalized tool grammar", offset,
                   diagnostic);
@@ -351,6 +372,10 @@ func.decl @text.output_scan(%response: buffer, %previous: i64, %state: i64, %pha
     source += R"(
 func.decl @output_json.parse_json_calls(%schemas: buffer, %response: buffer, %open: buffer, %close: buffer, %name: buffer, %arguments: buffer, %json_arguments: i1) -> (buffer)
 )";
+  if (tools.kind == TextToolKind::JsonLikeMapping)
+    source += R"(
+func.decl @output_json.parse_like_calls(%schemas: buffer, %response: buffer, %prefix: buffer, %boundary: buffer, %suffix: buffer, %string_open: buffer, %string_close: buffer) -> (buffer)
+)";
   if (any_ambiguous)
     source += R"(
 func.decl @output_json.has_requested_tools(%environment: buffer) -> (i1)
@@ -389,6 +414,16 @@ func.decl @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_calls: i1
                         &source);
     AppendBufferLiteral("generated_output.parser.arguments",
                         tools.arguments_field, &source);
+  } else if (tools.kind == TextToolKind::JsonLikeMapping) {
+    for (const auto &[name, value] :
+         {std::pair<std::string_view, std::string_view>{
+              "prefix", tools.tagged.before_name},
+          {"boundary", tools.tagged.after_name},
+          {"suffix", std::string_view(tools.tagged.after_arguments).substr(1)},
+          {"string_open", tools.tagged.value_codec.string_open},
+          {"string_close", tools.tagged.value_codec.string_close}})
+      AppendBufferLiteral("generated_output.parser." + std::string(name), value,
+                          &source);
   } else if (has_tagged) {
     source += TaggedEmitter(0, tools.tagged,
                             tools.kind == TextToolKind::TaggedKeyValue)
@@ -525,6 +560,16 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i6
               " : i1\n";
     source += R"(
   %calls = func.call @output_json.parse_json_calls(%schemas, %response, %open, %close, %name, %arguments, %json_arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
+  func.return %calls : buffer
+)";
+  } else if (tools.kind == TextToolKind::JsonLikeMapping) {
+    for (const auto *key :
+         {"prefix", "boundary", "suffix", "string_open", "string_close"})
+      source += "  %" + std::string(key) +
+                " = global.load @generated_output.parser." + key +
+                " : buffer\n";
+    source += R"(
+  %calls = func.call @output_json.parse_like_calls(%schemas, %response, %prefix, %boundary, %suffix, %string_open, %string_close) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
   func.return %calls : buffer
 )";
   } else {

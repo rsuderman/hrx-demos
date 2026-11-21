@@ -93,6 +93,11 @@ void Check(const model::ModelDescriptor &m) {
         DeriveConfiguration(m, "fixture.gguf", {C, 1088}, &facts, &error))
         << error;
     EXPECT_EQ(facts.parameters.size(), 659u);
+    EXPECT_NE(
+        facts.source.find("@loomify.serving.recurrent_origin = 256 : offset"),
+        std::string::npos);
+    EXPECT_NE(facts.source.find("@loomify.serving.recurrent_bytes = 4 : index"),
+              std::string::npos);
     EXPECT_NE(facts.source.find("@gemma4.model.padded_kv_width = 2048 : index"),
               std::string::npos);
     EXPECT_NE(

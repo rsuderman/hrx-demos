@@ -163,7 +163,7 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
   p.Real("gemma4.model.final_logit_softcap", float(m.final_logit_softcap));
   p.Index("qwen38.greedy_argmax.output_capacity", V);
   p.OrdinaryPreparation(E, m.layers.size(), M, history, s.token_capacity,
-                        s.context_capacity, pool, base, 2048, 0);
+                        s.context_capacity, pool, base, 2048);
   p.ProjectionCapacities();
   p.Lookup("loomify.config.layer_geometry", geometry);
   p.Lookup("loomify.config.layer_attention", attention);

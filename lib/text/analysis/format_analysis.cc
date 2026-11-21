@@ -60,6 +60,7 @@ struct Value {
   std::optional<bool> defined;
   std::optional<bool> truth;
   bool string_result = false;
+  bool explicit_argument_string = false;
   // Source-proven historical retention predicate: write identity and the
   // predicate polarity that retains reasoning. Not an ordinary style option.
   std::optional<std::pair<size_t, bool>> retention;
@@ -78,6 +79,8 @@ struct Value {
   std::optional<Expr> last_expression;
   // Namespace allocation identity survives aliases, but not local shadowing.
   std::optional<size_t> namespace_identity;
+  // Candidate only: identity stays native unless all writes are proved absent.
+  const Node *literal_namespace = nullptr;
 };
 std::optional<bool> Truth(const Value &value) {
   if (value.boolean)
@@ -97,6 +100,9 @@ struct Path {
   struct NamespaceEffect {
     Value value;
     Value previous;
+    // Direct generated-target literal versions require a reset on every path.
+    size_t target_write = 0;
+    bool valid = true;
   };
   std::map<std::pair<size_t, std::string>, NamespaceEffect> namespace_effects;
   Bindings bindings;
@@ -117,11 +123,15 @@ struct Path {
   std::map<Origin, bool> future_truth;
   size_t emission = 0;
   std::map<size_t, Retention> retention;
+  std::vector<SourceRange> unreachable;
 };
 struct Context {
   bool target = false;
   // A silent history scan is evaluated once more for the appended target.
   bool namespace_effects = false;
+  // Incoming request-only namespace state stays with existing source snapshots.
+  enum class FieldScope { Direct, Request, Future };
+  FieldScope field_scope = FieldScope::Direct;
   bool continued_user = false;
   Expr messages;
   std::vector<std::pair<Origin, Expr>> loops;
@@ -316,6 +326,7 @@ bool SameErrorPattern(const Parts &a, const Parts &b) {
     return false;
   for (size_t i = 0; i < a.size(); ++i)
     if (a[i].capture != b[i].capture || a[i].literal != b[i].literal ||
+        a[i].explicit_argument_string != b[i].explicit_argument_string ||
         a[i].value_codec.has_value() != b[i].value_codec.has_value() ||
         (a[i].value_codec &&
          !SameCodec(*a[i].value_codec, *b[i].value_codec)) ||
@@ -988,8 +999,37 @@ bool JsonLikeSteps(const Parts &parts, const TextFormatAnalysis &analysis,
     if (part.capture == TextCapture::Choice) {
       const auto choice =
           JsonLikePredicate(part.predicate, analysis, arguments, first, last);
-      if (!choice)
-        return false;
+      if (!choice) {
+        // STRING history may transform argument bytes without changing the
+        // surrounding call shape. Keep both original native forward arms.
+        const auto argument_only = [&](auto &&self, const Expr &expr) -> bool {
+          if (expr.kind == Expr::Kind::Call)
+            return false;
+          if (expr.kind == Expr::Kind::Name) {
+            const auto binding = analysis.predicate_bindings.find(expr.text);
+            return binding != analysis.predicate_bindings.end() &&
+                   binding->second == TextCapture::Arguments;
+          }
+          return std::all_of(
+              expr.args.begin(), expr.args.end(),
+              [&](const auto &child) { return self(self, child); });
+        };
+        std::vector<TaggedStep> yes, no;
+        bool yes_error = false, no_error = false;
+        if (arguments != JsonLikeArguments::String || part.HasBodyError() ||
+            part.HasOtherwiseError() ||
+            !argument_only(argument_only, part.predicate) ||
+            !JsonLikeSteps(part.body, analysis, arguments, first, last, &yes,
+                           &yes_error) ||
+            !JsonLikeSteps(part.otherwise, analysis, arguments, first, last,
+                           &no, &no_error) ||
+            yes_error || no_error || !SameTaggedSteps(yes, no)) {
+          return false;
+        }
+        for (auto &step : yes)
+          AppendTaggedStep(std::move(step), out);
+        continue;
+      }
       if (*choice ? part.HasBodyError() : part.HasOtherwiseError()) {
         *rejected = true;
         return true;
@@ -1019,8 +1059,9 @@ bool JsonLikeSteps(const Parts &parts, const TextFormatAnalysis &analysis,
           !ClassifyTextValueCodec(part, analysis, &step.codec, &error))
         return false;
       AppendTaggedStep(std::move(step), out);
-    } else
+    } else {
       return false;
+    }
   }
   return true;
 }
@@ -1103,9 +1144,9 @@ bool DescribeJsonLike(TextToolFormat *tools,
   append(&three, last);
   if (!SameTaggedSteps(three, expected))
     return false;
-  // Non-mapping history may fail, pass raw arguments, or contain an
-  // unconditional mapping loop. It cannot silently change the call envelope.
-  for (auto domain : {JsonLikeArguments::String, JsonLikeArguments::Null}) {
+  // Parts are specialized for native STRING/mapping calls. Original NULL
+  // history stays in the source renderer; do not replay these Parts as NULL.
+  for (auto domain : {JsonLikeArguments::String}) {
     std::vector<TaggedStep> history;
     bool error = false;
     if (!JsonLikeSteps(tools->call_body, analysis, domain, true, true, &history,
@@ -1845,7 +1886,8 @@ private:
   Value Phi(const Expr &condition, const Value &yes, const Value &no) {
     if (SameExpressionIgnoringLocations(yes.expression, no.expression) &&
         yes.origin == no.origin &&
-        yes.namespace_identity == no.namespace_identity)
+        yes.namespace_identity == no.namespace_identity &&
+        yes.literal_namespace == no.literal_namespace)
       return yes;
     Value value;
     if (yes.namespace_identity == no.namespace_identity)
@@ -2053,6 +2095,36 @@ private:
               b == no.namespace_effects.end() ? effect.previous
                                               : b->second.value),
           effect.previous};
+      auto &joined = out->namespace_effects[key];
+      const auto yes_write =
+          a == yes.namespace_effects.end() ? 0 : a->second.target_write;
+      const auto no_write =
+          b == no.namespace_effects.end() ? 0 : b->second.target_write;
+      joined.target_write = std::max(yes_write, no_write);
+      if (joined.target_write) {
+        const auto total_guard = [&](auto &&self, const Expr &expr) -> bool {
+          const auto kind = expr.kind;
+          const bool simple =
+              kind == Expr::Kind::Name || kind == Expr::Kind::None ||
+              kind == Expr::Kind::Undefined || kind == Expr::Kind::Boolean ||
+              kind == Expr::Kind::String || kind == Expr::Kind::Integer ||
+              (kind == Expr::Kind::Unary && expr.text == "not") ||
+              (kind == Expr::Kind::Binary &&
+               (expr.text == "and" || expr.text == "or" || expr.text == "==" ||
+                expr.text == "!="));
+          return simple &&
+                 std::all_of(expr.args.begin(), expr.args.end(),
+                             [&](const auto &arg) { return self(self, arg); });
+        };
+        if (yes_write != no_write && !total_guard(total_guard, condition))
+          Fail(
+              condition.offset,
+              "literal namespace update has an effectful or unsupported guard");
+        joined.valid = a != yes.namespace_effects.end() &&
+                       b != no.namespace_effects.end() &&
+                       a->second.target_write && b->second.target_write &&
+                       a->second.valid && b->second.valid;
+      }
     }
   }
   std::optional<std::string> Access(const Expr &expression) const {
@@ -2113,18 +2185,17 @@ private:
     return false;
   }
   std::optional<std::string> TargetRole(const Expr &expression,
-                                        std::string_view message) const {
+                                        const Expr &message) const {
     if (expression.kind == Expr::Kind::String)
       return expression.text;
     if (auto member = MemberName(expression);
         member && *member == "role" && !expression.args.empty() &&
-        expression.args[0].kind == Expr::Kind::Name &&
-        expression.args[0].text == message)
+        SameExpressionIgnoringLocations(expression.args[0], message))
       return continuation_mode_ ? "user" : "assistant";
     return std::nullopt;
   }
   std::optional<bool> RoleGuard(const Expr &expression,
-                                std::string_view message) const {
+                                const Expr &message) const {
     if (expression.kind == Expr::Kind::Unary && expression.text == "not" &&
         expression.args.size() == 1) {
       if (auto known = RoleGuard(expression.args[0], message))
@@ -2153,6 +2224,10 @@ private:
         return *a || *b;
     }
     return std::nullopt;
+  }
+  std::optional<bool> RoleGuard(const Expr &expression,
+                                std::string_view message) const {
+    return RoleGuard(expression, Name(std::string(message)));
   }
   void OutputRoots(const std::vector<Node> &nodes, std::set<std::string> *out,
                    std::string_view message = {},
@@ -3229,6 +3304,24 @@ private:
   }
   bool UnsupportedMacroHistoryEffect(std::string_view field,
                                      const HistorySearch &search) {
+    // Recursion alone is not a write. Namespace mutation has static dotted
+    // targets; absence of this key in every macro rules out aliased writes too.
+    bool has_writer = false;
+    for (const auto &[name, definition] : macros_)
+      jinja::VisitSyntax(
+          definition->body,
+          [&](const Node &node) {
+            if (node.kind != Node::Kind::Set &&
+                node.kind != Node::Kind::Capture)
+              return;
+            const auto dot = node.text.find('.');
+            if (dot != std::string::npos &&
+                node.text.substr(dot) == field.substr(field.find('.')))
+              has_writer = true;
+          },
+          [](const Expr &) {});
+    if (!has_writer)
+      return false;
     for (const auto *call : macro_calls_) {
       if (call->offset >= search.loop_end)
         continue;
@@ -3329,6 +3422,21 @@ private:
         return false;
     return true;
   }
+  std::optional<Expr> IndexedMessageSequence(const Node &loop) const {
+    const auto &call = loop.expression;
+    if (loop.predicate || call.kind != Expr::Kind::Call ||
+        call.args.size() != 2 || call.args[0].kind != Expr::Kind::Name ||
+        call.args[0].text != "range" ||
+        std::any_of(call.keywords.begin(), call.keywords.end(),
+                    [](const auto &key) { return !key.empty(); }))
+      return std::nullopt;
+    const auto &count = call.args[1];
+    if (count.kind != Expr::Kind::Filter || count.text != "length" ||
+        count.args.size() != 1 || count.args[0].kind != Expr::Kind::Name ||
+        !MessageSequence(count.args[0]))
+      return std::nullopt;
+    return count.args[0];
+  }
   void FindSearchWrite(const std::vector<Node> &nodes, const Node &loop,
                        bool reversed, HistorySearch *search,
                        std::map<std::string, Expr> aliases = {},
@@ -3343,12 +3451,15 @@ private:
       ordinal.kind = Expr::Kind::GetAttr;
       ordinal.text = "index0";
       ordinal.args.push_back(Name("loop"));
-      message_ordinals[loop.text] =
-          reversed ? MakeBinary("-",
-                                MakeBinary("-", Length(search->sequence),
-                                           MakeInteger(1)),
-                                ordinal)
-                   : ordinal;
+      if (IndexedMessageSequence(loop))
+        aliases[loop.text] = ordinal;
+      else
+        message_ordinals[loop.text] =
+            reversed ? MakeBinary("-",
+                                  MakeBinary("-", Length(search->sequence),
+                                             MakeInteger(1)),
+                                  ordinal)
+                     : ordinal;
     }
     for (const auto &node : nodes) {
       if (node.kind == Node::Kind::Set &&
@@ -3373,6 +3484,19 @@ private:
       if (node.kind != Node::Kind::If)
         continue;
       auto protected_body = protected_ordinals;
+      if (IndexedMessageSequence(loop) && search->flag.empty()) {
+        Expr selected;
+        selected.kind = Expr::Kind::GetItem;
+        selected.args = {search->sequence, Name(loop.text)};
+        // Source-order aliases are checked at the role test, not just by the
+        // index variable's spelling: a rebound index is not the loop ordinal.
+        if (HistoricalOrdinal(Name(loop.text), search->sequence, false,
+                              aliases))
+          if (const auto role = RoleGuard(node.expression, selected);
+              role && !*role)
+            protected_body.push_back(
+                OrdinalExpression(Name(loop.text), aliases));
+      }
       for (const auto &[message, ordinal] : message_ordinals)
         if (const auto role = RoleGuard(node.expression, message);
             role && !*role)
@@ -3455,7 +3579,7 @@ private:
         // calls, including captured writes, are checked by the effect analysis.
         if (node.kind == Node::Kind::Macro)
           continue;
-        if (node.kind == Node::Kind::Set) {
+        if (node.kind == Node::Kind::Set || node.kind == Node::Kind::Capture) {
           writes[node.text].push_back(&node);
           write_guards[&node] = guards;
         }
@@ -3489,7 +3613,12 @@ private:
             if (loop.kind != Node::Kind::For || loop.predicate ||
                 loop.offset <= declaration.offset)
               continue;
-            Expr anchor = loop.expression;
+            const auto indexed = IndexedMessageSequence(loop);
+            if (indexed &&
+                (!writes["range"].empty() || macros_.count("range") ||
+                 !writes["messages"].empty()))
+              continue;
+            Expr anchor = indexed ? *indexed : loop.expression;
             bool reversed = false;
             if (anchor.kind == Expr::Kind::Slice && anchor.args.size() == 4 &&
                 anchor.args[1].kind == Expr::Kind::None &&
@@ -3508,19 +3637,33 @@ private:
                 const auto &update = write->expression;
                 const bool identity = update.kind == Expr::Kind::Name &&
                                       update.text == anchor.text;
+                const bool initial_alias = indexed &&
+                                           write == updates->second.front() &&
+                                           update.kind == Expr::Kind::Name &&
+                                           update.text == "messages";
+                const bool root_prefix =
+                    indexed &&
+                    updates->second.front()->expression.kind ==
+                        Expr::Kind::Name &&
+                    updates->second.front()->expression.text == "messages";
+                const Expr base = root_prefix ? Name("messages") : anchor;
                 const bool nonempty = std::any_of(
                     write_guards[write].begin(), write_guards[write].end(),
                     [&](const Expr &guard) {
-                      return ContainsConjunct(guard, anchor);
+                      return ContainsConjunct(guard, anchor) ||
+                             (root_prefix && ContainsConjunct(guard, base));
                     });
                 const bool prefix_drop =
                     update.kind == Expr::Kind::Slice &&
                     update.args.size() == 4 &&
-                    SameExpressionIgnoringLocations(update.args[0], anchor) &&
+                    (SameExpressionIgnoringLocations(update.args[0], anchor) ||
+                     (root_prefix &&
+                      SameExpressionIgnoringLocations(update.args[0], base))) &&
                     IntegerIs(update.args[1], 1) &&
                     update.args[2].kind == Expr::Kind::None &&
                     update.args[3].kind == Expr::Kind::None && nonempty;
-                if (write->offset >= loop.offset || (!identity && !prefix_drop))
+                if (write->offset >= loop.offset ||
+                    (!identity && !initial_alias && !prefix_drop))
                   same_sequence = false;
               }
             }
@@ -3531,10 +3674,14 @@ private:
             strict.loop_end = loop.end;
             FindSearchWrite(loop.body, loop, reversed, &strict);
             const auto &field_writes = writes[strict.root + "." + strict.index];
+            auto effect_scope = strict;
+            if (indexed)
+              effect_scope.loop_end =
+                  source_.size(); // Reject later captured writes too.
             if (strict.index_write && field_writes.size() == 1 &&
                 field_writes[0] == strict.index_write &&
                 !UnsupportedMacroHistoryEffect(strict.root + "." + strict.index,
-                                               strict))
+                                               effect_scope))
               history_searches_.push_back(std::move(strict));
           }
           continue;
@@ -3999,6 +4146,228 @@ private:
     }
     return result;
   }
+  // turn_environment constructs only these fields (role is the analysis fact).
+  // This is the conceptual new assistant, never an existing history record.
+  bool MissingCompletedMember(const Value &parent, std::string_view member,
+                              const Context &context) {
+    if (parent.origin != Origin::Message || !context.target ||
+        projection_mode_ || context.continued_user || member == "role" ||
+        member == "content" || member == "reasoning_content" ||
+        member == "tool_calls")
+      return false;
+    // Message provenance does not make evaluating a conditional/call inert.
+    // Only direct record aliases can discard an absent-member lookup.
+    if (parent.expression.kind != Expr::Kind::Name)
+      return Fail(parent.expression.offset,
+                  "absent completed member requires a direct message receiver");
+    return true;
+  }
+  bool DirectTarget(const Context &context) const {
+    return context.target && !context.namespace_effects && !projection_mode_ &&
+           !context.continued_user && macro_stack_.empty() &&
+           !context.loops.empty() &&
+           context.loops.back().first == Origin::Messages;
+  }
+  void MarkUnreachable(const std::vector<Node> &nodes, Path *path,
+                       const Context &context) const {
+    if (DirectTarget(context))
+      for (const auto &node : nodes)
+        path->unreachable.push_back({node.offset, node.end});
+  }
+  bool LiteralNamespace(const Node &node, const Path &path) const {
+    const auto &call = node.expression;
+    if (call.kind != Expr::Kind::Call || call.args.empty() ||
+        call.args[0].kind != Expr::Kind::Name ||
+        call.args[0].text != "namespace" ||
+        call.keywords.size() != call.args.size() ||
+        macros_.count("namespace") || path.bindings.count("namespace"))
+      return false;
+    std::set<std::string> fields;
+    for (size_t i = 1; i < call.args.size(); ++i) {
+      const auto kind = call.args[i].kind;
+      if (call.keywords[i].empty() || !fields.insert(call.keywords[i]).second ||
+          (kind != Expr::Kind::None && kind != Expr::Kind::Boolean &&
+           kind != Expr::Kind::Integer && kind != Expr::Kind::String))
+        return false;
+    }
+    return true;
+  }
+  bool NamespaceUnwritten(const Node &constructor, std::string_view member,
+                          const Path &path) const {
+    if (NamespaceEscapes(ast_.body, constructor.text))
+      return false;
+    bool owned = true;
+    jinja::VisitSyntax(
+        ast_.body,
+        [&](const Node &node) {
+          if (node.kind != Node::Kind::Set && node.kind != Node::Kind::Capture)
+            return;
+          if (node.text == constructor.text && &node != &constructor)
+            owned = false;
+          const bool field_write =
+              node.text.compare(0, constructor.text.size() + 1,
+                                constructor.text + ".") == 0;
+          if (field_write)
+            for (const auto &[name, macro] : macros_)
+              if (macro->offset <= node.offset && node.end <= macro->end)
+                owned = false;
+          if (field_write &&
+              std::none_of(path.unreachable.begin(), path.unreachable.end(),
+                           [&](const auto &range) {
+                             return range.begin <= node.offset &&
+                                    node.end <= range.end;
+                           })) {
+            const auto written = node.text.substr(constructor.text.size() + 1);
+            const auto effect =
+                path.namespace_effects.find({constructor.offset, written});
+            // A disjoint write is harmless only when its primitive evaluation
+            // and source guards have already qualified as a literal version.
+            if (written == member || written.find('.') != std::string::npos ||
+                effect == path.namespace_effects.end() ||
+                !effect->second.target_write || !effect->second.valid)
+              owned = false;
+          }
+        },
+        [](const Expr &) {});
+    return owned;
+  }
+  const Node *NamespaceConstructor(size_t identity) const {
+    const Node *result = nullptr;
+    jinja::VisitSyntax(
+        ast_.body,
+        [&](const Node &node) {
+          if (node.offset == identity && node.kind == Node::Kind::Set)
+            result = &node;
+        },
+        [](const Expr &) {});
+    return result;
+  }
+  bool OwnedTargetField(const Node &constructor,
+                        std::string_view member) const {
+    if (NamespaceEscapes(ast_.body, constructor.text))
+      return false;
+    bool owned = true;
+    const auto inspect = [&](auto &&self, const std::vector<Node> &nodes,
+                             bool macro) -> void {
+      for (const auto &node : nodes) {
+        const bool in_macro = macro || node.kind == Node::Kind::Macro;
+        if (!in_macro && &node != &constructor &&
+            (node.kind == Node::Kind::Set || node.kind == Node::Kind::Capture ||
+             node.kind == Node::Kind::For) &&
+            node.text == constructor.text)
+          owned = false;
+        if (!in_macro &&
+            node.text == constructor.text + "." + std::string(member) &&
+            (node.kind != Node::Kind::Set ||
+             (node.expression.kind != Expr::Kind::None &&
+              node.expression.kind != Expr::Kind::Boolean &&
+              node.expression.kind != Expr::Kind::Integer &&
+              node.expression.kind != Expr::Kind::String)))
+          owned = false;
+        if (in_macro && (node.kind == Node::Kind::Set ||
+                         node.kind == Node::Kind::Capture)) {
+          const auto dot = node.text.find('.');
+          if (dot != std::string::npos && node.text.substr(dot + 1) == member)
+            owned = false;
+        }
+        self(self, node.body, in_macro);
+        self(self, node.otherwise, in_macro);
+      }
+    };
+    inspect(inspect, ast_.body, false);
+    return owned;
+  }
+  void TargetFieldWrite(const Node &node, Path *path, const Context &context,
+                        bool invalidate = false) {
+    if (!context.target || context.namespace_effects || projection_mode_ ||
+        context.continued_user)
+      return;
+    const auto dot = node.text.find('.');
+    if (dot == std::string::npos ||
+        node.text.find('.', dot + 1) != std::string::npos)
+      return;
+    const auto root = path->bindings.find(node.text.substr(0, dot));
+    if (root == path->bindings.end() || !root->second.namespace_identity)
+      return;
+    const Node *constructor =
+        NamespaceConstructor(*root->second.namespace_identity);
+    if (!constructor)
+      return;
+    const auto member = node.text.substr(dot + 1);
+    const auto key = std::make_pair(*root->second.namespace_identity, member);
+    const auto prior = path->namespace_effects.find(key);
+    if (context.field_scope == Context::FieldScope::Request &&
+        !root->second.literal_namespace &&
+        (prior == path->namespace_effects.end() || !prior->second.target_write))
+      return;
+    if (!DirectTarget(context) &&
+        (prior == path->namespace_effects.end() || !prior->second.target_write))
+      return;
+    auto &version = path->namespace_effects[key];
+    version.previous = {
+        Origin::Request,
+        jinja::MakeMember(root->second.expression, member.c_str())};
+    version.value = version.previous;
+    version.target_write = node.offset + 1;
+    version.valid = false;
+    const auto kind = node.expression.kind;
+    if (invalidate || !DirectTarget(context) || node.kind != Node::Kind::Set ||
+        !LiteralNamespace(*constructor, *path) ||
+        !OwnedTargetField(*constructor, member) ||
+        (kind != Expr::Kind::None && kind != Expr::Kind::Boolean &&
+         kind != Expr::Kind::Integer && kind != Expr::Kind::String))
+      return;
+    version.value = Resolve(node.expression, *path, context);
+    version.valid = true;
+  }
+  void InvalidateNestedFields(const std::vector<Node> &nodes, Path *path,
+                              const Context &context) {
+    for (const auto &node : nodes) {
+      if (node.kind == Node::Kind::Macro)
+        continue;
+      if (node.kind == Node::Kind::Set || node.kind == Node::Kind::Capture)
+        TargetFieldWrite(node, path, context, true);
+      InvalidateNestedFields(node.body, path, context);
+      InvalidateNestedFields(node.otherwise, path, context);
+    }
+  }
+  bool PrivateStringMacro(const Node &definition, const Bindings &caller,
+                          const Bindings &module) const {
+    if (definition.parameters.size() != 1 || !definition.defaults.empty() ||
+        definition.parameters[0] == "namespace" ||
+        recursive_macros_.count(definition.text) ||
+        caller.count(definition.text) || caller.count("namespace") ||
+        module.count("namespace") || macros_.count("namespace"))
+      return false;
+    std::set<std::string> locals(definition.parameters.begin(),
+                                 definition.parameters.end()),
+        inputs;
+    CaptureInputs(definition.body, &locals, &inputs);
+    for (const auto &input : inputs)
+      if (input != "namespace")
+        return false;
+    const auto private_nodes = [&](auto &&self,
+                                   const std::vector<Node> &body) -> bool {
+      for (const auto &node : body) {
+        if (node.kind == Node::Kind::Macro ||
+            node.kind == Node::Kind::Generation ||
+            ((node.kind == Node::Kind::Set ||
+              node.kind == Node::Kind::Capture ||
+              node.kind == Node::Kind::For) &&
+             (node.text.substr(0, node.text.find_first_of(".,")) ==
+                  "namespace" ||
+              node.text.find(",namespace") != std::string::npos)) ||
+            !self(self, node.body) || !self(self, node.otherwise))
+          return false;
+      }
+      return true;
+    };
+    if (!private_nodes(private_nodes, definition.body))
+      return false;
+    std::vector<const Expr *> calls;
+    GatherCalls(definition.body, &calls);
+    return calls.empty(); // This query includes all nested user-macro calls.
+  }
   Value ResolveOrdinary(const Expr &expr, Path &path, const Context &context) {
     if (expr.kind == Expr::Kind::Name) {
       if (const auto found = path.bindings.find(expr.text);
@@ -4042,6 +4411,33 @@ private:
         return {Origin::Unknown, expr};
       Value parent = Resolve(expr.args[0], path, context);
       auto member = MemberName(expr);
+      if (member && parent.namespace_identity && context.target &&
+          !projection_mode_ && !context.continued_user) {
+        const auto field =
+            path.namespace_effects.find({*parent.namespace_identity, *member});
+        if (field != path.namespace_effects.end() &&
+            field->second.target_write) {
+          if (!DirectTarget(context) || !field->second.valid) {
+            Fail(expr.offset,
+                 "current namespace field has no dominating literal reset");
+            return {Origin::Unknown, expr};
+          }
+          return field->second.value;
+        }
+      }
+      if (member && parent.literal_namespace && DirectTarget(context)) {
+        if (!NamespaceUnwritten(*parent.literal_namespace, *member, path)) {
+          Fail(expr.offset, "namespace field has an unqualified source write");
+          return {Origin::Unknown, expr};
+        }
+        const auto &constructor = parent.literal_namespace->expression;
+        for (size_t i = 1; i < constructor.args.size(); ++i)
+          if (constructor.keywords[i] == *member)
+            return Resolve(constructor.args[i], path, context);
+        Expr missing;
+        missing.kind = Expr::Kind::Undefined;
+        return Resolve(missing, path, context);
+      }
       // A conditional call/function view shares name/arguments, not the
       // containing call's nested function field. Keep that lookup on the
       // actual selected record so definedness guards do not invent it.
@@ -4052,6 +4448,12 @@ private:
         Expr access = expr;
         access.args[0] = std::move(parent.expression);
         return {Origin::Request, std::move(access)};
+      }
+      if (member && MissingCompletedMember(parent, *member, context)) {
+        Expr missing = expr;
+        missing.kind = Expr::Kind::Undefined;
+        missing.args.clear();
+        return Resolve(missing, path, context);
       }
       if (member && parent.origin == Origin::Message) {
         if (*member == "role" && !projection_mode_)
@@ -4070,15 +4472,6 @@ private:
           return absent;
         }
         if (*member == "reasoning" || *member == "thinking") {
-          if (context.target && !projection_mode_ && !context.continued_user) {
-            // The completed-record constructor supplies reasoning_content only.
-            // Historical workers retain their original, independently valued
-            // alias fields; an equal semantic enum is not an aliasing proof.
-            Expr missing = expr;
-            missing.kind = Expr::Kind::Undefined;
-            missing.args.clear();
-            return Resolve(missing, path, context);
-          }
           Expr access = expr;
           access.args[0] = parent.expression;
           return {Origin::Request, std::move(access)};
@@ -4415,29 +4808,51 @@ private:
       }
       if (callee.kind == Expr::Kind::GetAttr && !callee.args.empty()) {
         Value parent = Resolve(callee.args[0], path, context);
+        if (parent.literal_namespace) {
+          // Namespace methods do not acquire dictionary semantics from this
+          // attribute-only literal proof. Keep ordinary native qualification.
+          Expr original = expr;
+          original.args[0].args[0] = parent.expression;
+          return {Origin::Request, std::move(original)};
+        }
         if (callee.text == "get" && expr.args.size() >= 2 &&
             expr.args[1].kind == Expr::Kind::String) {
           if (parent.origin == Origin::Message &&
-              (expr.args[1].text == "thinking" ||
-               expr.args[1].text == "reasoning")) {
+              std::any_of(
+                  expr.keywords.begin(), expr.keywords.end(),
+                  [](const auto &keyword) { return !keyword.empty(); })) {
+            Fail(expr.offset, "message get requires positional arguments");
+            return {Origin::Unknown, expr};
+          }
+          const auto &member = expr.args[1].text;
+          const bool missing = MissingCompletedMember(parent, member, context);
+          const bool historical_alias =
+              parent.origin == Origin::Message &&
+              (member == "thinking" || member == "reasoning");
+          if (missing || historical_alias) {
             if (expr.args.size() != 2) {
               Fail(
                   expr.offset,
-                  "defaulted reasoning field lookup is unsupported in format analysis");
+                  "defaulted reasoning field lookup or absent completed member is unsupported in format analysis");
               return {Origin::Unknown, expr};
             }
-            if (context.target && !projection_mode_ &&
-                !context.continued_user) {
-              // dict.get without a default returns defined None, unlike a
-              // missing attribute's Undefined. Both remain false in an OR.
-              Expr missing = expr;
-              missing.kind = Expr::Kind::None;
-              missing.args.clear();
-              Value value{Origin::Request, std::move(missing)};
+            if (missing) {
+              // No-default dict.get returns defined None, not Undefined.
+              Expr absent = expr;
+              absent.kind = Expr::Kind::None;
+              absent.args.clear();
+              Value value{Origin::Request, std::move(absent)};
               value.defined = true;
               value.truth = false;
               return value;
             }
+            Expr lookup = expr;
+            lookup.args[0].args[0] = parent.expression;
+            return {Origin::Request, std::move(lookup)};
+          }
+          if (parent.origin == Origin::Message && member != "role" &&
+              member != "content" && member != "reasoning_content" &&
+              member != "tool_calls") {
             Expr lookup = expr;
             lookup.args[0].args[0] = parent.expression;
             return {Origin::Request, std::move(lookup)};
@@ -4535,16 +4950,24 @@ private:
         else if (selected == domain)
           known = true;
       }
-      if (known)
-        return Constant(*known, expr);
+      if (known) {
+        auto result = Constant(*known, expr);
+        result.explicit_argument_string = *known && expr.text == "string" &&
+                                          subject.origin == Origin::Arguments &&
+                                          DirectSemantic(subject);
+        return result;
+      }
       Expr rebuilt = expr;
       rebuilt.args[0] = subject.expression;
       return {Origin::Request, std::move(rebuilt)};
     }
     if (expr.kind == Expr::Kind::Unary && !expr.args.empty()) {
       Value value = Resolve(expr.args[0], path, context);
-      if (expr.text == "not" && Truth(value))
-        return Constant(!*Truth(value), expr);
+      if (expr.text == "not" && Truth(value)) {
+        auto result = Constant(!*Truth(value), expr);
+        result.explicit_argument_string = value.explicit_argument_string;
+        return result;
+      }
       Value result{Origin::Request, MakeUnary(expr.text, value.expression)};
       if (expr.text == "not" && value.retention) {
         result.retention = value.retention;
@@ -4926,6 +5349,25 @@ private:
             macro_stack_.erase(name);
             return {std::move(path)};
           }
+        }
+        if (!projection_mode_ && context.target && !context.continued_user &&
+            expression.args.size() == 2 && subject != path.bindings.end() &&
+            DirectSemantic(subject->second) &&
+            (subject->second.origin == Origin::Content ||
+             subject->second.origin == Origin::Reasoning) &&
+            Domain(subject->second.origin, path) == 4 &&
+            PrivateStringMacro(definition, prior_bindings,
+                               path.module_bindings)) {
+          // Native Jinja owns this private STRING transform. Preserve its call,
+          // not a second interpretation of its loops or mutable local values.
+          TextFormatPart part;
+          part.capture = *Capture(subject->second.origin);
+          part.source = Range(expression);
+          part.value_expression = std::move(invocation);
+          path.bindings = prior_bindings;
+          Append(&path.parts, std::move(part));
+          macro_stack_.erase(name);
+          return {std::move(path)};
         }
         Context macro_context = context;
         macro_context.failing_loop.reset();
@@ -5643,6 +6085,7 @@ private:
             next.push_back(std::move(item));
           }
         } else if (node.kind == Node::Kind::Capture) {
+          TargetFieldWrite(node, &path, context, true);
           if (!context.namespace_effects &&
               RequestCapture(node, path, context)) {
             opaque_request_captures_.insert(node.offset);
@@ -5699,6 +6142,20 @@ private:
           path.bindings[node.text] = std::move(value);
           next.push_back(std::move(path));
         } else if (node.kind == Node::Kind::Set) {
+          TargetFieldWrite(node, &path, context);
+          if (DirectTarget(context) &&
+              node.text.find('.') == std::string::npos &&
+              std::any_of(path.namespace_effects.begin(),
+                          path.namespace_effects.end(), [&](const auto &field) {
+                            const auto *constructor =
+                                NamespaceConstructor(field.first.first);
+                            return field.second.target_write && constructor &&
+                                   constructor->text == node.text;
+                          })) {
+            Fail(node.offset,
+                 "current namespace binding is rebound after literal reset");
+            continue;
+          }
           if (node.text.find('.') != std::string::npos &&
               !RecordTargetRegion(context, node.offset, false))
             continue;
@@ -5742,6 +6199,8 @@ private:
             value.expression = Name(node.text, {node.offset, node.end});
             value.namespace_identity = node.offset;
           }
+          if (DirectTarget(context) && LiteralNamespace(node, path))
+            value.literal_namespace = &node;
           if (projection_mode_ && node.expression.kind == Expr::Kind::Call &&
               !node.expression.args.empty() &&
               node.expression.args[0].kind == Expr::Kind::Name &&
@@ -5789,13 +6248,31 @@ private:
                   "a401 completion cannot snapshot divergent last-sensitive source predicates";
           }
           if (Truth(condition)) {
+            MarkUnreachable(*Truth(condition) ? node.otherwise : node.body,
+                            &path, context);
+            const auto prior_parts = path.parts.size();
             auto branch = Walk(*Truth(condition) ? node.body : node.otherwise,
                                {std::move(path)}, context);
-            for (auto &item : branch)
+            const auto mark_string = [&](auto &&self,
+                                         TextFormatPart &part) -> void {
+              if (part.capture == TextCapture::Arguments)
+                part.explicit_argument_string = true;
+              for (auto &child : part.body)
+                self(self, child);
+              for (auto &child : part.otherwise)
+                self(self, child);
+            };
+            for (auto &item : branch) {
+              if (condition.explicit_argument_string)
+                for (size_t i = prior_parts; i < item.parts.size(); ++i)
+                  mark_string(mark_string, item.parts[i]);
               next.push_back(std::move(item));
+            }
           } else {
             // Future value predicates are parser choices, not request routes.
             Path yes_path = path, no_path = path;
+            MarkUnreachable(node.otherwise, &yes_path, context);
+            MarkUnreachable(node.body, &no_path, context);
             yes_path.parts.clear();
             no_path.parts.clear();
             if (Future(condition.expression)) {
@@ -5807,6 +6284,10 @@ private:
             }
             const auto arm_context = [&](const std::vector<Node> &arm) {
               Context result = context;
+              if (Future(condition.expression))
+                result.field_scope = Context::FieldScope::Future;
+              else if (result.field_scope == Context::FieldScope::Direct)
+                result.field_scope = Context::FieldScope::Request;
               result.failing_loop.reset();
               if (context.allow_statement_errors && !projection_mode_ &&
                   Future(condition.expression) && !arm.empty() &&
@@ -5839,6 +6320,14 @@ private:
               JoinBindings(condition.expression, yes[0].bindings,
                            no[0].bindings, &path.bindings, false, node.offset);
               JoinNamespaceEffects(condition.expression, yes[0], no[0], &path);
+              path.unreachable.clear();
+              for (const auto &range : yes[0].unreachable)
+                for (const auto &other : no[0].unreachable) {
+                  const auto begin = std::max(range.begin, other.begin);
+                  const auto end = std::min(range.end, other.end);
+                  if (begin < end)
+                    path.unreachable.push_back({begin, end});
+                }
               path.adaptation.arguments_need_mapping |=
                   yes[0].adaptation.arguments_need_mapping ||
                   no[0].adaptation.arguments_need_mapping;
@@ -5869,6 +6358,23 @@ private:
           if (node.text.find(',') != std::string::npos)
             iteration_context.argument_iteration = &node.expression;
           Value sequence = Resolve(node.expression, path, iteration_context);
+          const auto &range = sequence.expression;
+          if (context.target && !projection_mode_ && !context.continued_user &&
+              range.kind == Expr::Kind::Call && range.args.size() == 3 &&
+              range.args[0].kind == Expr::Kind::Name &&
+              range.args[0].text == "range" && !path.bindings.count("range") &&
+              !macros_.count("range") &&
+              std::none_of(range.keywords.begin(), range.keywords.end(),
+                           [](const auto &key) { return !key.empty(); }) &&
+              CountComparison("==", range.args[1], range.args[2]) == true) {
+            // Equal, source-count-only bounds cannot iterate or have effects.
+            // In particular, nothing follows the current final assistant.
+            MarkUnreachable(node.body, &path, context);
+            auto empty = Walk(node.otherwise, {std::move(path)}, context);
+            for (auto &item : empty)
+              next.push_back(std::move(item));
+            continue;
+          }
           if (context.allow_statement_errors && !projection_mode_ &&
               context.failing_loop == node.offset && DirectSemantic(sequence) &&
               Domain(sequence.origin, path) == 2) {
@@ -5901,6 +6407,8 @@ private:
             next.push_back(std::move(path));
             continue;
           }
+          InvalidateNestedFields(node.body, &path, context);
+          InvalidateNestedFields(node.otherwise, &path, context);
           Context nested = context;
           nested.failing_loop.reset();
           nested.allow_statement_errors = false;
@@ -6282,6 +6790,13 @@ private:
           }
           Context context;
           context.target = true;
+          for (auto it = path.namespace_effects.begin();
+               it != path.namespace_effects.end();) {
+            if (it->second.target_write)
+              it = path.namespace_effects.erase(it);
+            else
+              ++it;
+          }
           context.continued_user = continuation_mode_;
           context.target_sequence = sequence.sequence;
           context.target_loop = node.offset;
@@ -6573,6 +7088,20 @@ private:
     if (square != std::string_view::npos &&
         (begin == std::string_view::npos || square < begin))
       begin = square;
+    // Source literal pairs may put the slash-like pipe after the close name.
+    // Require a complete, nonempty single name; the opener must match below.
+    for (size_t at = after.find_first_of("<["); at != std::string_view::npos;
+         at = after.find_first_of("<[", at + 1)) {
+      const auto end = after.find(after[at] == '<' ? '>' : ']', at + 1);
+      if (end != std::string_view::npos && end > at + 2 &&
+          after[end - 1] == '|' && after[at + 1] != '|' &&
+          after[at + 1] != '/' &&
+          std::none_of(
+              after.begin() + at + 1, after.begin() + end - 1,
+              [](char c) { return TaggedSpace(c) || c == '<' || c == '['; }) &&
+          (begin == std::string_view::npos || at < begin))
+        begin = at;
+    }
     if (begin == std::string_view::npos)
       return {};
     const char terminator = after[begin] == '[' ? ']' : '>';
@@ -6583,8 +7112,17 @@ private:
   }
   std::string ReasoningOpen(std::string_view before,
                             std::string_view close) const {
-    if (close.size() < 4 || close[1] != '/')
+    if (close.size() < 4)
       return {};
+    if (close[1] != '/') {
+      if (close[close.size() - 2] != '|')
+        return {};
+      const auto open = std::string(1, close[0]) + "|" +
+                        std::string(close.substr(1, close.size() - 3)) +
+                        close.back();
+      return before.rfind(open) == std::string_view::npos ? std::string()
+                                                          : open;
+    }
     std::string prefix(1, close[0]);
     prefix += close.substr(2, close.size() - 3);
     const auto begin = before.rfind(prefix);
@@ -6665,6 +7203,54 @@ private:
       }
     }
     return result;
+  }
+  enum class SuffixBoundary { Open, Body, Reasoning };
+  using SuffixState = std::pair<std::string, SuffixBoundary>;
+  std::set<SuffixState> FrameEndings(const Parts &parts) {
+    std::set<SuffixState> states{{"", SuffixBoundary::Open}};
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+      const auto &part = *it;
+      if (std::none_of(states.begin(), states.end(), [](const auto &state) {
+            return state.second == SuffixBoundary::Open;
+          }))
+        break;
+      std::set<SuffixState> branches;
+      if (part.capture == TextCapture::Choice) {
+        for (bool body : {true, false}) {
+          if (body ? part.HasBodyError() : part.HasOtherwiseError())
+            continue;
+          const auto ends = FrameEndings(body ? part.body : part.otherwise);
+          branches.insert(ends.begin(), ends.end());
+        }
+      }
+      std::set<SuffixState> next;
+      for (const auto &[tail, boundary] : states) {
+        if (boundary != SuffixBoundary::Open)
+          next.emplace(tail, boundary);
+        else if (part.capture == TextCapture::Literal)
+          next.emplace(part.literal + tail, SuffixBoundary::Open);
+        else if (part.capture == TextCapture::Choice) {
+          for (const auto &[prefix, boundary] : branches) {
+            next.emplace(prefix + tail, boundary);
+            if (next.size() > 1024)
+              break;
+          }
+        } else {
+          // An Expression body can precede a transform. Without a byte-identity
+          // proof it is opaque, just like any other emitted semantic payload.
+          next.emplace(tail, part.capture == TextCapture::Reasoning
+                                 ? SuffixBoundary::Reasoning
+                                 : SuffixBoundary::Body);
+        }
+        if (next.size() > 1024) {
+          Fail(part.source.begin,
+               "too many distinct literal assistant endings");
+          return {};
+        }
+      }
+      states = std::move(next);
+    }
+    return states;
   }
   std::string Trailing(const Parts &parts, bool ordinary_content = false) {
     std::string result;
@@ -6830,6 +7416,23 @@ private:
     }
     out->assistant_header = std::move(leading);
     out->frame_suffix = Trailing(parts);
+    std::set<std::string> endings;
+    for (const auto &[bytes, boundary] : FrameEndings(parts)) {
+      auto ending = bytes;
+      const auto prefix =
+          boundary == SuffixBoundary::Open ? out->assistant_header
+          : boundary == SuffixBoundary::Reasoning
+              ? out->reasoning_before_close + out->reasoning_close
+              : std::string();
+      // A wholly literal empty-body route still contains its opening header;
+      // a reasoning boundary still owns its explicit body-close delimiter.
+      if (!prefix.empty() && ending.compare(0, prefix.size(), prefix) == 0)
+        ending.erase(0, prefix.size());
+      endings.insert(std::move(ending));
+    }
+    if (failed_)
+      return false;
+    out->frame_endings.assign(endings.begin(), endings.end());
     const auto *calls = FindCapture(parts, TextCapture::RepeatCalls);
     if (!calls) {
       out->ambiguous_bare_json_tools =
@@ -7078,6 +7681,10 @@ private:
       to->assistant_header = from.assistant_header;
     if (to->frame_suffix.empty())
       to->frame_suffix = from.frame_suffix;
+    std::set<std::string> endings(to->frame_endings.begin(),
+                                  to->frame_endings.end());
+    endings.insert(from.frame_endings.begin(), from.frame_endings.end());
+    to->frame_endings.assign(endings.begin(), endings.end());
     to->evidence.insert(to->evidence.end(), from.evidence.begin(),
                         from.evidence.end());
     return true;

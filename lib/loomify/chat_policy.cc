@@ -52,7 +52,8 @@ bool PrepareGeneratedText(
   std::vector<std::string> frame_suffixes;
   frame_suffixes.reserve(analyzed.format.alternatives.size());
   for (const auto &format : analyzed.format.alternatives)
-    frame_suffixes.push_back(format.frame_suffix);
+    frame_suffixes.insert(frame_suffixes.end(), format.frame_endings.begin(),
+                          format.frame_endings.end());
   BoundTokenPolicy tokens;
   // The output parsers consume marker bytes, not individual token IDs. They
   // impose no additional atomic-token requirements on template literals.
@@ -66,7 +67,9 @@ bool PrepareGeneratedText(
                          token_bindings.global_names().end());
   jinja::GeneratedTemplate combined;
   if (!hrx::text::serve::ComposeTextControl(
-          *source, analyzed, globals, protected_names, tokens.terminal.piece,
+          *source, analyzed, globals, protected_names,
+          tokens.common_frame_terminal ? std::string_view(tokens.terminal.piece)
+                                       : std::string_view(),
           &combined, &diagnostic))
     return TemplateError(diagnostic, error);
 

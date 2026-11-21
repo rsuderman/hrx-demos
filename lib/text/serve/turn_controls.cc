@@ -212,6 +212,7 @@ bool TurnPartsSame(const TurnParts &a, const TurnParts &b) {
     return false;
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].capture != b[i].capture || a[i].literal != b[i].literal ||
+        a[i].explicit_argument_string != b[i].explicit_argument_string ||
         !TurnSame(a[i].predicate, b[i].predicate) ||
         !TurnSame(a[i].value_expression, b[i].value_expression) ||
         !TurnSame(a[i].body_error, b[i].body_error) ||
@@ -534,6 +535,8 @@ bool TurnObservesArgumentString(const TurnParts &parts,
       negated = true;
       test = &test->args[0];
     }
+    if (part.capture == TextCapture::Arguments && part.explicit_argument_string)
+      return true;
     if (test->kind == Expr::Kind::Test && test->text == "string" &&
         test->args.size() == 1) {
       const auto &subject = test->args[0];
@@ -884,12 +887,10 @@ bool TurnAbsentRoute(const std::vector<Expr> &guards,
 }
 } // namespace
 
-bool internal::EmitTextTurnControls(const SourceTemplate &unit,
-                                    const GeneratedTemplate &input,
-                                    const TextFormatAnalysis &analysis,
-                                    const TextFormatBindings &bindings,
-                                    TextTurnControls *out,
-                                    Diagnostic *diagnostic) {
+bool internal::EmitTextTurnControls(
+    const SourceTemplate &unit, const GeneratedTemplate &input,
+    const TextFormatAnalysis &analysis, const TextFormatBindings &bindings,
+    TextTurnControls *out, Diagnostic *diagnostic, bool allow_terminal_reuse) {
   const auto source = unit.source(), name = unit.source_name();
   if (!out || analysis.alternatives.empty())
     return Fail(source, name, 0,
@@ -1353,13 +1354,18 @@ func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buf
   %empty_terminal = func.call @text.equal(%terminal, %empty) : (buffer, buffer) -> (i1)
   %true = scalar.constant true : i1
   %has_terminal = scalar.xori %empty_terminal, %true : i1
+)";
+  code += std::string("  %reuse_allowed = scalar.constant ") +
+          (allow_terminal_reuse ? "true" : "false") + " : i1\n";
+  code += R"(
+  %usable_terminal = scalar.andi %has_terminal, %reuse_allowed : i1
   %mask = scalar.constant 8 : i64
   %reflow = scalar.andi %initial_state, %mask : i64
   %zero = scalar.constant 0 : i64
   %stable = scalar.cmpi eq, %reflow, %zero : i64
   %same = scalar.andi %exact, %visible : i1
   %plain = scalar.andi %no_reason, %no_tools : i1
-  %terminal_ok = scalar.andi %has_terminal, %stable : i1
+  %terminal_ok = scalar.andi %usable_terminal, %stable : i1
   %eligible = scalar.andi %same, %plain : i1
   %candidate = scalar.andi %eligible, %terminal_ok : i1
   %candidate32 = scalar.extui %candidate : i1 to i32
@@ -1443,12 +1449,13 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
 bool EmitTextTurnControls(std::string_view source, std::string_view source_name,
                           const TextFormatAnalysis &analysis,
                           const TextFormatBindings &bindings,
-                          TextTurnControls *out, Diagnostic *diagnostic) {
+                          TextTurnControls *out, Diagnostic *diagnostic,
+                          bool allow_terminal_reuse) {
   std::unique_ptr<SourceTemplate> unit;
   GeneratedTemplate input;
   return SourceTemplate::Parse(source, source_name, &unit, diagnostic) &&
          hrx::jinja::internal::CompileTemplate(*unit, &input, diagnostic) &&
          internal::EmitTextTurnControls(*unit, input, analysis, bindings, out,
-                                        diagnostic);
+                                        diagnostic, allow_terminal_reuse);
 }
 } // namespace hrx::text::serve

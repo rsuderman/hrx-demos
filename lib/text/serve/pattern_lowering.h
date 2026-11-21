@@ -35,6 +35,7 @@ private:
     std::string value;
     bool loop = false;
   };
+  bool RetainMacroDeclarations(jinja::Template *out, std::string *error);
   std::string Fresh(const char *suffix);
   bool Semantic(analysis::TextCapture capture, const Context &context,
                 jinja::Expr *out);

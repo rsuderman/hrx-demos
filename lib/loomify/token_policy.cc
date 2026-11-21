@@ -110,6 +110,14 @@ std::string GlobalRole(std::string_view name) {
 bool OnlyFrameWhitespace(std::string_view bytes) {
   return bytes.find_first_not_of(" \t\r\n\f\v") == std::string_view::npos;
 }
+std::optional<size_t> TerminalTail(std::string_view suffix,
+                                   std::string_view piece) {
+  const auto at = suffix.rfind(piece);
+  if (piece.empty() || at == std::string_view::npos ||
+      !OnlyFrameWhitespace(suffix.substr(at + piece.size())))
+    return std::nullopt;
+  return at;
+}
 } // namespace
 bool PrepareTokenBindings(const std::vector<std::string> &external_names,
                           const model::TextMetadata &text,
@@ -190,10 +198,9 @@ bool FinalizeTokenPolicy(
     return Fail(error, "generated text requires bounded GGUF vocabulary");
   const auto *vocab = iree_tokenizer_vocab(prepared.impl_->tokenizer.get());
   std::optional<TokenIdentity> declared_eos;
-  if (std::find(frame_suffixes.begin(), frame_suffixes.end(), "") !=
-      frame_suffixes.end()) {
-    // A stop need not be rendered by the template. Only an exactly empty
-    // suffix uses this declaration; nonempty framing still proves its stop.
+  const auto resolve_declared_eos = [&]() -> bool {
+    // Resolve an unrendered stop from its declared role, never an arbitrary
+    // representative of heterogeneous canonical chat closures.
     constexpr auto key = "tokenizer.ggml.eos_token_id";
     for (const auto &issue : text.token_issues)
       if (issue.source_key == key)
@@ -212,7 +219,12 @@ bool FinalizeTokenPolicy(
     if (!CheckNative(vocab, identity, error))
       return false;
     declared_eos = std::move(identity);
-  }
+    return true;
+  };
+  if (std::find(frame_suffixes.begin(), frame_suffixes.end(), "") !=
+          frame_suffixes.end() &&
+      !resolve_declared_eos())
+    return false;
   std::vector<std::optional<TokenIdentity>> terminals(frame_suffixes.size());
   std::map<std::string, TokenIdentity> markers;
   const std::set<std::string> requested(required_atomic_markers.begin(),
@@ -226,10 +238,7 @@ bool FinalizeTokenPolicy(
                 declared_eos && piece == declared_eos->piece;
             bool terminal_candidate = declared_candidate;
             for (const auto &suffix : frame_suffixes)
-              terminal_candidate |=
-                  suffix.compare(0, piece.size(), piece) == 0 &&
-                  OnlyFrameWhitespace(
-                      std::string_view(suffix).substr(piece.size()));
+              terminal_candidate |= TerminalTail(suffix, piece).has_value();
             if (!terminal_candidate && !requested.count(std::string(piece)))
               return true;
             if (id > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
@@ -256,16 +265,23 @@ bool FinalizeTokenPolicy(
               return false;
             for (size_t i = 0; i < frame_suffixes.size(); ++i) {
               const auto &suffix = frame_suffixes[i];
-              if (!(suffix.empty() && declared_candidate) &&
-                  (suffix.compare(0, piece.size(), piece) != 0 ||
-                   !OnlyFrameWhitespace(
-                       std::string_view(suffix).substr(piece.size()))))
+              const auto at = suffix.empty() ? (declared_candidate
+                                                    ? std::optional<size_t>(0)
+                                                    : std::nullopt)
+                                             : TerminalTail(suffix, piece);
+              if (!at)
                 continue;
               auto &selected = terminals[i];
-              if (selected && selected->piece.size() == piece.size())
+              const auto prior =
+                  selected && !suffix.empty()
+                      ? TerminalTail(suffix, selected->piece).value()
+                      : 0;
+              if (selected && prior == *at &&
+                  selected->piece.size() == piece.size())
                 return Fail(issue, "ambiguous GGUF assistant terminal " +
                                        identity.piece);
-              if (!selected || selected->piece.size() < piece.size())
+              if (!selected || *at < prior ||
+                  (*at == prior && selected->piece.size() < piece.size()))
                 selected = identity;
             }
             return true;
@@ -285,8 +301,7 @@ bool FinalizeTokenPolicy(
       policy.terminal = *terminal;
     else if (policy.terminal.id != terminal->id ||
              policy.terminal.piece != terminal->piece)
-      return Fail(error,
-                  "analyzed assistant alternatives have different terminals");
+      policy.common_frame_terminal = false;
   }
   if (publication) {
     if (publication->raw_stops.empty() ||
@@ -296,10 +311,18 @@ bool FinalizeTokenPolicy(
       if (!CheckNative(vocab, token, error))
         return false;
     const auto &terminal = publication->raw_stops[publication->terminal_index];
-    if (policy.terminal.id != terminal.id ||
-        policy.terminal.piece != terminal.piece)
+    if (policy.common_frame_terminal &&
+        (policy.terminal.id != terminal.id ||
+         policy.terminal.piece != terminal.piece))
       return Fail(error, "package terminal differs from numerical publication");
+    policy.terminal = terminal;
+  } else if (!policy.common_frame_terminal) {
+    if (!declared_eos && !resolve_declared_eos())
+      return false;
+    policy.terminal = *declared_eos;
   }
+  // Bootstrap still receives a real EOS. Only optional text closure reuse is
+  // disabled by the caller when canonical source endings are heterogeneous.
   policy.text_source = EmitTerminalMarkerSource(policy.terminal.piece);
   policy.text_source +=
       "func.def public @loomify.tokens.vocabulary_size() -> (i64) {\n"

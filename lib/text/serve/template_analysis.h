@@ -77,14 +77,16 @@ bool AnalyzeTemplate(std::string_view source, std::string_view source_name,
 bool EmitTextTurnControls(std::string_view source, std::string_view source_name,
                           const analysis::TextFormatAnalysis &analysis,
                           const analysis::TextFormatBindings &bindings,
-                          TextTurnControls *out, jinja::Diagnostic *diagnostic);
+                          TextTurnControls *out, jinja::Diagnostic *diagnostic,
+                          bool allow_terminal_reuse = true);
 
 namespace internal {
 bool EmitTextTurnControls(const jinja::SourceTemplate &source,
                           const jinja::GeneratedTemplate &input,
                           const analysis::TextFormatAnalysis &analysis,
                           const analysis::TextFormatBindings &bindings,
-                          TextTurnControls *out, jinja::Diagnostic *diagnostic);
+                          TextTurnControls *out, jinja::Diagnostic *diagnostic,
+                          bool allow_terminal_reuse = true);
 // Package preparation shares the original source owner across all consumers.
 // Returned products remain independent of that owner's lifetime.
 bool AnalyzeTemplate(const jinja::SourceTemplate &source,

@@ -754,11 +754,61 @@ TEST_F(TokenPolicyTest, EmptyAssistantSuffixUsesUnconsumedDeclaredEos) {
   EXPECT_NE(error.find("differs from numerical publication"),
             std::string::npos);
   EXPECT_EQ(bound.text_source, "prior");
-  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, {},
-                                   {"", "<|eom_id|>"}, {}, &bound, &error));
-  EXPECT_NE(error.find("different terminals"), std::string::npos);
-  EXPECT_EQ(bound.text_source, "prior");
+  ASSERT_TRUE(FinalizeTokenPolicy(file.get(), prepared, text, {},
+                                  {"", "<|eom_id|>"}, {}, &bound, &error))
+      << error;
+  EXPECT_FALSE(bound.common_frame_terminal);
+  EXPECT_EQ(bound.terminal.id, 4);
+  EXPECT_EQ(bound.terminal.piece, "<|eot_id|>");
+  EXPECT_EQ(bound.text_source.find(EmitTerminalMarkerSource("<|eot_id|>")), 0u);
 }
+TEST_F(TokenPolicyTest, FutureChoiceEndingsKeepNumericalRuntimeIdentity) {
+  Open();
+  const ChatTemplateSelection selected{
+      "future-frame-endings",
+      {},
+      "{% for m in messages %}{% if m.role=='assistant' %}<assistant>{{ m.content }}"
+      "{% if m.tool_calls %}<|eom_id|>{% else %}<|eot_id|>{% endif %}"
+      "{% else %}{{ m.content }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}<assistant>{% endif %}"};
+  const PublicationTokenFacts publication{{{2, "<|end_of_text|>"}}, 0, {}};
+  for (bool bytecode : {false, true}) {
+    PreparedTextControl prepared;
+    ASSERT_TRUE(PrepareGeneratedText(selected, file.get(), text, publication,
+                                     Json(), PreparationOptions(bytecode),
+                                     &prepared, &error))
+        << error;
+    EXPECT_EQ(
+        prepared.token_source.find(EmitTerminalMarkerSource("<|end_of_text|>")),
+        0u);
+    EXPECT_NE(prepared.source.find("%reuse_allowed = scalar.constant false"),
+              std::string::npos);
+  }
+}
+
+TEST_F(TokenPolicyTest, MixedCanonicalEndsKeepRuntimePublicationIdentity) {
+  Open();
+  PreparedTokenBindings prepared;
+  ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &prepared, &error));
+  const PublicationTokenFacts publication{{{2, "<|end_of_text|>"}}, 0, {}};
+  BoundTokenPolicy bound;
+  ASSERT_TRUE(FinalizeTokenPolicy(file.get(), prepared, text, publication,
+                                  {"<|eom_id|>", "<|eot_id|>"}, {}, &bound,
+                                  &error))
+      << error;
+  EXPECT_FALSE(bound.common_frame_terminal);
+  EXPECT_EQ(bound.terminal.id, 2);
+  EXPECT_EQ(bound.terminal.piece, "<|end_of_text|>");
+  EXPECT_EQ(bound.text_source.find(EmitTerminalMarkerSource("<|end_of_text|>")),
+            0u);
+  bound.text_source = "unchanged";
+  const PublicationTokenFacts wrong{{{4, "<|end_of_text|>"}}, 0, {}};
+  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, wrong,
+                                   {"<|eom_id|>", "<|eot_id|>"}, {}, &bound,
+                                   &error));
+  EXPECT_EQ(bound.text_source, "unchanged");
+}
+
 TEST_F(TokenPolicyTest, EmptyAssistantSuffixRejectsInvalidDeclaredEos) {
   for (int invalid = 0; invalid < 8; ++invalid) {
     SCOPED_TRACE(invalid);
@@ -851,18 +901,14 @@ TEST_F(TokenPolicyTest, EmptyAssistantSuffixPreservesInitialPromptAndTokenIds) {
     }
   }
 }
-TEST_F(TokenPolicyTest, AnalyzedFrameMustResolveOneSharedNativeTerminal) {
+TEST_F(TokenPolicyTest, AnalyzedFramesRejectUnresolvableTerminals) {
   Open();
   PreparedTokenBindings prepared;
   ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &prepared, &error));
   BoundTokenPolicy bound;
   bound.text_source = "prior";
   for (const std::vector<std::string> suffixes :
-       {std::vector<std::string>{},
-        {" "},
-        {"a"},
-        {"<|eot_id|>extra"},
-        {"<|eot_id|>", "<|eom_id|>"}}) {
+       {std::vector<std::string>{}, {" "}, {"a"}, {"<|eot_id|>extra"}}) {
     EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, {}, suffixes,
                                      {}, &bound, &error));
     EXPECT_EQ(bound.text_source, "prior");
@@ -873,6 +919,25 @@ TEST_F(TokenPolicyTest, AnalyzedFrameMustResolveOneSharedNativeTerminal) {
   EXPECT_FALSE(FinalizeTokenPolicy(file.get(), empty, text, {}, {"<|eot_id|>"},
                                    {}, &bound, &error));
 }
+TEST_F(TokenPolicyTest, LiteralBodyFramingPrecedesValidatedTerminal) {
+  Open();
+  PreparedTokenBindings prepared;
+  ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &prepared, &error));
+  BoundTokenPolicy bound;
+  ASSERT_TRUE(FinalizeTokenPolicy(file.get(), prepared, text, {},
+                                  {"<reason-close>body-footer<|eot_id|>\n"}, {},
+                                  &bound, &error))
+      << error;
+  EXPECT_EQ(bound.terminal.id, 4);
+  EXPECT_EQ(bound.terminal.piece, "<|eot_id|>");
+  const PublicationTokenFacts conflicting{{{2, "<|end_of_text|>"}}, 0, {}};
+  bound.text_source = "unchanged";
+  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, conflicting,
+                                   {"<reason-close>body-footer<|eot_id|>\n"},
+                                   {}, &bound, &error));
+  EXPECT_EQ(bound.text_source, "unchanged");
+}
+
 TEST_F(TokenPolicyTest, AnalyzedFrameChoosesLongestSpecialPrefix) {
   Open(false, true, false, {}, false, false, false, false, false,
        "<|eot_id|> ");

@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1621,7 +1622,7 @@ TEST(TextFormatAnalysisTest,
 }
 
 TEST(TextFormatAnalysisTest, DefaultedReasoningLookupPreservesFailureOutput) {
-  for (const char *field : {"thinking", "reasoning"}) {
+  for (const char *field : {"thinking", "reasoning", "auxiliary_data"}) {
     const auto source = Frame("{% set r=m.get('" + std::string(field) +
                               "', 'fallback') %}{{ r }}{{ m.content }}");
     TextFormatAnalysis result;
@@ -1672,9 +1673,295 @@ TEST(TextFormatAnalysisTest, MissingHistoricalReasoningGetRemainsDefinedNone) {
   }
 }
 
+TEST(TextFormatAnalysisTest, FrameEndingsPreserveChoicesAndOpaqueTransforms) {
+  const std::vector<std::pair<std::string, std::set<std::string>>> cases = {
+      {"{{ m.content }}{% if m.tool_calls %}<wait>{% else %}<end>{% endif %}",
+       {"<wait>", "<end>"}},
+      {"{{ m.content }}<end>{% if m.tool_calls %}{% else %}{{ '\\n' }}{% endif %}",
+       {"<end>", "<end>\n"}},
+      {"{{ m.content }}{% if m.tool_calls %}{{ raise_exception('no calls') }}"
+       "{% else %}<end>{% endif %}",
+       {"<end>"}},
+      {"{{ (m.content+' ')|trim }}", {""}},
+      {"{% if m.reasoning_content %}<reason>{{ m.reasoning_content }}</reason>{% endif %}"
+       "{% if m.content %}{{ m.content }}{% endif %}<end>",
+       {"<end>"}}};
+  for (const auto &[body, expected] : cases) {
+    const auto source =
+        "{% for m in messages %}{% if m.role=='assistant' %}<turn>" + body +
+        "{% endif %}{% endfor %}{% if add_generation_prompt %}<turn>{% endif %}";
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "frame-endings.jinja", {}, &analysis,
+                                  &diagnostic))
+        << body << ": " << diagnostic.message;
+    std::set<std::string> actual;
+    for (const auto &format : analysis.alternatives)
+      actual.insert(format.frame_endings.begin(), format.frame_endings.end());
+    EXPECT_EQ(actual, expected) << body;
+  }
+}
+
+TEST(TextFormatAnalysisTest, NamespaceDefaultsRequireSafeLiteralProof) {
+  const auto source = [](std::string_view initializer,
+                         std::string_view middle) {
+    return Frame("{{ m.content }}{% set local=namespace(value=" +
+                 std::string(initializer) + ") %}" + std::string(middle) +
+                 "{{ local.value }}");
+  };
+  const auto can_lower = [](const std::string &source) {
+    TextFormatAnalysis analysis;
+    TextTurnControls controls;
+    Diagnostic diagnostic;
+    return AnalyzeTextFormat(source, "inert-local.jinja", {}, &analysis,
+                             &diagnostic) &&
+           EmitTextTurnControls(source, "inert-local.jinja", analysis, {},
+                                &controls, &diagnostic);
+  };
+  EXPECT_TRUE(can_lower(
+      source("'end'", "{% if m.tool_calls %}"
+                      "{% for k in range(loop.index0+1,messages|length) %}"
+                      "{% set local.value='other' %}{% endfor %}{% endif %}")));
+  EXPECT_TRUE(
+      can_lower(source("'end'", "{% if m.get('optional_history') %}"
+                                "{% set local.value='other' %}{% endif %}")));
+  for (
+      const char *middle :
+      {"{% set alias=local %}",
+       "{% if option %}{% set local.value='changed' %}{% endif %}",
+       "{% for k in range(loop.index0,messages|length) %}{% set local.value='changed' %}{% endfor %}",
+       "{% for k in range(loop.index0+1,messages|length,1) %}{% set local.value='changed' %}{% endfor %}",
+       "{% set local=namespace(value='rebound') %}",
+       "{% if false %}{% macro mutate() %}{% set local.value='changed' %}{% endmacro %}{% endif %}"}) {
+    SCOPED_TRACE(middle);
+    EXPECT_FALSE(can_lower(source("'end'", middle)));
+  }
+  EXPECT_FALSE(can_lower(source("external", "")));
+}
+
+TEST(TextFormatAnalysisTest, IndexedHistorySearchRequiresTheProtectedOrdinal) {
+  const std::string prefix =
+      "{% set records=messages %}{% set scan=namespace(position=-1) %}";
+  const auto scan = [](std::string_view before, std::string_view role,
+                       std::string_view value) {
+    return "{% for i in range(records|length) %}" + std::string(before) +
+           "{% if records[i].role == '" + std::string(role) +
+           "' %}"
+           "{% set scan.position=" +
+           std::string(value) + " %}{% endif %}{% endfor %}";
+  };
+  const std::string target =
+      "{% for m in records %}{% if m.role == 'assistant' %}{{ '<assistant>' }}"
+      "{% if m.reasoning_content and loop.index0 > scan.position %}"
+      "{{ '<think>'+m.reasoning_content+'</think>' }}{% endif %}"
+      "{{ m.content+'</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  const auto can_lower = [&](const std::string &source) {
+    TextFormatAnalysis analysis;
+    TextTurnControls control;
+    Diagnostic diagnostic;
+    return AnalyzeTextFormat(source, "indexed-history.jinja", {}, &analysis,
+                             &diagnostic) &&
+           EmitTextTurnControls(source, "indexed-history.jinja", analysis, {},
+                                &control, &diagnostic);
+  };
+  EXPECT_TRUE(can_lower(prefix + scan("", "user", "i") + target));
+  EXPECT_TRUE(can_lower(prefix + scan("", "system", "i") + target));
+  for (
+      const auto &source :
+      {prefix + scan("", "assistant", "i") + target,
+       prefix + scan("", "user", "i+1") + target,
+       prefix + scan("{% set i=0 %}", "user", "loop.index0") + target,
+       prefix + scan("", "user", "i") + "{% set scan.position=99 %}" + target,
+       prefix + scan("", "user", "i") + "{% set alias=scan %}" + target,
+       prefix + scan("", "user", "i") + "{% set records=messages[1:] %}" +
+           target,
+       "{% set range=other %}" + prefix + scan("", "user", "i") + target,
+       prefix + scan("", "user", "i") +
+           "{% macro mutate(n) %}{% if n %}{{ mutate(n-1) }}{% else %}"
+           "{% set scan.position=99 %}{% endif %}{% endmacro %}{{ mutate(1) }}" +
+           target}) {
+    SCOPED_TRACE(source);
+    EXPECT_FALSE(can_lower(source));
+  }
+}
+
+TEST(TextFormatAnalysisTest, PairedPipeReasoningFramesAreSourceDerived) {
+  for (const auto &[open, close] :
+       {std::pair<std::string, std::string>{"<|trace>", "<trace|>"},
+        {"[|arbitrary-name]", "[arbitrary-name|]"}}) {
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    const auto source = Frame("{% if m.reasoning_content %}{{ '" + open +
+                              "public\\n'+m.reasoning_content+'\\n" + close +
+                              "' }}{% endif %}{{ m.content }}");
+    ASSERT_TRUE(
+        AnalyzeTextFormat(source, "pipe-pair.jinja", {}, &result, &diagnostic))
+        << diagnostic.message;
+    bool found = false;
+    for (const auto &alternative : result.alternatives) {
+      if (alternative.reasoning_open.empty())
+        continue;
+      found = true;
+      EXPECT_EQ(alternative.reasoning_open, open);
+      EXPECT_EQ(alternative.reasoning_close, close);
+      EXPECT_EQ(alternative.reasoning_after_open, "public\n");
+      EXPECT_EQ(alternative.reasoning_before_close, "\n");
+    }
+    EXPECT_TRUE(found);
+  }
+  for (
+      const char *body :
+      {"{% if m.reasoning_content %}{{ '<|wrong>'+m.reasoning_content+'<trace|>' }}{% endif %}{{ m.content }}",
+       "{% if m.reasoning_content %}{{ m.reasoning_content+'<trace|>' }}{% endif %}{{ m.content }}"}) {
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(Frame(body), "bad-pipe.jinja", {}, &result,
+                                   &diagnostic));
+  }
+}
+
+TEST(TextFormatAnalysisTest, ContentMacroShortcutDoesNotCaptureSharedState) {
+  const std::string macro =
+      "{% macro clean(text) %}{% set state=namespace(value='') %}"
+      "{% for piece in text.split('|') %}"
+      "{% set state.value=state.value+piece %}{% endfor %}"
+      "{{ state.value|trim }}{% endmacro %}";
+  for (
+      const auto &source :
+      {macro + Frame("{{ clean(m.content) }}"),
+       "{% set namespace=other %}" + macro +
+           Frame(
+               "{% if m.content is string %}{{ clean(m.content) }}{% endif %}"),
+       std::string("{% set external=namespace(value='') %}") +
+           "{% macro clean(text) %}{% for p in text.split('|') %}"
+           "{% set external.value=external.value+p %}{% endfor %}"
+           "{{ external.value }}{% endmacro %}" +
+           Frame(
+               "{% if m.content is string %}{{ clean(m.content) }}{% endif %}")}) {
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "nonprivate-content.jinja", {},
+                                   &analysis, &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     EmptyRangeProofRejectsStepShadowingAndUnequalBounds) {
+  for (const char *range :
+       {"range(loop.index0, messages|length)",
+        "range(loop.index0+1, messages|length, 1)",
+        "range(start=loop.index0+1, stop=messages|length)"}) {
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(
+        Frame("{{ m.content }}{% for k in " + std::string(range) +
+              " %}{{ m.content }}{% endfor %}"),
+        "unsupported-range.jinja", {}, &result, &diagnostic));
+  }
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(AnalyzeTextFormat(
+      "{% set range=other %}" +
+          Frame(
+              "{{ m.content }}{% for k in range(loop.index0+1, messages|length) %}"
+              "{{ m.content }}{% endfor %}"),
+      "shadowed-range.jinja", {}, &result, &diagnostic));
+}
+
+TEST(TextFormatAnalysisTest, OptionalHistoryFieldsRetainTheirActualValues) {
+  const auto source = Frame(
+      "{{ m.content }}" +
+      ConditionalArgumentCalls(
+          "m.get('auxiliary_data') is defined and m.get('auxiliary_data') is none "
+          "and m.auxiliary_data is undefined"));
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "optional-history.jinja", {}, &result,
+                                &diagnostic))
+      << diagnostic.message;
+  const std::string call =
+      R"({"type":"function","function":{"name":"f","arguments":"{\"x\":1}"}})";
+  for (bool bytecode : {false, true}) {
+    auto prepared =
+        PrepareSelection(source, result.adaptation_selector_template, bytecode,
+                         TemplateSelectorKind::Adaptation);
+    ASSERT_NE(prepared, nullptr);
+    for (bool present : {false, true}) {
+      const auto message =
+          "{\"role\":\"assistant\",\"content\":\"A\",\"tool_calls\":[" + call +
+          "]" + (present ? ",\"auxiliary_data\":\"kept\"}" : "}");
+      const auto base = "{\"messages\":[" + message + "]}";
+      int64_t id = -1, mode = -1;
+      ASSERT_TRUE(Select(*prepared,
+                         WorkerEnvironment(result, base, message, 0, call, 0),
+                         &id, &mode));
+      TextAdaptation facts;
+      ASSERT_TRUE(DecodeTextAdaptation(id, &facts));
+      EXPECT_EQ(mode, 0);
+      EXPECT_EQ(facts.arguments_need_mapping, !present);
+      EXPECT_EQ(facts.arguments_observe_string, present);
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     MissingMemberRejectsEffectfulReceiversAndKeywords) {
+  for (
+      const char *lookup :
+      {"(m if raise_exception('receiver failure') else m).auxiliary_data",
+       "(m if raise_exception('receiver failure') else m)['auxiliary_data']",
+       "(m if raise_exception('receiver failure') else m).get('auxiliary_data')",
+       "m.get(key='auxiliary_data')"}) {
+    const auto source = Frame("{% if " + std::string(lookup) +
+                              " is undefined %}{{ m.content }}{% endif %}");
+    TextFormatAnalysis result;
+    result.alternatives.emplace_back().assistant_header = "preserved";
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "missing-member-receiver.jinja", {},
+                                   &result, &diagnostic))
+        << lookup;
+    ASSERT_EQ(result.alternatives.size(), 1u);
+    EXPECT_EQ(result.alternatives[0].assistant_header, "preserved");
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     TargetFieldVersionsRejectUnownedOrNonDominatingWrites) {
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"", "{% if m.tool_calls %}{% set state.kind=none %}{% endif %}"},
+      {"{% set alias=state %}", "{% set state.kind=none %}"},
+      {"{% macro touch() %}{% set state.kind='changed' %}{% endmacro %}",
+       "{% set state.kind=none %}{{ touch() }}"},
+      {"", "{% set state.kind=none %}{% for c in m.tool_calls %}"
+           "{% set state.kind='changed' %}{% endfor %}"},
+      {"", "{% set state.kind=none %}{% if m.tool_calls %}"
+           "{% set state.kind=supplied %}{% endif %}"},
+      {"", "{% set state.kind=none %}{% set state=namespace(kind=none) %}"},
+      {"",
+       "{% set state.kind=none %}{% if raise_exception('guard effect') %}"
+       "{% set state.kind='changed' %}{% else %}{% set state.kind='changed' %}{% endif %}"},
+      {"",
+       "{% set state.kind=raise_exception('write effect') %}{% set state.kind=none %}"}};
+  for (const auto &[prelude, writes] : cases) {
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(
+        "{% set state=namespace(kind=none) %}" + prelude +
+            Frame(
+                writes +
+                "{% if state.kind=='changed' %}{{ '[changed]' }}{% endif %}{{ m.content }}"),
+        "target-field-ownership.jinja", {}, &result, &diagnostic))
+        << writes << ": " << diagnostic.message;
+  }
+}
+
 TEST(TextFormatAnalysisTest, OnlyCanonicalFutureReasoningDefinesCapture) {
-  for (const char *lookup : {"m.thinking", "m.reasoning", "m.get('thinking')",
-                             "m.get('reasoning')"}) {
+  for (const char *lookup :
+       {"m.thinking", "m.reasoning", "m.get('thinking')", "m.get('reasoning')",
+        "m.auxiliary_data", "m['auxiliary_data']", "m.get('auxiliary_data')"}) {
     const auto source = Frame("{% set r=" + std::string(lookup) +
                               " %}{% if r %}{{ '<think>'+r+'</think>' }}"
                               "{% endif %}{{ m.content }}");
@@ -4257,7 +4544,10 @@ std::string RecursiveArgumentSource(std::string_view macro,
              "{{ k }}:{{ " +
              std::string(invocation) +
              " }}{% endfor %}"
-             "{% elif c.function.arguments is string %}{{ c.function.arguments }}"
+             "{% elif c.function.arguments is string %}"
+             "{% set serialized=c.function.arguments|trim %}"
+             "{% if serialized[:1] == '{' and serialized[-1:] == '}' %}"
+             "{{ serialized[1:-1] }}{% else %}{{ c.function.arguments }}{% endif %}"
              "{% elif c.function.arguments is none %}"
              "{% else %}{{ raise_exception('mapping required') }}{% endif %}"
              "{{ '}<call/>' }}{% endfor %}{% endif %}");

@@ -157,7 +157,7 @@ bool ComposeTextControl(const hrx::jinja::SourceTemplate &source,
   TextTurnControls turn;
   if (!internal::EmitTextTurnControls(source, analyzed.renderer,
                                       analyzed.format, bindings, &turn,
-                                      diagnostic)) {
+                                      diagnostic, !terminal.empty())) {
     hrx::jinja::LocateDiagnostic(source.source(), source.source_name(),
                                  diagnostic);
     return false;

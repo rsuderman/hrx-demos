@@ -205,6 +205,43 @@ std::string ScannerInput(int64_t previous, int64_t state, int phase,
   return input;
 }
 
+TextToolFormat JsonLikeFormat() {
+  TextToolFormat tools;
+  tools.kind = TextToolKind::JsonLikeMapping;
+  tools.open = "<call>";
+  tools.close = "<call/>";
+  tools.tagged.before_name = "<call>run:";
+  tools.tagged.after_name = "{";
+  tools.tagged.after_arguments = "}<call/>";
+  tools.tagged.value_codec.wire = TextValueWire::JsonLike;
+  tools.tagged.value_codec.string_open = "~s~";
+  tools.tagged.value_codec.string_close = "~s~";
+  return tools;
+}
+
+GeneratedTemplate JsonLikeParser(bool truncated) {
+  TextFormatAnalysis analysis;
+  analysis.alternatives.emplace_back().tools = JsonLikeFormat();
+  GeneratedTemplate product;
+  Diagnostic diagnostic;
+  EXPECT_TRUE(
+      EmitOutputParser("json-like.jinja", analysis, &product, &diagnostic))
+      << diagnostic.message;
+  product.entrypoint = "test.parse_like";
+  product.source += R"(
+func.def public @test.parse_like(%response: buffer) -> (buffer) {
+  %schemas = buffer.constant utf8("[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]") : buffer
+)";
+  product.source += "  %truncated = scalar.constant " +
+                    std::string(truncated ? "1" : "0") + " : i64\n";
+  product.source += R"(
+  %calls = func.call @parse_tools(%schemas, %response, %truncated) : (buffer, buffer, i64) -> (buffer)
+  func.return %calls : buffer
+}
+)";
+  return product;
+}
+
 GeneratedTemplate JsonParser(const TextToolFormat &format) {
   GeneratedTemplate result;
   result.entrypoint = "test.parse";
@@ -955,7 +992,175 @@ TEST_P(OutputEmitterTest, JsonLikeValuesCheckBeginAndNonemptyFrames) {
   }
 }
 
-TEST(OutputEmitterFacts, RecursiveJsonLikeNeedsDecoderBeforePublication) {
+TEST_P(OutputEmitterTest, PairedPipeFramesRunThroughPublicStreamCallbacks) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}{{ '<reply>' }}"
+      "{% if m.reasoning_content %}"
+      "{{ '<|trace>public\\n'+m.reasoning_content+'\\n<trace|>' }}{% endif %}"
+      "{{ m.content }}{{ '</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<reply>' }}{% endif %}";
+  OutputFixture fixture;
+  std::string error;
+  ASSERT_TRUE(
+      OutputProgram(source, "<|trace>public\nR<trace|>A", &fixture, &error))
+      << error;
+  const auto result = RunNativeOutput(
+      fixture, R"({"messages":[{"role":"user","content":"a"}]})", GetParam(),
+      1);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exit, 0) << result->error;
+  const auto report =
+      iree_make_string_view(result->output.data(), result->output.size());
+  EXPECT_EQ(JsonString(report, "content"), "A");
+  EXPECT_EQ(JsonString(report, "reasoning_content"), "R");
+  EXPECT_EQ(JsonString(report, "checkpoint"),
+            "<reply><|trace>public\nR\n<trace|>A</turn>");
+}
+
+TEST_P(OutputEmitterTest,
+       JsonLikeOriginalSourceRunsPublicCallbacksAtEveryByte) {
+  const std::string source =
+      R"JINJA({%- macro format_argument(argument, escape_keys=True) -%}
+    {%- if argument is none -%}
+        {{- 'null' -}}
+    {%- elif argument is string -%}
+        {{- '~s~' + argument + '~s~' -}}
+    {%- elif argument is boolean -%}
+        {{- 'true' if argument else 'false' -}}
+    {%- elif argument is mapping -%}
+        {{- '{' -}}
+        {%- set ns = namespace(found_first=false) -%}
+        {%- for key, value in argument | dictsort -%}
+            {%- if ns.found_first %},{% endif -%}
+            {%- set ns.found_first = true -%}
+            {%- if escape_keys -%}
+                {{- '~s~' + key + '~s~' -}}
+            {%- else -%}
+                {{- key -}}
+            {%- endif -%}
+            :{{- format_argument(value, escape_keys=escape_keys) -}}
+        {%- endfor -%}
+        {{- '}' -}}
+    {%- elif argument is sequence -%}
+        {{- '[' -}}
+        {%- for item in argument -%}
+            {{- format_argument(item, escape_keys=escape_keys) -}}
+            {%- if not loop.last %},{% endif -%}
+        {%- endfor -%}
+        {{- ']' -}}
+    {%- else -%}
+        {{- argument -}}
+    {%- endif -%}
+{%- endmacro -%})JINJA" +
+      std::string(
+          "{% for m in messages %}{% if m.role == 'assistant' %}"
+          "{{ '<reply>' }}{% if m.content is string %}{{ m.content }}{% endif %}"
+          "{% if m.tool_calls %}{% for c in m.tool_calls %}"
+          "{{ '<call>run:'+c.function.name+'{' }}"
+          "{% if c.function.arguments is mapping %}"
+          "{% set state=namespace(first=true) %}"
+          "{% for k,v in c.function.arguments|dictsort %}"
+          "{% if not state.first %},{% endif %}{% set state.first=false %}"
+          "{{ k }}:{{ format_argument(v,escape_keys=False) }}{% endfor %}"
+          "{% elif c.function.arguments is string %}{{ c.function.arguments[1:-1] }}{% endif %}"
+          "{{ '}<call/>' }}{% endfor %}{% endif %}{{ '</turn>' }}"
+          "{% endif %}{% endfor %}"
+          "{% if add_generation_prompt %}{{ '<reply>' }}{% endif %}");
+  OutputFixture fixture;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(
+      source, "<call>run:lookup{b:[true,~s~42~s~,null],extra:{x:1}}<call/>",
+      &fixture, &error))
+      << error;
+  const auto result = RunNativeOutput(
+      fixture,
+      R"({"messages":[{"role":"user","content":"a"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]})",
+      GetParam(), 1);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exit, 0) << result->error;
+  const auto report =
+      iree_make_string_view(result->output.data(), result->output.size());
+  EXPECT_EQ(JsonString(report, "prompt"), "<reply>");
+  EXPECT_EQ(JsonString(report, "content"), "");
+  EXPECT_EQ(
+      JsonString(report, "checkpoint"),
+      R"(<reply><call>run:lookup{"b":[true,"42",null],"extra":{"x":1}}<call/></turn>)");
+  EXPECT_NE(result->output.find("lookup"), std::string::npos);
+}
+
+TEST_P(OutputEmitterTest,
+       JsonLikePublicParserPreservesTypedCallsAndTransaction) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  for (bool truncated : {false, true}) {
+    std::unique_ptr<PreparedTemplate> prepared;
+    std::string error;
+    ASSERT_TRUE(PreparedTemplate::Prepare(JsonLikeParser(truncated), root,
+                                          Required("TEST_TMPDIR"), GetParam(),
+                                          &prepared, &error))
+        << error;
+    Expect(*prepared, " \n", "[]");
+    Expect(
+        *prepared,
+        "<call>run:lookup{b:[true,~s~42~s~,{extra:null}],s:~s~}<call/>~s~}<call/>\n"
+        "<call>run:lookup{}<call/>",
+        R"([{"type":"function","function":{"name":"lookup","arguments":"{\"b\":[true,\"42\",{\"extra\":null}],\"s\":\"}<call/>\"}"}},{"type":"function","function":{"name":"lookup","arguments":"{}"}}])");
+    for (const auto *wire :
+         {"<call>run:unknown{}<call/>", "<call>run:lookup{a:1,a:2}<call/>",
+          "<call>run:lookup{}", "<call>run:lookup{a:~s~unfinished",
+          "<call>run:lookup{}<call/><call>run:lookup{a:1,}<call/>",
+          "<call>run:lookup{}<call/>trailing",
+          "<call>run:lookup{}<call/> <call>"}) {
+      SCOPED_TRACE(wire);
+      std::string result = "unchanged";
+      EXPECT_FALSE(prepared->Render(wire, &result, &error));
+      EXPECT_EQ(result, "unchanged");
+      EXPECT_FALSE(error.empty());
+    }
+  }
+}
+
+TEST(OutputEmitterFacts, JsonLikeFixedHookComparesExactSourceFrames) {
+  for (int change = 0; change < 7; ++change) {
+    TextFormatAnalysis analysis;
+    analysis.alternatives.emplace_back().tools = JsonLikeFormat();
+    auto other = analysis.alternatives.front();
+    switch (change) {
+    case 0:
+      other.tools.open += " ";
+      break;
+    case 1:
+      other.tools.close += " ";
+      break;
+    case 2:
+      other.tools.tagged.before_name += " ";
+      break;
+    case 3:
+      other.tools.tagged.after_arguments += " ";
+      break;
+    case 4:
+      other.tools.tagged.value_codec.string_open += " ";
+      break;
+    case 5:
+      other.tools.tagged.value_codec.string_close += " ";
+      break;
+    case 6:
+      other.tools.tagged.value_codec.trim = true;
+      break;
+    }
+    analysis.alternatives.push_back(other);
+    GeneratedTemplate output;
+    output.source = "unchanged";
+    Diagnostic diagnostic;
+    EXPECT_FALSE(EmitOutputParser("incompatible-like.jinja", analysis, &output,
+                                  &diagnostic));
+    EXPECT_EQ(output.source, "unchanged");
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
+
+TEST(OutputEmitterFacts, JsonLikeNeedsFinalizedFramesBeforePublication) {
   TextFormatAnalysis analysis;
   analysis.alternatives.emplace_back().tools.kind =
       TextToolKind::JsonLikeMapping;
@@ -963,9 +1168,10 @@ TEST(OutputEmitterFacts, RecursiveJsonLikeNeedsDecoderBeforePublication) {
   output.source = "unchanged";
   output.entrypoint = "sentinel";
   Diagnostic diagnostic;
-  EXPECT_FALSE(EmitOutputParser("recognized-but-no-decoder.jinja", analysis,
-                                &output, &diagnostic));
-  EXPECT_EQ(diagnostic.message, "JSON-like output decoding is not implemented");
+  EXPECT_FALSE(EmitOutputParser("unfinished-json-like.jinja", analysis, &output,
+                                &diagnostic));
+  EXPECT_EQ(diagnostic.message,
+            "output emission needs finalized JSON-like framing");
   EXPECT_EQ(output.source, "unchanged");
   EXPECT_EQ(output.entrypoint, "sentinel");
 }

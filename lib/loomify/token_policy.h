@@ -18,7 +18,9 @@ struct TextMetadata;
 namespace hrx::loomify_gguf {
 struct BoundTokenPolicy {
   std::map<std::string, TokenIdentity> roles;
+  // Runtime EOS identity: always nonempty and validated for native bootstrap.
   TokenIdentity terminal;
+  bool common_frame_terminal = true;
   uint32_t encode_flags = 0; // Provider-rendered bytes already own insertion.
   std::string text_source;
 };
@@ -62,12 +64,14 @@ bool PrepareTokenBindings(const std::vector<std::string> &external_names,
                           const model::TextMetadata &,
                           std::string_view tokenizer_json,
                           PreparedTokenBindings *out, std::string *error);
-// Resolves the longest GGUF/native special prefix of each analyzed assistant
-// frame, permitting only trailing literal whitespace. Alternatives must agree
-// on the terminal identity. Exactly empty suffixes use the validated declared
-// GGUF EOS without adding it to rendered prompts. Ordinary text delimiters add
-// no atomic obligations;
-// only actual native consumers contribute required_atomic_markers.
+// Resolves a GGUF/native special at the end of each analyzed literal exit,
+// permitting source framing before it and only whitespace after it. Prefer the
+// earliest qualifying occurrence, then the longest piece there. If identities
+// differ, runtime EOS comes from numerical publication or the declared GGUF
+// EOS; the optional common-frame reuse flag is false. Exactly empty suffixes
+// use the validated declared GGUF EOS without adding it to rendered prompts.
+// Ordinary text delimiters add no atomic obligations; only actual native
+// consumers contribute required_atomic_markers.
 bool FinalizeTokenPolicy(
     FILE *gguf, const PreparedTokenBindings &, const model::TextMetadata &,
     const std::optional<PublicationTokenFacts> &,

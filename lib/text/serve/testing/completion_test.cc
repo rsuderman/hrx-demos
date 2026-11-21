@@ -786,6 +786,151 @@ TEST_P(CompletionTest, MissingReasoningGetIsDefinedNoneAndDotIsUndefined) {
             "<user>Hi</turn><assistant>A</turn>");
 }
 
+TEST_P(CompletionTest, TargetNamespaceKeepsHistoryAndLiteralUpdates) {
+  struct Case {
+    const char *middle;
+    const char *history;
+    const char *current;
+  };
+  for (const auto &test :
+       {Case{"{% for k in range(loop.index0+1,messages|length) %}"
+             "{% set local.value='follow' %}{% endfor %}",
+             "follow", "end"},
+        Case{"{% set local.value='changed' %}", "changed", "changed"},
+        Case{"{% for k in range(loop.index0+1,messages|length) %}"
+             "{% else %}{% set local.value='changed' %}{% endfor %}",
+             "end", "changed"}}) {
+    const std::string source =
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "{{ '<assistant>'+m.content }}{% set local=namespace(value='end',flag=false) %}" +
+        std::string(test.middle) +
+        "{% if local.flag %}{{ raise_exception('wrong default') }}{% endif %}"
+        "{{ '['+local.value+']</turn>' }}{% else %}"
+        "{{ '<'+m.role+'>'+m.content+'</turn>' }}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+    Prepare(source, "A", "", "", 0);
+    ASSERT_NE(prepared_, nullptr);
+    EXPECT_EQ(
+        Render(
+            R"({"messages":[{"role":"assistant","content":"old"},{"role":"user","content":"Hi"}]})"),
+        "<assistant>old[" + std::string(test.history) +
+            "]</turn><user>Hi</turn><assistant>A[" + test.current + "]</turn>");
+  }
+}
+
+TEST_P(CompletionTest, IndexedHistoricalRoleScanPreservesOriginalHistory) {
+  const std::string source =
+      "{% set records=messages %}{% set scan=namespace(position=-1) %}"
+      "{% macro pure(n) %}{% if n %}{{ pure(n-1) }}{% endif %}{% endmacro %}"
+      "{% set ignored=pure(2) %}"
+      "{% for i in range(records|length) %}{% if records[i].role == 'user' %}"
+      "{% set scan.position=i %}{% endif %}{% endfor %}"
+      "{% for m in records %}{% if m.role == 'assistant' %}{{ '<assistant>' }}"
+      "{% if m.reasoning_content and loop.index0 > scan.position %}"
+      "{{ '<think>'+m.reasoning_content+'</think>' }}{% endif %}"
+      "{{ m.content+'</turn>' }}{% else %}{{ '<'+m.role+'>'+m.content+'</turn>' }}"
+      "{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  Prepare(source, "A", "R", "", 0);
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"old","reasoning_content":"hidden"},{"role":"user","content":"Hi"}]})"),
+      "<user>first</turn><assistant>old</turn><user>Hi</turn><assistant><think>R</think>A</turn>");
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"assistant","content":"old","reasoning_content":"visible"}]})"),
+      "<assistant><think>visible</think>old</turn><assistant><think>R</think>A</turn>");
+}
+
+TEST_P(CompletionTest, PrivateStringMacroUsesOriginalForwardExecution) {
+  const std::string source =
+      "{% macro clean(text) %}{% set state=namespace(value='') %}"
+      "{% for piece in text.split('|') %}"
+      "{% set state.value=state.value+piece %}{% endfor %}"
+      "{{ state.value|trim }}{% endmacro %}"
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{{ '<assistant>' }}{% if m.content is string %}"
+      "{% set cleaned=clean(m.content) %}{{ cleaned }}"
+      "{% else %}{% for piece in m.content %}{{ piece }}{% endfor %}{% endif %}"
+      "{{ '</turn>' }}{% else %}{{ '<'+m.role+'>'+m.content+'</turn>' }}"
+      "{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  for (const auto &[raw, canonical] :
+       {std::pair<std::string, std::string>{" A|B ", "AB"}, {"||", ""}}) {
+    Prepare(source, raw, "", "", 0);
+    ASSERT_NE(prepared_, nullptr);
+    EXPECT_EQ(
+        Render(
+            R"({"messages":[{"role":"assistant","content":" o|ld "},{"role":"user","content":"Hi"}]})"),
+        "<assistant>old</turn><user>Hi</turn><assistant>" + canonical +
+            "</turn>");
+  }
+}
+
+TEST_P(CompletionTest, GeneratedOptionalFieldsKeepHistoryAndGetSemantics) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{{ '<assistant>' }}{% if m.auxiliary_data is defined %}"
+      "{{ m['auxiliary_data'] }}{% else %}"
+      "{% if m.get('auxiliary_data') is undefined or "
+      "m.get('auxiliary_data') is not none %}"
+      "{{ raise_exception('missing get was not defined None') }}{% endif %}"
+      "{% endif %}{{ m.content+'</turn>' }}{% else %}"
+      "{{ '<'+m.role+'>'+m.content+'</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  Prepare(source, "A", "R", "", 0);
+  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hi"}]})"),
+            "<user>Hi</turn><assistant>A</turn>");
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"assistant","content":"old","auxiliary_data":"kept"},{"role":"user","content":"Hi"}]})"),
+      "<assistant>keptold</turn><user>Hi</turn><assistant>A</turn>");
+}
+
+TEST_P(CompletionTest, LiteralTargetFieldSelectsToolHandoffAfterHistory) {
+  const std::string source =
+      "{% set phase=namespace(kind=none) %}"
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{% set phase.kind=none %}{{ '<assistant>' }}"
+      "{% if m.content is string %}{{ m.content }}{% endif %}"
+      "{% if m.tool_calls %}{% for c in m.tool_calls %}"
+      "{{ '<call>{\"name\":' }}{{ c.function.name|tojson }}"
+      "{{ ',\"arguments\":' }}{{ c.function.arguments|tojson }}{{ '}</call>' }}"
+      "{% endfor %}{% set phase.kind='pending' %}{% endif %}"
+      "{% if phase.kind=='pending' %}{{ '<wait>' }}"
+      "{% else %}{{ '</turn>' }}{% endif %}"
+      "{% else %}{{ '<'+m.role+'>'+m.content+'</turn>' }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  for (bool tools : {false, true}) {
+    const std::string calls =
+        tools ? R"(<call>{"name":"lookup","arguments":"{}"}</call>)" : "";
+    Prepare(source, "A", "", calls, tools ? 0 : 1);
+    ASSERT_NE(prepared_, nullptr);
+    EXPECT_EQ(
+        Render(
+            R"({"messages":[{"role":"assistant","content":"old"},{"role":"user","content":"Hi"}]})"),
+        "<assistant>old</turn><user>Hi</turn><assistant>A" + calls +
+            (tools ? "<wait>" : "</turn>"));
+  }
+}
+
+TEST_P(CompletionTest, EmptyFutureRangeKeepsForElseAndHistoricalScans) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{{ '<assistant>'+m.content }}"
+      "{% for k in range(loop.index0 + 1, messages|length) %}"
+      "{{ '['+messages[k].role+']' }}{% else %}{{ '[end]' }}{% endfor %}"
+      "{{ '</turn>' }}{% else %}{{ '<'+m.role+'>'+m.content+'</turn>' }}"
+      "{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  Prepare(source, "A", "", "", 0);
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"assistant","content":"old"},{"role":"user","content":"Hi"}]})"),
+      "<assistant>old[user]</turn><user>Hi</turn><assistant>A[end]</turn>");
+}
+
 TEST_P(CompletionTest,
        CompactOriginalUsesCanonicalReasonAndHistoricalPrecedence) {
   const auto path = std::filesystem::path(Required("TEST_SRCDIR")) /

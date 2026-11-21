@@ -32,6 +32,43 @@ bool RecipeBuilder::BuildContinuation(const TextUserContinuation &continuation,
   Bind({}, &out->body);
   return Parts(continuation.pattern, {}, &out->body, error);
 }
+bool RecipeBuilder::RetainMacroDeclarations(Template *out, std::string *error) {
+  if (analysis_.selector_prelude_size >
+      analysis_.selector_template.body.size()) {
+    *error = "invalid recipe dependency prefix";
+    return false;
+  }
+  std::set<std::string> calls;
+  const auto gather = [&](const std::vector<Node> &nodes) {
+    VisitSyntax(
+        nodes, [](const Node &) {},
+        [&](const Expr &expr) {
+          if (expr.kind == Expr::Kind::Call && !expr.args.empty() &&
+              expr.args[0].kind == Expr::Kind::Name)
+            calls.insert(expr.args[0].text);
+        });
+  };
+  gather(out->body);
+  // Selector dependencies include historical workers too. Retain only macros
+  // actually called by this native recipe, then their source dependencies.
+  for (size_t prior = 0; prior != calls.size();) {
+    prior = calls.size();
+    for (size_t i = 0; i < analysis_.selector_prelude_size; ++i) {
+      const auto &node = analysis_.selector_template.body[i];
+      if (node.kind == Node::Kind::Macro && calls.count(node.text))
+        gather({node});
+    }
+  }
+  std::vector<Node> body;
+  for (size_t i = 0; i < analysis_.selector_prelude_size; ++i) {
+    const auto &node = analysis_.selector_template.body[i];
+    if (node.kind == Node::Kind::Macro && calls.count(node.text))
+      body.push_back(node);
+  }
+  body.insert(body.end(), out->body.begin(), out->body.end());
+  out->body = std::move(body);
+  return true;
+}
 bool RecipeBuilder::BuildTurn(
     const std::vector<TextFormatPart> &parts,
     const std::vector<TextFormatPart> &first_call_prefix, Template *out,
@@ -39,14 +76,16 @@ bool RecipeBuilder::BuildTurn(
   turn_ = true;
   first_call_prefix_ = &first_call_prefix;
   Bind({}, &out->body);
-  return Parts(parts, {}, &out->body, error);
+  return Parts(parts, {}, &out->body, error) &&
+         RetainMacroDeclarations(out, error);
 }
 bool RecipeBuilder::BuildCall(const std::vector<TextFormatPart> &parts,
                               Template *out, std::string *error) {
   native_call_ = true;
   Context context{assistant_, {}, {}, true};
   Bind(context, &out->body);
-  return Parts(parts, context, &out->body, error);
+  return Parts(parts, context, &out->body, error) &&
+         RetainMacroDeclarations(out, error);
 }
 std::string RecipeBuilder::Fresh(const char *suffix) {
   std::string result = "__loomify_recipe_" + std::string(suffix);

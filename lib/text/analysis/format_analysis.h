@@ -109,6 +109,9 @@ struct TextFormatPart {
   jinja::Expr value_expression;
   // Owned proof of a retained recursive ArgumentValue invocation.
   std::optional<TextValueCodec> value_codec;
+  // An explicit source STRING guard folded after argument type narrowing.
+  // Its provenance distinguishes a STRING branch from an untyped else arm.
+  bool explicit_argument_string = false;
   std::vector<TextFormatPart> otherwise;
   SourceRange source;
 };
@@ -129,8 +132,8 @@ struct TextToolFormat {
   std::string arguments_field;
   std::string repeat_separator;
   std::vector<TextFormatPart> call_body;
-  // Populated for TaggedNamed/TaggedKeyValue after routes and predicate
-  // bindings are final. Other kinds do not use a tagged description.
+  // Populated for tagged and JSON-like mappings after routes and predicate
+  // bindings are final. JSON envelopes do not use this description.
   TextTaggedFormat tagged;
   // Present exactly for JsonEnvelope after successful format analysis. This is
   // the parser backend's argument wire, derived from the whole source capture.
@@ -143,6 +146,9 @@ struct TextFormatAlternative {
   std::string assistant_header;
   std::string generation_prefix;
   std::string frame_suffix;
+  // Literal suffixes of successful canonical exits, including future choices.
+  // Unlike frame_suffix, this is not only the common byte suffix.
+  std::vector<std::string> frame_endings;
   std::string reasoning_open;
   std::string reasoning_close;
   // Conversation-history framing around the reasoning payload. These are
