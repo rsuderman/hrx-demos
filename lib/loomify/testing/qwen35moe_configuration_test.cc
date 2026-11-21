@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
 #include "loomc/target/amdgpu.h"
@@ -574,7 +575,8 @@ TEST(Qwen35Moe, NonCheckpointShapesMaterializeCompleteSourceAndBytecodeRoots) {
       for (bool bc : {false, true}) {
         loomc_module_t *raw_module = nullptr;
         ASSERT_TRUE(LinkConfiguredProducts(
-            context.get(), workspace.get(), facts.source,
+            context.get(), workspace.get(),
+            facts.source + ::hrx::loomify_gguf::testing::StopFacts({}),
             {(root / "lib/architectures/qwen35moe" /
               (bc ? "implementation.loombc" : "implementation_text.loom"))
                  .string(),

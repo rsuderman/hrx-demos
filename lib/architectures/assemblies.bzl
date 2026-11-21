@@ -484,6 +484,7 @@ ASSEMBLIES = [
         ],
         implementation_srcs = [
             "//lib/kernels/llama:configured_provider_sources",
+            "//lib/kernels/publication:two_stops.loom",
         ],
     ),
     ordinary_assembly(

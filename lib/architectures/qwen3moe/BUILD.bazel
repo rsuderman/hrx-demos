@@ -27,6 +27,7 @@ cc_test(
     linkstatic = True,
     deps = [
         "//lib/loomify:configuration",
+        "//lib/loomify:configuration_fixture",
         "//lib/loomify:native_linking",
         "//lib/loomify/testing:qwen3moe_fixture",
         "//tools/model:model_descriptor",

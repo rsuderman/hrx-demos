@@ -156,10 +156,12 @@ loom_test(
     srcs = [
         "token_policy_checks.loom",
         ":token_control",
+        "//lib/kernels/llama:publication/publication.loom",
+        "//lib/kernels/llama:publication/publication_interface.loom",
+        "//lib/kernels/epoch:count.loom",
     ],
     benchmark_smoke = False,
     execution_profiles = [VM_REFERENCE_PROFILE],
-    deps = ["//lib/kernels/llama:publication"],
 )
 
 loom_test(

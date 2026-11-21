@@ -28,6 +28,7 @@ cc_test(
     linkstatic = True,
     deps = [
         "//lib/loomify:configuration",
+        "//lib/loomify:configuration_fixture",
         "//lib/loomify:native_linking",
         "//lib/loomify/testing:gptoss_fixture",
         "//tools/model:gguf_catalog",
@@ -57,6 +58,7 @@ cc_test(
     tags = ["manual"],
     deps = [
         "//lib/loomify:configuration",
+        "//lib/loomify:configuration_fixture",
         "//lib/loomify:native_linking",
         "//lib/loomify/testing:gptoss_fixture",
         "//tools/model:gguf_catalog",

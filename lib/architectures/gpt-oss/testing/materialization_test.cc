@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/gptoss_fixture.h"
 #include "gtest/gtest.h"
@@ -77,6 +78,7 @@ TEST(GptOssMaterialization, FullRootConsumesBiasedAttentionAndExperts) {
                                     {rows, 256}, &facts, &error))
         << error;
     const auto configuration =
+        ::hrx::loomify_gguf::testing::StopFacts({199999, 200012, 200002}) +
         facts.source +
         "config.def @gpt-oss.publication.end_text_id = 199999 : i32\n"
         "config.def @gpt-oss.publication.end_message_id = 200012 : i32\n"

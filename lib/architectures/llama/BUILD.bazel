@@ -72,6 +72,7 @@ loom_merge(
     srcs = [
         "//lib/kernels/epoch:count.loom",
         "//lib/kernels/llama:publication/publication.loom",
+        "//lib/kernels/publication:two_stops.loom",
         "testing/numerical_fixture.loom",
         "testing/epoch_fixture.loom",
     ],

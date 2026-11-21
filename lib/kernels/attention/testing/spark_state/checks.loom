@@ -565,3 +565,186 @@ check.scenario @spark.state.nonzero_upper_half_qk {
   }
   check.return
 }
+
+command.decl @spark.state.publication_effective() launch(%epoch: buffer, %selected: buffer, %output: buffer)
+
+func.def @spark.state.publication_effective.expected(%epoch: buffer, %selected: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %packet = buffer.view %epoch[%origin] : buffer -> view<520xi32>
+  %winner_words = buffer.view %selected[%origin] : buffer -> view<4xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<16xi32>
+  %count = view.load %packet[2] : view<520xi32> -> i32
+  %zero = scalar.constant 0 : i32
+  %has_output = scalar.cmpi ne, %count, %zero : i32
+  scf.if %has_output {
+    %slot32 = view.load %packet[7] : view<520xi32> -> i32
+    %slot_value = index.cast %slot32 : i32 to index
+    %slot = index.assume %slot_value [range(%slot_value, 0, 15)] : index
+    %terminal = view.load %packet[515] : view<520xi32> -> i32
+    %winner = view.load %winner_words[0] : view<4xi32> -> i32
+    %first = scalar.constant 1337 : i32
+    %second = scalar.constant 1433 : i32
+    %is_first = scalar.cmpi eq, %winner, %first : i32
+    %is_second = scalar.cmpi eq, %winner, %second : i32
+    %third = scalar.constant 0 : i32
+    %fourth = scalar.constant 60000 : i32
+    %is_third = scalar.cmpi eq, %winner, %third : i32
+    %is_fourth = scalar.cmpi eq, %winner, %fourth : i32
+    %a = scalar.ori %is_first, %is_second : i1
+    %b = scalar.ori %is_third, %is_fourth : i1
+    %stop = scalar.ori %a, %b : i1
+    %token = scf.select %stop, %terminal, %winner : i32
+    view.store %token, %out[%slot] : i32, view<16xi32>
+  }
+  func.return
+}
+
+check.scenario @spark.state.publication_effective_0_0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-2) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(0) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_0_1 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-1) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(0) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_1337_0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-2) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(1337) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_1337_1 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-1) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(1337) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_1433_0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-2) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(1433) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_1433_1 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-1) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(1433) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_60000_0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-2) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(60000) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_60000_1 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-1) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(60000) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_31_0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-2) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(31) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @spark.state.publication_effective_31_1 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.iota offset(-1) step(1) : tensor<520xi32>
+    %selected = check.generate.fill value(31) : tensor<4xi32>
+    %storage = check.generate.fill value(-123) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<16xi32>
+    check.compare<@spark.state.publication_effective, @spark.state.publication_effective.expected>(%epoch, %selected, %output) : (tensor<520xi32>, tensor<4xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<4xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<520xi32>
+    }
+  }
+  check.return
+}

@@ -64,6 +64,19 @@ bool ReadTextMetadata(FILE *file, const GgufCatalog &catalog, TextMetadata *out,
     };
     array("tokenizer.ggml.tokens", result.vocabulary);
     array("tokenizer.ggml.merges", result.merges);
+    if (const auto *types =
+            FindMetadata(catalog, "tokenizer.ggml.token_type")) {
+      if (types->source_type != 9 || types->element_type != 5 ||
+          !types->int32_array)
+        Issue(result.token_type_issues, types->key,
+              "expected a signed-I32 GGUF array");
+      else if (!result.vocabulary ||
+               types->element_count != result.vocabulary->count())
+        Issue(result.token_type_issues, types->key,
+              "classification count differs from vocabulary");
+      else
+        result.token_types = types->int32_array;
+    }
     auto string = [&](const char *key, std::optional<std::string> &target) {
       if (const auto *field = FindMetadata(catalog, key)) {
         if (const auto *value = String(*field))

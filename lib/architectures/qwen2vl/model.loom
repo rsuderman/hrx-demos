@@ -14,7 +14,7 @@ config.decl @qwen2vl.publication.end_text_id : i32
 
 config.decl @qwen2vl.publication.end_turn_id : i32
 
-template.decl @llm.publication.epoch_two_stops(%first: i32, %second: i32, %epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
+template.decl @llm.publication.epoch_effective_stops(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 
 kernel.def @qwen2vl_publish_epoch_id() {
   %one = index.constant 1 : index
@@ -22,6 +22,6 @@ kernel.def @qwen2vl_publish_epoch_id() {
 } launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer) {
   %first = config.get @qwen2vl.publication.end_text_id : i32
   %second = config.get @qwen2vl.publication.end_turn_id : i32
-  template.apply<@llm.publication.epoch_two_stops>(%first, %second, %epoch, %selected_ids, %output_ids) : (i32, i32, buffer, buffer, buffer)
+  template.apply<@llm.publication.epoch_effective_stops>(%epoch, %selected_ids, %output_ids) : (buffer, buffer, buffer)
   kernel.return
 }

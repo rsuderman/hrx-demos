@@ -3,8 +3,8 @@
 `loomify-gguf` constructs supported [model architectures](coverage.md) by deriving data-only configuration and parameter bindings from the
 GGUF descriptor, selecting a config-free numerical provider closure, and linking
 maintained Loom programs. It writes the model document and source providers
-consumed by existing Loom Serve. GGUF weights and matching tokenizer JSON remain
-external. C++ handles admission, linking and packaging; the numerical sequence
+consumed by existing Loom Serve. GGUF weights remain external; matching tokenizer
+JSON is external unless the package needs a derived standard JSON for token repairs. C++ handles admission, linking and packaging; the numerical sequence
 is authored in Loom.
 
 Build the converter with the repository's Bazel version, then export to a new
@@ -27,7 +27,8 @@ references are relative, so this directory can move; external asset references
 are absolute and still need their original files. The GGUF reference retains the
 supplied path's format suffix, including a `.gguf` alias to an extensionless blob;
 publication checks that alias still resolves to the source opened for inspection.
-The converter never copies checkpoint bytes or converts the tokenizer. It refuses an existing output
+The converter never copies checkpoint bytes. It preserves the input tokenizer
+and may publish a derived standard Hugging Face JSON file for compatibility repairs. It refuses an existing output
 directory and publishes `model.json` only after provider serialization succeeds.
 
 For a split checkpoint, supply the complete ordered set explicitly. Keep every
@@ -172,7 +173,7 @@ available if later native export fails; partial failed inspection is cleaned up.
 Inspection and native destinations must be distinct, and existing paths are refused.
 `--output` and `--output-dir` conflict; numerical module export rejects tokenizer/chat
 flags. `--chat-template` requires a tokenizer. Serialization `--format` affects the
-module only; inspection is always text and stays outside the five-file package.
+module only; inspection is always text and stays outside the generated serving package.
 
 Bonsai Q1_0 checkpoints use the same Qwen3 exporter; they need no per-checkpoint
 numerical source. Bind every matrix from its actual GGUF tag and shape:
@@ -337,11 +338,12 @@ bounded prompts crossing the local-window boundary.
 The selected turns template owns BOS and turn framing. Output preserves visible
 whitespace; future structured conversations rerender canonical history and replay
 it without claiming a cached prefix. Tools, reasoning options and media requests
-are rejected. The matching tokenizer JSON remains an external input. Its extra
+are rejected. The matching tokenizer JSON is validated before optional compatibility
+materialization. Its extra
 added tokens may load, but encoded IDs outside the GGUF vocabulary are rejected
 before numerical execution. Declared EOS and end-of-turn remain separate source
 facts: the numerical publisher maps either raw stop to the canonical end-of-turn
-ID, while other special IDs remain nonstops.
+ID. Additional compatibility stops and exclusions come from the central catalog.
 
 SOURCE/BC component and direct epoch tests cover numerical anchors, inactive
 scratch initialization, offsets, state ownership, dependent decode and local/global
@@ -368,3 +370,34 @@ requirements. Exact gfx1100/gfx1151 compatibility tests do not add another
 architecture. Other hardware-family recipes require implemented, qualified
 providers; changing a target name alone does not supply them. GGUF extraction,
 model configuration, text selection and numerical policy remain shared.
+
+
+## Token compatibility conventions
+
+`lib/loomify/token_conventions.cc` owns the known token conventions that model
+files may omit: missing role aliases, generation-stop markers and exclusions,
+visible protocol markers and unused controls. The converter resolves actual IDs
+from the GGUF, preserving raw declarations separately from effective policy.
+Both numerical epoch and host publication use the same configured stop set;
+canonical runtime termination does not rewrite the original chat template.
+
+For example, a Flint tokenizer with `pre=flint` treats its existing `<|user|>`
+and `<|observation|>` markers as generation stops in addition to declared EOS.
+It does not prepend `<think>` or add a developer-role stop. Other tokenizers do
+not acquire Flint's role-marker rule merely by containing the same spelling.
+
+Every package includes `token-conventions.json` with applied rule IDs, source
+roles/classifications, effective stops, exclusions, canonical terminal and repairs.
+If native marker visibility or atomic recognition needs repair, the package also
+contains a derived ordinary `tokenizer.json`, referenced by `model.json`; otherwise
+the original external tokenizer path is retained. Source files and model weights
+remain untouched. Export failure removes only its newly created output directory.
+No HRX changes, pin override, custom tokenizer format or runtime rule evaluator
+is required. The converter and Serve load the same serialized tokenizer bytes.
+
+Unused-control suppression uses normal Serve's existing skip-special decoding;
+arbitrary external raw decoding with skip-special=false does not gain a native
+UNUSED attribute through HF JSON. An unused GGUF padding ID outside the native
+vocabulary is already non-decodable and needs no fabricated tokenizer entry.
+Actual ID/piece mismatches, duplicate identities, incompatible matching flags and
+ambiguous uncataloged role fallbacks reject before publication.

@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/qwen3moe_fixture.h"
 #include "gtest/gtest.h"
@@ -65,7 +66,7 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
                                       {rows, 128}, &facts, &error))
           << error;
       const auto configuration =
-          facts.source +
+          ::hrx::loomify_gguf::testing::StopFacts({2, 4}) + facts.source +
           "config.def @qwen3moe.publication.end_text_id = 2 : i32\n"
           "config.def @qwen3moe.publication.end_turn_id = 4 : i32\n";
       for (bool bytecode : {false, true}) {

@@ -4,6 +4,7 @@
 #include "lib/loomify/linking.h"
 #include "lib/loomify/chat_policy.h"
 #include "lib/loomify/token_policy.h"
+#include "lib/loomify/token_conventions.h"
 #include "lib/text/serve/template_analysis.h"
 #include "lib/serving/library_resources.h"
 #include <cstdio>
@@ -111,6 +112,7 @@ bool SerializeText(const loomc_module_t *module, std::string *text,
 }
 struct CompanionSources {
   std::string prepare, control, weights;
+  std::string tokenizer_json, token_conventions_json;
 };
 
 // Preserve the existing publication contract: only a newly created directory
@@ -139,6 +141,12 @@ bool Publish(const fs::path &gguf, const fs::path &tokenizer,
       !Write(destination / "control.loom", sources.control, error) ||
       !Write(destination / "weights.loom", sources.weights, error))
     return cleanup();
+  if ((!sources.tokenizer_json.empty() &&
+       !Write(destination / "tokenizer.json", sources.tokenizer_json, error)) ||
+      (!sources.token_conventions_json.empty() &&
+       !Write(destination / "token-conventions.json",
+              sources.token_conventions_json, error)))
+    return cleanup();
   const std::string model_file = package.format == LOOMC_SOURCE_FORMAT_BYTECODE
                                      ? "model.loombc"
                                      : "model.loom";
@@ -156,7 +164,10 @@ bool Publish(const fs::path &gguf, const fs::path &tokenizer,
            << "    \"control\": \"control.loom\",\n    \"sources\": ["
            << Json(model_file) << "],\n"
            << "    \"weights\": " << Json(gguf.string()) << ",\n"
-           << "    \"tokenizer\": " << Json(tokenizer.string()) << ",\n"
+           << "    \"tokenizer\": "
+           << Json(sources.tokenizer_json.empty() ? tokenizer.string()
+                                                  : "tokenizer.json")
+           << ",\n"
            << "    \"rows\": 1,\n    \"max_sessions\": 1,\n"
            << "    \"context_capacity\": " << build.context_capacity << ",\n"
            << "    \"prefill_capacity\": " << build.prefill_capacity << ",\n"
@@ -286,6 +297,14 @@ bool GgufModelBuilder::Configure(const GgufBuildOptions &options,
                               *configured->impl_->architecture, options,
                               *package, data.get(), error))
       return false;
+    if (!data->text.publication_source.empty()) {
+      const auto empty = EmitTokenConventionSource({});
+      auto &numerical_source = configured->impl_->numerical.source;
+      const auto at = numerical_source.find(empty);
+      if (at == std::string::npos)
+        return Fail(error, "missing host-managed publication facts");
+      numerical_source.replace(at, empty.size(), data->text.publication_source);
+    }
     configured->impl_->package = std::move(data);
   }
   *out = std::move(configured);
@@ -360,6 +379,8 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
   std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> control(
       raw_control, loomc_module_release);
   CompanionSources companions;
+  companions.tokenizer_json = text.derived_tokenizer_json;
+  companions.token_conventions_json = text.token_conventions_json;
   if (!SerializeText(preparation.get(), &companions.prepare, error) ||
       !SerializeText(control.get(), &companions.control, error) ||
       !ReadText(library_root / files.weights, &companions.weights, error))

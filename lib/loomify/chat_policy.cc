@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/chat_policy.h"
+#include "lib/loomify/token_conventions.h"
+#include "lib/loomify/tokenizer_materialization.h"
 #include "lib/text/serve/text_control.h"
 #include <memory>
 #include <string_view>
@@ -38,9 +40,21 @@ bool PrepareGeneratedText(
                                            &renderer, &diagnostic))
     return TemplateError(diagnostic, error);
 
+  TokenConventions conventions;
+  std::string derived_json;
+  if (!ResolveTokenConventions(gguf, metadata, &conventions, error) ||
+      !MaterializeTokenizer(tokenizer_json, conventions, &derived_json, error))
+    return false;
+  if (!derived_json.empty())
+    tokenizer_json = derived_json;
+  std::vector<TokenIdentity> visible_controls;
+  for (const auto &r : conventions.repairs)
+    if (!r.special)
+      visible_controls.push_back(r.token);
   PreparedTokenBindings token_bindings;
   if (!PrepareTokenBindings(renderer.external_bindings, metadata,
-                            tokenizer_json, &token_bindings, error))
+                            tokenizer_json, &token_bindings, error,
+                            visible_controls))
     return false;
   hrx::text::analysis::TextFormatBindings globals;
   globals.strings = token_bindings.globals();
@@ -61,6 +75,22 @@ bool PrepareGeneratedText(
                            frame_suffixes, {}, &tokens, error))
     return false;
 
+  if (!publication) {
+    TokenIdentity terminal;
+    if (!ResolveCanonicalTerminal(conventions.stops, tokens.terminal, &terminal,
+                                  error))
+      return false;
+    if (terminal.id != tokens.terminal.id) {
+      PublicationTokenFacts host;
+      host.raw_stops = {terminal};
+      host.effective_stops = conventions.stops;
+      host.canonical_terminal = terminal;
+      if (!FinalizeTokenPolicy(gguf, token_bindings, metadata, host,
+                               frame_suffixes, {}, &tokens, error))
+        return false;
+    }
+  }
+
   auto protected_names = analyzed.renderer.protected_bindings;
   protected_names.insert(protected_names.end(),
                          token_bindings.global_names().begin(),
@@ -74,6 +104,14 @@ bool PrepareGeneratedText(
     return TemplateError(diagnostic, error);
 
   PreparedTextControl prepared;
+  conventions.terminal = tokens.terminal;
+  if (publication)
+    conventions.stops = publication->effective_stops;
+  prepared.derived_tokenizer_json = std::move(derived_json);
+  prepared.token_conventions_json = TokenConventionProvenance(conventions);
+  if (!publication)
+    prepared.publication_source =
+        EmitTokenConventionSource(conventions.stops, conventions.terminal->id);
   prepared.token_source = std::move(tokens.text_source);
   prepared.source = prepared.token_source + combined.source;
   prepared.helper_requirements = std::move(combined.helper_requirements);

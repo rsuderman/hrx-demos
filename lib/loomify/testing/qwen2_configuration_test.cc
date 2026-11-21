@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/testing/qwen2_fixture.h"
 #include "tools/model/tensor_names.h"
 #include "gtest/gtest.h"
@@ -115,7 +116,7 @@ TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
       // used by exported models; numerical head selection is independent of
       // them.
       const auto configuration =
-          facts.source +
+          ::hrx::loomify_gguf::testing::StopFacts({2, 4}) + facts.source +
           "config.def @qwen2.publication.end_text_id = 2 : i32\n"
           "config.def @qwen2.publication.end_turn_id = 4 : i32\n";
       for (bool bytecode : {false, true}) {

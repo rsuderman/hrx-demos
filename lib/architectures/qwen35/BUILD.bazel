@@ -35,6 +35,7 @@ _NUMERICAL_SOURCES = [
     "//lib/kernels/qwen:output/embedding.loom",
     "//lib/kernels/qwen:output/head.loom",
     "//lib/kernels/qwen:output/publication.loom",
+    "//lib/kernels/publication:two_stops.loom",
     "//lib/kernels/embedding:q6k_rows.loom",
     "//lib/kernels/embedding:q4k_rows.loom",
     "//lib/kernels/embedding:gather_f32_sources",

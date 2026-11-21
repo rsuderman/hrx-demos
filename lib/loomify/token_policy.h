@@ -48,7 +48,8 @@ private:
   friend bool PrepareTokenBindings(const std::vector<std::string> &,
                                    const model::TextMetadata &,
                                    std::string_view, PreparedTokenBindings *,
-                                   std::string *);
+                                   std::string *,
+                                   const std::vector<TokenIdentity> &);
   friend bool FinalizeTokenPolicy(FILE *, const PreparedTokenBindings &,
                                   const model::TextMetadata &,
                                   const std::optional<PublicationTokenFacts> &,
@@ -60,10 +61,11 @@ private:
 // Referenced missing roles stay absent, retaining source guards and defaults.
 // Native ID/piece/special mismatches for available consumed roles fail before
 // analysis. Model/pre are retained as facts, without profile admission.
-bool PrepareTokenBindings(const std::vector<std::string> &external_names,
-                          const model::TextMetadata &,
-                          std::string_view tokenizer_json,
-                          PreparedTokenBindings *out, std::string *error);
+bool PrepareTokenBindings(
+    const std::vector<std::string> &external_names, const model::TextMetadata &,
+    std::string_view tokenizer_json, PreparedTokenBindings *out,
+    std::string *error,
+    const std::vector<TokenIdentity> &visible_controls = {});
 // Resolves a GGUF/native special at the end of each analyzed literal exit,
 // permitting source framing before it and only whitespace after it. Prefer the
 // earliest qualifying occurrence, then the longest piece there. If identities

@@ -18,6 +18,7 @@ _NUMERICAL = [
     "//lib/kernels/qwen:output/embedding.loom",
     "//lib/kernels/qwen:output/head.loom",
     "//lib/kernels/qwen:output/publication.loom",
+    "//lib/kernels/publication:two_stops.loom",
     "//lib/kernels/embedding:q6k_rows.loom",
     "//lib/kernels/selection:greedy_argmax.loom",
 ]

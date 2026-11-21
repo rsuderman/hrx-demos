@@ -29,6 +29,9 @@ struct PreparedTextControl {
   std::string token_source;
   std::vector<std::string> helper_requirements;
   std::vector<std::string> roots;
+  std::string derived_tokenizer_json;
+  std::string token_conventions_json;
+  std::string publication_source;
 };
 
 // Compiles the selected source once, binds its actual GGUF globals, validates

@@ -14,3 +14,407 @@ func.def public pure inline @llm.publication.map_one_stop(%token: i32, %source_s
   %mapped = scf.select %stop, %terminal, %token : i32
   func.return %mapped : i32
 }
+
+// Both host and GPU publication consume the same bounded, configured table.
+// Padding slots are never visited: ID0 is ordinary data, not a sentinel.
+config.decl @loomify.publication.stop_count : index
+
+config.decl @loomify.publication.stop_0 : i32
+
+config.decl @loomify.publication.stop_1 : i32
+
+config.decl @loomify.publication.stop_2 : i32
+
+config.decl @loomify.publication.stop_3 : i32
+
+config.decl @loomify.publication.stop_4 : i32
+
+config.decl @loomify.publication.stop_5 : i32
+
+config.decl @loomify.publication.stop_6 : i32
+
+config.decl @loomify.publication.stop_7 : i32
+
+config.decl @loomify.publication.stop_8 : i32
+
+config.decl @loomify.publication.stop_9 : i32
+
+config.decl @loomify.publication.stop_10 : i32
+
+config.decl @loomify.publication.stop_11 : i32
+
+config.decl @loomify.publication.stop_12 : i32
+
+config.decl @loomify.publication.stop_13 : i32
+
+config.decl @loomify.publication.stop_14 : i32
+
+config.decl @loomify.publication.stop_15 : i32
+
+config.decl @loomify.publication.stop_16 : i32
+
+config.decl @loomify.publication.stop_17 : i32
+
+config.decl @loomify.publication.stop_18 : i32
+
+config.decl @loomify.publication.stop_19 : i32
+
+config.decl @loomify.publication.stop_20 : i32
+
+config.decl @loomify.publication.stop_21 : i32
+
+config.decl @loomify.publication.stop_22 : i32
+
+config.decl @loomify.publication.stop_23 : i32
+
+config.decl @loomify.publication.stop_24 : i32
+
+config.decl @loomify.publication.stop_25 : i32
+
+config.decl @loomify.publication.stop_26 : i32
+
+config.decl @loomify.publication.stop_27 : i32
+
+config.decl @loomify.publication.stop_28 : i32
+
+config.decl @loomify.publication.stop_29 : i32
+
+config.decl @loomify.publication.stop_30 : i32
+
+config.decl @loomify.publication.stop_31 : i32
+
+config.decl @loomify.publication.stop_32 : i32
+
+config.decl @loomify.publication.stop_33 : i32
+
+config.decl @loomify.publication.stop_34 : i32
+
+config.decl @loomify.publication.stop_35 : i32
+
+config.decl @loomify.publication.stop_36 : i32
+
+config.decl @loomify.publication.stop_37 : i32
+
+config.decl @loomify.publication.stop_38 : i32
+
+config.decl @loomify.publication.stop_39 : i32
+
+config.decl @loomify.publication.stop_40 : i32
+
+config.decl @loomify.publication.stop_41 : i32
+
+config.decl @loomify.publication.stop_42 : i32
+
+config.decl @loomify.publication.stop_43 : i32
+
+config.decl @loomify.publication.stop_44 : i32
+
+config.decl @loomify.publication.stop_45 : i32
+
+config.decl @loomify.publication.stop_46 : i32
+
+config.decl @loomify.publication.stop_47 : i32
+
+config.decl @loomify.publication.stop_48 : i32
+
+config.decl @loomify.publication.stop_49 : i32
+
+config.decl @loomify.publication.stop_50 : i32
+
+config.decl @loomify.publication.stop_51 : i32
+
+config.decl @loomify.publication.stop_52 : i32
+
+config.decl @loomify.publication.stop_53 : i32
+
+config.decl @loomify.publication.stop_54 : i32
+
+config.decl @loomify.publication.stop_55 : i32
+
+config.decl @loomify.publication.stop_56 : i32
+
+config.decl @loomify.publication.stop_57 : i32
+
+config.decl @loomify.publication.stop_58 : i32
+
+config.decl @loomify.publication.stop_59 : i32
+
+config.decl @loomify.publication.stop_60 : i32
+
+config.decl @loomify.publication.stop_61 : i32
+
+config.decl @loomify.publication.stop_62 : i32
+
+config.decl @loomify.publication.stop_63 : i32
+
+func.def public pure inline @loomify.publication.stop_id(%ordinal: index) -> (i32) {
+  %initial = config.get @loomify.publication.stop_63 : i32
+  %index0 = index.constant 0 : index
+  %at0 = index.cmp eq, %ordinal, %index0 : index
+  %id0 = config.get @loomify.publication.stop_0 : i32
+  %v0 = scf.select %at0, %id0, %initial : i32
+  %index1 = index.constant 1 : index
+  %at1 = index.cmp eq, %ordinal, %index1 : index
+  %id1 = config.get @loomify.publication.stop_1 : i32
+  %v1 = scf.select %at1, %id1, %v0 : i32
+  %index2 = index.constant 2 : index
+  %at2 = index.cmp eq, %ordinal, %index2 : index
+  %id2 = config.get @loomify.publication.stop_2 : i32
+  %v2 = scf.select %at2, %id2, %v1 : i32
+  %index3 = index.constant 3 : index
+  %at3 = index.cmp eq, %ordinal, %index3 : index
+  %id3 = config.get @loomify.publication.stop_3 : i32
+  %v3 = scf.select %at3, %id3, %v2 : i32
+  %index4 = index.constant 4 : index
+  %at4 = index.cmp eq, %ordinal, %index4 : index
+  %id4 = config.get @loomify.publication.stop_4 : i32
+  %v4 = scf.select %at4, %id4, %v3 : i32
+  %index5 = index.constant 5 : index
+  %at5 = index.cmp eq, %ordinal, %index5 : index
+  %id5 = config.get @loomify.publication.stop_5 : i32
+  %v5 = scf.select %at5, %id5, %v4 : i32
+  %index6 = index.constant 6 : index
+  %at6 = index.cmp eq, %ordinal, %index6 : index
+  %id6 = config.get @loomify.publication.stop_6 : i32
+  %v6 = scf.select %at6, %id6, %v5 : i32
+  %index7 = index.constant 7 : index
+  %at7 = index.cmp eq, %ordinal, %index7 : index
+  %id7 = config.get @loomify.publication.stop_7 : i32
+  %v7 = scf.select %at7, %id7, %v6 : i32
+  %index8 = index.constant 8 : index
+  %at8 = index.cmp eq, %ordinal, %index8 : index
+  %id8 = config.get @loomify.publication.stop_8 : i32
+  %v8 = scf.select %at8, %id8, %v7 : i32
+  %index9 = index.constant 9 : index
+  %at9 = index.cmp eq, %ordinal, %index9 : index
+  %id9 = config.get @loomify.publication.stop_9 : i32
+  %v9 = scf.select %at9, %id9, %v8 : i32
+  %index10 = index.constant 10 : index
+  %at10 = index.cmp eq, %ordinal, %index10 : index
+  %id10 = config.get @loomify.publication.stop_10 : i32
+  %v10 = scf.select %at10, %id10, %v9 : i32
+  %index11 = index.constant 11 : index
+  %at11 = index.cmp eq, %ordinal, %index11 : index
+  %id11 = config.get @loomify.publication.stop_11 : i32
+  %v11 = scf.select %at11, %id11, %v10 : i32
+  %index12 = index.constant 12 : index
+  %at12 = index.cmp eq, %ordinal, %index12 : index
+  %id12 = config.get @loomify.publication.stop_12 : i32
+  %v12 = scf.select %at12, %id12, %v11 : i32
+  %index13 = index.constant 13 : index
+  %at13 = index.cmp eq, %ordinal, %index13 : index
+  %id13 = config.get @loomify.publication.stop_13 : i32
+  %v13 = scf.select %at13, %id13, %v12 : i32
+  %index14 = index.constant 14 : index
+  %at14 = index.cmp eq, %ordinal, %index14 : index
+  %id14 = config.get @loomify.publication.stop_14 : i32
+  %v14 = scf.select %at14, %id14, %v13 : i32
+  %index15 = index.constant 15 : index
+  %at15 = index.cmp eq, %ordinal, %index15 : index
+  %id15 = config.get @loomify.publication.stop_15 : i32
+  %v15 = scf.select %at15, %id15, %v14 : i32
+  %index16 = index.constant 16 : index
+  %at16 = index.cmp eq, %ordinal, %index16 : index
+  %id16 = config.get @loomify.publication.stop_16 : i32
+  %v16 = scf.select %at16, %id16, %v15 : i32
+  %index17 = index.constant 17 : index
+  %at17 = index.cmp eq, %ordinal, %index17 : index
+  %id17 = config.get @loomify.publication.stop_17 : i32
+  %v17 = scf.select %at17, %id17, %v16 : i32
+  %index18 = index.constant 18 : index
+  %at18 = index.cmp eq, %ordinal, %index18 : index
+  %id18 = config.get @loomify.publication.stop_18 : i32
+  %v18 = scf.select %at18, %id18, %v17 : i32
+  %index19 = index.constant 19 : index
+  %at19 = index.cmp eq, %ordinal, %index19 : index
+  %id19 = config.get @loomify.publication.stop_19 : i32
+  %v19 = scf.select %at19, %id19, %v18 : i32
+  %index20 = index.constant 20 : index
+  %at20 = index.cmp eq, %ordinal, %index20 : index
+  %id20 = config.get @loomify.publication.stop_20 : i32
+  %v20 = scf.select %at20, %id20, %v19 : i32
+  %index21 = index.constant 21 : index
+  %at21 = index.cmp eq, %ordinal, %index21 : index
+  %id21 = config.get @loomify.publication.stop_21 : i32
+  %v21 = scf.select %at21, %id21, %v20 : i32
+  %index22 = index.constant 22 : index
+  %at22 = index.cmp eq, %ordinal, %index22 : index
+  %id22 = config.get @loomify.publication.stop_22 : i32
+  %v22 = scf.select %at22, %id22, %v21 : i32
+  %index23 = index.constant 23 : index
+  %at23 = index.cmp eq, %ordinal, %index23 : index
+  %id23 = config.get @loomify.publication.stop_23 : i32
+  %v23 = scf.select %at23, %id23, %v22 : i32
+  %index24 = index.constant 24 : index
+  %at24 = index.cmp eq, %ordinal, %index24 : index
+  %id24 = config.get @loomify.publication.stop_24 : i32
+  %v24 = scf.select %at24, %id24, %v23 : i32
+  %index25 = index.constant 25 : index
+  %at25 = index.cmp eq, %ordinal, %index25 : index
+  %id25 = config.get @loomify.publication.stop_25 : i32
+  %v25 = scf.select %at25, %id25, %v24 : i32
+  %index26 = index.constant 26 : index
+  %at26 = index.cmp eq, %ordinal, %index26 : index
+  %id26 = config.get @loomify.publication.stop_26 : i32
+  %v26 = scf.select %at26, %id26, %v25 : i32
+  %index27 = index.constant 27 : index
+  %at27 = index.cmp eq, %ordinal, %index27 : index
+  %id27 = config.get @loomify.publication.stop_27 : i32
+  %v27 = scf.select %at27, %id27, %v26 : i32
+  %index28 = index.constant 28 : index
+  %at28 = index.cmp eq, %ordinal, %index28 : index
+  %id28 = config.get @loomify.publication.stop_28 : i32
+  %v28 = scf.select %at28, %id28, %v27 : i32
+  %index29 = index.constant 29 : index
+  %at29 = index.cmp eq, %ordinal, %index29 : index
+  %id29 = config.get @loomify.publication.stop_29 : i32
+  %v29 = scf.select %at29, %id29, %v28 : i32
+  %index30 = index.constant 30 : index
+  %at30 = index.cmp eq, %ordinal, %index30 : index
+  %id30 = config.get @loomify.publication.stop_30 : i32
+  %v30 = scf.select %at30, %id30, %v29 : i32
+  %index31 = index.constant 31 : index
+  %at31 = index.cmp eq, %ordinal, %index31 : index
+  %id31 = config.get @loomify.publication.stop_31 : i32
+  %v31 = scf.select %at31, %id31, %v30 : i32
+  %index32 = index.constant 32 : index
+  %at32 = index.cmp eq, %ordinal, %index32 : index
+  %id32 = config.get @loomify.publication.stop_32 : i32
+  %v32 = scf.select %at32, %id32, %v31 : i32
+  %index33 = index.constant 33 : index
+  %at33 = index.cmp eq, %ordinal, %index33 : index
+  %id33 = config.get @loomify.publication.stop_33 : i32
+  %v33 = scf.select %at33, %id33, %v32 : i32
+  %index34 = index.constant 34 : index
+  %at34 = index.cmp eq, %ordinal, %index34 : index
+  %id34 = config.get @loomify.publication.stop_34 : i32
+  %v34 = scf.select %at34, %id34, %v33 : i32
+  %index35 = index.constant 35 : index
+  %at35 = index.cmp eq, %ordinal, %index35 : index
+  %id35 = config.get @loomify.publication.stop_35 : i32
+  %v35 = scf.select %at35, %id35, %v34 : i32
+  %index36 = index.constant 36 : index
+  %at36 = index.cmp eq, %ordinal, %index36 : index
+  %id36 = config.get @loomify.publication.stop_36 : i32
+  %v36 = scf.select %at36, %id36, %v35 : i32
+  %index37 = index.constant 37 : index
+  %at37 = index.cmp eq, %ordinal, %index37 : index
+  %id37 = config.get @loomify.publication.stop_37 : i32
+  %v37 = scf.select %at37, %id37, %v36 : i32
+  %index38 = index.constant 38 : index
+  %at38 = index.cmp eq, %ordinal, %index38 : index
+  %id38 = config.get @loomify.publication.stop_38 : i32
+  %v38 = scf.select %at38, %id38, %v37 : i32
+  %index39 = index.constant 39 : index
+  %at39 = index.cmp eq, %ordinal, %index39 : index
+  %id39 = config.get @loomify.publication.stop_39 : i32
+  %v39 = scf.select %at39, %id39, %v38 : i32
+  %index40 = index.constant 40 : index
+  %at40 = index.cmp eq, %ordinal, %index40 : index
+  %id40 = config.get @loomify.publication.stop_40 : i32
+  %v40 = scf.select %at40, %id40, %v39 : i32
+  %index41 = index.constant 41 : index
+  %at41 = index.cmp eq, %ordinal, %index41 : index
+  %id41 = config.get @loomify.publication.stop_41 : i32
+  %v41 = scf.select %at41, %id41, %v40 : i32
+  %index42 = index.constant 42 : index
+  %at42 = index.cmp eq, %ordinal, %index42 : index
+  %id42 = config.get @loomify.publication.stop_42 : i32
+  %v42 = scf.select %at42, %id42, %v41 : i32
+  %index43 = index.constant 43 : index
+  %at43 = index.cmp eq, %ordinal, %index43 : index
+  %id43 = config.get @loomify.publication.stop_43 : i32
+  %v43 = scf.select %at43, %id43, %v42 : i32
+  %index44 = index.constant 44 : index
+  %at44 = index.cmp eq, %ordinal, %index44 : index
+  %id44 = config.get @loomify.publication.stop_44 : i32
+  %v44 = scf.select %at44, %id44, %v43 : i32
+  %index45 = index.constant 45 : index
+  %at45 = index.cmp eq, %ordinal, %index45 : index
+  %id45 = config.get @loomify.publication.stop_45 : i32
+  %v45 = scf.select %at45, %id45, %v44 : i32
+  %index46 = index.constant 46 : index
+  %at46 = index.cmp eq, %ordinal, %index46 : index
+  %id46 = config.get @loomify.publication.stop_46 : i32
+  %v46 = scf.select %at46, %id46, %v45 : i32
+  %index47 = index.constant 47 : index
+  %at47 = index.cmp eq, %ordinal, %index47 : index
+  %id47 = config.get @loomify.publication.stop_47 : i32
+  %v47 = scf.select %at47, %id47, %v46 : i32
+  %index48 = index.constant 48 : index
+  %at48 = index.cmp eq, %ordinal, %index48 : index
+  %id48 = config.get @loomify.publication.stop_48 : i32
+  %v48 = scf.select %at48, %id48, %v47 : i32
+  %index49 = index.constant 49 : index
+  %at49 = index.cmp eq, %ordinal, %index49 : index
+  %id49 = config.get @loomify.publication.stop_49 : i32
+  %v49 = scf.select %at49, %id49, %v48 : i32
+  %index50 = index.constant 50 : index
+  %at50 = index.cmp eq, %ordinal, %index50 : index
+  %id50 = config.get @loomify.publication.stop_50 : i32
+  %v50 = scf.select %at50, %id50, %v49 : i32
+  %index51 = index.constant 51 : index
+  %at51 = index.cmp eq, %ordinal, %index51 : index
+  %id51 = config.get @loomify.publication.stop_51 : i32
+  %v51 = scf.select %at51, %id51, %v50 : i32
+  %index52 = index.constant 52 : index
+  %at52 = index.cmp eq, %ordinal, %index52 : index
+  %id52 = config.get @loomify.publication.stop_52 : i32
+  %v52 = scf.select %at52, %id52, %v51 : i32
+  %index53 = index.constant 53 : index
+  %at53 = index.cmp eq, %ordinal, %index53 : index
+  %id53 = config.get @loomify.publication.stop_53 : i32
+  %v53 = scf.select %at53, %id53, %v52 : i32
+  %index54 = index.constant 54 : index
+  %at54 = index.cmp eq, %ordinal, %index54 : index
+  %id54 = config.get @loomify.publication.stop_54 : i32
+  %v54 = scf.select %at54, %id54, %v53 : i32
+  %index55 = index.constant 55 : index
+  %at55 = index.cmp eq, %ordinal, %index55 : index
+  %id55 = config.get @loomify.publication.stop_55 : i32
+  %v55 = scf.select %at55, %id55, %v54 : i32
+  %index56 = index.constant 56 : index
+  %at56 = index.cmp eq, %ordinal, %index56 : index
+  %id56 = config.get @loomify.publication.stop_56 : i32
+  %v56 = scf.select %at56, %id56, %v55 : i32
+  %index57 = index.constant 57 : index
+  %at57 = index.cmp eq, %ordinal, %index57 : index
+  %id57 = config.get @loomify.publication.stop_57 : i32
+  %v57 = scf.select %at57, %id57, %v56 : i32
+  %index58 = index.constant 58 : index
+  %at58 = index.cmp eq, %ordinal, %index58 : index
+  %id58 = config.get @loomify.publication.stop_58 : i32
+  %v58 = scf.select %at58, %id58, %v57 : i32
+  %index59 = index.constant 59 : index
+  %at59 = index.cmp eq, %ordinal, %index59 : index
+  %id59 = config.get @loomify.publication.stop_59 : i32
+  %v59 = scf.select %at59, %id59, %v58 : i32
+  %index60 = index.constant 60 : index
+  %at60 = index.cmp eq, %ordinal, %index60 : index
+  %id60 = config.get @loomify.publication.stop_60 : i32
+  %v60 = scf.select %at60, %id60, %v59 : i32
+  %index61 = index.constant 61 : index
+  %at61 = index.cmp eq, %ordinal, %index61 : index
+  %id61 = config.get @loomify.publication.stop_61 : i32
+  %v61 = scf.select %at61, %id61, %v60 : i32
+  %index62 = index.constant 62 : index
+  %at62 = index.cmp eq, %ordinal, %index62 : index
+  %id62 = config.get @loomify.publication.stop_62 : i32
+  %v62 = scf.select %at62, %id62, %v61 : i32
+  func.return %v62 : i32
+}
+
+func.def public pure inline @llm.publication.map_effective_stops(%token: i32, %terminal: i32) -> (i32) {
+  %count = config.get @loomify.publication.stop_count : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %false = scalar.constant false : i1
+  %stop = scf.for %i = [%zero to %count step %one](%found = %false : i1) -> (i1) {
+    %id = func.call pure @loomify.publication.stop_id(%i) : (index) -> (i32)
+    %matches = scalar.cmpi eq, %token, %id : i32
+    %either = scalar.ori %found, %matches : i1
+    scf.yield %either : i1
+  }
+  %mapped = scf.select %stop, %terminal, %token : i32
+  func.return %mapped : i32
+}

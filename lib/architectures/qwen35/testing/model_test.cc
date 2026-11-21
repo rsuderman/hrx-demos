@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/configuration_fixture.h"
@@ -633,7 +634,8 @@ protected:
         << error;
     loomc_module_t *module = nullptr;
     EXPECT_TRUE(LinkConfiguredProducts(
-        context, workspace, configuration.source,
+        context, workspace,
+        configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {root + "/lib/architectures/qwen35/" + provider,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
@@ -765,7 +767,8 @@ TEST_F(QwenModelTest, NormalAndDecodeRootsShareOneModelBody) {
                                   &configuration, &error))
       << error;
   ASSERT_TRUE(configuration.specialized_decode);
-  auto config = Parse(configuration.source);
+  auto config =
+      Parse(configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}));
   auto implementation =
       Load(root + "/lib/architectures/qwen35/implementation.loombc");
   ASSERT_TRUE(config && implementation);
@@ -844,7 +847,8 @@ TEST_F(QwenModelTest, CompleteSequenceSurvivesBothProviderEncodings) {
   ASSERT_TRUE(DeriveConfiguration(facts, "immutable-gguf", settings,
                                   &configuration, &error))
       << error;
-  auto config = Parse(configuration.source);
+  auto config =
+      Parse(configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}));
   ASSERT_TRUE(config);
   for (const char *name :
        {"implementation_text.loom", "implementation.loombc"}) {
@@ -908,7 +912,8 @@ TEST_F(QwenModelTest, AlteredScalarDataReachesAllGdnConsumers) {
   facts.rms_epsilon = 2e-5;
   for (const char *name :
        {"implementation_text.loom", "implementation.loombc"}) {
-    auto config = Parse(configuration.source);
+    auto config = Parse(configuration.source +
+                        ::hrx::loomify_gguf::testing::StopFacts({}));
     auto implementation = Load(root + "/lib/architectures/qwen35/" + name);
     auto module = Link(config.get(), implementation.get());
     ASSERT_TRUE(module);
@@ -927,7 +932,8 @@ TEST_F(QwenModelTest, IndependentAlternatingGgufUsesUnchangedCompleteBlocks) {
       << error;
   for (const char *name :
        {"implementation_text.loom", "implementation.loombc"}) {
-    auto config = Parse(configuration.source);
+    auto config = Parse(configuration.source +
+                        ::hrx::loomify_gguf::testing::StopFacts({}));
     auto implementation = Load(root + "/lib/architectures/qwen35/" + name);
     auto module = Link(config.get(), implementation.get());
     ASSERT_TRUE(module);
@@ -950,7 +956,8 @@ TEST_F(QwenModelTest, ChangedGgufFactsReachTheNormalConstructor) {
         << error;
     for (const char *name :
          {"implementation_text.loom", "implementation.loombc"}) {
-      auto config = Parse(configuration.source);
+      auto config = Parse(configuration.source +
+                          ::hrx::loomify_gguf::testing::StopFacts({}));
       auto implementation = Load(root + "/lib/architectures/qwen35/" + name);
       auto module = Link(config.get(), implementation.get());
       ASSERT_TRUE(module);
@@ -961,7 +968,8 @@ TEST_F(QwenModelTest, ChangedGgufFactsReachTheNormalConstructor) {
       // operation predicates; plain LINK alone is insufficient admission.
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(
-          context, workspace, configuration.source,
+          context, workspace,
+          configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
           {root + "/lib/architectures/qwen35/" + name,
            root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
            root +
@@ -990,7 +998,8 @@ TEST_F(QwenModelTest, UnsupportedQueryEncodingFailsBeforeNumericalPublication) {
        {"implementation_text.loom", "implementation.loombc"}) {
     loomc_module_t *raw = nullptr;
     EXPECT_FALSE(LinkConfiguredProducts(
-        context, workspace, configuration.source,
+        context, workspace,
+        configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {root + "/lib/architectures/qwen35/" + name,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
@@ -1019,7 +1028,8 @@ TEST_F(QwenModelTest,
        {"implementation_text.loom", "implementation.loombc"}) {
     loomc_module_t *raw = nullptr;
     EXPECT_FALSE(LinkConfiguredProducts(
-        context, workspace, configuration.source,
+        context, workspace,
+        configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {root + "/lib/architectures/qwen35/" + name,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
@@ -1049,7 +1059,8 @@ TEST_F(QwenModelTest, SeparatePlatformScheduleMaterializesAcrossModules) {
   for (const auto &input : {source, bytecode}) {
     loomc_module_t *raw = nullptr;
     ASSERT_TRUE(LinkConfiguredProducts(
-        context, workspace, configuration.source,
+        context, workspace,
+        configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {input, root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
              "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc"},
@@ -1099,7 +1110,8 @@ TEST_F(QwenModelTest, ExcludingPlatformSchedulePredicateFailsMaterialization) {
   }
   loomc_module_t *raw = nullptr;
   EXPECT_FALSE(LinkConfiguredProducts(
-      context, workspace, configuration.source,
+      context, workspace,
+      configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
       {root + "/lib/architectures/qwen35/implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
        root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom", path},
@@ -1117,7 +1129,8 @@ TEST_F(QwenModelTest, MissingPlatformScheduleFailsFinalMaterialization) {
       << error;
   loomc_module_t *raw = nullptr;
   EXPECT_FALSE(LinkConfiguredProducts(
-      context, workspace, configuration.source,
+      context, workspace,
+      configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
       {root + "/lib/architectures/qwen35/implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
        root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom"},
@@ -1141,14 +1154,16 @@ TEST_F(QwenModelTest, MissingLiveConfigurationAndProvidersFailStrictLink) {
   ASSERT_NE(line, std::string::npos);
   configuration.source.erase(line,
                              configuration.source.find('\n', line) - line + 1);
-  auto missing = Parse(configuration.source);
+  auto missing =
+      Parse(configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}));
   ASSERT_TRUE(missing);
   auto rejected = Link(missing.get(), implementation.get(), false);
   EXPECT_FALSE(rejected);
   ASSERT_TRUE(DeriveConfiguration(testing::QwenModelFacts(), "immutable-gguf",
                                   {}, &configuration, &error))
       << error;
-  auto config = Parse(configuration.source);
+  auto config =
+      Parse(configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}));
   auto model_only = Load(root + "/lib/architectures/qwen35/model.loom");
   ASSERT_TRUE(config && model_only);
   rejected = Link(config.get(), model_only.get(), false);

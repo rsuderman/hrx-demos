@@ -1064,6 +1064,7 @@ TEST_F(TokenPolicyTest,
   }
   auto wrong = *facts;
   wrong.terminal_index = 1;
+  wrong.canonical_terminal = wrong.raw_stops[1];
   EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, wrong,
                                    {"<|eot_id|>"}, {}, &bound, &error));
   EXPECT_NE(error.find("differs from numerical publication"),
@@ -1425,6 +1426,7 @@ TEST_F(TokenPolicyTest,
   EXPECT_EQ(bound.terminal.id, 77);
   auto mismatched = *facts;
   mismatched.terminal_index = 2;
+  mismatched.canonical_terminal = mismatched.raw_stops[2];
   bound.terminal.id = 77;
   EXPECT_FALSE(BindAnalyzedFrame(file.get(), {"bos_token", "eos_token"},
                                  {"<|im_end|>\n"}, text, mismatched, {}, Json(),

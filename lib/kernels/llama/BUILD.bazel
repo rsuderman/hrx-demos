@@ -62,6 +62,7 @@ loom_library(
     srcs = [
         "publication/publication.loom",
         "publication/publication_interface.loom",
+        "//lib/kernels/publication:two_stops.loom",
         "//lib/kernels/epoch:count.loom",
     ],
 )
@@ -101,6 +102,7 @@ _CONFIGURED_PROVIDER_SOURCES = [
     "//lib/kernels/selection:greedy_argmax.loom",
     "publication/publication.loom",
     "publication/publication_interface.loom",
+    "//lib/kernels/publication:two_stops.loom",
     "attention/attention_prepare.loom",
     "attention/attention_native.loom",
     "attention/rotary.loom",

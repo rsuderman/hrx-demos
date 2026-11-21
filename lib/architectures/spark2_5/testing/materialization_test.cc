@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/spark2_5_fixture.h"
@@ -76,7 +77,8 @@ TEST(Spark25Materialization,
         loomc_module_t *module = nullptr;
         ASSERT_TRUE(LinkConfiguredProducts(
             context, workspace,
-            configuration.source +
+            ::hrx::loomify_gguf::testing::StopFacts({1337}) +
+                configuration.source +
                 "config.def @spark2_5.publication.eos_id = 1337 : i32\n",
             {(root / "lib/architectures/spark2_5/layer_fixture.loombc")
                  .string(),

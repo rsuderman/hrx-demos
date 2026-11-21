@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/token_policy.h"
+#include "lib/loomify/token_conventions.h"
+#include "lib/loomify/tokenizer_materialization.h"
 #include "tools/model/text_metadata.h"
 #include "gtest/gtest.h"
 #include <cstdlib>
@@ -50,6 +52,16 @@ TEST(TokenPolicyRealAssets, BindsActualLlamaAndQwenTokenizers) {
                                          "<|start_header_id|>",
                                          "<|end_header_id|>", "<|eot_id|>"}
               : std::vector<std::string>{"<|im_start|>", "<|im_end|>"};
+    TokenConventions bound_conventions;
+    ASSERT_TRUE(
+        ResolveTokenConventions(file.get(), text, &bound_conventions, &error))
+        << error;
+    std::string bound_derived;
+    ASSERT_TRUE(
+        MaterializeTokenizer(json, bound_conventions, &bound_derived, &error))
+        << error;
+    if (!bound_derived.empty())
+      json = std::move(bound_derived);
     PreparedTokenBindings prepared;
     ASSERT_TRUE(PrepareTokenBindings(llama
                                          ? std::vector<std::string>{"bos_token"}
@@ -108,6 +120,16 @@ TEST(TokenPolicyRealAssets, BindsActualGemmaSourceStopsAndNativeTokenizer) {
   EXPECT_EQ(publication->raw_stops[1].piece, "<end_of_turn>");
   EXPECT_EQ(publication->terminal_index, 1u);
   BoundTokenPolicy bound;
+  TokenConventions bound_conventions;
+  ASSERT_TRUE(
+      ResolveTokenConventions(file.get(), text, &bound_conventions, &error))
+      << error;
+  std::string bound_derived;
+  ASSERT_TRUE(
+      MaterializeTokenizer(json, bound_conventions, &bound_derived, &error))
+      << error;
+  if (!bound_derived.empty())
+    json = std::move(bound_derived);
   PreparedTokenBindings prepared;
   ASSERT_TRUE(
       PrepareTokenBindings({"bos_token"}, text, json, &prepared, &error))
@@ -163,6 +185,24 @@ TEST(TokenPolicyRealAssets, BindsActualQwenSourceStopsWithoutBosInsertion) {
     EXPECT_EQ(publication->raw_stops[1].id, 151645);
     EXPECT_EQ(publication->terminal_index, 1u);
     BoundTokenPolicy bound;
+    TokenConventions conventions;
+    ASSERT_TRUE(ResolveTokenConventions(file.get(), text, &conventions, &error))
+        << error;
+    std::string derived;
+    ASSERT_TRUE(MaterializeTokenizer(json, conventions, &derived, &error))
+        << error;
+    if (!derived.empty())
+      json = std::move(derived);
+    TokenConventions bound_conventions;
+    ASSERT_TRUE(
+        ResolveTokenConventions(file.get(), text, &bound_conventions, &error))
+        << error;
+    std::string bound_derived;
+    ASSERT_TRUE(
+        MaterializeTokenizer(json, bound_conventions, &bound_derived, &error))
+        << error;
+    if (!bound_derived.empty())
+      json = std::move(bound_derived);
     PreparedTokenBindings prepared;
     ASSERT_TRUE(PrepareTokenBindings({}, text, json, &prepared, &error))
         << error;
@@ -283,8 +323,8 @@ TEST(TokenPolicyRealAssets, Qwen2TokenizerTailBoundarySkipsUnmappedModelRows) {
   ASSERT_TRUE(json_path);
   std::ifstream stream(json_path, std::ios::binary);
   ASSERT_TRUE(stream);
-  const std::string json{std::istreambuf_iterator<char>(stream),
-                         std::istreambuf_iterator<char>()};
+  std::string json{std::istreambuf_iterator<char>(stream),
+                   std::istreambuf_iterator<char>()};
   iree_tokenizer_t *raw = nullptr;
   auto status = iree_tokenizer_from_huggingface_json(
       iree_make_string_view(json.data(), json.size()), iree_allocator_system(),
@@ -378,8 +418,8 @@ TEST(TokenPolicyRealAssets, CompactChatmlBindsSourceBosAndTwoStops) {
       << error;
   std::ifstream input(tokenizer, std::ios::binary);
   ASSERT_TRUE(input);
-  const std::string json{std::istreambuf_iterator<char>(input),
-                         std::istreambuf_iterator<char>()};
+  std::string json{std::istreambuf_iterator<char>(input),
+                   std::istreambuf_iterator<char>()};
   std::optional<PublicationTokenFacts> facts;
   ASSERT_TRUE(
       DerivePublicationTokenFacts(file.get(), "lfm3", text, &facts, &error))
@@ -390,6 +430,16 @@ TEST(TokenPolicyRealAssets, CompactChatmlBindsSourceBosAndTwoStops) {
   EXPECT_EQ(facts->raw_stops[1].id, 124900);
   EXPECT_EQ(facts->terminal_index, 1u);
   BoundTokenPolicy bound;
+  TokenConventions bound_conventions;
+  ASSERT_TRUE(
+      ResolveTokenConventions(file.get(), text, &bound_conventions, &error))
+      << error;
+  std::string bound_derived;
+  ASSERT_TRUE(
+      MaterializeTokenizer(json, bound_conventions, &bound_derived, &error))
+      << error;
+  if (!bound_derived.empty())
+    json = std::move(bound_derived);
   PreparedTokenBindings prepared;
   ASSERT_TRUE(
       PrepareTokenBindings({"bos_token"}, text, json, &prepared, &error))

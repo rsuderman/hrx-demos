@@ -295,6 +295,9 @@ bool ReadGgufCatalog(FILE *file, GgufCatalog *info, std::string *error,
         if (field.element_type == 8)
           field.string_array = GgufStringArraySpan(array_begin, reader.position,
                                                    field.element_count, 0);
+        if (field.element_type == 5)
+          field.int32_array = GgufInt32ArraySpan(array_begin, reader.position,
+                                                 field.element_count, 0);
       } else {
         field.scalar = Scalar(reader, field.source_type);
       }
@@ -366,6 +369,11 @@ bool ReadGgufCatalog(FILE *file, GgufCatalog *info, std::string *error,
     }
     result.header_end = reader.position;
     for (auto &field : result.metadata) {
+      if (field.int32_array) {
+        const auto span = *field.int32_array;
+        field.int32_array = GgufInt32ArraySpan(span.begin(), span.end(),
+                                               span.count(), result.header_end);
+      }
       if (field.string_array) {
         const auto &span = *field.string_array;
         field.string_array = GgufStringArraySpan(
@@ -616,6 +624,56 @@ bool ReadGgufTokenPieces(FILE *file, const GgufStringArraySpan &span,
     *error = std::string("unable to read selected GGUF strings: ") + ex.what();
     return false;
   }
+}
+
+bool VisitGgufInt32Array(
+    FILE *file, const GgufInt32ArraySpan &span,
+    const std::function<bool(uint64_t, int32_t, std::string *)> &visit,
+    std::string *error) {
+  std::string ignored;
+  if (!error)
+    error = &ignored;
+  if (!file || !visit) {
+    *error = "I32 array requires file and visitor";
+    return false;
+  }
+  const auto saved = Tell(file);
+  if (saved < 0) {
+    *error = "I32 array requires seekable file";
+    return false;
+  }
+  bool ok = false;
+  try {
+    Require(Seek(file, 0, SEEK_END) == 0, "cannot seek I32 array");
+    const auto size = Tell(file);
+    Require(size >= 0 && span.begin() <= span.end() &&
+                span.end() <= span.header_end() &&
+                span.header_end() <= kHeaderLimit &&
+                span.header_end() <= uint64_t(size) &&
+                span.count() == (span.end() - span.begin()) / 4 &&
+                (span.end() - span.begin()) % 4 == 0,
+            "invalid admitted I32 array bounds");
+    Require(Seek(file, int64_t(span.begin()), SEEK_SET) == 0,
+            "cannot seek I32 values");
+    Reader reader{file, span.end(), span.begin()};
+    for (uint64_t i = 0; i < span.count(); ++i) {
+      auto word = static_cast<uint32_t>(reader.Number(4));
+      int32_t value;
+      std::memcpy(&value, &word, sizeof(value));
+      if (!visit(i, value, error))
+        throw std::runtime_error(error->empty() ? "I32 visitor failed"
+                                                : *error);
+    }
+    error->clear();
+    ok = true;
+  } catch (const std::exception &ex) {
+    *error = ex.what();
+  }
+  if (Seek(file, saved, SEEK_SET) != 0) {
+    *error += "; cannot restore I32 position";
+    return false;
+  }
+  return ok;
 }
 
 const MetadataRecord *FindMetadata(const GgufCatalog &catalog,

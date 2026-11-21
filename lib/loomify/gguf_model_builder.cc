@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/gguf_model_builder_internal.h"
+#include "lib/loomify/token_conventions.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
 #include <cerrno>
@@ -201,7 +202,10 @@ bool GgufModelBuilder::ConfigureNumerical(
   }
   if (impl_->publication_tokens)
     prepared->numerical.source +=
-        impl_->publication_tokens->configuration_source;
+        impl_->publication_tokens->configuration_source +
+        impl_->publication_tokens->effective_source;
+  else
+    prepared->numerical.source += EmitTokenConventionSource({});
   prepared->numerical.source.insert(
       0, "// loomify platform: " + options.platform + "\n");
   prepared->source_asset = impl_->source_asset;

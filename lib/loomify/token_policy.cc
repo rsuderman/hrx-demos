@@ -29,8 +29,9 @@ std::string Hex(std::string_view bytes) {
   }
   return result;
 }
-bool CheckNative(const iree_tokenizer_vocab_t *vocab,
-                 const TokenIdentity &token, std::string *error) {
+bool CheckNative(const iree_tokenizer_t *tokenizer, const TokenIdentity &token,
+                 std::string *error, bool visible = false) {
+  const auto *vocab = iree_tokenizer_vocab(tokenizer);
   auto piece = iree_make_string_view(token.piece.data(), token.piece.size());
   if (iree_tokenizer_vocab_lookup(vocab, piece) != token.id ||
       !iree_string_view_equal(iree_tokenizer_vocab_token_text(vocab, token.id),
@@ -38,9 +39,23 @@ bool CheckNative(const iree_tokenizer_vocab_t *vocab,
     return Fail(error, "tokenizer identity mismatch for " + token.piece +
                            " at ID " + std::to_string(token.id));
   if (!(iree_tokenizer_vocab_token_attrs(vocab, token.id) &
-        IREE_TOKENIZER_TOKEN_ATTR_SPECIAL))
-    return Fail(error,
-                "tokenizer does not recognize special piece " + token.piece);
+        IREE_TOKENIZER_TOKEN_ATTR_SPECIAL)) {
+    if (!visible)
+      return Fail(error,
+                  "tokenizer does not recognize special piece " + token.piece);
+    int32_t ids[2] = {};
+    iree_host_size_t count = 0;
+    const auto status = iree_tokenizer_encode(
+        tokenizer, piece, 0,
+        iree_tokenizer_make_token_output(ids, nullptr, nullptr, 2),
+        iree_allocator_system(), &count);
+    const bool ok =
+        iree_status_is_ok(status) && count == 1 && ids[0] == token.id;
+    iree_status_ignore(status);
+    if (!ok)
+      return Fail(error,
+                  "tokenizer does not recognize atomic piece " + token.piece);
+  }
   return true;
 }
 // Only explicit, byte-exact non-special added tokens can be framing-only.
@@ -132,6 +147,7 @@ struct PreparedTokenBindings::Impl {
       nullptr, iree_tokenizer_free};
   NativeTokenFacts facts;
   std::map<std::string, int32_t> ordinary_added_tokens;
+  std::set<int32_t> visible_controls;
   std::map<std::string, TokenIdentity> roles;
   std::map<std::string, std::string> globals;
   std::string globals_json = "{}";
@@ -207,7 +223,8 @@ std::optional<size_t> TerminalTail(std::string_view suffix,
 bool PrepareTokenBindings(const std::vector<std::string> &external_names,
                           const model::TextMetadata &text,
                           std::string_view tokenizer_json,
-                          PreparedTokenBindings *out, std::string *error) {
+                          PreparedTokenBindings *out, std::string *error,
+                          const std::vector<TokenIdentity> &visible_controls) {
   if (!out)
     return Fail(error, "prepared token bindings output is required");
   PreparedTokenBindings prepared;
@@ -227,13 +244,14 @@ bool PrepareTokenBindings(const std::vector<std::string> &external_names,
   result.tokenizer.reset(raw);
   if (!ReadOrdinaryAddedTokens(tokenizer_json, &result.ordinary_added_tokens))
     return Fail(error, "invalid tokenizer added-token provenance");
+  for (const auto &t : visible_controls)
+    result.visible_controls.insert(t.id);
   result.facts = {text.tokenizer_model, text.pre_tokenizer};
   for (const auto &role : text.tokens) {
     TokenIdentity identity;
     if (internal::ReadTokenIdentity(text, role, &identity, nullptr))
       result.roles.emplace(role.source_key, std::move(identity));
   }
-  const auto *vocab = iree_tokenizer_vocab(result.tokenizer.get());
   for (const auto &name : external_names) {
     const auto key = GlobalRole(name);
     if (key.empty())
@@ -247,7 +265,8 @@ bool PrepareTokenBindings(const std::vector<std::string> &external_names,
     const auto found = result.roles.find(key);
     if (found == result.roles.end())
       continue;
-    if (!CheckNative(vocab, found->second, error))
+    if (!CheckNative(result.tokenizer.get(), found->second, error,
+                     result.visible_controls.count(found->second.id)))
       return false;
     result.globals.emplace(name, found->second.piece);
   }
@@ -303,7 +322,8 @@ bool FinalizeTokenPolicy(
     if (!eos || eos->id >= text.vocabulary->count() ||
         !internal::ReadTokenIdentity(text, *eos, &identity, error))
       return Fail(error, "assistant framing requires valid declared EOS");
-    if (!CheckNative(vocab, identity, error))
+    if (!CheckNative(prepared.impl_->tokenizer.get(), identity, error,
+                     prepared.impl_->visible_controls.count(identity.id)))
       return false;
     declared_eos = std::move(identity);
     return true;
@@ -337,7 +357,9 @@ bool FinalizeTokenPolicy(
               if (!markers.emplace(identity.piece, identity).second)
                 return Fail(issue,
                             "ambiguous GGUF atomic marker " + identity.piece);
-              if (!CheckNative(vocab, identity, issue))
+              if (!CheckNative(
+                      prepared.impl_->tokenizer.get(), identity, issue,
+                      prepared.impl_->visible_controls.count(identity.id)))
                 return false;
             }
             if (!terminal_candidate)
@@ -346,8 +368,9 @@ bool FinalizeTokenPolicy(
             const auto native_id = iree_tokenizer_vocab_lookup(
                 vocab, iree_make_string_view(piece.data(), piece.size()));
             if (native_id < 0 ||
-                !(iree_tokenizer_vocab_token_attrs(vocab, native_id) &
-                  IREE_TOKENIZER_TOKEN_ATTR_SPECIAL)) {
+                (!(iree_tokenizer_vocab_token_attrs(vocab, native_id) &
+                   IREE_TOKENIZER_TOKEN_ATTR_SPECIAL) &&
+                 !prepared.impl_->visible_controls.count(native_id))) {
               if (std::find(frame_suffixes.begin(), frame_suffixes.end(),
                             piece) == frame_suffixes.end())
                 return true;
@@ -368,7 +391,9 @@ bool FinalizeTokenPolicy(
                 }
               return true;
             }
-            if (!CheckNative(vocab, identity, issue))
+            if (!CheckNative(
+                    prepared.impl_->tokenizer.get(), identity, issue,
+                    prepared.impl_->visible_controls.count(identity.id)))
               return false;
             for (size_t i = 0; i < frame_suffixes.size(); ++i) {
               const auto &suffix = frame_suffixes[i];
@@ -420,13 +445,26 @@ bool FinalizeTokenPolicy(
         publication->terminal_index >= publication->raw_stops.size())
       return Fail(error, "invalid numerical publication terminal index");
     for (const auto &token : publication->raw_stops)
-      if (!CheckNative(vocab, token, error))
+      if (!CheckNative(prepared.impl_->tokenizer.get(), token, error,
+                       prepared.impl_->visible_controls.count(token.id)))
         return false;
-    const auto &terminal = publication->raw_stops[publication->terminal_index];
+    for (const auto &token : publication->effective_stops)
+      if (!CheckNative(prepared.impl_->tokenizer.get(), token, error,
+                       prepared.impl_->visible_controls.count(token.id)))
+        return false;
+    const auto &terminal =
+        publication->canonical_terminal
+            ? *publication->canonical_terminal
+            : publication->raw_stops[publication->terminal_index];
     if (policy.common_frame_terminal &&
         (policy.terminal.id != terminal.id ||
-         policy.terminal.piece != terminal.piece))
-      return Fail(error, "package terminal differs from numerical publication");
+         policy.terminal.piece != terminal.piece)) {
+      if (prepared.impl_->visible_controls.count(policy.terminal.id))
+        policy.common_frame_terminal = false;
+      else
+        return Fail(error,
+                    "package terminal differs from numerical publication");
+    }
     policy.terminal = terminal;
   } else if (!policy.common_frame_terminal) {
     if (!declared_eos && !resolve_declared_eos())

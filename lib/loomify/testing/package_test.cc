@@ -884,9 +884,11 @@ TEST_F(GgufPackageTest, RealModelsPublishRelocatableSourceAndBytecode) {
       error = "stale";
       ASSERT_TRUE(Publish(*builder, build, package, &error)) << error;
       EXPECT_TRUE(error.empty());
+      EXPECT_TRUE(fs::is_regular_file(directory / "token-conventions.json"));
+      EXPECT_EQ(fs::is_regular_file(directory / "tokenizer.json"), qwen);
       EXPECT_EQ(std::distance(fs::directory_iterator(directory),
                               fs::directory_iterator()),
-                5);
+                qwen ? 7 : 6);
       EXPECT_FALSE(fs::exists(directory / "model.json.tmp"));
       const auto document = Read(directory / "model.json");
       EXPECT_NE(document.find(qwen ? "loomify-qwen35" : "loomify-llama"),
@@ -975,7 +977,7 @@ TEST_F(GgufPackageTest,
           << (qwen ? "qwen" : "llama") << " " << format;
       EXPECT_EQ(std::distance(fs::directory_iterator(output),
                               fs::directory_iterator()),
-                5);
+                qwen ? 7 : 6);
       EXPECT_TRUE(fs::is_regular_file(output / "model.json"));
       Reload(output / "prepare.loom");
       Reload(output /
@@ -1179,14 +1181,15 @@ TEST_F(GgufPackageTest, Qualified27ModelPublishesSourceAndBytecode) {
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(std::distance(fs::directory_iterator(directory),
                             fs::directory_iterator()),
-              5);
+              7);
     EXPECT_FALSE(fs::exists(directory / "model.json.tmp"));
     const auto document = Read(directory / "model.json");
     EXPECT_NE(document.find("loomify-qwen35"), std::string::npos);
     EXPECT_EQ(document.find("loomify-qwen-08b"), std::string::npos);
     EXPECT_NE(document.find(fs::absolute(gguf).string()), std::string::npos);
-    EXPECT_NE(document.find(fs::canonical(tokenizer).string()),
-              std::string::npos);
+    EXPECT_TRUE(fs::is_regular_file(directory / "tokenizer.json"));
+    EXPECT_TRUE(fs::is_regular_file(directory / "token-conventions.json"));
+    EXPECT_NE(document.find("tokenizer.json"), std::string::npos);
     const auto control = Read(directory / "control.loom");
     EXPECT_NE(
         control.find("// GGUF template \"tokenizer.chat_template\" bytes "),
@@ -1219,13 +1222,14 @@ TEST_F(GgufPackageTest, GemmaModelPublishesRelocatableSourceAndBytecode) {
     EXPECT_TRUE(error.empty());
     EXPECT_EQ(std::distance(fs::directory_iterator(directory),
                             fs::directory_iterator()),
-              5);
+              7);
     EXPECT_FALSE(fs::exists(directory / "model.json.tmp"));
     const auto document = Read(directory / "model.json");
     EXPECT_NE(document.find("loomify-gemma3"), std::string::npos);
     EXPECT_NE(document.find(fs::absolute(gguf).string()), std::string::npos);
-    EXPECT_NE(document.find(fs::canonical(tokenizer).string()),
-              std::string::npos);
+    EXPECT_TRUE(fs::is_regular_file(directory / "tokenizer.json"));
+    EXPECT_TRUE(fs::is_regular_file(directory / "token-conventions.json"));
+    EXPECT_NE(document.find("tokenizer.json"), std::string::npos);
     EXPECT_NE(document.find("\"context_capacity\": 1024"), std::string::npos);
     const auto relocated = scratch_ / ("relocated-" + std::to_string(format));
     fs::rename(directory, relocated);
@@ -1278,7 +1282,7 @@ TEST_F(GgufPackageTest,
               0);
     EXPECT_EQ(std::distance(fs::directory_iterator(directory),
                             fs::directory_iterator()),
-              5);
+              7);
     Reload(directory / "prepare.loom");
     Reload(directory / "control.loom");
     Reload(directory /

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/publication_internal.h"
 #include "lib/loomify/architectures.h"
+#include "lib/loomify/token_conventions.h"
 #include <limits>
 #include <utility>
 namespace hrx::loomify_gguf::internal {
@@ -10,128 +11,6 @@ bool Fail(std::string *error, std::string message) {
   if (error)
     *error = std::move(message);
   return false;
-}
-// Source identities and terminal semantics, without numerical config names.
-struct SourceProfile {
-  std::vector<std::string> pieces;
-  size_t terminal_index;
-  size_t eos_index;
-  bool optional_message_stop = false;
-};
-bool SelectSourceProfile(PublicationLayout layout,
-                         const model::TextMetadata &text,
-                         SourceProfile *profile, std::string *error) {
-  const auto *eos = DeclaredRole(text, "tokenizer.ggml.eos_token_id");
-  TokenIdentity identity;
-  if (!eos || !ReadTokenIdentity(text, *eos, &identity, error))
-    return Fail(error, "publication requires declared EOS identity");
-  switch (layout) {
-  case PublicationLayout::kEos:
-    // A single stop is defined by its declared role, not its spelling.
-    // ResolveSourceProfile still verifies the unique raw vocabulary identity.
-    *profile = {{identity.piece}, 0, 0};
-    return true;
-  case PublicationLayout::kThreeStops:
-    if (identity.piece == "<|return|>") {
-      *profile = {{"<|endoftext|>", "<|call|>", "<|return|>"}, 2, 2};
-      return true;
-    }
-    // A declared single sentence EOS occupies all three existing numerical
-    // slots. The kernel ORs these comparisons, so aliases add no stop IDs.
-    if (identity.piece == "</s>") {
-      *profile = {{identity.piece, identity.piece, identity.piece}, 0, 0};
-      return true;
-    }
-    if (identity.piece == "<|eot_id|>") {
-      *profile = {{"<|end_of_text|>", "<|eom_id|>", "<|eot_id|>"}, 2, 2, true};
-      return true;
-    }
-    if (identity.piece == "<|im_end|>") {
-      // ChatML has text and message stops. Alias the message identity into
-      // the spare turn slot without introducing another source stop token.
-      *profile = {{"<|endoftext|>", "<|im_end|>", "<|im_end|>"}, 1, 1};
-      return true;
-    }
-    if (identity.piece == "<|endofturn|>") {
-      *profile = {{"<|endoftext|>", "<|im_end|>", "<|endofturn|>"}, 1, 2};
-      return true;
-    }
-    break;
-  case PublicationLayout::kTextAndTurn:
-    if (identity.piece == "<eos>") {
-      *profile = {{"<eos>", "<turn|>"}, 1, 0};
-      return true;
-    }
-    if (identity.piece == "<turn|>") {
-      *profile = {{"<eos>", "<turn|>"}, 1, 1};
-      return true;
-    }
-    if (identity.piece == "<|end_of_text|>") {
-      *profile = {{identity.piece, "<|eot|>"}, 1, 0};
-      return true;
-    }
-    if (identity.piece == u8"〈|EOS|〉") {
-      *profile = {{identity.piece, "</assistant>"}, 1, 0};
-      return true;
-    }
-    if (identity.piece == "<|end|>") {
-      *profile = {{"<|endoftext|>", "<|end|>"}, 1, 1};
-      return true;
-    }
-    if (identity.piece == "<|im_end|>") {
-      *profile = {{"<|endoftext|>", "<|im_end|>"}, 1, 1};
-      return true;
-    }
-    break;
-  case PublicationLayout::kEosAndTurn:
-    *profile = {{identity.piece, "<end_of_turn>"}, 1, 0};
-    return true;
-  default:
-    return Fail(error, "unsupported numerical publication layout");
-  }
-  return Fail(
-      error,
-      "publication disagrees with declared EOS identity for selected layout");
-}
-bool ResolveSourceProfile(FILE *file, const model::TextMetadata &text,
-                          const SourceProfile &profile,
-                          PublicationTokenFacts *facts, std::string *error) {
-  facts->terminal_index = profile.terminal_index;
-  facts->raw_stops.resize(profile.pieces.size());
-  std::vector<bool> present(profile.pieces.size());
-  if (!model::VisitGgufStringArray(
-          file, *text.vocabulary,
-          [&](uint64_t id, std::string_view piece, std::string *issue) {
-            for (size_t i = 0; i < profile.pieces.size(); ++i) {
-              if (piece != profile.pieces[i])
-                continue;
-              if (present[i] || id > static_cast<uint64_t>(
-                                         std::numeric_limits<int32_t>::max()))
-                return Fail(issue,
-                            "invalid publication piece " + profile.pieces[i]);
-              facts->raw_stops[i] = {static_cast<int32_t>(id),
-                                     std::string(piece)};
-              present[i] = true;
-            }
-            return true;
-          },
-          error))
-    return false;
-  // Earlier EOT vocabularies have no message stop. Alias its numerical slot
-  // only after the complete scan proves both mandatory source stops unique.
-  if (profile.optional_message_stop && !present[1] && present[0] &&
-      present[2]) {
-    facts->raw_stops[1] = facts->raw_stops[2];
-    present[1] = true;
-  }
-  for (size_t i = 0; i < profile.pieces.size(); ++i)
-    if (!present[i])
-      return Fail(error, "publication requires " + profile.pieces[i]);
-  const auto *eos = DeclaredRole(text, "tokenizer.ggml.eos_token_id");
-  if (!eos ||
-      eos->id != static_cast<uint64_t>(facts->raw_stops[profile.eos_index].id))
-    return Fail(error, "publication disagrees with declared EOS identity");
-  return true;
 }
 bool EmitSlotConfiguration(PublicationLayout layout, std::string_view prefix,
                            PublicationTokenFacts *facts, std::string *error) {
@@ -204,12 +83,12 @@ bool DeriveSourcePublication(FILE *file, PublicationLayout layout,
   }
   if (!file || !text.vocabulary)
     return Fail(error, "publication requires GGUF vocabulary");
-  SourceProfile profile;
   PublicationTokenFacts facts;
-  if (!SelectSourceProfile(layout, text, &profile, error) ||
-      !ResolveSourceProfile(file, text, profile, &facts, error) ||
+  if (!ResolvePublicationConventions(file, layout, text, &facts, error) ||
       !EmitSlotConfiguration(layout, config_prefix, &facts, error))
     return false;
+  facts.effective_source = EmitTokenConventionSource(
+      facts.effective_stops, facts.canonical_terminal->id);
   *out = std::move(facts);
   if (error)
     error->clear();

@@ -72,10 +72,12 @@ iree_cc_library(
         "configuration_internal.h",
         "architectures/lfm3_internal.h",
         "publication.cc",
+        "token_conventions.cc",
         ":assembly_registry",
     ] + native_sources(ASSEMBLIES),
     hdrs = [
         "publication_internal.h",
+        "token_conventions.h",
         ":assembly_registry.h",
     ],
     cxxopts = _CXXOPTS,
@@ -129,10 +131,14 @@ iree_cc_library(
     hdrs = [
         "//lib/loomify/testing:alternating_qwen_fixture.h",
         "//lib/loomify/testing:configuration_fixture.h",
+        "//lib/loomify/testing:publication_fixture.h",
         "//lib/loomify/testing:llama_f16_fixture.h",
     ],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//lib/architectures/gpt-oss:__pkg__",
+        "//lib/architectures/qwen3moe:__pkg__",
+        "//lib/architectures/spark2_5:__pkg__",
         "//lib/architectures/llama:__pkg__",
         "//lib/architectures/qwen2:__pkg__",
         "//lib/architectures/qwen35:__pkg__",
@@ -405,8 +411,14 @@ cc_test(
 
 iree_cc_library(
     name = "token_policy",
-    srcs = ["token_policy.cc"],
-    hdrs = ["token_policy.h"],
+    srcs = [
+        "token_policy.cc",
+        "tokenizer_materialization.cc",
+    ],
+    hdrs = [
+        "token_policy.h",
+        "tokenizer_materialization.h",
+    ],
     cxxopts = _CXXOPTS,
     visibility = [
         "//lib/text/serve/testing:__pkg__",
@@ -516,6 +528,7 @@ cc_test(
     ],
     linkstatic = True,
     deps = [
+        ":configuration_fixture",
         ":configuration",
         ":native_linking",
         "//lib/loomify/testing:qwen2_fixture",
@@ -535,6 +548,7 @@ cc_test(
     defines = ["LOOMIFY_QWEN2_REAL_ASSETS=1"],
     tags = ["manual"],
     deps = [
+        ":configuration_fixture",
         ":configuration",
         "//lib/loomify/testing:qwen2_fixture",
         "//tools/model:model_descriptor",
@@ -589,6 +603,7 @@ cc_test(
     ],
     linkstatic = True,
     deps = [
+        ":configuration_fixture",
         ":configuration",
         ":native_linking",
         "//lib/loomify/testing:qwen3_fixture",
@@ -609,6 +624,7 @@ cc_test(
     defines = ["LOOMIFY_QWEN3_REAL_ASSETS=1"],
     tags = ["manual"],
     deps = [
+        ":configuration_fixture",
         ":configuration",
         "//lib/loomify/testing:qwen3_fixture",
         "//tools/model:gguf_catalog",
@@ -631,6 +647,7 @@ cc_test(
     ],
     linkstatic = True,
     deps = [
+        ":configuration_fixture",
         ":configuration",
         ":native_linking",
         "@hrx_system//loom/binding/c:loomc",

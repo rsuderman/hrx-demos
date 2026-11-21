@@ -185,3 +185,136 @@ config.def @ggml.linear_q3k_q8_1_x4.output_capacity = 1 : index
 config.def @ggml.linear_q1_0_q8_1_x4.token_capacity = 512 : index
 
 config.def @ggml.linear_q1_0_q8_1_x4.output_capacity = 1 : index
+
+// Explicit effective stop facts for this independent fixture.
+config.def @loomify.publication.terminal_id = 128009 : i32
+
+config.def @loomify.publication.stop_count = 3 : index
+
+config.def @loomify.publication.stop_0 = 128001 : i32
+
+config.def @loomify.publication.stop_1 = 128008 : i32
+
+config.def @loomify.publication.stop_2 = 128009 : i32
+
+config.def @loomify.publication.stop_3 = 0 : i32
+
+config.def @loomify.publication.stop_4 = 0 : i32
+
+config.def @loomify.publication.stop_5 = 0 : i32
+
+config.def @loomify.publication.stop_6 = 0 : i32
+
+config.def @loomify.publication.stop_7 = 0 : i32
+
+config.def @loomify.publication.stop_8 = 0 : i32
+
+config.def @loomify.publication.stop_9 = 0 : i32
+
+config.def @loomify.publication.stop_10 = 0 : i32
+
+config.def @loomify.publication.stop_11 = 0 : i32
+
+config.def @loomify.publication.stop_12 = 0 : i32
+
+config.def @loomify.publication.stop_13 = 0 : i32
+
+config.def @loomify.publication.stop_14 = 0 : i32
+
+config.def @loomify.publication.stop_15 = 0 : i32
+
+config.def @loomify.publication.stop_16 = 0 : i32
+
+config.def @loomify.publication.stop_17 = 0 : i32
+
+config.def @loomify.publication.stop_18 = 0 : i32
+
+config.def @loomify.publication.stop_19 = 0 : i32
+
+config.def @loomify.publication.stop_20 = 0 : i32
+
+config.def @loomify.publication.stop_21 = 0 : i32
+
+config.def @loomify.publication.stop_22 = 0 : i32
+
+config.def @loomify.publication.stop_23 = 0 : i32
+
+config.def @loomify.publication.stop_24 = 0 : i32
+
+config.def @loomify.publication.stop_25 = 0 : i32
+
+config.def @loomify.publication.stop_26 = 0 : i32
+
+config.def @loomify.publication.stop_27 = 0 : i32
+
+config.def @loomify.publication.stop_28 = 0 : i32
+
+config.def @loomify.publication.stop_29 = 0 : i32
+
+config.def @loomify.publication.stop_30 = 0 : i32
+
+config.def @loomify.publication.stop_31 = 0 : i32
+
+config.def @loomify.publication.stop_32 = 0 : i32
+
+config.def @loomify.publication.stop_33 = 0 : i32
+
+config.def @loomify.publication.stop_34 = 0 : i32
+
+config.def @loomify.publication.stop_35 = 0 : i32
+
+config.def @loomify.publication.stop_36 = 0 : i32
+
+config.def @loomify.publication.stop_37 = 0 : i32
+
+config.def @loomify.publication.stop_38 = 0 : i32
+
+config.def @loomify.publication.stop_39 = 0 : i32
+
+config.def @loomify.publication.stop_40 = 0 : i32
+
+config.def @loomify.publication.stop_41 = 0 : i32
+
+config.def @loomify.publication.stop_42 = 0 : i32
+
+config.def @loomify.publication.stop_43 = 0 : i32
+
+config.def @loomify.publication.stop_44 = 0 : i32
+
+config.def @loomify.publication.stop_45 = 0 : i32
+
+config.def @loomify.publication.stop_46 = 0 : i32
+
+config.def @loomify.publication.stop_47 = 0 : i32
+
+config.def @loomify.publication.stop_48 = 0 : i32
+
+config.def @loomify.publication.stop_49 = 0 : i32
+
+config.def @loomify.publication.stop_50 = 0 : i32
+
+config.def @loomify.publication.stop_51 = 0 : i32
+
+config.def @loomify.publication.stop_52 = 0 : i32
+
+config.def @loomify.publication.stop_53 = 0 : i32
+
+config.def @loomify.publication.stop_54 = 0 : i32
+
+config.def @loomify.publication.stop_55 = 0 : i32
+
+config.def @loomify.publication.stop_56 = 0 : i32
+
+config.def @loomify.publication.stop_57 = 0 : i32
+
+config.def @loomify.publication.stop_58 = 0 : i32
+
+config.def @loomify.publication.stop_59 = 0 : i32
+
+config.def @loomify.publication.stop_60 = 0 : i32
+
+config.def @loomify.publication.stop_61 = 0 : i32
+
+config.def @loomify.publication.stop_62 = 0 : i32
+
+config.def @loomify.publication.stop_63 = 0 : i32

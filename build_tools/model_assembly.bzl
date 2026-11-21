@@ -222,31 +222,10 @@ def _control(entry):
     prefix = entry.family + ".publication."
     for slot in slots:
         source += "config.decl @" + prefix + slot + " : i32\n"
-    source += "func.def " + ("inline " if entry.publication == "three_stops" else "") + "@loomify.serving.terminal_id() -> (i32) {\n  %terminal = config.get @" + prefix + slots[-1] + " : i32\n  func.return %terminal : i32\n}\n"
-    if entry.publication == "three_stops":
-        source += """func.def public inline @loomify_serving_native_token(%token: i32, %terminal: i32) -> (i32) {
-  %first = config.get @PREFIXend_text_id : i32
-  %second = config.get @PREFIXend_message_id : i32
-  %third = config.get @PREFIXend_turn_id : i32
-  %a = scalar.cmpi eq, %token, %first : i32
-  %b = scalar.cmpi eq, %token, %second : i32
-  %c = scalar.cmpi eq, %token, %third : i32
-  %ab = scalar.ori %a, %b : i1
-  %stop = scalar.ori %ab, %c : i1
-  %mapped = scf.select %stop, %terminal, %token : i32
-  func.return %mapped : i32
-}
-""".replace("PREFIX", prefix)
-    else:
-        count = len(slots)
-        helper = "llm.publication.map_" + ("one_stop" if count == 1 else "two_stops")
-        pure = "pure " if entry.publication == "eos_and_turn" else ""
-        signature = "%token: i32, " + ", ".join(["%stop" + str(i) + ": i32" for i in range(count)]) + ", %terminal: i32"
-        source += "func.decl " + pure + "@" + helper + "(" + signature + ") -> (i32)\n"
-        source += "func.def public inline @loomify_serving_native_token(%token: i32, %terminal: i32) -> (i32) {\n"
-        for i, slot in enumerate(slots):
-            source += "  %stop" + str(i) + " = config.get @" + prefix + slot + " : i32\n"
-        source += "  %mapped = func.call " + pure + "@" + helper + "(%token, " + ", ".join(["%stop" + str(i) for i in range(count)]) + ", %terminal) : (" + ", ".join(["i32"] * (count + 2)) + ") -> (i32)\n  func.return %mapped : i32\n}\n"
+    source += "config.decl @loomify.publication.terminal_id : i32\n"
+    source += "func.def " + ("inline " if entry.publication == "three_stops" else "") + "@loomify.serving.terminal_id() -> (i32) {\n  %terminal = config.get @loomify.publication.terminal_id : i32\n  func.return %terminal : i32\n}\n"
+    source += "func.decl pure @llm.publication.map_effective_stops(%token: i32, %terminal: i32) -> (i32)\n"
+    source += "func.def public inline @loomify_serving_native_token(%token: i32, %terminal: i32) -> (i32) {\n  %mapped = func.call pure @llm.publication.map_effective_stops(%token, %terminal) : (i32, i32) -> (i32)\n  func.return %mapped : i32\n}\n"
     return source
 
 def ordinary_products(entry):
@@ -266,6 +245,5 @@ def ordinary_products(entry):
     loom_merge(name = "implementation_text", srcs = srcs, testonly = True, output_format = "text")
     loom_merge(name = "prepare_library", srcs = [":ordinary_prepare_source", "//lib/serving:ordinary_prepare.loom"])
     control_srcs = [":ordinary_control_source", "//loom-pipeline:llm/common/fixed_epoch_abi.loom", "//lib/serving:ordinary_control.loom"]
-    if entry.publication != "three_stops":
-        control_srcs.append("//lib/kernels/publication:two_stops.loom")
+    control_srcs.append("//lib/kernels/publication:two_stops.loom")
     loom_merge(name = "execution", srcs = control_srcs)

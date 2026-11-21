@@ -17,6 +17,27 @@
 namespace hrx::model {
 
 struct GgufCatalog;
+class GgufInt32ArraySpan {
+public:
+  uint64_t begin() const { return begin_; }
+  uint64_t end() const { return end_; }
+  uint64_t count() const { return count_; }
+  uint64_t header_end() const { return header_end_; }
+
+private:
+  friend bool ReadGgufCatalog(FILE *, GgufCatalog *, std::string *,
+                              const GgufCatalog *);
+  GgufInt32ArraySpan(uint64_t begin, uint64_t end, uint64_t count,
+                     uint64_t header_end)
+      : begin_(begin), end_(end), count_(count), header_end_(header_end) {}
+  uint64_t begin_, end_, count_, header_end_;
+};
+// Streams signed I32 metadata inside the parser-admitted header and restores
+// the caller's file position. The callback value is borrowed only for the call.
+bool VisitGgufInt32Array(
+    FILE *, const GgufInt32ArraySpan &,
+    const std::function<bool(uint64_t, int32_t, std::string *)> &,
+    std::string *);
 // Only the catalog parser can mint a range. Copies remain usable after the
 // catalog is destroyed, against the same immutable checkpoint.
 class GgufStringArraySpan {
@@ -48,6 +69,7 @@ struct MetadataRecord {
   bool elements_omitted = false;
   std::vector<MetadataScalar> elements;
   std::optional<GgufStringArraySpan> string_array;
+  std::optional<GgufInt32ArraySpan> int32_array;
 };
 
 struct TensorRecord {

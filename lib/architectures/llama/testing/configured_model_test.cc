@@ -13,6 +13,7 @@
 #include "loomc/target/amdgpu.h"
 #include "loomc/target/cmd/program.h"
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/configuration_fixture.h"
 #include "lib/loomify/testing/llama_f16_fixture.h"
@@ -466,6 +467,7 @@ protected:
     // Plain descriptor fixture: explicit publication identities are test data,
     // while the public builder derives these from its real GGUF vocabulary.
     const std::string source_text =
+        ::hrx::loomify_gguf::testing::StopFacts({128001, 128008, 128009}) +
         facts.source + extra_source +
         "config.def @llama.publication.end_text_id = 128001 : i32\n"
         "config.def @llama.publication.end_message_id = 128008 : i32\n"

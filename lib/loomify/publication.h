@@ -31,6 +31,10 @@ struct PublicationTokenFacts {
   std::vector<TokenIdentity> raw_stops;
   size_t terminal_index = 0;
   std::string configuration_source;
+  // Effective set is independent of legacy slots; exclusions are not re-added.
+  std::vector<TokenIdentity> effective_stops;
+  std::string effective_source;
+  std::optional<TokenIdentity> canonical_terminal;
 };
 // Called once during Open with the same immutable catalog FILE. An unsupported
 // template or external tokenizer cannot affect this source-only operation.

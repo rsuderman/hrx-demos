@@ -10,6 +10,12 @@ text = ["""config.def @gpt-oss.publication.end_text_id = 3 : i32
 config.def @gpt-oss.publication.end_message_id = 2 : i32
 kernel.decl @gpt_oss_publish_epoch_id() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 """]
+text.append("config.def @loomify.publication.terminal_id = 1 : i32\n")
+text.append("config.def @loomify.publication.stop_count = 3 : index\n")
+text.extend(
+    f"config.def @loomify.publication.stop_{i} = {([3, 2, 1][i] if i < 3 else 0)} : i32\n"
+    for i in range(64)
+)
 for serial, (token, selected, slot) in enumerate(
     [(3, 1, 0), (2, 1, 15), (1, 1, 7), (4, 1, 0), (17, 1, 15), (-99, 0, 7)]
 ):

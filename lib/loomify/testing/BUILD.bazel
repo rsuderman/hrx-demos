@@ -62,6 +62,7 @@ exports_files(
         "configuration_test.cc",
         "numerical_builder_test.cc",
         "configuration_fixture.h",
+        "publication_fixture.h",
         "llama_f16_fixture.h",
         "alternating_qwen_fixture.h",
         "qwen3_configuration_test.cc",
@@ -140,6 +141,7 @@ iree_cc_library(
     testonly = True,
     hdrs = [
         "configuration_fixture.h",
+        "publication_fixture.h",
         "llama_f16_fixture.h",
     ],
     cxxopts = _CXXOPTS,
@@ -597,5 +599,23 @@ cc_test(
         "//lib/loomify:architecture_types",
         "//lib/serving:library_resources",
         "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "token_conventions_test",
+    srcs = ["token_conventions_test.cc"],
+    copts = _CXXOPTS,
+    data = ["//lib/serving:export_products"],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:chat_policy",
+        "//lib/text/serve:template_analysis",
+        "//lib/loomify:architecture_selection",
+        "//lib/loomify:token_policy",
+        "//tools/model:text_metadata",
+        "@googletest//:gtest_main",
+        "@hrx_system//runtime/src/iree/tokenizer",
+        "@hrx_system//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
     ],
 )

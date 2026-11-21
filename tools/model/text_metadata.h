@@ -24,6 +24,8 @@ struct ChatTemplateSource {
 struct TextMetadata {
   std::optional<GgufStringArraySpan> vocabulary;
   std::optional<GgufStringArraySpan> merges;
+  std::optional<GgufInt32ArraySpan> token_types;
+  std::vector<TextMetadataIssue> token_type_issues;
   std::vector<TextMetadataIssue> vocabulary_issues;
   std::optional<std::string> tokenizer_model, pre_tokenizer;
   std::optional<bool> add_bos, add_eos;
