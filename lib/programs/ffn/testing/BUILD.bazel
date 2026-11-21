@@ -258,7 +258,7 @@ genrule(
         "//lib/kernels/qwen/testing/common:fixture_helpers.py",
     ],
     outs = ["gated_checks.loom"],
-    cmd = "python3 $(location gated_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location gated_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) $@",
 )
 
 [loom_merge(
@@ -295,7 +295,7 @@ genrule(
         "//lib/kernels/qwen/testing/common:fixture_helpers.py",
     ],
     outs = ["independent_" + mode + "_checks.loom"],
-    cmd = "python3 $(location independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) " + mode + " $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) " + mode + " $@",
 ) for mode in [
     "classic",
     "classic_q4",

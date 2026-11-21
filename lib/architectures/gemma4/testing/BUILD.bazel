@@ -13,7 +13,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_fixtures.py",
     ],
     outs = ["adapter_checks.loom"],
-    cmd = "python3 $(location adapters_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/programs/ffn/testing/routed:real_weight_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location adapters_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/programs/ffn/testing/routed:real_weight_fixtures.py) $@",
 )
 
 loom_provider_checks(

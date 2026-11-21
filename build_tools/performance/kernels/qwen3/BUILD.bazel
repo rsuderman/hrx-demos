@@ -9,7 +9,7 @@ genrule(
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@",
 )
 
 [loom_merge(

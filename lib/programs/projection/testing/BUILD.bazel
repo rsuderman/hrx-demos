@@ -11,7 +11,7 @@ package(default_visibility = ["//visibility:public"])
     testonly = True,
     srcs = ["fixture_config.py"],
     outs = ["generated_" + name + ".loom"],
-    cmd = "python3 $(location fixture_config.py) $@ " + flags,
+    cmd = "$(LOOMIFY_PYTHON) $(location fixture_config.py) $@ " + flags,
 ) for name, flags in [
     ("fixture_config", ""),
     ("ffn_capability_config", "--tokens=512 --outputs=262144 --groups=524288"),
@@ -27,7 +27,7 @@ genrule(
     testonly = True,
     srcs = ["fixture_config.py"],
     outs = ["fixture_formats.txt"],
-    cmd = "python3 $(location fixture_config.py) $@ --formats-only",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixture_config.py) $@ --formats-only",
 )
 
 genrule(
@@ -39,7 +39,7 @@ genrule(
         "//lib/programs/projection:interface.loom",
     ],
     outs = ["generated_operations_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(location //lib/programs/projection:interface.loom) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(location //lib/programs/projection:interface.loom) $@",
 )
 
 cc_test(
@@ -127,7 +127,7 @@ genrule(
     testonly = True,
     srcs = ["f16_rows_fixtures.py"],
     outs = ["f16_rows_checks.loom"],
-    cmd = "python3 $(location f16_rows_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location f16_rows_fixtures.py) $@",
 )
 
 loom_provider_checks(
@@ -160,7 +160,7 @@ genrule(
         "fixture_config.py",
     ],
     outs = ["q8_head_checks.loom"],
-    cmd = "python3 $(location q8_head_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location q8_head_fixtures.py) $@",
 )
 
 loom_provider_checks(
@@ -218,7 +218,7 @@ genrule(
         "//lib/programs/projection:interface.loom",
     ],
     outs = ["generated_compatible_gated_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(location //lib/programs/projection:interface.loom) $@ paired",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(location //lib/programs/projection:interface.loom) $@ paired",
 )
 
 loom_provider_checks(
@@ -247,7 +247,7 @@ genrule(
         "f16_rows_fixtures.py",
     ],
     outs = ["bf16_rows_checks.loom"],
-    cmd = "python3 $(location bf16_rows_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location bf16_rows_fixtures.py) $@",
 )
 
 loom_checks(

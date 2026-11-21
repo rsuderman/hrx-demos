@@ -105,7 +105,7 @@ genrule(
     name = "wmma27_checks",
     srcs = ["wmma_checks.loom"],
     outs = ["wmma27_checks.loom"],
-    cmd = "python3 $(location wmma27_fixture.py) $(location wmma_checks.loom) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location wmma27_fixture.py) $(location wmma_checks.loom) $@",
     tools = ["wmma27_fixture.py"],
 )
 

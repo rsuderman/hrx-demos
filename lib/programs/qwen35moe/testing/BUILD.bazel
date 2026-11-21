@@ -12,7 +12,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/programs/ffn/testing/routed:fixtures.py",
     ],
     outs = ["combine_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location combine_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $@ " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location combine_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $@ " + str(capacity),
 ) for capacity in [
     1,
     17,

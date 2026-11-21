@@ -185,7 +185,7 @@ genrule(
     testonly = True,
     srcs = ["h64_rotary_fixtures.py"],
     outs = ["h64_rotary_checks.loom"],
-    cmd = "python3 $(location h64_rotary_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location h64_rotary_fixtures.py) $@",
 )
 
 _PLAIN_PROOFS = {

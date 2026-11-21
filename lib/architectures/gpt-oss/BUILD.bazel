@@ -73,7 +73,7 @@ genrule(
     testonly = True,
     srcs = ["testing/publication_fixtures.py"],
     outs = ["publication_checks.loom"],
-    cmd = "python3 $(location testing/publication_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location testing/publication_fixtures.py) $@",
 )
 
 loom_provider_checks(

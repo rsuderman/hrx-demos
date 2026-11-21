@@ -25,7 +25,7 @@ genrule(
     name = "adapter_fixtures",
     srcs = ["testing/adapters_fixtures.py"],
     outs = ["adapter_checks.loom"],
-    cmd = "python3 $(location testing/adapters_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location testing/adapters_fixtures.py) $@",
 )
 
 loom_provider_checks(

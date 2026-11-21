@@ -27,7 +27,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["window" + str(window) + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ sink " + str(window) + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ sink " + str(window) + " " + str(capacity),
 ) for window in [
     0,
     1,
@@ -57,7 +57,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["h64_window" + str(window) + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ sink64 " + str(window) + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ sink64 " + str(window) + " " + str(capacity),
 ) for window in [
     0,
     1,
@@ -91,7 +91,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["prepare_h128_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare 128 " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare 128 " + str(capacity),
 ) for capacity in [
     1,
     17,
@@ -115,7 +115,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["lifecycle_w" + str(window) + "_checks.loom"],
-    cmd = "python3 $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ sink_lifecycle " + str(window) + " 17",
+    cmd = "$(LOOMIFY_PYTHON) $(location //lib/kernels/attention/testing/h512:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ sink_lifecycle " + str(window) + " 17",
 ) for window in [
     0,
     128,

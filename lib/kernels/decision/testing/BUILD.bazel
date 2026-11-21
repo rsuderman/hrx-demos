@@ -10,7 +10,7 @@ genrule(
     name = "fixtures",
     srcs = ["fixtures.py"],
     outs = ["checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@",
 )
 
 genrule(
@@ -22,7 +22,7 @@ genrule(
         "//lib/programs/projection/testing/matrix:wide_q6_fixture_encoder",
     ],
     outs = ["numerical_checks.loom"],
-    cmd = "python3 $(location numerical_fixtures.py) $@ $(location //lib/programs/projection/testing/matrix:wide_q6_fixture_encoder)",
+    cmd = "$(LOOMIFY_PYTHON) $(location numerical_fixtures.py) $@ $(location //lib/programs/projection/testing/matrix:wide_q6_fixture_encoder)",
 )
 
 [loom_merge(

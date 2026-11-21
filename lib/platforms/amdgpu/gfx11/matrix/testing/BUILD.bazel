@@ -13,7 +13,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
 )
 
 [loom_merge(
@@ -44,7 +44,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["negative_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --negative $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --negative $@",
 )
 
 loom_merge(

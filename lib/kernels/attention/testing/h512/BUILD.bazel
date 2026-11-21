@@ -18,7 +18,7 @@ exports_files([
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["prepare_h" + str(head) + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare " + str(head) + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare " + str(head) + " " + str(capacity),
 ) for head in [
     256,
     512,
@@ -61,7 +61,7 @@ exports_files([
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["attention_g" + str(profile) + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ attention " + str(profile) + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ attention " + str(profile) + " " + str(capacity),
 ) for profile in [
     0,
     1,
@@ -97,7 +97,7 @@ exports_files([
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["publication_g" + str(profile) + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ publication " + str(profile) + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ publication " + str(profile) + " " + str(capacity),
 ) for profile in [
     0,
     1,
@@ -152,7 +152,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["prepare_h512_c512_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare 512 512",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ prepare 512 512",
 )
 
 loom_checks(

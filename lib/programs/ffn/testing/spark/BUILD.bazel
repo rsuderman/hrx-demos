@@ -12,7 +12,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["checks.loom"],
-    cmd = "python3 $(location fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) $(location //lib/programs/projection/testing:fixture_config.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) $(location //lib/programs/projection/testing:fixture_config.py) $@",
 )
 
 loom_provider_checks(

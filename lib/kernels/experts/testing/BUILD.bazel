@@ -11,7 +11,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["nvfp4_codec_checks.loom"],
-    cmd = "python3 $(location nvfp4_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location nvfp4_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
 )
 
 [loom_merge(
@@ -44,7 +44,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["grouping_checks.loom"],
-    cmd = "python3 $(location grouping_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location grouping_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
 )
 
 [loom_merge(
@@ -77,7 +77,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["compressed_mma_checks.loom"],
-    cmd = "python3 $(location compressed_mma_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location nvfp4_fixtures.py) $(location //lib/programs/projection/testing:fixture_config.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location compressed_mma_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location nvfp4_fixtures.py) $(location //lib/programs/projection/testing:fixture_config.py) $@",
 )
 
 [loom_merge(
@@ -116,7 +116,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["mxfp4_codec_checks.loom"],
-    cmd = "python3 $(location mxfp4_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location mxfp4_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
 )
 
 [loom_merge(
@@ -144,7 +144,7 @@ loom_checks(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["mxfp4_" + stage + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location mxfp4_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ " + stage + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location mxfp4_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ " + stage + " " + str(capacity),
 ) for stage in [
     "gate_up",
     "down",
@@ -184,7 +184,7 @@ genrule(
     testonly = True,
     srcs = ["grouped_preparation_fixtures.py"],
     outs = ["grouped_preparation_checks.loom"],
-    cmd = "python3 $(location grouped_preparation_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_preparation_fixtures.py) $@",
 )
 
 [loom_merge(
@@ -216,7 +216,7 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["scaled_situ_checks.loom"],
-    cmd = "python3 $(location scaled_situ_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location nvfp4_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location scaled_situ_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location nvfp4_fixtures.py) $@",
 )
 
 [loom_merge(

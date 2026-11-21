@@ -1,6 +1,7 @@
 # Loomify build and validation tools
 
-Build the native converter and model inspector with `bazel build //:native`.
+Build the native converter and model inspector with the isolated Bazel invocation
+documented below and target `//:native`.
 `MODULE.bazel` selects the HRX compiler/runtime revision; an explicit absolute
 `--override_module=hrx=/path/to/hrx-system` is a development override, not a new
 published-pin qualification. Keep model inputs, mutable build state, generated
@@ -119,6 +120,65 @@ the tracked hash if history changes.
 
 
 ## Validation
+
+### Isolated validation environment
+
+The maintained suite command is `bash build_tools/test-loomify.sh`. Select a
+clean task-owned venv and absolute Serve state directory before running it:
+
+```sh
+python3 -m venv /absolute/task/venv
+export LOOMIFY_TEST_PYTHON=/absolute/task/venv/bin/python
+export LOOM_SERVE_DIR=/absolute/task/state
+export LOOMIFY_BUILD_PATH=/absolute/toolchain/bin:/usr/bin:/bin
+export BAZEL=/absolute/task/bazel-wrapper
+bash build_tools/test-loomify.sh
+```
+
+An activated `VIRTUAL_ENV` supplies the Python default when
+`LOOMIFY_TEST_PYTHON` is unset. Missing selection, a system interpreter, or missing
+absolute state fails before Bazel. Install any required packages into that venv
+before starting validation; do not mutate it during a command. The stable build
+PATH defaults to the absolute `CC` directory, when set, plus standard system
+locations. Normal HOME, credentials, asset inputs and caller options are retained.
+
+`validation_env.py` keeps native compiler actions independent of task venv/state
+paths and selects the private Python explicitly for every Python fixture genrule.
+Direct builds, queries and focused tests with fixture dependencies need the same
+binding; use the helper rather than raw Bazel:
+
+```sh
+"$LOOMIFY_TEST_PYTHON" -E -s -S -B build_tools/validation_env.py \
+  -- "$BAZEL" build //:native
+```
+
+The configured `BAZEL` wrapper owns output/cache/startup options and must preserve
+the helper's environment and arguments. It must not overwrite prepared PATH or
+Serve/test settings or wrap the helper recursively. An operational wrapper that
+also prepares direct invocations must use its resource-only path when
+`LOOMIFY_VALIDATION_ENV_ACTIVE=1`; the normal suite always prepares exactly once.
+Use private mutable outputs and the documented supported shared caches.
+
+The helper accepts ordinary `build`, `test`, `aquery`, `cquery`, and `info`
+commands, including caller-owned startup options. It preserves the command's
+exit status unless the selected Python runtime changes during execution. An
+optional `--manifest` writes runtime identity and fingerprint timing to an
+explicit external path. The Python API is `prepare_validation_environment()`;
+call `verify()` after the associated command when using that API directly.
+
+Fixture startup is explicit: `-E -s -S -B`, standard-library paths plus verified
+task-venv package paths, and no automatic startup hooks. System startup hooks
+may exist but do not execute in fixture mode. Task custom startup hooks,
+executable `.pth` files and escaping package paths are rejected; path-only `.pth`
+entries inside the selected runtime are supported. Ordinary source-file
+arguments, sibling imports, encoding and exit status are retained. This is a
+local same-host tool policy, not a general replacement for Python's CLI.
+
+The runtime fingerprint enters the fixture command and test environment; private
+Serve paths and venv `PATH` do not enter C/C++ action environments. This keeps
+real Python changes sensitive to caching while avoiding unrelated compiler
+invalidation. Output bases, caches, services and GPU locks remain caller-owned.
+Run the new helper checks with the existing tooling discovery command below.
 
 Run Python harness and tooling tests without installing a project package:
 

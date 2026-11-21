@@ -16,7 +16,7 @@ genrule(
     testonly = True,
     srcs = ["//lib/programs/projection/testing:fixture_config.py"],
     outs = ["wide_q6_config.loom"],
-    cmd = "python3 $(location //lib/programs/projection/testing:fixture_config.py) $@ --tokens=512",
+    cmd = "$(LOOMIFY_PYTHON) $(location //lib/programs/projection/testing:fixture_config.py) $@ --tokens=512",
 )
 
 [loom_merge(
@@ -71,7 +71,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = [name + "_checks.loom"],
-    cmd = "python3 $(location " + script + ") " + ("$@" if name == "classic" else "$(location canonical_fixtures.py) full $@"),
+    cmd = "$(LOOMIFY_PYTHON) $(location " + script + ") " + ("$@" if name == "classic" else "$(location canonical_fixtures.py) full $@"),
 ) for name, script in [
     ("classic", "classic_fixtures.py"),
     ("iq4_xs", "iq4_xs_fixtures.py"),
@@ -106,7 +106,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["classic_tiny_checks.loom"],
-    cmd = "python3 $(location classic_fixtures.py) $@ --tiny",
+    cmd = "$(LOOMIFY_PYTHON) $(location classic_fixtures.py) $@ --tiny",
 )
 
 loom_provider_checks(
@@ -132,7 +132,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["iq4_xs_tiny_checks.loom"],
-    cmd = "python3 $(location iq4_xs_fixtures.py) $(location canonical_fixtures.py) tiny $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location iq4_xs_fixtures.py) $(location canonical_fixtures.py) tiny $@",
 )
 
 loom_checks(
@@ -146,7 +146,7 @@ genrule(
     name = "fixtures",
     srcs = [],
     outs = ["checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@",
     tools = [
         "fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
@@ -193,7 +193,7 @@ genrule(
     name = "preparation_fixtures",
     srcs = [],
     outs = ["preparation_checks.loom"],
-    cmd = "python3 $(location preparation_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location preparation_fixtures.py) $@",
     tools = ["preparation_fixtures.py"],
 )
 
@@ -249,7 +249,7 @@ genrule(
     name = "shared_preparation_fixtures",
     srcs = [],
     outs = ["shared_preparation_checks.loom"],
-    cmd = "python3 $(location shared_preparation_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location shared_preparation_fixtures.py) $@",
     tools = [
         "shared_preparation_fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
@@ -293,7 +293,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["canonical_checks.loom"],
-    cmd = "python3 $(location canonical_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location canonical_fixtures.py) $@",
 )
 
 [loom_merge(
@@ -333,7 +333,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["policy_qkv_checks.loom"],
-    cmd = "python3 $(location policy_qkv_fixtures.py) $(location canonical_fixtures.py) full $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location policy_qkv_fixtures.py) $(location canonical_fixtures.py) full $@",
 )
 
 [loom_merge(
@@ -370,7 +370,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = [name + "_tiny_checks.loom"],
-    cmd = "python3 $(location " + name + "_fixtures.py) $(location canonical_fixtures.py) tiny $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location " + name + "_fixtures.py) $(location canonical_fixtures.py) tiny $@",
 ) for name in [
     "iq4_nl",
     "iq3_s",
@@ -415,7 +415,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["wide_q6_" + mode + "_checks.loom"],
-    cmd = "python3 $(location wide_q6_fixtures.py) $(location canonical_fixtures.py) " + mode + " $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location wide_q6_fixtures.py) $(location canonical_fixtures.py) " + mode + " $@",
 ) for mode in [
     "full",
     "scaled",
@@ -490,7 +490,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["q51_iq2s_codec_checks.loom"],
-    cmd = "python3 $(location q51_iq2s_codec_fixtures.py) $(location canonical_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location q51_iq2s_codec_fixtures.py) $(location canonical_fixtures.py) $@",
 )
 
 loom_checks(
@@ -516,7 +516,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["q6_byte_alignment_checks.loom"],
-    cmd = "python3 $(location q6_byte_alignment_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location q6_byte_alignment_fixtures.py) $@",
 )
 
 loom_checks(
@@ -534,7 +534,7 @@ genrule(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     outs = ["canonical_tail_checks.loom"],
-    cmd = "python3 $(location canonical_fixtures.py) $@ tails",
+    cmd = "$(LOOMIFY_PYTHON) $(location canonical_fixtures.py) $@ tails",
 )
 
 [loom_merge(

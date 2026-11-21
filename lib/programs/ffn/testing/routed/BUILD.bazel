@@ -45,7 +45,7 @@ filegroup(
         "rms_routed_fixtures.py",
     ],
     outs = ["rms_routed_c" + str(capacity) + "_q" + str(tag) + "_checks.loom"],
-    cmd = "python3 $(location rms_routed_fixtures.py) $(location fixtures.py) $@ " + str(capacity) + " " + str(tag),
+    cmd = "$(LOOMIFY_PYTHON) $(location rms_routed_fixtures.py) $(location fixtures.py) $@ " + str(capacity) + " " + str(tag),
 ) for capacity in [
     1,
     8,
@@ -83,7 +83,7 @@ genrule(
         "//lib/kernels/experts:indexed.loom",
     ],
     outs = ["observed_stages.loom"],
-    cmd = "python3 $(location observe.py) $(location //lib/kernels/routing:softmax_top8.loom) $(location //lib/kernels/experts:indexed.loom) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location observe.py) $(location //lib/kernels/routing:softmax_top8.loom) $(location //lib/kernels/experts:indexed.loom) $@",
 )
 
 # Semantic modules bound the pinned bytecode SSA width without duplicating
@@ -93,7 +93,7 @@ genrule(
     testonly = True,
     srcs = ["fixtures.py"],
     outs = [stage + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ " + stage + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ " + stage + " " + str(capacity),
 ) for stage in [
     "router",
     "pack",
@@ -112,7 +112,7 @@ genrule(
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["activation_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ activation",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ activation",
 )
 
 genrule(
@@ -120,7 +120,7 @@ genrule(
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["format_wire_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ formats_wire",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ formats_wire",
 )
 
 _GATE_FORMATS = [
@@ -137,7 +137,7 @@ _DOWN_FORMATS = _GATE_FORMATS + [6]
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["format_pair_g" + str(gate) + "_u" + str(up) + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ formats_pair " + str(gate) + " " + str(up),
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ formats_pair " + str(gate) + " " + str(up),
 ) for gate in _GATE_FORMATS for up in _GATE_FORMATS]
 
 [genrule(
@@ -145,7 +145,7 @@ _DOWN_FORMATS = _GATE_FORMATS + [6]
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["format_down_q" + str(tag) + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ formats_down " + str(tag),
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ formats_down " + str(tag),
 ) for tag in _DOWN_FORMATS]
 
 _COMPOSITIONS = [
@@ -160,7 +160,7 @@ _COMPOSITIONS = [
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["format_composition_" + str(gate) + "_" + str(up) + "_" + str(down) + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ formats_composition " + str(gate) + " " + str(up) + " " + str(down),
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ formats_composition " + str(gate) + " " + str(up) + " " + str(down),
 ) for gate, up, down in _COMPOSITIONS]
 
 _TAIL_CASES = [
@@ -174,7 +174,7 @@ _TAIL_CASES = [
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["format_" + name + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ " + arguments,
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ " + arguments,
 ) for name, arguments in _TAIL_CASES]
 
 [loom_checks(
@@ -288,7 +288,7 @@ _G1_CASES = [
         "geometry_fixtures.py",
     ],
     outs = ["g1_" + name + "_checks.loom"],
-    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
 ) for name, arguments in _G1_CASES]
 
 [loom_checks(
@@ -351,7 +351,7 @@ _G2A_CASES = [
         "geometry_fixtures.py",
     ],
     outs = ["g2a_" + name + "_checks.loom"],
-    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2a",
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2a",
 ) for name, arguments in _G2A_CASES]
 
 [loom_checks(
@@ -371,7 +371,7 @@ _G2A_CASES = [
         "sigmoid_fixtures.py",
     ],
     outs = ["sigmoid_" + policy + "_" + mode + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ " + policy + " " + mode + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ " + policy + " " + mode + " " + str(capacity),
 ) for policy in [
     "lfm",
     "flint",
@@ -447,7 +447,7 @@ genrule(
         "sigmoid_fixtures.py",
     ],
     outs = ["sigmoid_clamp_checks.loom"],
-    cmd = "python3 $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ flint clamp 1",
+    cmd = "$(LOOMIFY_PYTHON) $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ flint clamp 1",
 )
 
 loom_checks(
@@ -501,7 +501,7 @@ _G2B_CASES = [
         "geometry_fixtures.py",
     ],
     outs = ["g2b_" + profile + "_" + name + "_checks.loom"],
-    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2b-" + profile,
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2b-" + profile,
 ) for profile in [
     "top4",
     "top6",
@@ -565,7 +565,7 @@ _G2C_CASES = [
         "geometry_fixtures.py",
     ],
     outs = ["g2c_" + name + "_checks.loom"],
-    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2c",
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2c",
 ) for name, arguments in _G2C_CASES]
 
 [loom_checks(
@@ -598,7 +598,7 @@ _SEEDED_CASES = [
         "fixtures.py",
     ],
     outs = ["seeded_" + name + "_checks.loom"],
-    cmd = "python3 $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
 ) for name, arguments in _SEEDED_CASES]
 
 [loom_checks(
@@ -617,7 +617,7 @@ _SEEDED_CASES = [
         "sigmoid_fixtures.py",
     ],
     outs = ["sigmoid_bf16_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ flint projected_bf16 " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location sigmoid_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ flint projected_bf16 " + str(capacity),
 ) for capacity in [
     1,
     17,
@@ -692,7 +692,7 @@ cc_test(
         "real_weight_fixtures.py",
     ],
     outs = ["softmax_" + mode + "_c" + str(capacity) + "_checks.loom"],
-    cmd = "python3 $(location softmax_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ " + mode + " " + str(capacity),
+    cmd = "$(LOOMIFY_PYTHON) $(location softmax_fixtures.py) $(location fixtures.py) $(location real_weight_fixtures.py) $@ " + mode + " " + str(capacity),
 ) for mode in [
     "fixed",
     "projected",
@@ -719,7 +719,7 @@ genrule(
     testonly = True,
     srcs = ["fixtures.py"],
     outs = ["combine_gptoss_checks.loom"],
-    cmd = "python3 $(location fixtures.py) $@ combine_gptoss",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ combine_gptoss",
 )
 
 loom_provider_checks(

@@ -12,7 +12,7 @@ genrule(
         "//lib/kernels/qwen/testing/common:fixture_helpers.py",
     ],
     outs = ["prefill_checks.loom"],
-    cmd = "python3 $(location fixture.py) $@ --helper $(location //lib/kernels/qwen/testing/common:fixture_helpers.py)",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixture.py) $@ --helper $(location //lib/kernels/qwen/testing/common:fixture_helpers.py)",
 )
 
 # Merge each definition owner once. This keeps production canonical packing,

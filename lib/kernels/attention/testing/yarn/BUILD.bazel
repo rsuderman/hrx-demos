@@ -24,7 +24,7 @@ package(default_visibility = ["//visibility:private"])
     testonly = True,
     srcs = ["fixtures.py"],
     outs = [profile + "_checks.loom"],
-    cmd = "python3 $(location fixtures.py) --profile " + profile + " $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) --profile " + profile + " $@",
 ) for profile in [
     "none",
     "linear",
@@ -70,7 +70,7 @@ genrule(
     testonly = True,
     srcs = ["frequency_fixtures.py"],
     outs = ["frequency_checks.loom"],
-    cmd = "python3 $(location frequency_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location frequency_fixtures.py) $@",
 )
 
 loom_checks(
