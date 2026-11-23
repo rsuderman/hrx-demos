@@ -24,7 +24,7 @@ def load_helpers(path):
 
 
 def selected_policy(profile, tag):
-    if tag in (1, 30):
+    if tag in (0, 1, 30):
         return 2
     return 0 if profile == 0 and tag in (12, 14) else 1
 
@@ -41,6 +41,8 @@ def weight_parameters(h, tag, role, channel):
     sign = -1 if channel % 2 else 1
     d = h.f16((channel % 4 + role + 1) / 4093)
     code = (3, -5, 7)[role] if tag == 8 else (3, 5, 7)[role]
+    if tag == 0:
+        return sign * (role + 1) / 128, 1, 1, 0.0, 0
     if tag == 30:
         return sign * (role + 1) / 128, 1, 1, 0.0, 0
     if tag == 1:
@@ -64,6 +66,9 @@ def weights(h, tag, role, width, columns):
     wire = bytearray()
     for channel in range(columns):
         d, code, scale, minimum_d, minimum = weight_parameters(h, tag, role, channel)
+        if tag == 0:
+            wire.extend(struct.pack("<f", h.f32(d * code)) * width)
+            continue
         if tag == 30:
             word = struct.unpack("<I", struct.pack("<f", h.f32(d * code)))[0] >> 16
             wire.extend(struct.pack("<H", word) * width)
@@ -109,7 +114,7 @@ def weights(h, tag, role, width, columns):
 
 
 def dot(h, tag, role, channel, row, width, consumer_policy, active, packet_policy=None):
-    if tag in (1, 30):
+    if tag in (0, 1, 30):
         d, code, _, _, _ = weight_parameters(h, tag, role, channel)
         coefficient = h.f16(d * code) if tag == 1 else h.f32(d * code)
         total = 0.0
@@ -227,7 +232,7 @@ def emit(h, mode, destination):
         cases += [
             (profile, tags, 17, active, 13, 7)
             for profile in (0, 1)
-            for tags in ((30, 14, 8), (30, 1, 30))
+            for tags in ((30, 14, 8), (30, 1, 30), (0, 0, 0), (0, 12, 8))
             for active in (1, 17)
         ]
         assert len(cases) == len(set(cases))
@@ -322,6 +327,12 @@ def emit(h, mode, destination):
             + compare
             + f"      check.expect.bitwise actual(%count_owner) expected(%count_owner) : tensor<11xi32>\n      check.expect.bitwise actual(%input_owner) expected(%input_owner) : tensor<{rows*width+8}xf32>\n    }}\n  }}\n  check.return\n}}\n"
         )
+        if (
+            rows == 17
+            and active == 17
+            and tags in ((12, 13, 8), (1, 1, 1), (30, 1, 30), (0, 0, 0))
+        ):
+            out.append(f"check.benchmark<@{name}.witness> @bench_{name}\n")
     Path(destination).write_text("".join(out))
 
 

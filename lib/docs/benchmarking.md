@@ -213,3 +213,43 @@ byte-for-byte copies for runfile consumers. Provider sharing changes build
 work, not fixture contents, numerical policies or assertions. Measure build
 and execution time separately using the same source, pin, configuration and
 inputs; reduced action or module counts alone do not prove a speedup.
+
+## Projection preparation subjects
+
+`//lib/programs/projection/testing/matrix:preparation_subjects_{text,bc}_test`
+checks current canonical-Q8, compatible-Q8 and scaled-F16 preparation. The
+operation-owned generator exposes whole packet bytes (codes, F16 scale and sum),
+scaled-F16 factors and half values, input/count preservation and allocation guards.
+Canonical subjects include active-prefix definition and required width padding;
+compatible inactive packets retain their initial bytes. The dyadic Q8 anchors
+avoid native-reciprocal rounding boundaries; MMQ's original-value sum is checked
+separately from the scaled integer sum. These are bounded numerical witnesses,
+not a CPU emulation of arbitrary native reciprocal results.
+
+Build the corresponding `_test_module` products and select these authored
+benchmarks with the native tool and checked timing options above:
+
+| Policy | Preparation only | Preparation plus Q4 product |
+| --- | --- | --- |
+| Canonical Q8 | `bench_prepare_canonical_c17_a17_k256_o0_dynamic` | append `_q12_complete` |
+| Compatible Q8 | `bench_prepare_compatible_c17_a9_k256_o0_dynamic` | append `_q12_complete` |
+| Scaled F16 | `bench_prepare_scaled_c17_p64_a17_k256` | append `_q12_complete` |
+
+The complete controls consume the same prepared buffers and independently check
+the Q4/Q6 product. Separate count-1/count-3 controls exercise compatible MMVQ;
+fixed-count benchmarks include `_o2_fixed` and ignore the poisoned dynamic count.
+Use compiler/native diagnostics to substantiate reciprocal-policy selection.
+`preparation_{text,bc}_test` retains the earlier scaled-F16 anchors with separately
+linked providers. Existing `canonical`, `canonical_tail`, `shared_preparation`
+and `policy_qkv` tests provide composition, QKV sharing and F32/F16/BF16 bypass
+controls. The policy-QKV generator also publishes matched mixed-bank and raw-only
+benchmarks; raw-only callers do not allocate a packed bank.
+
+Benchmark scenario generation, one-time buffer allocation/materialization and
+compilation are setup, outside dispatch-complete timing. Required prefix, tail
+padding, preparation and product dispatches stay inside their authored cuts;
+there is no overhead subtraction. These subjects overwrite every defined output
+on each invocation; compatible inactive storage remains unchanged, so no reset
+kernel is required. Observe the prepared buffers even in complete controls. A
+preparation-only score excludes the product, and these component measurements
+make no model-route selection, model-throughput or optimization-gain claim.

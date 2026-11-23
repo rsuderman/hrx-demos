@@ -570,3 +570,35 @@ filegroup(
     srcs = ["wide_q6_fixtures.py"],
     visibility = ["//lib/kernels/decision/testing:__pkg__"],
 )
+
+# Observable current-policy packets/factors, including exact logical tails,
+# nonzero count origins and whole allocation guards. Production providers only.
+genrule(
+    name = "preparation_subjects_fixtures",
+    testonly = True,
+    srcs = [
+        "preparation_subjects_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["preparation_subjects_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location preparation_subjects_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "preparation_subjects",
+    checks = [":preparation_subjects_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+)
+
+loom_provider_checks(
+    name = "preparation",
+    checks = [":preparation_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "preparation_linked_provider",
+    provider_srcs = [
+        "//lib/kernels/projection:scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
+    ],
+)
