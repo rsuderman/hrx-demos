@@ -602,3 +602,34 @@ loom_provider_checks(
         "//lib/kernels/projection:scaled_f16_policy.loom",
     ],
 )
+
+# Actual one/small-row Q8 products and existing gate/up eligibility, with
+# matched scaled-F16 matrix controls. No production provider arithmetic here.
+genrule(
+    name = "dense_small_row_fixtures",
+    testonly = True,
+    srcs = [
+        "dense_small_row_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["dense_small_row_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location dense_small_row_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "dense_small_row",
+    checks = [":dense_small_row_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "dense_small_row_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/programs/ffn:matrix_gate_up_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+    ],
+)

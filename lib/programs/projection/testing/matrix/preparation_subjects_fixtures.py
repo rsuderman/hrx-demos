@@ -31,7 +31,15 @@ def bytes_of(values, kind):
 
 
 def scenario(
-    name, buffers, inputs, outputs, command, benchmark=False, approximate=(), inactive=0
+    name,
+    buffers,
+    inputs,
+    outputs,
+    command,
+    benchmark=False,
+    approximate=(),
+    inactive=0,
+    inactive_numeric_zero=False,
 ):
     """Build checks with disjoint nonzero-origin views and whole-owner assertions.
 
@@ -101,9 +109,15 @@ def scenario(
                 f"      check.expect.bitwise actual(%{role}_owner) expected(%{role}_owner) : tensor<{size+2*guard}x{kind}>\n"
             )
     if inactive:
-        text.append(
-            f"      check.expect.bitwise actual(%product_inactive) expected(%product_inactive) : tensor<{inactive}xf32>\n"
-        )
+        if inactive_numeric_zero:
+            # Arithmetic marked nsz defines zero value, not its sign bit.
+            text.append(
+                f"      check.expect.approximate actual(%product_inactive) expected(%product_inactive) atol(0.0) rtol(0.0) nan(same) : tensor<{inactive}xf32>,tensor<{inactive}xf32>\n"
+            )
+        else:
+            text.append(
+                f"      check.expect.bitwise actual(%product_inactive) expected(%product_inactive) : tensor<{inactive}xf32>\n"
+            )
     text.append("    }\n  }\n  check.return\n}\n")
     if benchmark:
         text.append(f"check.benchmark<@{name}> @bench_{name}\n")

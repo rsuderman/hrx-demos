@@ -253,3 +253,45 @@ on each invocation; compatible inactive storage remains unchanged, so no reset
 kernel is required. Observe the prepared buffers even in complete controls. A
 preparation-only score excludes the product, and these component measurements
 make no model-route selection, model-throughput or optimization-gain claim.
+
+## Dense small-row and matrix counterparts
+
+`//lib/programs/projection/testing/matrix:dense_small_row_{text,bc}_test`
+executes ordinary Q4_K/Q6_K products at actual configured/launched row counts
+1, 4, 8 and 16, with partial logical counts, channel tails and non-power-of-two
+K-block counts. Both canonical and compatible Q8 packets are directly checked.
+The matching 17-row, 64-physical-row scaled-F16 products use the same logical
+input recipe and weight-bank rule; Q8 and F16 have separate numerical expectations.
+A Q4 zero-logical-weight channel isolates MMQ's original-value sum correction.
+These are bounded component baselines, not full model or reference-bit-parity tests.
+
+The gate/up subjects preserve independent ordered Q4/Q6 tags. The public packed
+wrapper fuses canonical Q4/Q4 only at one launched row and K <= 1024; other
+admitted cases retain their separate-product/SwiGLU composition. The public
+`gated_matrix` caller retains a separate small-row composition even at one row.
+Compatible fused gate/up requires the existing 128-row K3072/N8192 tuple; these
+subjects do not invent a small-row compatible fused variant. Likewise, the
+reference's r1/t4/t8/t16 names do not imply four equivalent Loomify schedules.
+`matrix` and compatible `policy_rows` caller controls keep their actual differing
+17-row policy choices; runtime active count alone does not select a decode root.
+
+Each scenario also supplies `bench_<scenario>` through the native benchmark tool.
+The bounded prepared/complete replay pairs are:
+
+| Family | Scenario prefix (append `_prepared_explicit` or `_complete_explicit`) |
+| --- | --- |
+| Compatible Q4, one row | `dense_ordinary_p0_q12_c1_a1_k256_n256` |
+| Compatible Q6, small row | `dense_ordinary_p0_q14_c16_a9_k256_n256` |
+| Canonical fused Q4/Q4 | `dense_gate_p1_q12_12_c1_a1_k256_n256` |
+| Scaled-F16 Q4 matrix | `dense_ordinary_p2_q12_c17_a17_k256_n256` |
+| Scaled-F16 fused Q4/Q4 matrix | `dense_gate_p2_q12_12_c17_a17_k256_n256` |
+
+Prepared subjects initialize independently authored packet/half/factor buffers
+outside timing and verify their preservation. Complete subjects execute required
+prefix/packing/scaling plus the product/nonlinear operation inside their command.
+Both observe output and guard storage. Compatible inactive output remains untouched;
+canonical Q6/SwiGLU arithmetic marked `nsz` guarantees exact numerical zero rather
+than a particular zero sign. Explicit zero stores, guards and sentinel storage
+retain bitwise checks. Report actual dispatch counts and separate setup inventory;
+these cuts require no reset and use no overhead subtraction. Timing noise remains
+inconclusive, and none of these declarations changes production selection.
