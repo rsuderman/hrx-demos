@@ -44,6 +44,14 @@ template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_8_
   template.return
 }
 
+template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_256_8_1(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 256), eq(%QH, 8), eq(%KH, 1), eq(%M, 512)] {
+  template.return
+}
+
+template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_8_1(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 512), eq(%QH, 8), eq(%KH, 1), eq(%M, 512)] {
+  template.return
+}
+
 template.decl @llm.attention.padded_window(%window: index)
 
 template.def<@llm.attention.padded_window> @llm_attention_padded_window_512(%window: index) where [eq(%window, 512)] {

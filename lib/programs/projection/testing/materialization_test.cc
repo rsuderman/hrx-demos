@@ -273,6 +273,21 @@ std::vector<Input> Inputs() {
     input.matrix_route = true;
     cases.push_back(input);
   }
+  for (int rows : {1, 17}) {
+    for (bool valid : {true, false}) {
+      Input input;
+      input.name = std::string("f32_matrix_") + std::to_string(rows) +
+                   (valid ? "_valid" : "_bad_bytes");
+      input.tag = 0;
+      input.width = 1536;
+      input.rows = input.capacity = rows;
+      input.columns = 256;
+      input.bytes = 4 * 1536 * 256 - (valid ? 0 : 4);
+      input.matrix_route = true;
+      input.expected = valid;
+      cases.push_back(input);
+    }
+  }
   auto routed = [&](const char *name, int tag, int width, int columns, int rows,
                     int capacity, int bytes, bool expected) {
     Input input;

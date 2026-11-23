@@ -1,3 +1,5 @@
+template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
 template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 // Copyright 2026 AMD ROCm Software
@@ -117,30 +119,36 @@ template.def<@llm.projection.matrix> @llm_projection_matrix(%capacity: index, %i
   %forty_one = index.constant 41 : index
   %q1 = index.cmp eq, %tag, %forty_one : index
   %all_packed = scalar.ori %packed_canonical, %q1 : i1
+  %raw_f32 = index.cmp eq, %tag, %zero : index
   %canonical_only = scalar.ori %all_packed, %bf16 : i1
-  scf.if %canonical_only {
-    template.apply<@llm.projection.policy_rows>(%one, %capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  scf.if %raw_f32 {
+    %raw_policy = index.constant 2 : index
+    template.apply<@llm.projection.project_prepared>(%raw_policy, %capacity, %capacity, %input_width, %output_width, %tag, %weight_bytes, %dynamic, %origin, %count, %input, %input, %weight, %output) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
   } else {
-    %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
-    scf.if %small {
-      %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
-      %packet = index.constant 144 : offset
-      %groups = index.mul %capacity, %per_row : index
-      %packed_bytes = index.scale %groups, %packet : index, offset -> offset
-      %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
-      template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %input_width, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
-      template.apply<@llm.projection.project_packed>(%one, %tag, %capacity, %capacity, %input_width, %output_width, %weight_bytes, %zero, %dynamic, %origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    scf.if %canonical_only {
+      template.apply<@llm.projection.policy_rows>(%one, %capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
     } else {
-      %padded = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
-      %two = index.constant 2 : offset
-      %eight = index.constant 8 : offset
-      %elements = index.mul %padded, %input_width : index
-      %half_bytes = index.scale %elements, %two : index, offset -> offset
-      %scale_bytes = index.scale %padded, %eight : index, offset -> offset
-      %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
-      %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
-      kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %padded, %input_width](%capacity, %padded, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
-      template.apply<@llm.projection.scaled_f16_store>(%tag, %padded, %input_width, %output_width, %weight_bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
+      scf.if %small {
+        %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
+        %packet = index.constant 144 : offset
+        %groups = index.mul %capacity, %per_row : index
+        %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+        %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+        template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %input_width, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
+        template.apply<@llm.projection.project_packed>(%one, %tag, %capacity, %capacity, %input_width, %output_width, %weight_bytes, %zero, %dynamic, %origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      } else {
+        %padded = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+        %two = index.constant 2 : offset
+        %eight = index.constant 8 : offset
+        %elements = index.mul %padded, %input_width : index
+        %half_bytes = index.scale %elements, %two : index, offset -> offset
+        %scale_bytes = index.scale %padded, %eight : index, offset -> offset
+        %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
+        %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+        kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %padded, %input_width](%capacity, %padded, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+        template.apply<@llm.projection.scaled_f16_store>(%tag, %padded, %input_width, %output_width, %weight_bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      }
     }
   }
   template.return

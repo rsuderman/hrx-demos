@@ -1,3 +1,5 @@
+config.decl @gemma4.model.layer_count : index
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index, %E0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -368,5 +370,50 @@ command.def public @validated.gemma4.consumer29() launch(%parameters: buffer, %n
   %layer = index.constant 29 : index
   %origin = index.constant 12 : offset
   command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %count, %epoch, %map, %cache, %output) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.gemma4.ple_last() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ple: buffer) {
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %E = config.get @gemma4.model.hidden_size : index
+  %L = config.get @gemma4.model.layer_count : index
+  %one = index.constant 1 : index
+  %layer = index.sub %L, %one : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %cb = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %cb : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.gemma4.ple_inject[%layer, %C](%parameters, %residual, %count, %ple) : [index, index](buffer, buffer, buffer, buffer)
+  %scale = command.parameter %parameters, "blk.{}.layer_output_scale.weight"[%layer] : view<1xf32>
+  kernel.launch @gemma4_scale_rows[%C, %E](%C, %E, %count, %scale, %residual) : [index, index](index, index, buffer, view<1xf32>, buffer)
+  command.return
+}
+
+command.decl @loomify.gemma4.layer_with_inputs(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer)
+
+command.def public @validated.gemma4.layer_inputs0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %ple: buffer) {
+  %layer = index.constant 0 : index
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %countbytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %countbytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.gemma4.layer_with_inputs[%layer, %C, %origin](%parameters, %residual, %epoch, %map, %cache, %count, %ple) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @validated.gemma4.layer_inputs_last() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %ple: buffer) {
+  %L = config.get @gemma4.model.layer_count : index
+  %one = index.constant 1 : index
+  %layer = index.sub %L, %one : index
+  %C = config.get @runner.gemma4.prefill_token_count : index
+  %phase = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %countbytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %countbytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  command.launch @loomify.gemma4.layer_with_inputs[%layer, %C, %origin](%parameters, %residual, %epoch, %map, %cache, %count, %ple) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

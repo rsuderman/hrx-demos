@@ -56,9 +56,41 @@ TEST(ComponentConfigurationTest,
     EXPECT_FALSE(
         CheckCanonicalProjection(tensor, minimum, 1, &result, nullptr));
   }
-  auto unsupported = Encoded(0, 256, 1);
+  auto unsupported = Encoded(39, 256, 1);
   CanonicalProjectionFacts result{};
   EXPECT_FALSE(CheckCanonicalProjection(unsupported, 256, 1, &result, nullptr));
+}
+
+TEST(ComponentConfigurationTest, F32ProjectionRetainsRawMatrixBounds) {
+  for (const auto input : {1u, 256u, 32768u}) {
+    for (const auto output : {1u, 32768u}) {
+      auto tensor = Encoded(0, input, output);
+      CanonicalProjectionFacts facts{};
+      ASSERT_TRUE(
+          CheckCanonicalProjection(tensor, input, output, &facts, nullptr));
+      EXPECT_EQ(facts.storage_tag, 0u);
+      EXPECT_EQ(facts.weight_bytes, uint64_t(input) * output * 4);
+      EXPECT_EQ(facts.input_width, input);
+      EXPECT_EQ(facts.output_width, output);
+      tensor.byte_size++;
+      EXPECT_FALSE(
+          CheckCanonicalProjection(tensor, input, output, &facts, nullptr));
+    }
+  }
+  for (const auto input : {0u, 256u, 32769u}) {
+    for (const auto output : {0u, 256u, 32769u}) {
+      if (input == 256 && output == 256)
+        continue;
+      const auto tensor = Encoded(0, input ? input : 1, output ? output : 1);
+      CanonicalProjectionFacts facts{99, 77, 66, 55};
+      EXPECT_FALSE(
+          CheckCanonicalProjection(tensor, input, output, &facts, nullptr));
+      EXPECT_EQ(facts.storage_tag, 99u);
+      EXPECT_EQ(facts.weight_bytes, 77u);
+      EXPECT_EQ(facts.input_width, 66u);
+      EXPECT_EQ(facts.output_width, 55u);
+    }
+  }
 }
 
 TEST(ComponentConfigurationTest, Q5AndQ8AdmitCanonicalPacketTailsOnly) {

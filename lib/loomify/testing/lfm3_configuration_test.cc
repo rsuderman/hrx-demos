@@ -183,10 +183,10 @@ TEST(Lfm3Configuration, RejectsUnsupportedFactsTransactionally) {
   bad = m;
   auto &ffn_gate = bad.layers[0].tensors[4];
   ASSERT_EQ(ffn_gate.role, "ffn_gate");
-  // Raw F32 has a valid catalog extent but no canonical FFN path.
-  ffn_gate.tensor.storage_type = 0;
+  // MXFP4 has a valid catalog extent but no canonical FFN path.
+  ffn_gate.tensor.storage_type = 39;
   ASSERT_TRUE(model::EncodedTensorByteSize(
-      0, ffn_gate.tensor.normalized_extents[0],
+      39, ffn_gate.tensor.normalized_extents[0],
       ffn_gate.tensor.normalized_extents[1], &ffn_gate.tensor.byte_size));
   EXPECT_FALSE(
       DeriveConfiguration(bad, "fixture.gguf", {8, 256}, &facts, &error));

@@ -342,6 +342,97 @@ TEST(Gemma4Facts, ActualBoltReadsItsOwnFrequencyPayload) {
   ASSERT_TRUE(GgufModelBuilder::Open(path, &builder, &error)) << error;
   CheckBolt(builder->descriptor());
 }
+void CheckEfficient(const model::ModelDescriptor &m, bool small) {
+  const uint64_t layers = small ? 35 : 42, producers = small ? 15 : 24;
+  ASSERT_EQ(m.layers.size(), layers);
+  EXPECT_EQ(m.embedding_width, small ? 1536u : 2560u);
+  EXPECT_EQ(m.shared_kv_layers, layers - producers);
+  EXPECT_EQ(m.layer_input_width, 256u);
+  for (const auto &l : m.layers) {
+    EXPECT_EQ(l.feed_forward_width,
+              small ? (l.index < 15 ? 6144u : 12288u) : 10240u);
+    EXPECT_EQ(l.kv_heads, small ? 1u : 2u);
+    EXPECT_EQ(Role(l.tensors, "layer_input_gate")->storage_type, 0u);
+    EXPECT_EQ(Role(l.tensors, "layer_input_output")->storage_type, 0u);
+  }
+  ConfigurationFacts facts;
+  std::string error;
+  ASSERT_TRUE(
+      DeriveConfiguration(m, "fixture.gguf", {17, 1088}, &facts, &error))
+      << error;
+  const auto roles = facts.source.substr(facts.source.find(
+      "func.def public pure inline @loomify.config.layer_cache_role"));
+  for (uint64_t i = producers; i < layers - 1; ++i) {
+    const auto owner =
+        m.layers[i].attention_window ? producers - 2 : producers - 1;
+    const auto row = "%c" + std::to_string(i);
+    EXPECT_NE(roles.find(row + "_0 = index.constant " + std::to_string(owner) +
+                         " : index"),
+              std::string::npos);
+    EXPECT_NE(roles.find(row + "_1 = index.constant 0 : index"),
+              std::string::npos);
+  }
+  EXPECT_NE(roles.find("%v0_0 = index.constant " +
+                       std::to_string(producers - 1) + " : index"),
+            std::string::npos);
+  EXPECT_NE(facts.source.find("@gemma4.model.padded_kv_width = " +
+                              std::to_string(small ? 512 : 1024) + " : index"),
+            std::string::npos);
+}
+TEST(Gemma4Facts, EfficientProfilesUsePublicationEncodingsAndLayerSchedules) {
+  for (bool small : {true, false}) {
+    model::ModelDescriptor m;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(
+        testing::Gemma4LayerInputCatalog(small, true), &m, &error))
+        << error;
+    m.rope.proportional_pairs = 64;
+    CheckEfficient(m, small);
+  }
+}
+TEST(Gemma4Facts, ActualEfficientProfiles) {
+  for (bool small : {true, false}) {
+    const char *path = std::getenv(small ? "LOOMIFY_GEMMA4_E2B_GGUF"
+                                         : "LOOMIFY_GEMMA4_E4B_GGUF");
+    if (!path || !*path)
+      GTEST_SKIP() << "actual efficient fixture not supplied";
+    std::unique_ptr<GgufModelBuilder> builder;
+    std::string error;
+    ASSERT_TRUE(GgufModelBuilder::Open(path, &builder, &error)) << error;
+    CheckEfficient(builder->descriptor(), small);
+  }
+}
+TEST(Gemma4Facts,
+     EfficientProfilesRejectUnsupportedSchedulesAndProjectionExtents) {
+  for (bool small : {true, false}) {
+    model::ModelDescriptor original;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(
+        testing::Gemma4LayerInputCatalog(small, true), &original, &error))
+        << error;
+    original.rope.proportional_pairs = 64;
+    for (int change : {0, 1, 2, 3, 4}) {
+      auto m = original;
+      if (change == 0)
+        m.layers[0].attention_window = 0;
+      if (change == 1)
+        m.layers[small ? 15 : 24].feed_forward_width += 256;
+      if (change == 2)
+        m.shared_kv_layers += 1;
+      for (auto &binding : m.layers[0].tensors) {
+        if (binding.role == "layer_input_gate" && change == 3)
+          binding.tensor.byte_size -= 4;
+        if (binding.role == "layer_input_output" && change == 4)
+          binding.tensor.storage_type = 99;
+      }
+      ConfigurationFacts facts;
+      facts.source = "unchanged";
+      EXPECT_FALSE(
+          DeriveConfiguration(m, "fixture.gguf", {17, 1088}, &facts, &error));
+      EXPECT_EQ(facts.source, "unchanged");
+    }
+  }
+}
 TEST(Gemma4Facts, DenseLayerInputsRejectMalformedBindings) {
   for (const char *name :
        {"per_layer_model_proj.weight", "per_layer_token_embd.weight",

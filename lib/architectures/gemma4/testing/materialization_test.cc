@@ -44,13 +44,17 @@ TEST(Gemma4Materialization,
   loomc_workspace_t *workspace = nullptr;
   ASSERT_TRUE(Ok(
       loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace)));
-  for (bool large : {false, true}) {
+  for (int profile : {0, 1, 2, 3, 4}) {
+    const bool large = profile == 1;
     for (uint32_t tag : {12, 30, 8}) {
       for (uint64_t rows : {1, 17, 512}) {
-        if (tag != 12 && rows != 17)
+        if ((tag != 12 && rows != 17) || (profile >= 2 && tag != 12))
           continue;
         const uint64_t hidden = large ? 5376 : 3840;
-        auto catalog = testing::Gemma4DenseCatalog(large, tag);
+        auto catalog =
+            profile < 2
+                ? testing::Gemma4DenseCatalog(large, tag)
+                : testing::Gemma4LayerInputCatalog(profile == 2, profile != 4);
         model::ModelDescriptor descriptor;
         std::string error;
         ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
@@ -66,6 +70,16 @@ TEST(Gemma4Materialization,
             "validated.gemma4.layer0", "validated.gemma4.layer3",
             "validated.gemma4.layer5", "validated.gemma4.layer8",
             "validated.gemma4.ffn0",   "validated.gemma4.ffn3"};
+        if (profile >= 2) {
+          roots = {"validated.gemma4.layer_inputs0",
+                   "validated.gemma4.layer_inputs_last",
+                   "validated.gemma4.ffn0", "validated.gemma4.ffn3"};
+          roots.push_back("validated.gemma4.ple_prepare");
+          roots.push_back("validated.gemma4.ple_inject0");
+          roots.push_back("validated.gemma4.ple_last");
+          roots.push_back("validated.gemma4.consumer24");
+          roots.push_back("validated.gemma4.consumer29");
+        }
         ASSERT_TRUE(LinkConfiguredProducts(
             context, workspace, configuration.source,
             {(root / "lib/architectures/gemma4/layer_fixture.loombc").string(),

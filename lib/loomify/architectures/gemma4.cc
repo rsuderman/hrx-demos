@@ -31,6 +31,8 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
                        m.layers.size() == 48;
   const bool dense31 = !routed && !P && !m.shared_kv_layers && E == 5376 &&
                        m.layers.size() == 60;
+  const bool efficient_small = !routed && E == 1536 && m.layers.size() == 35 &&
+                               P == 256 && m.shared_kv_layers == 20;
   const bool layer_input = !routed && E == 2560 && m.layers.size() == 42 &&
                            P == 256 && m.shared_kv_layers == 18;
   if (m.family != "gemma4" || V != 262144 || m.key_head_width != 512 ||
@@ -49,12 +51,15 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
         e.feed_forward_width != 704 || e.shared_feed_forward_width ||
         e.leading_dense_layers)
       return Fail(error, "unsupported Gemma4 routed profile");
-  } else if (!(dense12 || dense31 || layer_input)) {
+  } else if (!(dense12 || dense31 || layer_input || efficient_small)) {
     return Fail(error, "unsupported Gemma4 dense profile");
   }
   const uint64_t query_heads = routed || dense12 ? 16 : (dense31 ? 32 : 8),
-                 local_heads = routed || dense12 ? 8 : (dense31 ? 16 : 2),
-                 global_heads = dense12 ? 1 : (dense31 ? 4 : 2),
+                 local_heads = routed || dense12
+                                   ? 8
+                                   : (dense31 ? 16 : (efficient_small ? 1 : 2)),
+                 global_heads =
+                     dense12 ? 1 : (dense31 ? 4 : (efficient_small ? 1 : 2)),
                  feed_forward =
                      routed ? 2112
                             : (dense12 ? 15360 : (dense31 ? 21504 : 10240));
@@ -77,15 +82,18 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
     const bool local = l.attention_window != 0;
+    const uint64_t period = efficient_small ? 5 : 6;
+    const uint64_t expected_ffn =
+        efficient_small ? (i < 15 ? 6144 : 12288) : feed_forward;
     const uint64_t H = local ? 256 : 512,
                    KH = local ? local_heads : global_heads;
-    if ((l.attention_window != 0) != (i % 6 != 5) || l.index != i ||
-        l.kind != model::LayerKind::kAttention || l.attention_ordinal != i ||
-        l.recurrent_ordinal || l.convolution_ordinal ||
-        l.query_heads != query_heads || l.kv_heads != KH ||
-        l.key_head_width != H || l.value_head_width != H || l.rope_width != H ||
-        l.feed_forward_width != feed_forward ||
-        (local && l.attention_window != (layer_input ? 512u : 1024u)) ||
+    if ((l.attention_window != 0) != (i % period != period - 1) ||
+        l.index != i || l.kind != model::LayerKind::kAttention ||
+        l.attention_ordinal != i || l.recurrent_ordinal ||
+        l.convolution_ordinal || l.query_heads != query_heads ||
+        l.kv_heads != KH || l.key_head_width != H || l.value_head_width != H ||
+        l.rope_width != H || l.feed_forward_width != expected_ffn ||
+        (local && l.attention_window != (P ? 512u : 1024u)) ||
         (!PositiveF32(l.rope_base) || l.rope_base < 1) ||
         (!local && l.rope_base != m.rope.base))
       return Fail(error, "invalid Gemma4 mixed-width layer facts");

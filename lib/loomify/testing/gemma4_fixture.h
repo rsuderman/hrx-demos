@@ -107,34 +107,48 @@ inline model::GgufCatalog Gemma4Catalog() {
   return c;
 }
 // Dense PLE/shared-KV profile: stored consumer K/V remain part of the catalog.
-inline model::GgufCatalog Gemma4BoltCatalog() {
+inline model::GgufCatalog Gemma4LayerInputCatalog(bool small = false,
+                                                  bool publication = false) {
   auto c = Gemma4Catalog();
   c.name = "Gemma4 dense layer-input constructed fixture";
   c.tensors.clear();
+  const uint64_t E = small ? 1536 : 2560, L = small ? 35 : 42;
+  const uint64_t period = small ? 5 : 6, heads = small ? 1 : 2;
   for (auto &f : c.metadata) {
     for (const auto &v : std::vector<std::pair<const char *, uint64_t>>{
-             {"block_count", 42},
-             {"embedding_length", 2560},
+             {"block_count", L},
+             {"embedding_length", E},
              {"feed_forward_length", 10240},
              {"attention.head_count", 8},
              {"attention.sliding_window", 512},
-             {"attention.shared_kv_layers", 18},
+             {"attention.shared_kv_layers", small ? 20u : 18u},
              {"embedding_length_per_layer_input", 256},
              {"expert_count", 0}})
       if (f.key == std::string("gemma4.") + v.first)
         f.scalar = v.second;
     if (f.key == "gemma4.attention.head_count_kv") {
       f.source_type = 4;
-      f.scalar = uint64_t(2);
+      f.scalar = heads;
       f.elements.clear();
       f.element_count = 0;
     }
     if (f.key == "gemma4.attention.sliding_window_pattern") {
       f.elements.clear();
-      f.element_count = 42;
-      for (int i = 0; i < 42; ++i)
-        f.elements.push_back(i % 6 != 5);
+      f.element_count = L;
+      for (int i = 0; i < int(L); ++i)
+        f.elements.push_back(i % period != period - 1);
     }
+  }
+  if (small) {
+    for (auto &f : c.metadata)
+      if (f.key == "gemma4.feed_forward_length") {
+        f.source_type = 9;
+        f.element_type = 4;
+        f.element_count = L;
+        f.elements.clear();
+        for (uint64_t i = 0; i < L; ++i)
+          f.elements.push_back(uint64_t(i < 15 ? 6144 : 12288));
+      }
   }
   uint64_t next = 4096;
   auto tensor = [&](std::string name, uint32_t tag, uint64_t a,
@@ -150,34 +164,38 @@ inline model::GgufCatalog Gemma4BoltCatalog() {
     next += (t.byte_size + 255) / 256 * 256;
     c.tensors.push_back(t);
   };
-  tensor("token_embd.weight", 8, 2560, 262144);
-  tensor("output_norm.weight", 0, 2560);
+  tensor("token_embd.weight", 8, E, 262144);
+  tensor("output_norm.weight", 0, E);
   tensor("rope_freqs.weight", 0, 256);
-  tensor("per_layer_model_proj.weight", 30, 2560, 10752);
-  tensor("per_layer_token_embd.weight", 8, 10752, 262144);
+  tensor("per_layer_model_proj.weight", 30, E, L * 256);
+  tensor("per_layer_token_embd.weight", publication ? 13 : 8, L * 256, 262144);
   tensor("per_layer_proj_norm.weight", 0, 256);
-  for (int i = 0; i < 42; ++i) {
-    const uint64_t H = i % 6 == 5 ? 512 : 256;
+  for (int i = 0; i < int(L); ++i) {
+    const uint64_t H = i % period == period - 1 ? 512 : 256;
+    const uint64_t F = small ? (i < 15 ? 6144 : 12288) : 10240;
     const auto p = "blk." + std::to_string(i) + ".";
     for (const char *n :
          {"attn_norm.weight", "post_attention_norm.weight", "ffn_norm.weight",
           "post_ffw_norm.weight", "post_norm.weight"})
-      tensor(p + n, 0, 2560);
+      tensor(p + n, 0, E);
     tensor(p + "layer_output_scale.weight", 0, 1);
     tensor(p + "attn_q_norm.weight", 0, H);
     tensor(p + "attn_k_norm.weight", 0, H);
-    tensor(p + "attn_q.weight", 12, 2560, 8 * H);
-    tensor(p + "attn_k.weight", 12, 2560, 2 * H);
-    tensor(p + "attn_v.weight", 14, 2560, 2 * H);
-    tensor(p + "attn_output.weight", 12, 8 * H, 2560);
-    tensor(p + "ffn_gate.weight", 12, 2560, 10240);
-    tensor(p + "ffn_up.weight", 12, 2560, 10240);
-    tensor(p + "ffn_down.weight", 14, 10240, 2560);
-    tensor(p + "inp_gate.weight", 12, 2560, 256);
-    tensor(p + "proj.weight", 12, 256, 2560);
+    tensor(p + "attn_q.weight", 12, E, 8 * H);
+    tensor(p + "attn_k.weight", 12, E, heads * H);
+    tensor(p + "attn_v.weight", 14, E, heads * H);
+    tensor(p + "attn_output.weight", 12, 8 * H, E);
+    tensor(p + "ffn_gate.weight", 12, E, F);
+    tensor(p + "ffn_up.weight", 12, E, F);
+    tensor(p + "ffn_down.weight", 14, F, E);
+    tensor(p + "inp_gate.weight", publication ? 0 : 12, E, 256);
+    tensor(p + "proj.weight", publication ? 0 : 12, 256, E);
   }
   c.file_size = next;
   return c;
+}
+inline model::GgufCatalog Gemma4BoltCatalog() {
+  return Gemma4LayerInputCatalog();
 }
 // Plain profiles share the family metadata, but carry no expert tensors.
 inline model::GgufCatalog Gemma4DenseCatalog(bool large = false,

@@ -9,6 +9,7 @@
 #include "tools/model/model_descriptor.h"
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <iomanip>
 #include "loomc/target/amdgpu.h"
 #include <cstdio>
@@ -41,9 +42,13 @@ int main(int argc, char **argv) {
     return 1;
   }
   const auto &descriptor = builder->descriptor();
+  const bool inputs =
+      argc == 6 && std::string(argv[5]) == "layer_input_components";
+  const uint64_t capacity = inputs ? 1088 : 128;
   ConfigurationFacts config;
   const uint64_t C = std::stoull(argv[4]);
-  if (!DeriveConfiguration(descriptor, argv[2], {C, 128}, &config, &error)) {
+  if (!DeriveConfiguration(descriptor, argv[2], {C, capacity}, &config,
+                           &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -77,7 +82,42 @@ int main(int argc, char **argv) {
       "validated.gemma4.seams3",      "validated.gemma4.seams5",
       "validated.gemma4.seams6",      "validated.gemma4.seams8"};
   if (argc == 6) {
-    if (std::string(argv[5]) == "bolt_components") {
+    if (inputs) {
+      roots = {
+          "validated.gemma4.ple_prepare",     "validated.gemma4.ple_inject0",
+          "validated.gemma4.ple_last",        "validated.gemma4.local_producer",
+          "validated.gemma4.global_producer", "validated.gemma4.local_consumer",
+          "validated.gemma4.global_consumer"};
+      const auto producers =
+          descriptor.layers.size() - descriptor.shared_kv_layers;
+      if (!descriptor.layer_input_width || producers < 2)
+        return 1;
+      std::ostringstream wrappers;
+      wrappers
+          << "command.decl @loomify.gemma4.attention(%layer:index,%C:index,%origin:offset) launch(%parameters:buffer,%normal:buffer,%count:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%output:buffer)\n";
+      const auto add_attention = [&](const char *name, uint64_t layer) {
+        wrappers
+            << "command.def public @validated.gemma4." << name
+            << "() launch(%parameters:buffer,%normal:buffer,%count:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%output:buffer) {\n"
+            << " %C = config.get @runner.gemma4.prefill_token_count : index\n"
+            << " %layer = index.constant " << layer << " : index\n"
+            << " %origin = index.constant 12 : offset\n"
+            << " command.launch @loomify.gemma4.attention[%layer,%C,%origin](%parameters,%normal,%count,%epoch,%map,%cache,%output) : [index,index,offset](buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n command.return\n}\n";
+      };
+      add_attention("local_producer", producers - 2);
+      add_attention("global_producer", producers - 1);
+      add_attention("local_consumer", producers);
+      const auto global_consumer = [&]() {
+        for (size_t i = producers; i < descriptor.layers.size(); ++i)
+          if (!descriptor.layers[i].attention_window)
+            return i;
+        return descriptor.layers.size();
+      }();
+      if (global_consumer == descriptor.layers.size())
+        return 1;
+      add_attention("global_consumer", global_consumer);
+      config.source += wrappers.str();
+    } else if (std::string(argv[5]) == "bolt_components") {
       roots = {"validated.gemma4.ple_prepare", "validated.gemma4.ple_inject0",
                "validated.gemma4.ple_inject41", "validated.gemma4.consumer24",
                "validated.gemma4.consumer29"};
@@ -125,13 +165,17 @@ int main(int argc, char **argv) {
   };
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
   layout << "{\"rows\":" << C << ",\"layers\":" << descriptor.layers.size()
-         << ",\"pool\":128,\"hidden\":" << descriptor.embedding_width
+         << ",\"pool\":" << capacity
+         << ",\"hidden\":" << descriptor.embedding_width
          << ",\"kv\":" << fact("gemma4.model.padded_kv_width")
          << ",\"cache_base\":" << fact("loomify.serving.cache_base")
          << ",\"map_origin\":" << fact("gemma4.model.map_origin")
          << ",\"cache_bytes\":" << fact("gemma4.model.cache_bytes")
-         << ",\"map_bytes\":2056,\"epsilon\":" << std::setprecision(17)
-         << descriptor.rms_epsilon << ",\"tensors\":[";
+         << ",\"map_bytes\":" << 2048 + 4 * ((capacity + 63) / 64)
+         << ",\"layer_input_width\":" << descriptor.layer_input_width
+         << ",\"shared_kv_layers\":" << descriptor.shared_kv_layers
+         << ",\"epsilon\":" << std::setprecision(17) << descriptor.rms_epsilon
+         << ",\"tensors\":[";
   std::set<std::string> names;
   bool first = true;
   for (const auto &p : config.parameters) {

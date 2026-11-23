@@ -256,3 +256,29 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "f16_rows_provider",
 )
+
+genrule(
+    name = "f32_matrix_fixtures",
+    testonly = True,
+    srcs = [
+        "f32_matrix_fixtures.py",
+        "f16_rows_fixtures.py",
+    ],
+    outs = ["f32_matrix_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location f32_matrix_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "f32_matrix",
+    checks = [":f32_matrix_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "f32_matrix_provider",
+    provider_srcs = [
+        ":fixture_config",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+    ],
+)

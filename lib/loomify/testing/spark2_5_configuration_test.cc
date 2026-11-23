@@ -310,11 +310,12 @@ TEST(SparkConfiguration,
              Tensor(m, 0, "ffn_up").absolute_offset = uint64_t(INT64_MAX);
            },
            [](auto &m) {
-             // Raw F32 has a valid catalog extent but no canonical FFN path.
+             // MXFP4 has a valid catalog extent but no canonical FFN path.
              auto &t = Tensor(m, 0, "ffn_gate");
-             t.storage_type = 0;
-             t.byte_size =
-                 4 * t.normalized_extents[0] * t.normalized_extents[1];
+             t.storage_type = 39;
+             ASSERT_TRUE(model::EncodedTensorByteSize(
+                 39, t.normalized_extents[0], t.normalized_extents[1],
+                 &t.byte_size));
            },
            [](auto &m) { m.layers[0].tensors.pop_back(); },
            [](auto &m) {

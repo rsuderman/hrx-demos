@@ -43,6 +43,14 @@ ACTIVATIONS = (1 + 1 / 4096, 1.0, -3 / 8, 1024.0, -0.25, 0.125)
 
 
 def expected(row, column, bits=HALF_BITS, activations=ACTIVATIONS, tag=1):
+    if tag == 0:
+        total = 0.0
+        for slot, value in enumerate(activations):
+            weight = struct.unpack(
+                "<f", struct.pack("<I", bits[(slot + column) % len(bits)])
+            )[0]
+            total = f32(total + f32(f32((row + 1) * value) * weight))
+        return total
     wire = b"".join(
         struct.pack("<H", bits[(slot + column) % len(bits)])
         for slot in range(len(activations))
@@ -65,13 +73,13 @@ def fixture(
     activations=ACTIVATIONS,
 ):
     capacity = capacity or rows
-    key = f"{'f16' if tag == 1 else 'bf16'}_{route}_r{rows}_k{width}_n{columns}_c{active}_p{capacity}".replace(
+    key = f"{ {0: 'f32', 1: 'f16', 30: 'bf16'}[tag] }_{route}_r{rows}_k{width}_n{columns}_c{active}_p{capacity}".replace(
         "-", "m"
     )
-    wire_type = "f16" if tag == 1 else "i16"
-    zero_wire = "0.0" if tag == 1 else "0"
-    guard_wire = "-555.0" if tag == 1 else "-555"
-    size = 2 * width * columns
+    wire_type = {0: "f32", 1: "f16", 30: "i16"}[tag]
+    zero_wire = "0.0" if tag in (0, 1) else "0"
+    guard_wire = "-555.0" if tag in (0, 1) else "-555"
+    size = (4 if tag == 0 else 2) * width * columns
     live = active if 0 < active <= rows else 0
     indexes = (0, 1, 2, 3, 4, width - 1)
     out = [f"func.def @{key}.init(%input:buffer,%weight:buffer) {{\n"]
@@ -102,7 +110,10 @@ def fixture(
     )
     for slot, word in enumerate(bits):
         signed = word if word < 32768 else word - 65536
-        if tag == 1:
+        if tag == 0:
+            value = struct.unpack("<f", struct.pack("<I", word))[0]
+            out.append(f"  %h{slot} = scalar.constant {value!r} : f32\n")
+        elif tag == 1:
             out.append(
                 f"  %bits{slot} = scalar.constant {signed} : i16\n  %h{slot} = scalar.bitcast %bits{slot} : i16 to f16\n"
             )
@@ -138,7 +149,11 @@ def fixture(
   %origin = index.constant 0 : offset
   %w = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
 """)
-    if route == "rows":
+    if route == "matrix":
+        out.append(
+            "  template.apply<@llm.projection.matrix>(%R,%K,%N,%tag,%B,%count,%input,%w,%output) : (index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)\n"
+        )
+    elif route == "rows":
         out.append("  %profile = index.constant 0 : index\n")
         out.append(
             "  template.apply<@llm.projection.policy_rows>(%profile,%R,%K,%N,%tag,%B,%count,%input,%w,%output) : (index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)\n"

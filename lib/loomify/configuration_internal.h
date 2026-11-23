@@ -80,6 +80,7 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
                                      std::string *error) {
   uint64_t block = 0, maximum = 0;
   switch (tensor.storage_type) {
+  case 0:
   case 1:
   case 30:
     block = 1;
@@ -120,7 +121,7 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
               tensor.storage_type == 8 || tensor.storage_type == 14
           ? 262208
           : 262144;
-  if (!facts || input < block ||
+  if (!facts || (tensor.storage_type == 0 && output > 32768) || input < block ||
       ((tensor.storage_type == 6 || tensor.storage_type == 8) && input < 128) ||
       input > maximum || input % block || !output || output > output_limit)
     return Fail(error,
