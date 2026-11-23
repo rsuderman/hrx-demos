@@ -239,6 +239,52 @@ TextFormatBindings Globals() {
   return bindings;
 }
 
+TEST(TextFormatAnalysisTest, ConditionalCdataCodecHasFiniteSourceProof) {
+  for (
+      const std::string condition :
+      {"captured is string and ('<' in captured or '&' in captured or '\\n' in captured)",
+       "captured is string and ('<' in captured or '&' in captured)",
+       "captured is string and ('<' in other or '&' in captured or '\\n' in captured)"}) {
+    SCOPED_TRACE(condition);
+    Template ast;
+    Diagnostic diagnostic;
+    const std::string source = "{% if " + condition +
+                               " %}{{ '<![CDATA[' }}{{ captured }}{{ ']]>' }}"
+                               "{% else %}{{ captured }}{% endif %}";
+    ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic)) << diagnostic.message;
+    ASSERT_EQ(ast.body.size(), 1u);
+    TextFormatAnalysis analysis;
+    analysis.predicate_bindings["captured"] = TextCapture::ArgumentValue;
+    auto parts = [](const std::vector<Node> &nodes) {
+      std::vector<TextFormatPart> result;
+      for (const auto &node : nodes) {
+        TextFormatPart part;
+        if (node.expression.kind == Expr::Kind::String) {
+          part.capture = TextCapture::Literal;
+          part.literal = node.expression.text;
+        } else {
+          part.capture = TextCapture::ArgumentValue;
+          part.value_expression = node.expression;
+        }
+        result.push_back(std::move(part));
+      }
+      return result;
+    };
+    TextFormatPart part;
+    part.capture = TextCapture::Choice;
+    part.predicate = ast.body[0].expression;
+    part.body = parts(ast.body[0].body);
+    part.otherwise = parts(ast.body[0].otherwise);
+    TextValueCodec codec;
+    std::string error;
+    const bool expected = condition.find("other") == std::string::npos &&
+                          condition.find("\\n") != std::string::npos;
+    EXPECT_EQ(ClassifyTextValueCodec(part, analysis, &codec, &error), expected)
+        << error;
+    if (expected)
+      EXPECT_EQ(codec.wire, TextValueWire::ConditionalCdataStringElseScalar);
+  }
+}
 TEST(TextFormatAnalysisTest, JsonCodecRecognizesLiteralFormattingOptions) {
   TextFormatAnalysis analysis;
   analysis.predicate_bindings["captured"] = TextCapture::Arguments;
@@ -584,6 +630,53 @@ TEST(TextFormatAnalysisTest,
   }
 }
 
+TEST(TextFormatAnalysisTest, SilentLocalLoopsDoNotBecomeOutputRepetitions) {
+  const auto source =
+      Frame("{% set content = m.content %}"
+            "{% for i in range(1, m.content|length) %}"
+            "{% set buffered %}{{ 'discarded' }}{% endset %}"
+            "{% set content = content + buffered %}{% endfor %}{{ content }}");
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "silent-local-loop.jinja", {}, &result,
+                                &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(result.alternatives.empty());
+  EXPECT_EQ(result.alternatives[0].tools.kind, TextToolKind::None);
+  EXPECT_EQ(result.alternatives[0].frame_suffix, "</turn>");
+}
+TEST(TextFormatAnalysisTest, SilentLoopProofDoesNotHideNonlocalEffects) {
+  for (const std::string body :
+       {"{{ m.content }}", "{% set ns.value = m.content %}",
+        "{% set buffered %}{{ ns.values.append(i) }}{% endset %}"}) {
+    SCOPED_TRACE(body);
+    const auto source =
+        Frame("{% set ns = namespace(value='', values=[]) %}"
+              "{% for i in range(1, m.content|length) %}" +
+              body + "{% endfor %}{{ m.content }}{{ ns.value }}");
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "nonlocal-loop.jinja", {}, &result,
+                                   &diagnostic));
+  }
+}
+TEST(TextFormatAnalysisTest, NameAttributeCanStartTheToolWireDirectly) {
+  const auto source =
+      Frame("{{ m.content }}{% if m.tool_calls %}{% for c in m.tool_calls %}"
+            "{{ '<function name=\"' ~ c.function.name ~ '\">' }}"
+            "{% for key,value in c.function.arguments.items() %}"
+            "{{ '<param name=\"' ~ key ~ '\">' }}{{ value }}{{ '</param>' }}"
+            "{% endfor %}{{ '</function>' }}{% endfor %}{% endif %}");
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "attribute-call.jinja", {}, &result,
+                                &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(result.alternatives.empty());
+  EXPECT_EQ(result.alternatives[0].tools.kind, TextToolKind::TaggedNamed);
+  EXPECT_EQ(result.alternatives[0].tools.open, "<function name=\"");
+  EXPECT_EQ(result.alternatives[0].tools.close, "</function>");
+}
 TEST(TextFormatAnalysisTest, PlainFrameComesFromStructure) {
   const char *source =
       "{% for item in messages %}{{ '<turn>' + item.role + ':' + "

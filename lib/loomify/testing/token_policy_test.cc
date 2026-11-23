@@ -786,6 +786,67 @@ TEST_F(TokenPolicyTest, FutureChoiceEndingsKeepNumericalRuntimeIdentity) {
   }
 }
 
+TEST_F(TokenPolicyTest, SourceDeclaredEosCanPublishAnotherEffectiveFrameStop) {
+  Open();
+  PreparedTokenBindings prepared;
+  ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &prepared, &error));
+  PublicationTokenFacts publication;
+  publication.raw_stops = {{4, "<|eot_id|>"}};
+  publication.effective_stops = {{3, "<|eom_id|>"}, {4, "<|eot_id|>"}};
+  publication.canonical_terminal = publication.raw_stops[0];
+  BoundTokenPolicy bound;
+  ASSERT_TRUE(FinalizeTokenPolicy(file.get(), prepared, text, publication,
+                                  {"<|eom_id|>"}, {}, &bound, &error))
+      << error;
+  EXPECT_EQ(bound.terminal.id, 4);
+  EXPECT_EQ(bound.terminal.piece, "<|eot_id|>");
+  EXPECT_FALSE(bound.common_frame_terminal);
+  auto mixed = publication;
+  mixed.raw_stops.push_back({3, "<|eom_id|>"});
+  bound.text_source = "unchanged";
+  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, mixed,
+                                   {"<|eom_id|>"}, {}, &bound, &error));
+  EXPECT_EQ(bound.text_source, "unchanged");
+  publication.effective_stops = publication.raw_stops;
+  bound.text_source = "unchanged";
+  EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, publication,
+                                   {"<|eom_id|>"}, {}, &bound, &error));
+  EXPECT_EQ(bound.text_source, "unchanged");
+}
+
+TEST_F(TokenPolicyTest, AlternateEffectiveFrameStillRequiresUniqueSourceEos) {
+  for (int invalid = 0; invalid < 5; ++invalid) {
+    SCOPED_TRACE(invalid);
+    Open();
+    if (invalid == 0)
+      text.tokens.erase(text.tokens.begin());
+    else if (invalid == 1)
+      text.tokens.push_back(text.tokens.front());
+    else if (invalid == 2)
+      text.tokens.front().id = pieces.size();
+    else if (invalid == 3)
+      text.token_issues.push_back({"tokenizer.ggml.eos_token_id", "malformed"});
+    PreparedTokenBindings prepared;
+    ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &prepared, &error))
+        << error;
+    PublicationTokenFacts publication;
+    publication.raw_stops = {{4, "<|eot_id|>"}};
+    publication.effective_stops = {{3, "<|eom_id|>"}, {4, "<|eot_id|>"}};
+    publication.canonical_terminal = publication.raw_stops.front();
+    if (invalid == 4) {
+      // A valid native terminal is insufficient: it must be the source EOS.
+      publication.raw_stops = {{2, "<|end_of_text|>"}};
+      publication.canonical_terminal = publication.raw_stops.front();
+    }
+    BoundTokenPolicy bound;
+    bound.text_source = "unchanged";
+    EXPECT_FALSE(FinalizeTokenPolicy(file.get(), prepared, text, publication,
+                                     {"<|eom_id|>"}, {}, &bound, &error));
+    EXPECT_EQ(bound.text_source, "unchanged");
+    EXPECT_FALSE(error.empty());
+  }
+}
+
 TEST_F(TokenPolicyTest, MixedCanonicalEndsKeepRuntimePublicationIdentity) {
   Open();
   PreparedTokenBindings prepared;

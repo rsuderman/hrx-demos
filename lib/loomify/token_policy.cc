@@ -459,7 +459,27 @@ bool FinalizeTokenPolicy(
     if (policy.common_frame_terminal &&
         (policy.terminal.id != terminal.id ||
          policy.terminal.piece != terminal.piece)) {
-      if (prepared.impl_->visible_controls.count(policy.terminal.id))
+      // A source frame may end at another effective stop while numerical
+      // publication canonicalizes that stop to the actual GGUF EOS. Preserve
+      // both identities and disable frame reuse instead of rewriting either.
+      const bool effective_frame_stop = std::any_of(
+          publication->effective_stops.begin(),
+          publication->effective_stops.end(), [&](const TokenIdentity &stop) {
+            return stop.id == policy.terminal.id &&
+                   stop.piece == policy.terminal.piece;
+          });
+      const bool single_raw_stop = std::all_of(
+          publication->raw_stops.begin(), publication->raw_stops.end(),
+          [&](const TokenIdentity &stop) {
+            return stop.id == terminal.id && stop.piece == terminal.piece;
+          });
+      const bool source_eos_publication =
+          single_raw_stop && effective_frame_stop &&
+          (declared_eos || resolve_declared_eos()) &&
+          declared_eos->id == terminal.id &&
+          declared_eos->piece == terminal.piece;
+      if (prepared.impl_->visible_controls.count(policy.terminal.id) ||
+          source_eos_publication)
         policy.common_frame_terminal = false;
       else
         return Fail(error,

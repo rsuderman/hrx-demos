@@ -70,6 +70,7 @@ enum class TextValueWire {
   JsonContainersElseScalar,
   JsonContainersAndLiteralsElseScalar,
   QuotedStringJsonContainersElseScalar,
+  ConditionalCdataStringElseScalar,
 };
 struct TextValueCodec {
   TextValueWire wire = TextValueWire::RawScalar;

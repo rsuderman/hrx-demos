@@ -78,7 +78,7 @@ cc_test(
         "LOOMIFY_TEXT_REQUEST_CHECK": "$(rootpath @hrx_system//loom/src/loom/serve/testing:text_request_check)",
     },
     linkstatic = True,
-    shard_count = 2,
+    shard_count = 8,
     deps = [
         "//lib/loomify:chat_policy",
         "//lib/loomify:native_linking",

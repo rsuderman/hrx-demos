@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/output_emitter.h"
+#include <algorithm>
 #include "lib/jinja/emission.h"
 #include "lib/text/analysis/format_analysis.h"
 
@@ -139,6 +140,14 @@ public:
             "(%schemas: buffer, %response: buffer) -> (buffer) {\n";
     Line("%zero = index.constant 0 : offset");
     Line("%size = buffer.length %response");
+    const bool cdata = shape_.value_codec.wire ==
+                       TextValueWire::ConditionalCdataStringElseScalar;
+    if (cdata) {
+      Line("%nonempty = index.cmp ne, %size, %zero : offset");
+      Line("scf.if %nonempty {");
+      Line("func.call @output_tagged.cdata_schema(%schemas) : (buffer)");
+      Line("}");
+    }
     const auto empty = Buffer("");
     Line("%end, %xml = scf.while(%p = %zero : offset, %prior = " + empty +
          " : buffer) -> (offset, buffer) {");
@@ -193,7 +202,26 @@ public:
     Line("} do(%arg_p: offset, %arg_xml: buffer) {");
     const auto key_begin = Expect(shape_.before_key, "%arg_p");
     const auto key = Capture(key_begin, Trim(shape_.after_key));
-    const auto raw = Capture(key.second, Trim(shape_.after_value));
+    if (cdata)
+      Line("func.call @output_tagged.cdata_scalar(%schemas, " + name + ", " +
+           key.first + ") : (buffer, buffer, buffer)");
+    const auto raw =
+        Capture(key.second, Trim(shape_.after_value),
+                shape_.value_codec.wire ==
+                    TextValueWire::ConditionalCdataStringElseScalar);
+    if (cdata) {
+      const auto marker = Buffer("<![CDATA[");
+      const auto wrapped = Fresh();
+      Line(wrapped + " = func.call @text.at(%response, " + key.second + ", " +
+           marker + ") : (buffer, offset, buffer) -> (i1)");
+      Line("scf.if " + wrapped + " {");
+      const auto final_call = Expect(shape_.after_arguments, raw.second);
+      const auto final_end = Skip(final_call);
+      const auto finished = Fresh();
+      Line(finished + " = index.cmp eq, " + final_end + ", %size : offset");
+      Line("func.call @text.output_check(" + finished + ") : (i1)");
+      Line("}");
+    }
     const auto after_key = std::string_view(shape_.after_key);
     const auto after_value = std::string_view(shape_.after_value);
     const auto opening = Buffer(after_key.substr(TrimRight(after_key).size()));
@@ -215,7 +243,9 @@ public:
       value = trimmed;
     }
     if (shape_.value_codec.wire == TextValueWire::RawScalar ||
-        shape_.value_codec.wire == TextValueWire::JsonContainersElseScalar) {
+        shape_.value_codec.wire == TextValueWire::JsonContainersElseScalar ||
+        shape_.value_codec.wire ==
+            TextValueWire::ConditionalCdataStringElseScalar) {
       const auto normalized = Fresh();
       Line(normalized + " = func.call @output_tagged.python_scalar(%schemas, " +
            name + ", " + key.first + ", " + value +
@@ -240,7 +270,7 @@ public:
     Line("}");
     const auto checks = Fresh(), calls = Fresh();
     Line(checks + " = scalar.constant " +
-         std::string(key_value_ ? "true" : "false") + " : i1");
+         std::string((key_value_ || cdata) ? "true" : "false") + " : i1");
     Line(calls + " = func.call @output_tagged.finish(%schemas, %xml, " +
          checks + ") : (buffer, buffer, i1) -> (buffer)");
     Line("func.return " + calls + " : buffer");
@@ -276,11 +306,13 @@ private:
     return at;
   }
   std::pair<std::string, std::string> Capture(const std::string &at,
-                                              std::string_view delimiter) {
+                                              std::string_view delimiter,
+                                              bool cdata = false) {
     const auto marker = Buffer(delimiter), value = Fresh(), end = Fresh();
-    Line(value + ", " + end +
-         " = func.call @output_tagged.capture(%response, " + at + ", %size, " +
-         marker + ") : (buffer, offset, offset, buffer) -> (buffer, offset)");
+    Line(value + ", " + end + " = func.call @output_tagged." +
+         std::string(cdata ? "capture_cdata" : "capture") + "(%response, " +
+         at + ", %size, " + marker +
+         ") : (buffer, offset, offset, buffer) -> (buffer, offset)");
     return {value, end};
   }
   std::string prefix_, constants_, body_;
@@ -353,7 +385,21 @@ bool EmitOutputParser(std::string_view source_name,
                   format.tools.kind == TextToolKind::TaggedKeyValue;
     any_ambiguous |= format.ambiguous_bare_json_tools;
   }
-  const auto &tools = analysis.alternatives.front().tools;
+  // output_next retains each route's own tool marker. With no tool marker
+  // it drains the entire response as content/reasoning; the native caller
+  // therefore gives the one shared decoder an empty suffix for that route.
+  const auto grammar =
+      std::find_if(analysis.alternatives.begin(), analysis.alternatives.end(),
+                   [](const auto &format) {
+                     return format.tools.kind != TextToolKind::None;
+                   });
+  const auto &tools = grammar == analysis.alternatives.end()
+                          ? analysis.alternatives.front().tools
+                          : grammar->tools;
+  const auto grammar_index =
+      grammar == analysis.alternatives.end()
+          ? size_t{0}
+          : static_cast<size_t>(grammar - analysis.alternatives.begin());
   size_t json_id = analysis.alternatives.size(), tagged_id = json_id;
   for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
     if (analysis.alternatives[i].tools.kind == TextToolKind::JsonEnvelope)
@@ -382,18 +428,26 @@ bool EmitOutputParser(std::string_view source_name,
         dialect_pair = false;
     }
   }
-  for (size_t i = 1; i < analysis.alternatives.size(); ++i) {
+  for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
     const auto &format = analysis.alternatives[i];
-    if (const char *difference = ParserDifference(tools, format.tools)) {
-      if (!dialect_pair)
-        return Fail(
-            source_name,
-            "fixed a401 parse_tools has no request or state to select different " +
-                std::string(difference) + " (source alternatives 0 and " +
-                std::to_string(i) + ")",
-            format.evidence.empty() ? 0 : format.evidence.front().begin,
-            diagnostic);
+    if (format.tools.kind == TextToolKind::None) {
+      if (tools.kind != TextToolKind::None &&
+          (!format.tools.open.empty() || format.ambiguous_bare_json_tools))
+        return Fail(source_name,
+                    "tool-free route does not prove suffix exhaustion",
+                    format.evidence.empty() ? 0 : format.evidence.front().begin,
+                    diagnostic);
+      continue;
     }
+    if (const char *difference =
+            dialect_pair ? nullptr : ParserDifference(tools, format.tools))
+      return Fail(
+          source_name,
+          "fixed a401 parse_tools has no request or state to select different " +
+              std::string(difference) + " (source alternatives " +
+              std::to_string(grammar_index) + " and " + std::to_string(i) + ")",
+          format.evidence.empty() ? 0 : format.evidence.front().begin,
+          diagnostic);
   }
   const auto &json_tools =
       dialect_pair ? analysis.alternatives[json_id].tools : tools;
@@ -442,6 +496,11 @@ func.decl @text.trim(%text: buffer) -> (buffer)
 func.decl @output_schema.skip(%text: buffer, %start: offset) -> (offset)
 func.decl @output_tagged.expect(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (offset)
 func.decl @output_tagged.capture(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (buffer, offset)
+func.decl @output_tagged.cdata_schema(%schemas: buffer)
+
+func.decl @output_tagged.cdata_scalar(%schemas: buffer, %name: buffer, %key: buffer)
+
+func.decl @output_tagged.capture_cdata(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (buffer, offset)
 func.decl @output_tagged.unframe(%value: buffer, %prefix: buffer, %suffix: buffer) -> (buffer)
 func.decl @output_tagged.begin(%name: buffer) -> (buffer)
 func.decl @output_tagged.parameter(%prior: buffer, %key: buffer, %value: buffer) -> (buffer)

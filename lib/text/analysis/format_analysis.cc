@@ -2943,6 +2943,38 @@ private:
           ((part.body_error.kind == Expr::Kind::None) !=
            (part.otherwise_error.kind == Expr::Kind::None)) &&
           PriorRecursiveEffect(prior_effects, part.predicate);
+      // A pure request flag can guard the presence of the whole call wire.
+      // Separate that route from the future call-list truth test instead of
+      // treating the flag as a value-dependent decoder choice. Both truth
+      // reads are effect/error free; arbitrary request expressions stay put.
+      if (part.capture == TextCapture::Choice && !part.HasBodyError() &&
+          !part.HasOtherwiseError() && part.otherwise.empty() &&
+          part.predicate.kind == Expr::Kind::Binary &&
+          part.predicate.text == "and" && part.predicate.args.size() == 2) {
+        for (int side = 0; side != 2; ++side) {
+          const auto &future = part.predicate.args[side];
+          const auto &request = part.predicate.args[1 - side];
+          const auto binding = predicate_bindings_.find(future.text);
+          const Expr *name = &request;
+          if (name->kind == Expr::Kind::Unary && name->text == "not" &&
+              name->args.size() == 1)
+            name = &name->args[0];
+          if (future.kind != Expr::Kind::Name ||
+              binding == predicate_bindings_.end() ||
+              binding->second != TextCapture::CallsValue ||
+              name->kind != Expr::Kind::Name || Future(request))
+            continue;
+          Parts factored = input;
+          auto nested = part;
+          nested.predicate = future;
+          factored[index].predicate = request;
+          factored[index].body = {std::move(nested)};
+          return SplitRequestChoice(
+              factored, yes, no, condition, yes_error, no_error, choice_offset,
+              preserve_validation, retained, validation_only, unconditional,
+              prior_effects);
+        }
+      }
       if (part.capture == TextCapture::Choice && !Future(part.predicate) &&
           !after_effect) {
         std::string bytes;
@@ -6393,6 +6425,61 @@ private:
     body.erase(body.begin() + 1);
     return body;
   }
+  // Buffered captures and ordinary For locals cannot add outer bytes or
+  // escape their lexical scope. This is only an inference proof: original
+  // source statements remain in the renderer and keep their eager errors.
+  bool SilentLocalLoop(const Node &loop, const Path &path) const {
+    const auto &iterator = loop.expression;
+    if (!loop.otherwise.empty() || iterator.kind != Expr::Kind::Call ||
+        iterator.args.size() != 3 ||
+        iterator.args[0].kind != Expr::Kind::Name ||
+        iterator.args[0].text != "range" || path.bindings.count("range") ||
+        macros_.count("range") ||
+        std::any_of(iterator.keywords.begin(), iterator.keywords.end(),
+                    [](const auto &keyword) { return !keyword.empty(); }))
+      return false;
+    bool local = true, buffered = false;
+    jinja::VisitSyntax(
+        std::vector<Node>{loop},
+        [&](const Node &node) {
+          buffered |= node.kind == Node::Kind::Capture;
+          if ((node.kind == Node::Kind::Set &&
+               node.text.find('.') != std::string::npos) ||
+              node.kind == Node::Kind::Macro)
+            local = false;
+        },
+        [&](const Expr &expression) {
+          if (expression.kind != Expr::Kind::Call)
+            return;
+          if (expression.args.empty()) {
+            local = false;
+            return;
+          }
+          const auto &callee = expression.args[0];
+          if (callee.kind == Expr::Kind::Name) {
+            if ((callee.text != "range" && callee.text != "raise_exception") ||
+                macros_.count(callee.text) || path.bindings.count(callee.text))
+              local = false;
+          } else if (callee.kind != Expr::Kind::GetAttr ||
+                     (callee.text != "items" && callee.text != "split" &&
+                      callee.text != "strip" && callee.text != "lstrip" &&
+                      callee.text != "rstrip")) {
+            local = false;
+          }
+        });
+    auto visible = [&](auto &&self, const std::vector<Node> &nodes) -> bool {
+      for (const auto &node : nodes) {
+        if (node.kind == Node::Kind::Capture)
+          continue;
+        if (node.kind == Node::Kind::Output ||
+            (node.kind == Node::Kind::Text && !node.text.empty()) ||
+            self(self, node.body) || self(self, node.otherwise))
+          return true;
+      }
+      return false;
+    };
+    return local && buffered && !visible(visible, loop.body);
+  }
   std::vector<Path> Walk(const std::vector<Node> &nodes,
                          std::vector<Path> paths, const Context &context) {
     for (const auto &node : nodes) {
@@ -6709,6 +6796,11 @@ private:
             }
           }
         } else if (node.kind == Node::Kind::For) {
+          if (context.target && !projection_mode_ && !context.continued_user &&
+              SilentLocalLoop(node, path)) {
+            next.push_back(std::move(path));
+            continue;
+          }
           if (node.predicate) {
             Fail(
                 node.predicate->offset,
@@ -8256,11 +8348,12 @@ private:
       return !failed_;
     }
     const auto envelope_end = name_before.find('>', envelope_at);
-    if (envelope_end == std::string::npos)
-      return Fail(name->source.begin,
-                  "incomplete tool envelope before function-name capture");
+    // Some source wires start directly with the function-name attribute;
+    // its bounded literal prefix is the stream marker, not a complete tag.
     out->tools.open =
-        name_before.substr(envelope_at, envelope_end - envelope_at + 1);
+        envelope_end == std::string::npos
+            ? name_before.substr(envelope_at)
+            : name_before.substr(envelope_at, envelope_end - envelope_at + 1);
     std::string trailing;
     if (!calls->body.empty() &&
         calls->body.back().capture == TextCapture::Literal)
@@ -8274,7 +8367,8 @@ private:
       return Fail(calls->source.begin,
                   "tool envelope has an incomplete closing boundary");
     out->tools.close = trailing.substr(last_close, close_end - last_close + 1);
-    if (name_before.find('{', envelope_end) != std::string::npos) {
+    if (envelope_end != std::string::npos &&
+        name_before.find('{', envelope_end) != std::string::npos) {
       out->tools.kind = TextToolKind::JsonEnvelope;
       out->tools.name_field = JsonField(name_before);
       out->tools.arguments_field =
@@ -8552,9 +8646,19 @@ public:
       return true;
     };
     TextValueCodec codec;
+    const bool any_cdata = std::any_of(encodings.begin(), encodings.end(),
+                                       [](const auto &e) { return e.cdata; });
     const bool any_quoted = std::any_of(encodings.begin(), encodings.end(),
                                         [](const auto &e) { return e.quoted; });
-    if (any_quoted) {
+    if (any_cdata) {
+      if (!encodings[0].cdata ||
+          std::any_of(encodings.begin() + 1, encodings.end(),
+                      [](const auto &e) { return e.cdata; }) ||
+          !matches([](int) { return false; }))
+        return Fail(
+            "conditional CDATA requires wrapped STRING and raw scalars");
+      codec.wire = TextValueWire::ConditionalCdataStringElseScalar;
+    } else if (any_quoted) {
       if (!encodings[0].quoted ||
           std::any_of(encodings.begin() + 1, encodings.end(),
                       [](const auto &e) { return e.quoted; }) ||
@@ -8589,6 +8693,7 @@ private:
     bool trim = false;
     bool coerced = false;
     bool quoted = false;
+    bool cdata = false;
   };
   bool Fail(std::string message) {
     if (error_)
@@ -8782,9 +8887,54 @@ private:
     return value ? PartEncoding(*value, type, out)
                  : Fail("source value type has no captured encoding");
   }
+  bool CdataPredicate(const Expr &expression,
+                      std::set<std::string> *triggers) const {
+    if (expression.kind != Expr::Kind::Binary || expression.args.size() != 2)
+      return false;
+    if (expression.text == "or")
+      return CdataPredicate(expression.args[0], triggers) &&
+             CdataPredicate(expression.args[1], triggers);
+    if (expression.text == "and") {
+      for (int side = 0; side != 2; ++side) {
+        bool string_guard = TypePredicate(expression.args[side], 0) == true;
+        for (int type = 1; type != 6; ++type)
+          string_guard &= TypePredicate(expression.args[side], type) == false;
+        if (string_guard)
+          return CdataPredicate(expression.args[1 - side], triggers);
+      }
+    }
+    if (expression.text != "in" ||
+        expression.args[0].kind != Expr::Kind::String ||
+        !Subject(expression.args[1]))
+      return false;
+    triggers->insert(expression.args[0].text);
+    return true;
+  }
+  bool RawValue(const TextFormatPart &part) const {
+    return !part.HasBodyError() && !part.HasOtherwiseError() &&
+           (part.capture == capture_ ||
+            part.capture == TextCapture::Expression) &&
+           Subject(part.value_expression);
+  }
+  bool ConditionalCdata(const TextFormatPart &part) const {
+    std::set<std::string> triggers;
+    return !part.HasBodyError() && !part.HasOtherwiseError() &&
+           CdataPredicate(part.predicate, &triggers) &&
+           triggers == std::set<std::string>{"<", "&", "\n"} &&
+           part.body.size() == 3 && part.otherwise.size() == 1 &&
+           part.body[0].capture == TextCapture::Literal &&
+           part.body[0].literal == "<![CDATA[" && RawValue(part.body[1]) &&
+           part.body[2].capture == TextCapture::Literal &&
+           part.body[2].literal == "]]>" && RawValue(part.otherwise[0]);
+  }
   bool PartEncoding(const TextFormatPart &part, int type, Encoding *out) {
     if (part.capture != TextCapture::Choice)
       return EncodingFor(part.value_expression, type, out);
+    if (type == 0 && ConditionalCdata(part)) {
+      *out = {};
+      out->cdata = true;
+      return true;
+    }
     if (type == 2 && !part.HasBodyError() && !part.HasOtherwiseError()) {
       std::string yes, no;
       if (LiteralSequence(part.body, &yes) &&
@@ -8805,7 +8955,8 @@ private:
         !PartSequenceEncoding(part.body, type, &yes) ||
         !PartSequenceEncoding(part.otherwise, type, &no))
       return Fail("value codec has an unsupported conditional source domain");
-    if (yes.json != no.json || yes.trim != no.trim || yes.quoted != no.quoted)
+    if (yes.json != no.json || yes.trim != no.trim || yes.quoted != no.quoted ||
+        yes.cdata != no.cdata)
       return Fail(
           "value codec depends on an unsupported non-type source predicate");
     *out = yes;
@@ -8855,7 +9006,8 @@ private:
       if (!EncodingFor(expression.args[1], type, &yes) ||
           !EncodingFor(expression.args[2], type, &no))
         return false;
-      if (yes.json != no.json || yes.trim != no.trim || yes.quoted != no.quoted)
+      if (yes.json != no.json || yes.trim != no.trim ||
+          yes.quoted != no.quoted || yes.cdata != no.cdata)
         return Fail(
             "value codec depends on an unsupported non-type source predicate");
       *out = yes;

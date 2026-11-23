@@ -200,8 +200,9 @@ const std::set<std::string> &EogPieces() {
   return pieces;
 }
 const std::set<std::string> &VisiblePieces() {
-  static const std::set<std::string> pieces = {"<|channel|>", "<|message|>",
-                                               "<|start|>", "<|constrain|>"};
+  static const std::set<std::string> pieces = {
+      "<|channel|>", "<|message|>", "<|start|>", "<|constrain|>",
+      "<function",   "</function>", "<param",    "</param>"};
   return pieces;
 }
 std::string RoleKey(const std::string &name) {

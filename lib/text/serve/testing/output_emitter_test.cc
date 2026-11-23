@@ -817,15 +817,15 @@ protected:
   void ActualJsonMalformedCallsNeverPublishPartialResults(int selected);
 
   void Expect(const OutputFixture &fixture, std::string_view request,
-              std::string_view expected,
-              PreparedNativeOutput *native = nullptr) {
+              std::string_view expected, PreparedNativeOutput *native = nullptr,
+              int chunk_size = 0) {
     if (!fixture.native_tools) {
       Expect(static_cast<const GeneratedTemplate &>(fixture), request,
              expected);
       return;
     }
     const auto result =
-        RunNativeOutput(fixture, request, GetParam(), 0, native);
+        RunNativeOutput(fixture, request, GetParam(), chunk_size, native);
     ASSERT_TRUE(result.has_value());
     ASSERT_EQ(result->exit, 0) << result->error;
     const auto view = [](std::string_view text) {
@@ -2364,6 +2364,300 @@ TEST_P(OutputEmitterTest, ActualJsonQwen3MalformedCalls) {
   ActualJsonMalformedCallsNeverPublishPartialResults(1);
 }
 
+const std::string kCdataRequest = [] {
+  std::string request(kXmlRequest);
+  const std::string properties = "\"properties\":";
+  for (size_t at = 0;
+       (at = request.find(properties, at)) != std::string::npos;) {
+    request.insert(at, "\"additionalProperties\":false,");
+    at += std::string("\"additionalProperties\":false,").size() +
+          properties.size();
+  }
+  return request;
+}();
+
+std::string ConditionalCdataSource(bool content_only_route = false) {
+  return "{% for m in messages %}{% if m.role == 'assistant' %}"
+         "{{ '<turn>assistant:' }}{{ m.content }}"
+         "{% if m.tool_calls" +
+         std::string(content_only_route ? " and not has_tool_sep" : "") +
+         " %}{% for c in m.tool_calls %}"
+         "{{ '<function name=\"' ~ c.function.name ~ '\">' }}"
+         "{% for key,value in c.function.arguments.items() %}"
+         "{{ '<param name=\"' ~ key ~ '\">' }}"
+         "{% if value is string and ('<' in value or '&' in value or '\\n' in value) %}"
+         "{{ '<![CDATA[' + value + ']]>' }}{% else %}{{ value }}{% endif %}"
+         "{{ '</param>' }}{% endfor %}{{ '</function>' }}"
+         "{% endfor %}{% endif %}{{ '</turn>' }}{% endif %}{% endfor %}"
+         "{% if add_generation_prompt %}{{ '<turn>assistant:' }}{% endif %}";
+}
+TEST_P(OutputEmitterTest, ConditionalCdataKeepsSourcePayloadAndRawScalars) {
+  PreparedNativeOutput native;
+  struct Case {
+    const char *wire;
+    const char *arguments;
+  };
+  for (const Case &row :
+       {Case{"<param name=\"s\">plain</param>", R"({"s":"plain"})"},
+        Case{"<param name=\"s\"></param>", R"({"s":""})"},
+        Case{"<param name=\"s\">]]></param>", R"({"s":"]]>"})"},
+        Case{"<param name=\"s\"><![CDATA[<tag>&\n</param>]]></param>",
+             R"({"s":"<tag>&\n</param>"})"},
+        Case{"<param name=\"s\"><![CDATA[<![CDATA[payload]]></param>",
+             R"({"s":"<![CDATA[payload"})"},
+        Case{"<param name=\"b\">True</param>", R"({"b":true})"}}) {
+    SCOPED_TRACE(row.wire);
+    OutputFixture program;
+    std::string error;
+    const auto response =
+        std::string("<function name=\"f\">") + row.wire + "</function>";
+    ASSERT_TRUE(
+        OutputProgram(ConditionalCdataSource(), response, &program, &error))
+        << error;
+    const auto expected =
+        std::string(
+            "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":") +
+        JsonQuote(row.arguments) + "}}]}";
+    Expect(program, kCdataRequest, expected, &native);
+  }
+}
+TEST_P(OutputEmitterTest,
+       ConditionalCdataContentOnlyRouteConsumesLiteralCalls) {
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(ConditionalCdataSource(true),
+                                "content-route.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  const auto no_tools = std::find_if(
+      analysis.alternatives.begin(), analysis.alternatives.end(),
+      [](const auto &f) { return f.tools.kind == TextToolKind::None; });
+  ASSERT_NE(no_tools, analysis.alternatives.end());
+  ASSERT_EQ(no_tools->startup_mode, TextStartupMode::Content);
+  GeneratedTemplate output;
+  ASSERT_TRUE(
+      EmitOutputParser("content-route.jinja", analysis, &output, &diagnostic))
+      << diagnostic.message;
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  std::unique_ptr<PreparedTemplate> scanner;
+  std::string error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(
+      RuntimeScanner(no_tools->reasoning_open, no_tools->reasoning_close,
+                     no_tools->tools.open),
+      root, Required("TEST_TMPDIR"), GetParam(), &scanner, &error))
+      << error;
+  const std::string response =
+      "text<function name=\"f\"><param name=\"s\"><![CDATA[<tag>&]]></param></function>";
+  for (size_t split = 1; split <= response.size(); ++split) {
+    SCOPED_TRACE(split);
+    const auto prefix = response.substr(0, split);
+    Expect(*scanner, ScannerInput(0, 1, 0, 1, split, 1, prefix), prefix);
+    if (split < response.size())
+      Expect(*scanner,
+             ScannerInput(split, 1, 1, 1, response.size(), 1, response),
+             response.substr(split));
+  }
+  Expect(*scanner,
+         ScannerInput(response.size(), 1, 1, 0, response.size(), 1, response),
+         "");
+  std::reverse(analysis.alternatives.begin(), analysis.alternatives.end());
+  ASSERT_TRUE(
+      EmitOutputParser("content-route.jinja", analysis, &output, &diagnostic))
+      << diagnostic.message;
+}
+TEST_P(OutputEmitterTest, ConditionalCdataSharedParserAcceptsEmptySuffix) {
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+      << error;
+  PreparedNativeOutput native;
+  Expect(program, kCdataRequest, R"({"content":"","reasoning":"","calls":[]})",
+         &native);
+}
+TEST_P(OutputEmitterTest, ConditionalCdataRetainsRequestedNameAndKeyBytes) {
+  PreparedNativeOutput native;
+  for (const std::string name :
+       {std::string("bad key"), std::string("café"),
+        std::string("quote\"inside"), std::string(129, 'x')}) {
+    SCOPED_TRACE(name);
+    const auto request =
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"question\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":" +
+        JsonQuote(name) +
+        ",\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" +
+        JsonQuote(name) + ":{\"type\":\"string\"}}}}}]}";
+    const auto response = "<function name=\"" + name + "\"><param name=\"" +
+                          name + "\"><![CDATA[<value>&]]></param></function>";
+    const auto arguments = "{" + JsonQuote(name) + ":\"<value>&\"}";
+    const auto expected =
+        "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":" +
+        JsonQuote(name) + ",\"arguments\":" + JsonQuote(arguments) + "}}]}";
+    OutputFixture program;
+    std::string error;
+    ASSERT_TRUE(
+        OutputProgram(ConditionalCdataSource(), response, &program, &error))
+        << error;
+    Expect(program, request, expected, &native);
+  }
+}
+TEST(OutputEmitterContract, EmptyRoutesCannotHideDifferentNonemptyGrammars) {
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(ConditionalCdataSource(true),
+                                "route-contract.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  const auto grammar =
+      std::find_if(analysis.alternatives.begin(), analysis.alternatives.end(),
+                   [](const auto &format) {
+                     return format.tools.kind != TextToolKind::None;
+                   });
+  ASSERT_NE(grammar, analysis.alternatives.end());
+  auto different = *grammar;
+  different.tools.tagged.after_name += "different";
+  analysis.alternatives.push_back(std::move(different));
+  GeneratedTemplate output;
+  EXPECT_FALSE(
+      EmitOutputParser("route-contract.jinja", analysis, &output, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("different tagged boundaries"),
+            std::string::npos);
+}
+TEST_P(OutputEmitterTest, ConditionalCdataRejectsMalformedAndCollidingFrames) {
+  PreparedNativeOutput native;
+  for (const char *value : {"<![CDATA[plain]]>", "<![CDATA[<value]]>tail",
+                            "<![CDATA[<value", "<![CDATA[</parameter>]]>"}) {
+    SCOPED_TRACE(value);
+    const auto response =
+        std::string("<function name=\"f\"><param name=\"s\">") + value +
+        "</param></function>";
+    OutputFixture program;
+    std::string error;
+    ASSERT_TRUE(
+        OutputProgram(ConditionalCdataSource(), response, &program, &error))
+        << error;
+    ExpectRejected(program, kCdataRequest, &native);
+  }
+}
+
+TEST_P(OutputEmitterTest,
+       ConditionalCdataStreamsSafeRepeatedCallsAtEverySplit) {
+  const std::string response =
+      "<function name=\"g\"><param name=\"b\">plain</param></function>"
+      "<function name=\"f\"><param name=\"b\">True</param>"
+      "<param name=\"s\"><![CDATA[<x>&]]></param></function>";
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(
+      OutputProgram(ConditionalCdataSource(), response, &program, &error))
+      << error;
+  PreparedNativeOutput native;
+  for (size_t split = 1; split <= response.size(); ++split) {
+    SCOPED_TRACE(split);
+    Expect(
+        program, kCdataRequest,
+        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"g","arguments":"{\"b\":\"plain\"}"}},{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"<x>&\"}"}}]})",
+        &native, split);
+  }
+}
+
+TEST_P(OutputEmitterTest,
+       ConditionalCdataRejectsAmbiguousAndUnsupportedValues) {
+  PreparedNativeOutput native;
+  auto request = kCdataRequest;
+  const auto properties = request.find("\"properties\":{");
+  ASSERT_NE(properties, std::string::npos);
+  request.insert(properties + std::string("\"properties\":{").size(),
+                 "\"t\":{\"type\":\"string\"},");
+  for (
+      const std::string response :
+      {// Exact original-template collision: one long string or two strings.
+       std::string(
+           "<function name=\"f\"><param name=\"s\"><![CDATA[<a]]></param><param name=\"t\"><![CDATA[<b]]></param></function>"),
+       std::string(
+           "<function name=\"f\"><param name=\"s\"><![CDATA[<a]]></param></function><function name=\"g\"><param name=\"b\">]]></param></function>"),
+       std::string(
+           "<function name=\"f\"><param name=\"s\"><![CDATA[<a]]></param><param name=\"b\">True</param></function>"),
+       std::string(
+           "<function name=\"f\"><param name=\"s\"><raw></param></function>"),
+       std::string(
+           "<function name=\"f\"><param name=\"obj\">{'x': True}</param></function>"),
+       std::string(
+           "<function name=\"f\"><param name=\"arr\">[True]</param></function>"),
+       std::string(
+           "<function name=\"f\"><param name=\"unknown\">x</param></function>")}) {
+    SCOPED_TRACE(response);
+    OutputFixture program;
+    std::string error;
+    ASSERT_TRUE(
+        OutputProgram(ConditionalCdataSource(), response, &program, &error))
+        << error;
+    ExpectRejected(program, request, &native);
+  }
+}
+
+TEST_P(OutputEmitterTest, ConditionalCdataRequiresClosedDelimiterSafeSchema) {
+  const std::string response =
+      "<function name=\"f\"><param name=\"s\">x</param></function>";
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(
+      OutputProgram(ConditionalCdataSource(), response, &program, &error))
+      << error;
+  PreparedNativeOutput native;
+  ExpectRejected(program, kXmlRequest, &native);
+  for (bool function : {false, true}) {
+    auto request = kCdataRequest;
+    const std::string original = function ? "\"name\":\"g\"" : "\"arr\":";
+    const std::string replacement =
+        function ? "\"name\":\"g\\\">forged\"" : "\"arr\\\">forged\":";
+    const auto at = request.find(original);
+    ASSERT_NE(at, std::string::npos);
+    request.replace(at, original.size(), replacement);
+    ExpectRejected(program, request, &native);
+  }
+}
+
+TEST_P(OutputEmitterTest,
+       ConditionalCdataRejectsIncompleteOrMalformedToolTail) {
+  PreparedNativeOutput native;
+  const std::string prefix =
+      "<function name=\"f\"><param name=\"s\"><![CDATA[<x>&]]></param></function>";
+  for (const std::string suffix :
+       {"<function name=\"f\"><param name=\"s\"><![CDATA[<x",
+        "<function name=\"f\"><param name=\"s\">x</param>",
+        "<function name=\"f\"><param name=\"s\">x</param>garbage</function>"}) {
+    OutputFixture program;
+    std::string error;
+    ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), prefix + suffix,
+                              &program, &error))
+        << error;
+    ExpectRejected(program, kCdataRequest, &native);
+  }
+}
+
+TEST_P(OutputEmitterTest, ConditionalCdataRejectsUnknownAndIncompleteFollowup) {
+  PreparedNativeOutput native;
+  const std::string prefix =
+      "<function name=\"f\"><param name=\"s\">plain</param></function>";
+  for (
+      const std::string response :
+      {std::string("<function name=\"unknown\"></function>"),
+       std::string(
+           "<function name=\"f\"><param name=\"s\">a</param><param name=\"s\">b</param></function>"),
+       prefix + "<function name=\"f\"><param name=\"s\"><![CDATA[<x",
+       prefix + "<function name=\"f\"><param name=\"s\">x</param>",
+       prefix +
+           "<function name=\"f\"><param name=\"s\">x</param>garbage</function>"}) {
+    SCOPED_TRACE(response);
+    OutputFixture program;
+    std::string error;
+    ASSERT_TRUE(
+        OutputProgram(ConditionalCdataSource(), response, &program, &error))
+        << error;
+    ExpectRejected(program, kCdataRequest, &native);
+  }
+}
 TEST_P(OutputEmitterTest, ActualXmlMixedSchemasKeepOpaqueAndNestedValues) {
   PreparedNativeOutput native;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /

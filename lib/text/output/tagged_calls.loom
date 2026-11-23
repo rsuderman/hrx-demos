@@ -24,6 +24,10 @@ func.decl @output_schema.properties(%schemas: buffer, %name: buffer) -> (buffer)
 
 func.decl @text.trim(%text: buffer) -> (buffer)
 
+func.decl @text.decode(%text: buffer, %begin: i64, %length: i64) -> (buffer)
+
+func.decl @output_schema.skip(%text: buffer, %start: offset) -> (offset)
+
 func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 
 func.decl @output_json.known_tool(%schemas: buffer, %name: buffer) -> (i1)
@@ -61,6 +65,48 @@ func.def public @output_tagged.capture(%text: buffer, %at: offset, %limit: offse
   %next = func.call @output_tagged.expect(%text, %end, %limit, %marker) : (buffer, offset, offset, buffer) -> (offset)
   %value = func.call @text.slice(%text, %at, %end) : (buffer, offset, offset) -> (buffer)
   func.return %value, %next : buffer, offset
+}
+
+// A source-proven conditional STRING wrapper has its own close boundary.
+// Find that before the parameter close, so markup inside the CDATA payload
+// stays opaque. An early terminator must be followed by the actual field
+// close; malformed/colliding wrappers never publish a partial tool list.
+func.def public @output_tagged.capture_cdata(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (buffer, offset) {
+  %zero = index.constant 0 : offset
+  %open = buffer.constant utf8("<![CDATA[") : buffer
+  %close = buffer.constant utf8("]]>") : buffer
+  %wrapped = func.call @text.at(%text, %at, %open) : (buffer, offset, buffer) -> (i1)
+  %value, %end = scf.if %wrapped -> (buffer, offset) {
+    %begin = func.call @output_tagged.expect(%text, %at, %limit, %open) : (buffer, offset, offset, buffer) -> (offset)
+    %payload, %after = func.call @output_tagged.capture(%text, %begin, %limit, %close) : (buffer, offset, offset, buffer) -> (buffer, offset)
+    %end = func.call @output_tagged.expect(%text, %after, %limit, %marker) : (buffer, offset, offset, buffer) -> (offset)
+    // A later terminator also permits one longer original string. Do not
+    // select an earlier, locally valid parameter boundary in that case.
+    %later_at, %later = func.call @text.find(%text, %after, %close) : (buffer, offset, buffer) -> (offset, i1)
+    %false = scalar.constant false : i1
+    %unique = scalar.cmpi eq, %later, %false : i1
+    func.call @text.output_check(%unique) : (i1)
+    %lt = buffer.constant utf8("<") : buffer
+    %amp = buffer.constant utf8("&") : buffer
+    %lf = buffer.constant utf8("\n") : buffer
+    %lt_at, %has_lt = func.call @text.find(%payload, %zero, %lt) : (buffer, offset, buffer) -> (offset, i1)
+    %amp_at, %has_amp = func.call @text.find(%payload, %zero, %amp) : (buffer, offset, buffer) -> (offset, i1)
+    %lf_at, %has_lf = func.call @text.find(%payload, %zero, %lf) : (buffer, offset, buffer) -> (offset, i1)
+    %has_markup = scalar.ori %has_lt, %has_amp : i1
+    %needs_wrapper = scalar.ori %has_markup, %has_lf : i1
+    func.call @text.output_check(%needs_wrapper) : (i1)
+    scf.yield %payload, %end : buffer, offset
+  } else {
+    %payload, %end = func.call @output_tagged.capture(%text, %at, %limit, %marker) : (buffer, offset, offset, buffer) -> (buffer, offset)
+    %lt = buffer.constant utf8("<") : buffer
+    %amp = buffer.constant utf8("&") : buffer
+    %lf = buffer.constant utf8("\n") : buffer
+    func.call @output_tagged.no_collision(%payload, %lt) : (buffer, buffer)
+    func.call @output_tagged.no_collision(%payload, %amp) : (buffer, buffer)
+    func.call @output_tagged.no_collision(%payload, %lf) : (buffer, buffer)
+    scf.yield %payload, %end : buffer, offset
+  }
+  func.return %value, %end : buffer, offset
 }
 
 // Remove only the source's bounded optional framing. The canonical adapter
@@ -248,4 +294,75 @@ func.def public @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_cal
     func.call @output_tagged.check_calls(%schemas, %calls) : (buffer, buffer)
   }
   func.return %calls : buffer
+}
+
+// Conditional CDATA is noninjective for arbitrary names/keys and containers.
+// Admit a closed declared-key domain before consuming any response attribute.
+// Canonical XML's existing name check rejects its actual '>' delimiter while
+// retaining spaces, internal quotes, Unicode and unrestricted safe lengths.
+func.def public @output_tagged.cdata_schema(%schemas: buffer) {
+  %zero = index.constant 0 : offset
+  %origin = index.constant 0 : index
+  %one = index.constant 1 : index
+  %function_key = buffer.constant utf8("function") : buffer
+  %name_key = buffer.constant utf8("name") : buffer
+  %parameters_key = buffer.constant utf8("parameters") : buffer
+  %additional_key = buffer.constant utf8("additionalProperties") : buffer
+  %false_text = buffer.constant utf8("false") : buffer
+  %records, %kind, %count64 = func.call @members(%schemas) : (buffer) -> (buffer, i32, i64)
+  %bounded = scalar.assume %count64 [range(%count64, 0, 2147483647)] : i64
+  %count = index.cast %bounded : i64 to index
+  %rows = buffer.view %records[%zero] : buffer -> view<[%count]x5xi64>
+  scf.for %i = [%origin to %count step %one] {
+    %begin = view.load %rows[%i, 2] : view<[%count]x5xi64> -> i64
+    %length = view.load %rows[%i, 3] : view<[%count]x5xi64> -> i64
+    %tool = func.call @text.range(%schemas, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    %function, %fk, %ff = func.call @text.lookup(%tool, %function_key) : (buffer, buffer) -> (buffer, i64, i1)
+    func.call @text.output_check(%ff) : (i1)
+    %name, %nf = func.call @text.string(%function, %name_key) : (buffer, buffer) -> (buffer, i1)
+    func.call @text.output_check(%nf) : (i1)
+    func.call @output_tagged.name(%name) : (buffer)
+    %parameters, %pk, %pf = func.call @text.lookup(%function, %parameters_key) : (buffer, buffer) -> (buffer, i64, i1)
+    func.call @text.output_check(%pf) : (i1)
+    %additional, %ak, %af = func.call @text.lookup(%parameters, %additional_key) : (buffer, buffer) -> (buffer, i64, i1)
+    %closed = func.call @text.equal(%additional, %false_text) : (buffer, buffer) -> (i1)
+    %safe = scalar.andi %af, %closed : i1
+    func.call @text.output_check(%safe) : (i1)
+    %properties = func.call @output_schema.properties(%schemas, %name) : (buffer, buffer) -> (buffer)
+    %fields, %kind, %keys64 = func.call @members(%properties) : (buffer) -> (buffer, i32, i64)
+    %bounded_keys = scalar.assume %keys64 [range(%keys64, 0, 2147483647)] : i64
+    %keys = index.cast %bounded_keys : i64 to index
+    %key_rows = buffer.view %fields[%zero] : buffer -> view<[%keys]x5xi64>
+    scf.for %j = [%origin to %keys step %one] {
+      %kb = view.load %key_rows[%j, 0] : view<[%keys]x5xi64> -> i64
+      %kl = view.load %key_rows[%j, 1] : view<[%keys]x5xi64> -> i64
+      %key = func.call @text.decode(%properties, %kb, %kl) : (buffer, i64, i64) -> (buffer)
+      func.call @output_tagged.name(%key) : (buffer)
+    }
+  }
+  func.return
+}
+
+// Only explicitly declared primitive types have an admitted source spelling.
+// In particular Python repr of a nested container is not JSON serialization.
+func.def public @output_tagged.cdata_scalar(%schemas: buffer, %name: buffer, %key: buffer) {
+  %known = func.call @output_json.known_tool(%schemas, %name) : (buffer, buffer) -> (i1)
+  func.call @text.output_check(%known) : (i1)
+  %properties = func.call @output_schema.properties(%schemas, %name) : (buffer, buffer) -> (buffer)
+  %string = buffer.constant utf8("string") : buffer
+  %integer = buffer.constant utf8("integer") : buffer
+  %number = buffer.constant utf8("number") : buffer
+  %boolean = buffer.constant utf8("boolean") : buffer
+  %null = buffer.constant utf8("null") : buffer
+  %s = func.call @output_tagged.is_literal_type(%properties, %key, %string) : (buffer, buffer, buffer) -> (i1)
+  %i = func.call @output_tagged.is_literal_type(%properties, %key, %integer) : (buffer, buffer, buffer) -> (i1)
+  %n = func.call @output_tagged.is_literal_type(%properties, %key, %number) : (buffer, buffer, buffer) -> (i1)
+  %b = func.call @output_tagged.is_literal_type(%properties, %key, %boolean) : (buffer, buffer, buffer) -> (i1)
+  %v = func.call @output_tagged.is_literal_type(%properties, %key, %null) : (buffer, buffer, buffer) -> (i1)
+  %si = scalar.ori %s, %i : i1
+  %nb = scalar.ori %n, %b : i1
+  %sinb = scalar.ori %si, %nb : i1
+  %valid = scalar.ori %sinb, %v : i1
+  func.call @text.output_check(%valid) : (i1)
+  func.return
 }

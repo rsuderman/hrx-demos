@@ -337,6 +337,55 @@ TEST(TokenMaterialization,
   ASSERT_TRUE(iree_status_is_ok(status));
   EXPECT_EQ(std::string(bytes, size), "<|message|> a");
 }
+TEST(TokenMaterialization, XmlAttributeFramingSurvivesSkipSpecialDecode) {
+  const std::vector<std::string> pieces = {"a",           "</s>",   "<function",
+                                           "</function>", "<param", "</param>"};
+  Fixture f(pieces, "", {1, 3, 3, 3, 3, 3}, 1);
+  TokenConventions conventions;
+  ASSERT_TRUE(f.Resolve(&conventions)) << f.error;
+  ASSERT_TRUE(Has(conventions.stops, 1));
+  for (int id = 2; id != 6; ++id) {
+    ASSERT_NE(Repair(conventions, id), nullptr);
+    EXPECT_FALSE(Repair(conventions, id)->special);
+    EXPECT_FALSE(Has(conventions.stops, id));
+  }
+  std::string original = R"({"version":"1.0","model":{"type":"BPE","vocab":{)";
+  for (size_t id = 0; id < pieces.size(); ++id) {
+    if (id)
+      original += ',';
+    original += '"' + pieces[id] + "\":" + std::to_string(id);
+  }
+  original += R"(},"merges":[]},"added_tokens":[)";
+  for (size_t id = 1; id < pieces.size(); ++id) {
+    if (id != 1)
+      original += ',';
+    original +=
+        "{\"id\":" + std::to_string(id) + ",\"content\":\"" + pieces[id] +
+        "\",\"special\":true,\"normalized\":false,\"lstrip\":false,\"rstrip\":false,\"single_word\":false}";
+  }
+  original += "]}";
+  std::string derived;
+  ASSERT_TRUE(MaterializeTokenizer(original, conventions, &derived, &f.error))
+      << f.error;
+  ASSERT_FALSE(derived.empty());
+  iree_tokenizer_t *raw = nullptr;
+  auto status = iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(derived.c_str()), iree_allocator_system(), &raw);
+  ASSERT_TRUE(iree_status_is_ok(status));
+  std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> tokenizer(
+      raw, iree_tokenizer_free);
+  for (int32_t id = 1; id != 6; ++id) {
+    char buffer[128] = {};
+    iree_host_size_t length = 0;
+    status = iree_tokenizer_decode(
+        raw, iree_tokenizer_make_token_id_list(&id, 1),
+        IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
+        iree_make_mutable_string_view(buffer, sizeof(buffer)),
+        iree_allocator_system(), &length);
+    ASSERT_TRUE(iree_status_is_ok(status));
+    EXPECT_EQ(std::string(buffer, length), id == 1 ? "" : pieces[id]);
+  }
+}
 TEST(TokenMaterialization, IdentityNormalizationPreservesAddedTokenMatching) {
   for (const std::string root : {"", "\"normalizer\":null,"}) {
     SCOPED_TRACE(root);
