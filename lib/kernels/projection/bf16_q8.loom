@@ -1,0 +1,64 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Original K32 signed codes are exact BF16. Apply the stored scale only after
+// each complete block dot, accumulating F32 in caller-selected lane order.
+func.decl @ggml.q8_0.codes16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xi8>, f16)
+
+func.def public inline @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32) {
+  %K = index.constant 32 : index
+  %half = index.constant 16 : index
+  %blocks = index.div %width, %K : index
+  %input_bytes = index.constant 64 : offset
+  %c0 = scalar.constant 0.0 : f32
+  %result = scf.for %b = [%lane to %blocks step %stride](%acc = %c0 : f32) -> (f32) {
+    %column = index.mul %b, %K : index
+    %high = index.add %column, %half : index
+    %lo, %scale16 = func.call @ggml.q8_0.codes16(%weight, %weight_origin, %column) : (buffer, offset, index) -> (vector<16xi8>, f16)
+    %hi, %unused = func.call @ggml.q8_0.codes16(%weight, %weight_origin, %high) : (buffer, offset, index) -> (vector<16xi8>, f16)
+    %codes = vector.concat<0> %lo, %hi : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+    %wide = vector.sitofp %codes : vector<32xi8> to vector<32xf32>
+    %exact = vector.fptrunc %wide : vector<32xf32> to vector<32xbf16>
+    %delta = index.scale %b, %input_bytes : index, offset -> offset
+    %origin = index.add %input_origin, %delta : offset
+    %view = buffer.view %input[%origin] : buffer -> view<32xbf16>
+    %zero = index.constant 0 : index
+    %values = vector.load %view[%zero] : view<32xbf16> -> vector<32xbf16>
+    %seed = vector.splatf 0.0 : vector<16xf32>
+    %pairs = vector.dot2f %exact, %values, %seed : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+    %dot = vector.reduce<addf> %pairs, %c0 : vector<16xf32>, f32
+    %scale = scalar.extf %scale16 : f16 to f32
+    %scaled = scalar.mulf %dot, %scale : f32
+    %next = scalar.addf %acc, %scaled : f32
+    scf.yield %next : f32
+  }
+  func.return %result : f32
+}
+
+// Each live token retains its own lane-stride accumulation and no inactive
+// activation is read. The caller owns width/extent/stride and reduces lanes.
+func.def public inline @ggml.q8_0.bf16_batch_partial(%width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %K = index.constant 32 : index
+  %packed = index.constant 34 : offset
+  %two = index.constant 2 : offset
+  %blocks = index.div %width, %K : index
+  %row_bytes = index.scale %blocks, %packed : index, offset -> offset
+  %weight_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %input_stride = index.scale %width, %two : index, offset -> offset
+  %empty = vector.splatf 0.0 : vector<[%group_size]xf32>
+  %result = scf.for %j = [%zero to %batch_size step %one](%sums = %empty : vector<[%group_size]xf32>) -> (vector<[%group_size]xf32>) {
+    %token = index.add %first, %j : index
+    %live = index.cmp ult, %token, %end : index
+    %next = scf.if %live -> (vector<[%group_size]xf32>) {
+      %input_origin = index.scale %token, %input_stride : index, offset -> offset
+      %v = func.call @ggml.q8_0.bf16_partial(%width, %input_origin, %weight_origin, %lane, %stride, %input, %weight) : (index, offset, offset, index, index, buffer, buffer) -> (f32)
+      %updated = vector.insert %v into %sums[%j] : f32, vector<[%group_size]xf32>
+      scf.yield %updated : vector<[%group_size]xf32>
+    } else {
+      scf.yield %sums : vector<[%group_size]xf32>
+    }
+    scf.yield %next : vector<[%group_size]xf32>
+  }
+  func.return %result : vector<[%group_size]xf32>
+}

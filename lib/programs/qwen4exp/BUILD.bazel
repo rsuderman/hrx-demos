@@ -1,0 +1,16 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["hyperconnection.loom"])
+
+filegroup(
+    name = "hyperconnection_sources",
+    srcs = [
+        "hyperconnection.loom",
+        "//lib/kernels/qwen:hyperconnection.loom",
+        "//lib/kernels/projection:bf16_q8.loom",
+        "//lib/kernels/projection:q8_values.loom",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+    ],
+)

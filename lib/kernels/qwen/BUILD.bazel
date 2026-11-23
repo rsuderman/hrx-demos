@@ -65,3 +65,5 @@ loom_merge(
     srcs = _CONFIGURED_PROVIDER_SOURCES,
     output_format = "text",
 )
+
+exports_files(["hyperconnection.loom"])
