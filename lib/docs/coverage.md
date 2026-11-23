@@ -891,7 +891,7 @@ those families.
 These are numerical construction and staged execution interfaces. They do not
 enable new chat-template policies or establish independent whole-model fidelity.
 
-### LFM2.5MoE numerical assembly
+### LFM2.5MoE assembly and bounded serving
 
 The [LFM2MoE reader](../../tools/model/architectures/lfm2moe.cc) and
 [configuration adapter](../loomify/architectures/lfm2moe.cc) retain the actual
@@ -905,9 +905,13 @@ uncorrected selected probabilities supply normalized combine weights.
 cover the complete actual table, malformed roles and SOURCE/BC composition.
 Selected actual Q4/Q6 routed FFNs have independent arithmetic/guard checks;
 actual dense/convolution/attention boundary runs cover append and dirty reset.
-Numerical SOURCE/BC generation is qualified separately from the original
-embedded template: its tool-call function-name capture currently blocks full
-package generation. No new complete-model or Serve coverage is claimed.
+The original embedded template now uses source-derived list captures and the
+shared quoted-call decoder. This checkpoint has exact original prompt/full-token-ID
+and typed-tool/canonical-completion checks in SOURCE and explicit control bytecode.
+Bounded actual-model Serve covers initial and dependent decode, fresh replay,
+accounting, form parity and shutdown with fixed backing. These checks complement
+the numerical witnesses above; they do not establish broad accuracy, throughput,
+long-context or elastic-backing coverage for this checkpoint.
 
 ### Spark configuration and bounded execution
 
