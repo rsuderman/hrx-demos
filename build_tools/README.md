@@ -246,3 +246,44 @@ For numerical/performance work, read the
 [benchmarking workflow](../lib/docs/benchmarking.md) and use the
 [kernel benchmark packs](performance/kernels/README.md). Preserve independent
 oracles, fixture identities, and actual tool/runtime evidence.
+
+## Explicit local model evaluation
+
+`loomify-functional.py --request REQUEST.json --report RESULT.json` exports one
+cached checkpoint, starts its matching native Serve, and runs selected probes.
+It never downloads assets. Use a private external scratch directory and the
+established project GPU lock. The request contains trusted local tool paths:
+
+```json
+{
+  "converter": "/absolute/loomify-gguf",
+  "serve": "/absolute/matching/loom-serve",
+  "scratch": "/absolute/private/scratch",
+  "gpu_lock": "/absolute/project/gates/qwen08-gpu.lock",
+  "selection": {
+    "weights": [{"path": "/absolute/model.gguf"}],
+    "tokenizer": {"path": "/absolute/tokenizer.json"}
+  },
+  "options": {"form": "bc", "context_capacity": 512, "prefill_capacity": 8},
+  "stages": ["short_answer", "dependent_decode", "long_context", "conversation"],
+  "profile": "default"
+}
+```
+
+Any stage can run alone. The compact profile reduces the long-context workload;
+extended increases the decode workload. Reports retain actual replies, usage,
+diagnostics, package hashes and lifecycle facts, and distinguish failure from an
+unavailable workload. Short-answer unknown/different text is `needs_review`, not
+an automatic semantic failure; the dashboard records an attempt-specific user
+decision after releasing all hardware resources. A passing compilation check
+does not imply passing functional checks.
+
+`loomify-benchmark.py` accepts the same request shape, with `llama_server` pointing
+to a verified Vulkan-enabled llama.cpp server. Omit `stages`; set context1024 and
+prefill256. The first spike runs one stream, greedy sampling, independent
+short-answer preflight, one excluded warmup and three measured requests per
+engine. Engines run serially under the same GPU lock, with caches disabled.
+Per-engine phase rates have explicitly different timing boundaries; end-to-end
+request latency and observed token counts are recorded too. Missing/mixed/dropped
+phase telemetry is unavailable, never zero or an estimated split. No speedup
+ratio is claimed without matching token identities and timing boundaries.

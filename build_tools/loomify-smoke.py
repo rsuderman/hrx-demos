@@ -9,6 +9,7 @@ and isolated server state are removed; the JSON result goes to stdout.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -78,26 +79,12 @@ def executable(value, name):
     return str(Path(found).absolute())
 
 
-def stop(process):
-    if process.poll() is None:
-        for sig, timeout in (
-            (signal.SIGINT, 15),
-            (signal.SIGTERM, 5),
-            (signal.SIGKILL, 5),
-        ):
-            try:
-                os.killpg(process.pid, sig)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=timeout)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        else:
-            raise RuntimeError(f"Could not stop owned process {process.pid}")
-        if sig != signal.SIGINT:
-            raise RuntimeError(f"Owned process {process.pid} required forced shutdown")
+_serve_spec = importlib.util.spec_from_file_location(
+    "loomify_serve", Path(__file__).with_name("loomify_serve.py")
+)
+_serve_helpers = importlib.util.module_from_spec(_serve_spec)
+_serve_spec.loader.exec_module(_serve_helpers)
+stop = _serve_helpers.stop
 
 
 def smoke(args, paths, converter, serve):
@@ -124,17 +111,9 @@ def smoke(args, paths, converter, serve):
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def request(port, path, body=None, timeout=None):
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}{path}",
-            data=json.dumps(body).encode() if body is not None else None,
-            headers={"Content-Type": "application/json"} if body is not None else {},
+        return _serve_helpers.request(
+            f"http://127.0.0.1:{port}", path, body, timeout or args.timeout
         )
-        try:
-            with http.open(req, timeout=timeout or args.timeout) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as error:
-            detail = error.read(4000).decode(errors="replace")
-            raise RuntimeError(f"HTTP {error.code}: {detail}") from error
 
     def launch(command, log, directory):
         child_env = dict(env, LOOM_SERVE_DIR=str(directory / "state"))
