@@ -156,3 +156,14 @@ filegroup(
         "//lib/programs/projection:contract.loom",
     ],
 )
+
+exports_files(["bf16_routed.loom"])
+
+filegroup(
+    name = "bf16_routed_sources",
+    srcs = [
+        "bf16_routed.loom",
+        "//lib/kernels/experts:bf16_sources",
+        "//lib/kernels/routing:softmax_top10.loom",
+    ],
+)

@@ -17,13 +17,16 @@ template.decl @llm.experts.group_dot32(%tag: index, %weight: buffer, %row_origin
 func.def public pure inline @llm.experts.encoding_block(%tag: index) -> (index, index) {
   %q8 = index.constant 8 : index
   %q5_0 = index.constant 6 : index
+  %q5_1 = index.constant 7 : index
   %q5_k = index.constant 13 : index
   %q6_k = index.constant 14 : index
   %is_q8 = index.cmp eq, %tag, %q8 : index
   %is_q5_0 = index.cmp eq, %tag, %q5_0 : index
+  %is_q5_1 = index.cmp eq, %tag, %q5_1 : index
   %is_q5_k = index.cmp eq, %tag, %q5_k : index
   %is_q6_k = index.cmp eq, %tag, %q6_k : index
-  %block32 = scalar.ori %is_q8, %is_q5_0 : i1
+  %signed32 = scalar.ori %is_q8, %is_q5_0 : i1
+  %block32 = scalar.ori %signed32, %is_q5_1 : i1
   %v32 = index.constant 32 : index
   %v256 = index.constant 256 : index
   %values = scf.select %block32, %v32, %v256 : index
@@ -32,9 +35,11 @@ func.def public pure inline @llm.experts.encoding_block(%tag: index) -> (index, 
   %b210 = index.constant 210 : index
   %b34 = index.constant 34 : index
   %b22 = index.constant 22 : index
+  %b24 = index.constant 24 : index
   %k_other = scf.select %is_q5_k, %b176, %b144 : index
   %k_bytes = scf.select %is_q6_k, %b210, %k_other : index
-  %small_bytes = scf.select %is_q8, %b34, %b22 : index
+  %q5_bytes = scf.select %is_q5_1, %b24, %b22 : index
+  %small_bytes = scf.select %is_q8, %b34, %q5_bytes : index
   %bytes = scf.select %block32, %small_bytes, %k_bytes : index
   func.return %values, %bytes : index, index
 }

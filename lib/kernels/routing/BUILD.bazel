@@ -22,3 +22,5 @@ filegroup(
         "weighted_top8.loom",
     ],
 )
+
+exports_files(["softmax_top10.loom"])

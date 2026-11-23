@@ -765,3 +765,21 @@ loom_provider_checks(
     1,
     17,
 ]]
+
+cc_test(
+    name = "bf16_materialization_test",
+    size = "small",
+    srcs = ["bf16_materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "//lib/kernels/experts/testing:bf16_ffn_provider_text",
+        "//lib/kernels/experts/testing:bf16_ffn_provider_bc",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:native_linking",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)

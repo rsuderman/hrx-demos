@@ -1186,6 +1186,26 @@ Synthetic full-root SOURCE/BC materialization and bounded independent routed,
 shared and combine checks establish capability coverage, not additional qualified
 real models or broader text/Serve support.
 
+The separate [retained-weight BF16 expert composition](../programs/ffn/bf16_routed.loom)
+supports K2560/F640, 512 experts and stable top-ten routing, with independently
+selected Q4_K/Q5_K gate/up and Q5_1/Q8 down storage. It reuses the existing GGML
+physical decoders; BF16 activations do not pass through the split-Q8 path. The
+operation owns exact compressed extents, guarded counts, scratch, routed/shared
+Q8 dispatches and the final sigmoid-weighted mixture. Gate/up and down publish
+BF16; routing and ordered mixture reductions retain F32. These are reusable
+compute components, not a claim that the full Flash-Next architecture is enabled.
+
+[Component fixtures](../kernels/experts/testing/bf16_fixtures.py),
+[complete-profile fixtures](../kernels/experts/testing/bf16_ffn_fixtures.py) and
+[typed admission checks](../programs/ffn/testing/routed/bf16_materialization_test.cc)
+cover SOURCE/BC, actual expert IDs0/511, mixed gate/up strides, the tenth selected
+slot, the F640 tail, shared sigmoid dependence and inactive/invalid-count guards.
+The component generator also accepts an external real_rows.json input containing
+selected retained weight rows; immutable-input provenance and bounded hardware
+results remain in the external qualification record. Existing arithmetic policies
+apply to F32 observations; finite Q5_1 and complete BF16 anchors retain bitwise
+checks. No full-model accuracy or throughput claim follows from these checks.
+
 Ornith1.5-122B Q4_K_M ordinary text uses the same Qwen35MoE assembly from
 its two explicit GGUF members:48 ordinary layers (36GDN/12attention), hidden3072,
 FFN1024,32 query heads and64 GDN value heads. Generated configuration sizes the

@@ -1,0 +1,73 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Operation-owned finite BF16 routed/shared FFN: format admission, exact byte
+// extents, scratch and dispatch order. Family assembly supplies GGUF bindings.
+kernel.decl @llm.experts.bf16_router(%capacity: index) launch(%capacity_arg: index, %count: buffer, %input: buffer, %router: buffer, %shared_weight: buffer, %logits: buffer, %shared_gate: buffer)
+
+kernel.decl @llm.routing.softmax_top10(%capacity: index) launch(%capacity_arg: index, %count: buffer, %logits: buffer, %ids: buffer, %weights: buffer)
+
+kernel.decl @llm.experts.bf16_project(%capacity: index, %gate_tag$15: index, %up_tag$16: index, %gated$17: i1, %shared$18: i1) launch(%capacity_arg: index, %gate_tag$20: index, %up_tag$21: index, %gated$22: i1, %shared$23: i1, %count: buffer, %input: buffer, %ids: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer)
+
+kernel.decl @llm.experts.bf16_combine(%capacity: index) launch(%capacity_arg: index, %count: buffer, %experts: buffer, %weights: buffer, %shared: buffer, %gate: buffer, %output: buffer)
+
+func.decl pure @llm.experts.row_bytes(%tag: index, %width: index) -> (offset)
+
+template.decl @llm.experts.bf16_extent(%actual: index, %expected: index)
+
+template.def<@llm.experts.bf16_extent> @llm_experts_bf16_exact_extent(%actual: index, %expected: index) where [eq(%actual, %expected)] {
+  template.return
+}
+
+template.decl @llm.ffn.bf16_routed(%C: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x2560xbf16>, %router: view<512x2560xf32>, %shared_gate: view<2560xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<640x80x34xi8>, %shared_up_weight: view<640x80x34xi8>, %shared_down_weight: view<2560x20x34xi8>, %output: view<[%C]x2560xbf16>)
+
+template.def<@llm.ffn.bf16_routed> @llm_ffn_bf16_routed_512_top10(%C: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x2560xbf16>, %router: view<512x2560xf32>, %shared_gate: view<2560xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<640x80x34xi8>, %shared_up_weight: view<640x80x34xi8>, %shared_down_weight: view<2560x20x34xi8>, %output: view<[%C]x2560xbf16>) where [range(%C, 1, 512), range(%gate_tag, 12, 13), range(%up_tag, 12, 13), range(%down_tag, 7, 8)] {
+  %model_width = index.constant 2560 : index
+  %hidden_width = index.constant 640 : index
+  %gate_rows = index.constant 327680 : index
+  %down_rows = index.constant 1310720 : index
+  %gate_stride = func.call pure @llm.experts.row_bytes(%gate_tag, %model_width) : (index, index) -> (offset)
+  %up_stride = func.call pure @llm.experts.row_bytes(%up_tag, %model_width) : (index, index) -> (offset)
+  %down_stride = func.call pure @llm.experts.row_bytes(%down_tag, %hidden_width) : (index, index) -> (offset)
+  %gate_size = index.scale %gate_rows, %gate_stride : index, offset -> offset
+  %up_size = index.scale %gate_rows, %up_stride : index, offset -> offset
+  %down_size = index.scale %down_rows, %down_stride : index, offset -> offset
+  %expected_gate = index.cast %gate_size : offset to index
+  %expected_up = index.cast %up_size : offset to index
+  %expected_down = index.cast %down_size : offset to index
+  template.apply<@llm.experts.bf16_extent>(%G, %expected_gate) : (index, index)
+  template.apply<@llm.experts.bf16_extent>(%U, %expected_up) : (index, index)
+  template.apply<@llm.experts.bf16_extent>(%D, %expected_down) : (index, index)
+  %ids_per_row = index.constant 40 : offset
+  %logits_per_row = index.constant 2048 : offset
+  %gate_per_row = index.constant 4 : offset
+  %hidden_per_row = index.constant 12800 : offset
+  %down_per_row = index.constant 51200 : offset
+  %shared_hidden_per_row = index.constant 1280 : offset
+  %shared_down_per_row = index.constant 5120 : offset
+  %ids_bytes = index.scale %C, %ids_per_row : index, offset -> offset
+  %logits_bytes = index.scale %C, %logits_per_row : index, offset -> offset
+  %shared_gate_bytes = index.scale %C, %gate_per_row : index, offset -> offset
+  %hidden_bytes = index.scale %C, %hidden_per_row : index, offset -> offset
+  %down_bytes = index.scale %C, %down_per_row : index, offset -> offset
+  %shared_hidden_bytes = index.scale %C, %shared_hidden_per_row : index, offset -> offset
+  %shared_down_bytes = index.scale %C, %shared_down_per_row : index, offset -> offset
+  %ids = buffer.alloca<global> align(256) %ids_bytes : buffer
+  %weights = buffer.alloca<global> align(256) %ids_bytes : buffer
+  %logits = buffer.alloca<global> align(256) %logits_bytes : buffer
+  %shared_gate_values = buffer.alloca<global> align(256) %shared_gate_bytes : buffer
+  %hidden = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %down_values = buffer.alloca<global> align(256) %down_bytes : buffer
+  %shared_hidden = buffer.alloca<global> align(256) %shared_hidden_bytes : buffer
+  %shared_values = buffer.alloca<global> align(256) %shared_down_bytes : buffer
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  %q8 = index.constant 8 : index
+  kernel.launch @llm.experts.bf16_router[%C](%C, %count, %input, %router, %shared_gate, %logits, %shared_gate_values) : [index](index, view<3xi32>, view<[%C]x2560xbf16>, view<512x2560xf32>, view<2560xf32>, buffer, buffer)
+  kernel.launch @llm.routing.softmax_top10[%C](%C, %count, %logits, %ids, %weights) : [index](index, view<3xi32>, buffer, buffer, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %gate_tag, %up_tag, %yes, %no](%C, %gate_tag, %up_tag, %yes, %no, %count, %input, %ids, %gate, %up, %hidden) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, view<[%C]x2560xbf16>, buffer, view<[%G]xi8>, view<[%U]xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %down_tag, %down_tag, %no, %no](%C, %down_tag, %down_tag, %no, %no, %count, %hidden, %ids, %down, %down, %down_values) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%D]xi8>, view<[%D]xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %yes, %yes](%C, %q8, %q8, %yes, %yes, %count, %input, %ids, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, view<[%C]x2560xbf16>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %no, %yes](%C, %q8, %q8, %no, %yes, %count, %shared_hidden, %ids, %shared_down_weight, %shared_down_weight, %shared_values) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<2560x20x34xi8>, view<2560x20x34xi8>, buffer)
+  kernel.launch @llm.experts.bf16_combine[%C](%C, %count, %down_values, %weights, %shared_values, %shared_gate_values, %output) : [index](index, view<3xi32>, buffer, buffer, buffer, buffer, view<[%C]x2560xbf16>)
+  template.return
+}

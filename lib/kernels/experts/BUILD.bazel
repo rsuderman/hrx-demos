@@ -34,3 +34,18 @@ filegroup(
 )
 
 exports_files(["gemma4_routed.loom"])
+
+exports_files(["bf16_rows.loom"])
+
+filegroup(
+    name = "bf16_sources",
+    srcs = [
+        "bf16_rows.loom",
+        "common.loom",
+        "formats.loom",
+        "//lib/kernels/projection:block32.loom",
+        "//lib/kernels/projection:q4k.loom",
+        "//lib/kernels/projection:qk_common.loom",
+        "//lib/kernels/projection:q5k_codec.loom",
+    ],
+)

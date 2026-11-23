@@ -293,3 +293,73 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "direct_situ_provider",
 )
+
+genrule(
+    name = "bf16_fixtures",
+    testonly = True,
+    srcs = [
+        "bf16_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["bf16_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location bf16_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "bf16_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/kernels/experts:bf16_sources",
+        "//lib/kernels/routing:softmax_top10.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "bf16",
+    checks = [":bf16_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "bf16_provider",
+)
+
+genrule(
+    name = "bf16_ffn_fixtures",
+    testonly = True,
+    srcs = [
+        "bf16_ffn_fixtures.py",
+        "bf16_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["bf16_ffn_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location bf16_ffn_fixtures.py) $(location bf16_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "bf16_ffn_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:bf16_routed_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "bf16_ffn",
+    checks = [":bf16_ffn_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "bf16_ffn_provider",
+)
+
+filegroup(
+    name = "bf16_fixture_generator",
+    testonly = True,
+    srcs = ["bf16_fixtures.py"],
+)

@@ -1,0 +1,327 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// BF16 activation contractions adapted from the installed Flash-Next279afe36
+// kernel/{quantized,q8}.loom. Physical codes reuse the owned GGML decoders;
+// block/chunk ownership, affine correction and F32 accumulation stay explicit.
+func.decl @ggml_q4k_chunk(%weight: buffer, %origin: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
+
+template.decl @ggml.q5k.chunk(%weight: buffer, %origin: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
+
+func.decl @llm.experts.block32_codes(%tag: index, %weight: buffer, %origin: offset) -> (vector<32xi8>, f32, f32)
+
+// Unsigned affine codes are exact BF16 values. Scale/minimum act after the
+// complete sixteen-value dot, including the original F32 fused correction.
+func.def public inline @llm.experts.bf16_affine_dot16(%codes: vector<16xi8>, %values: vector<16xbf16>, %scale: f32, %minimum: f32) -> (f32) {
+  %wide = vector.uitofp %codes : vector<16xi8> to vector<16xf32>
+  %exact = vector.fptrunc %wide : vector<16xf32> to vector<16xbf16>
+  %zero = scalar.constant 0.0 : f32
+  %seed = vector.splatf 0.0 : vector<8xf32>
+  %pairs = vector.dot2f %exact, %values, %seed : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+  %dot = vector.reduce<addf> %pairs, %zero : vector<8xf32>, f32
+  %expanded = vector.extf %values : vector<16xbf16> to vector<16xf32>
+  %sum = vector.reduce<addf> %expanded, %zero : vector<16xf32>, f32
+  %correction = scalar.mulf %sum, %minimum : f32
+  %result = scalar.fmaf %dot, %scale, %correction : f32
+  func.return %result : f32
+}
+
+// Each lane owns complete K32 blocks in the Q8/Q5_1 paths. Q5_1 visits its
+// two halves sequentially; Q8 instead performs one signed K32 reduction.
+// QK paths retain sixteen-value chunk ownership and subtract stored minima.
+// The caller validates the format/extent and establishes guarded active rows.
+func.def public inline @llm.experts.bf16_partial(%tag: index, %width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %input: buffer, %weight: buffer) -> (f32) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %thirtytwo = index.constant 32 : index
+  %q5_1 = index.constant 7 : index
+  %q8 = index.constant 8 : index
+  %q5 = index.constant 13 : index
+  %is_q8 = index.cmp eq, %tag, %q8 : index
+  %is_q51 = index.cmp eq, %tag, %q5_1 : index
+  %block32 = scalar.ori %is_q8, %is_q51 : i1
+  %zero_f = scalar.constant 0.0 : f32
+  %result = scf.if %block32 -> (f32) {
+    %blocks = index.div %width, %thirtytwo : index
+    %q51_bytes = index.constant 24 : offset
+    %q8_bytes = index.constant 34 : offset
+    %block_bytes = scf.select %is_q8, %q8_bytes, %q51_bytes : offset
+    %values = buffer.view %input[%input_origin] : buffer -> view<[%blocks]x32xbf16>
+    %sum = scf.for %block = [%lane to %blocks step %thirtytwo](%prior = %zero_f : f32) -> (f32) {
+      %relative = index.scale %block, %block_bytes : index, offset -> offset
+      %origin = index.add %weight_origin, %relative : offset
+      // Each physical decoder receives a literal tag, even when a caller's
+      // uniform format value is shared across several kernel launches.
+      %codes, %scale, %minimum = scf.if %is_q8 -> (vector<32xi8>, f32, f32) {
+        %format = index.constant 8 : index
+        %codes, %scale, %minimum = func.call @llm.experts.block32_codes(%format, %weight, %origin) : (index, buffer, offset) -> (vector<32xi8>, f32, f32)
+        scf.yield %codes, %scale, %minimum : vector<32xi8>, f32, f32
+      } else {
+        %format = index.constant 7 : index
+        %codes, %scale, %minimum = func.call @llm.experts.block32_codes(%format, %weight, %origin) : (index, buffer, offset) -> (vector<32xi8>, f32, f32)
+        scf.yield %codes, %scale, %minimum : vector<32xi8>, f32, f32
+      }
+      %input_values = vector.load %values[%block, 0] : view<[%blocks]x32xbf16> -> vector<32xbf16>
+      %next = scf.if %is_q8 -> (f32) {
+        %wide = vector.sitofp %codes : vector<32xi8> to vector<32xf32>
+        %exact = vector.fptrunc %wide : vector<32xf32> to vector<32xbf16>
+        %seed = vector.splatf 0.0 : vector<16xf32>
+        %pairs = vector.dot2f %exact, %input_values, %seed : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+        %dot = vector.reduce<addf> %pairs, %zero_f : vector<16xf32>, f32
+        %scaled = scalar.mulf %dot, %scale : f32
+        %next = scalar.addf %prior, %scaled : f32
+        scf.yield %next : f32
+      } else {
+        %lo_codes = vector.slice %codes[0] : vector<32xi8> -> vector<16xi8>
+        %hi_codes = vector.slice %codes[16] : vector<32xi8> -> vector<16xi8>
+        %lo_values = vector.slice %input_values[0] : vector<32xbf16> -> vector<16xbf16>
+        %hi_values = vector.slice %input_values[16] : vector<32xbf16> -> vector<16xbf16>
+        %lo = func.call @llm.experts.bf16_affine_dot16(%lo_codes, %lo_values, %scale, %minimum) : (vector<16xi8>, vector<16xbf16>, f32, f32) -> (f32)
+        %hi = func.call @llm.experts.bf16_affine_dot16(%hi_codes, %hi_values, %scale, %minimum) : (vector<16xi8>, vector<16xbf16>, f32, f32) -> (f32)
+        %first = scalar.addf %prior, %lo : f32
+        %next = scalar.addf %first, %hi : f32
+        scf.yield %next : f32
+      }
+      scf.yield %next : f32
+    }
+    scf.yield %sum : f32
+  } else {
+    %chunks = index.div %width, %sixteen : index
+    %values = buffer.view %input[%input_origin] : buffer -> view<[%chunks]x16xbf16>
+    %is_q5 = index.cmp eq, %tag, %q5 : index
+    %sum = scf.for %chunk = [%lane to %chunks step %thirtytwo](%prior = %zero_f : f32) -> (f32) {
+      %block = index.div %chunk, %sixteen : index
+      %group_index = index.div %chunk, %two : index
+      %group = index.rem %group_index, %eight : index
+      %half = index.rem %chunk, %two : index
+      %codes, %scale, %minimum_magnitude = scf.if %is_q5 -> (vector<16xi8>, f32, f32) {
+        %codes, %scale, %minimum = template.apply<@ggml.q5k.chunk>(%weight, %weight_origin, %block, %group, %half) : (buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+        scf.yield %codes, %scale, %minimum : vector<16xi8>, f32, f32
+      } else {
+        %codes, %scale, %minimum = func.call @ggml_q4k_chunk(%weight, %weight_origin, %block, %group, %half) : (buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+        scf.yield %codes, %scale, %minimum : vector<16xi8>, f32, f32
+      }
+      %minimum = scalar.negf %minimum_magnitude : f32
+      %input_values = vector.load %values[%chunk, 0] : view<[%chunks]x16xbf16> -> vector<16xbf16>
+      %term = func.call @llm.experts.bf16_affine_dot16(%codes, %input_values, %scale, %minimum) : (vector<16xi8>, vector<16xbf16>, f32, f32) -> (f32)
+      %next = scalar.addf %prior, %term : f32
+      scf.yield %next : f32
+    }
+    scf.yield %sum : f32
+  }
+  func.return %result : f32
+}
+
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+func.decl pure @llm.experts.row_bytes(%tag: index, %width: index) -> (offset)
+
+target.decl @llm.platform.experts.wave32
+
+// This BF16 publication preserves the donor's explicit exponential/divide
+// sequence before rounding, independently of the older F32 SiLU entrypoint.
+func.def inline @llm.experts.bf16_swiglu(%gate: f32, %up: f32) -> (bf16) {
+  %one = scalar.constant 1.0 : f32
+  %negative = scalar.negf %gate : f32
+  %exponential = scalar.expf<afn> %negative : f32
+  %denominator = scalar.addf %one, %exponential : f32
+  %silu = scalar.divf %gate, %denominator : f32
+  %product = scalar.mulf %silu, %up : f32
+  %packed = scalar.fptrunc %product : f32 to bf16
+  func.return %packed : bf16
+}
+
+// Finite K2560/F640, E512/top10 profile. Shared projections use the identical
+// contraction with one logical expert and one slot, keeping BF16 boundaries.
+// The typed operation supplies literal flags/formats and exact weight extents.
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.bf16_project(%capacity: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1) {
+  %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
+  %one = index.constant 1 : index
+  %ten = index.constant 10 : index
+  %gate_groups = index.constant 160 : index
+  %down_groups = index.constant 640 : index
+  %threads = index.constant 128 : index
+  %groups = scf.select %gated, %gate_groups, %down_groups : index
+  %slots = scf.select %shared, %one, %ten : index
+  kernel.launch.config workgroups(%groups, %bounded, %slots) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1, %count: buffer, %input: buffer, %ids: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %token0 = kernel.workgroup.id<y> : index
+  %token = index.assume %token0 [lt(%token0, %capacity)] : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%capacity, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %origin = index.constant 0 : offset
+    %zero = index.constant 0 : index
+    %ten = index.constant 10 : index
+    %four = index.constant 4 : index
+    %model_width = index.constant 2560 : index
+    %hidden_width = index.constant 640 : index
+    %width = scf.select %gated, %model_width, %hidden_width : index
+    %features = scf.select %gated, %hidden_width, %model_width : index
+    %slots = scf.select %shared, %one, %ten : index
+    %slot = kernel.workgroup.id<z> : index
+    %group = kernel.workgroup.id<x> : index
+    %wave = kernel.subgroup.id : index
+    %lane = kernel.subgroup.lane.id : index
+    %feature = index.madd %group, %four, %wave : index
+    %within_slot = index.cmp ult, %slot, %slots : index
+    %within_feature = index.cmp ult, %feature, %features : index
+    %within = scalar.andi %within_slot, %within_feature : i1
+    scf.if %within {
+      %zero_i32 = scalar.constant 0 : i32
+      %limit_i32 = scalar.constant 512 : i32
+      %expert = scf.if %shared -> (i32) {
+        scf.yield %zero_i32 : i32
+      } else {
+        %ids_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x10xi32>
+        %id = view.load %ids_view[%token, %slot] : view<[%capacity]x10xi32> -> i32
+        scf.yield %id : i32
+      }
+      %nonnegative = scalar.cmpi sge, %expert, %zero_i32 : i32
+      %below_limit = scalar.cmpi slt, %expert, %limit_i32 : i32
+      %valid = scalar.andi %nonnegative, %below_limit : i1
+      scf.if %valid {
+        %bounded_id = scalar.assume %expert [range(%expert, 0, 511)] : i32
+        %id = index.cast %bounded_id : i32 to index
+        %row = index.madd %id, %features, %feature : index
+        %assigned_row = index.madd %token, %slots, %slot : index
+        %input_row = scf.select %gated, %token, %assigned_row : index
+        %two_bytes = index.constant 2 : offset
+        %input_row_bytes = index.scale %width, %two_bytes : index, offset -> offset
+        %input_origin = index.scale %input_row, %input_row_bytes : index, offset -> offset
+        %gate_row_bytes = func.call pure @llm.experts.row_bytes(%gate_tag, %width) : (index, index) -> (offset)
+        %gate_origin = index.scale %row, %gate_row_bytes : index, offset -> offset
+        %gate_partial = func.call @llm.experts.bf16_partial(%gate_tag, %width, %input_origin, %gate_origin, %lane, %input, %gate_weight) : (index, index, offset, offset, index, buffer, buffer) -> (f32)
+        %gate = kernel.subgroup.reduce<addf> %gate_partial : f32
+        %packed = scf.if %gated -> (bf16) {
+          %up_row_bytes = func.call pure @llm.experts.row_bytes(%up_tag, %width) : (index, index) -> (offset)
+          %up_origin = index.scale %row, %up_row_bytes : index, offset -> offset
+          %up_partial = func.call @llm.experts.bf16_partial(%up_tag, %width, %input_origin, %up_origin, %lane, %input, %up_weight) : (index, index, offset, offset, index, buffer, buffer) -> (f32)
+          %up = kernel.subgroup.reduce<addf> %up_partial : f32
+          %value = func.call @llm.experts.bf16_swiglu(%gate, %up) : (f32, f32) -> (bf16)
+          scf.yield %value : bf16
+        } else {
+          %value = scalar.fptrunc %gate : f32 to bf16
+          scf.yield %value : bf16
+        }
+        %leader = index.cmp eq, %lane, %zero : index
+        scf.if %leader {
+          %view = buffer.view %output[%origin] : buffer -> view<[%capacity]x[%slots]x[%features]xbf16>
+          view.store %packed, %view[%token, %slot, %feature] : bf16, view<[%capacity]x[%slots]x[%features]xbf16>
+        }
+      }
+    }
+  }
+  kernel.return
+}
+
+// F32 router/shared coefficients retain eight independent accumulators per
+// lane and the donor's block order over the original BF16 activation row.
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.bf16_router(%capacity: index) {
+  %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
+  %groups = index.constant 129 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %bounded, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %count: buffer, %input: buffer, %router: buffer, %shared_weight: buffer, %logits: buffer, %shared_gate: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %token = kernel.workgroup.id<y> : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%capacity, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %four = index.constant 4 : index
+    %group = kernel.workgroup.id<x> : index
+    %wave = kernel.subgroup.id : index
+    %column = index.madd %group, %four, %wave : index
+    %end = index.constant 513 : index
+    %live = index.cmp ult, %column, %end : index
+    scf.if %live {
+      %route_end = index.constant 512 : index
+      %is_router = index.cmp ult, %column, %route_end : index
+      %zero = index.constant 0 : index
+      %row = scf.select %is_router, %column, %zero : index
+      %weight = scf.select %is_router, %router, %shared_weight : buffer
+      %row_bytes = index.constant 10240 : offset
+      %weight_origin = index.scale %row, %row_bytes : index, offset -> offset
+      %origin = index.constant 0 : offset
+      %input_view = buffer.view %input[%origin] : buffer -> view<[%capacity]x2560xbf16>
+      %weight_view = buffer.view %weight[%weight_origin] : buffer -> view<2560xf32>
+      %lane = kernel.subgroup.lane.id : index
+      %eight = index.constant 8 : index
+      %lane_begin = index.mul %lane, %eight : index
+      %ten = index.constant 10 : index
+      %stride = index.constant 256 : index
+      %seed = vector.splatf 0.0 : vector<8xf32>
+      %partial = scf.for %block = [%zero to %ten step %one](%sum = %seed : vector<8xf32>) -> (vector<8xf32>) {
+        %channel = index.madd %block, %stride, %lane_begin : index
+        %stored = vector.load %input_view[%token, %channel] : view<[%capacity]x2560xbf16> -> vector<8xbf16>
+        %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
+        %weights = vector.load %weight_view[%channel] : view<2560xf32> -> vector<8xf32>
+        %next = vector.fmaf %values, %weights, %sum : vector<8xf32>
+        scf.yield %next : vector<8xf32>
+      }
+      %zero_f = scalar.constant 0.0 : f32
+      %lane_sum = vector.reduce<addf> %partial, %zero_f : vector<8xf32>, f32
+      %sum = kernel.subgroup.reduce<addf> %lane_sum : f32
+      %leader = index.cmp eq, %lane, %zero : index
+      scf.if %leader {
+        scf.if %is_router {
+          %view = buffer.view %logits[%origin] : buffer -> view<[%capacity]x512xf32>
+          view.store %sum, %view[%token, %column] : f32, view<[%capacity]x512xf32>
+        } else {
+          %unit = scalar.constant 1.0 : f32
+          %negative = scalar.negf %sum : f32
+          %exponential = scalar.expf<afn> %negative : f32
+          %denominator = scalar.addf %unit, %exponential : f32
+          %sigmoid = scalar.divf %unit, %denominator : f32
+          %view = buffer.view %shared_gate[%origin] : buffer -> view<[%capacity]xf32>
+          view.store %sigmoid, %view[%token] : f32, view<[%capacity]xf32>
+        }
+      }
+    }
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.bf16_combine(%capacity: index) {
+  %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 320 : index
+  kernel.launch.config workgroups(%bounded, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %count: buffer, %experts: buffer, %weights: buffer, %shared: buffer, %gate: buffer, %output: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %token = kernel.workgroup.id<x> : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%capacity, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %origin = index.constant 0 : offset
+    %feature = kernel.workitem.id<x> : index
+    %zero = index.constant 0 : index
+    %ten = index.constant 10 : index
+    %experts_view = buffer.view %experts[%origin] : buffer -> view<[%capacity]x10x320x8xbf16>
+    %weights_view = buffer.view %weights[%origin] : buffer -> view<[%capacity]x10xf32>
+    %shared_view = buffer.view %shared[%origin] : buffer -> view<[%capacity]x320x8xbf16>
+    %gate_view = buffer.view %gate[%origin] : buffer -> view<[%capacity]xf32>
+    %output_view = buffer.view %output[%origin] : buffer -> view<[%capacity]x320x8xbf16>
+    %seed = vector.splatf 0.0 : vector<8xf32>
+    %routed = scf.for %slot = [%zero to %ten step %one](%prior = %seed : vector<8xf32>) -> (vector<8xf32>) {
+      %stored = vector.load %experts_view[%token, %slot, %feature, %zero] : view<[%capacity]x10x320x8xbf16> -> vector<8xbf16>
+      %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
+      %weight = view.load %weights_view[%token, %slot] : view<[%capacity]x10xf32> -> f32
+      %factor = vector.splat %weight : vector<8xf32>
+      %next = vector.fmaf %values, %factor, %prior : vector<8xf32>
+      scf.yield %next : vector<8xf32>
+    }
+    %shared_stored = vector.load %shared_view[%token, %feature, %zero] : view<[%capacity]x320x8xbf16> -> vector<8xbf16>
+    %shared_values = vector.extf %shared_stored : vector<8xbf16> to vector<8xf32>
+    %gate_value = view.load %gate_view[%token] : view<[%capacity]xf32> -> f32
+    %factor = vector.splat %gate_value : vector<8xf32>
+    %sum = vector.fmaf %shared_values, %factor, %routed : vector<8xf32>
+    %packed = vector.fptrunc %sum : vector<8xf32> to vector<8xbf16>
+    vector.store %packed, %output_view[%token, %feature, %zero] : vector<8xbf16>, view<[%capacity]x320x8xbf16>
+  }
+  kernel.return
+}
