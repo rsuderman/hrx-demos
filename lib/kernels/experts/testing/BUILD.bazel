@@ -36,6 +36,57 @@ loom_checks(
 
 package(default_visibility = ["//visibility:public"])
 
+# Complete maintained providers with independent dense periodic input recipes.
+[genrule(
+    name = "baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)) + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "baseline_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_fixtures.py",
+    ],
+    outs = ["baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)) + "_c" + str(capacity) + ".loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location baseline_fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/programs/ffn/testing/routed:real_weight_fixtures.py) $@ " + family + " " + str(capacity) + " " + str(tag),
+) for family, tag in [
+    ("indexed", 8),
+    ("mxfp4", 8),
+    ("gemma4", 8),
+    ("gemma4", 6),
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_merge(
+    name = "baseline_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:direct_routed_sources",
+        "//lib/programs/ffn:mxfp4_biased_experts_sources",
+        "//lib/kernels/experts:gemma4_routed.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = "baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)) + "_c" + str(capacity),
+    checks = [":baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)) + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "baseline_provider",
+) for family, tag in [
+    ("indexed", 8),
+    ("mxfp4", 8),
+    ("gemma4", 8),
+    ("gemma4", 6),
+] for capacity in [
+    1,
+    17,
+]]
+
 genrule(
     name = "grouping_fixtures",
     testonly = True,

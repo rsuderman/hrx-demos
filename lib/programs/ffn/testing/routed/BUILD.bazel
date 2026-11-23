@@ -6,6 +6,37 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks"
 
 package(default_visibility = ["//visibility:public"])
 
+# Sparse independent anchors and repeat-safe public selected-expert replay.
+[genrule(
+    name = "subject_" + stage + "_c" + str(capacity) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "subjects.py",
+    ],
+    outs = ["subject_" + stage + "_c" + str(capacity) + ".loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location subjects.py) $(location fixtures.py) $@ " + stage + " " + str(capacity),
+) for stage in [
+    "selected",
+    "down",
+] for capacity in [
+    1,
+    17,
+]]
+
+[loom_checks(
+    name = "subject_" + stage + "_c" + str(capacity),
+    checks = [":subject_" + stage + "_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for stage in [
+    "selected",
+    "down",
+] for capacity in [
+    1,
+    17,
+]]
+
 filegroup(
     name = "real_weight_generator",
     testonly = True,
