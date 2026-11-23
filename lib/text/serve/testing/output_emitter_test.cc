@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
+#include <tuple>
 #include <vector>
 
 namespace hrx::text::serve::testing {
@@ -232,6 +233,38 @@ GeneratedTemplate JsonLikeParser(bool truncated) {
 func.def public @test.parse_like(%response: buffer) -> (buffer) {
   %schemas = buffer.constant utf8("[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]") : buffer
 )";
+  product.source += "  %truncated = scalar.constant " +
+                    std::string(truncated ? "1" : "0") + " : i64\n";
+  product.source += R"(
+  %calls = func.call @parse_tools(%schemas, %response, %truncated) : (buffer, buffer, i64) -> (buffer)
+  func.return %calls : buffer
+}
+)";
+  return product;
+}
+
+GeneratedTemplate CallNotationParser(std::string_view schemas, bool truncated,
+                                     std::string_view separator = ", ",
+                                     std::string_view opening = "<invoke>[",
+                                     std::string_view closing = "]</invoke>") {
+  TextFormatAnalysis analysis;
+  auto &tools = analysis.alternatives.emplace_back().tools;
+  tools.kind = TextToolKind::CallNotation;
+  tools.open = std::string(opening);
+  tools.close = std::string(closing);
+  tools.repeat_separator = std::string(separator);
+  tools.argument_separator = std::string(separator);
+  GeneratedTemplate product;
+  Diagnostic diagnostic;
+  EXPECT_TRUE(
+      EmitOutputParser("call-notation.jinja", analysis, &product, &diagnostic))
+      << diagnostic.message;
+  product.entrypoint = "test.parse_notation";
+  product.source +=
+      "global.rodata.def @test.schemas = bytes(\"" + Hex(schemas) + "\")\n";
+  product.source +=
+      "func.def public @test.parse_notation(%response: buffer) -> (buffer) {\n";
+  product.source += "  %schemas = global.load @test.schemas : buffer\n";
   product.source += "  %truncated = scalar.constant " +
                     std::string(truncated ? "1" : "0") + " : i64\n";
   product.source += R"(
@@ -1121,6 +1154,119 @@ TEST_P(OutputEmitterTest,
   }
 }
 
+TEST_P(OutputEmitterTest, CallNotationQuotedNestedValuesAndErrors) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  const std::string schemas =
+      R"([{"type":"function","function":{"name":"f","parameters":{"properties":{"s":{"type":"number"},"j":{},"b":{},"n":{},"v":{}} ,"required":["absent"]}}},{"function":{"name":"g"}}])";
+  for (bool truncated : {false, true}) {
+    std::unique_ptr<PreparedTemplate> prepared;
+    std::string error;
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        CallNotationParser(schemas, truncated), root, Required("TEST_TMPDIR"),
+        GetParam(), &prepared, &error))
+        << error;
+    Expect(*prepared, "", "[]");
+    Expect(*prepared, " \n", "[]");
+    Expect(*prepared, "<invoke>[]</invoke>", "[]");
+    Expect(
+        *prepared, "<invoke>[f(), g()]</invoke>",
+        R"([{"type":"function","function":{"name":"f","arguments":"{}"}},{"type":"function","function":{"name":"g","arguments":"{}"}}])");
+    Expect(
+        *prepared,
+        R"WIRE(<invoke>[f(s='a, (b) \' \\ \n\r]</invoke>', j={"x":[")",true,null]}, b=True, n=None, v=-2.5)]</invoke>)WIRE",
+        R"JSON([{"type":"function","function":{"name":"f","arguments":"{\"s\":\"a, (b) ' \\\\ \\n\\r]</invoke>\",\"j\":{\"x\":[\")\",true,null]},\"b\":true,\"n\":null,\"v\":-2.5}"}}])JSON");
+    std::unique_ptr<PreparedTemplate> alternate;
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        CallNotationParser(schemas, truncated, "; "), root,
+        Required("TEST_TMPDIR"), GetParam(), &alternate, &error))
+        << error;
+    Expect(
+        *alternate, "<invoke>[f(b=True; n=None); g()]</invoke>",
+        R"([{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"n\":null}"}},{"type":"function","function":{"name":"g","arguments":"{}"}}])");
+    std::unique_ptr<PreparedTemplate> literal_prefix;
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        CallNotationParser(schemas, truncated, ", ", "Dispatch[", "]End"), root,
+        Required("TEST_TMPDIR"), GetParam(), &literal_prefix, &error))
+        << error;
+    Expect(*literal_prefix, "Dispatch[f()]End",
+           R"([{"type":"function","function":{"name":"f","arguments":"{}"}}])");
+    std::unique_ptr<PreparedTemplate> leading_space;
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        CallNotationParser(schemas, truncated, ", ", "\nDispatch[", "]End"),
+        root, Required("TEST_TMPDIR"), GetParam(), &leading_space, &error))
+        << error;
+    Expect(*leading_space, "\nDispatch[f()]End",
+           R"([{"type":"function","function":{"name":"f","arguments":"{}"}}])");
+    for (const char *wire :
+         {"<invoke>[unknown()]</invoke>", "<invoke>[f(extra=1)]</invoke>",
+          "<invoke>[f(s='bad\\q')]</invoke>",
+          "<invoke>[f(s='unfinished)]</invoke>",
+          "<invoke>[f(j={\"x\":[1,]})]</invoke>",
+          "<invoke>[f(b=true)]</invoke>",
+          "<invoke>[f(b=True, b=False)]</invoke>", "<invoke>[f(), ]</invoke>",
+          "<invoke>[f(b=True, )]</invoke>", "<invoke>[f()]",
+          "<invoke>[f()]</invoke>tail"}) {
+      SCOPED_TRACE(wire);
+      std::string result = "unchanged";
+      EXPECT_FALSE(prepared->Render(wire, &result, &error));
+      EXPECT_EQ(result, "unchanged");
+      EXPECT_FALSE(error.empty());
+    }
+  }
+}
+
+TEST_P(OutputEmitterTest,
+       CallNotationUsesUniqueRequestedNamesWithoutIdentifierRules) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  for (
+      const auto &[schemas, wire, expected] :
+      std::vector<std::tuple<std::string, std::string, std::string>>{
+          {R"([{"function":{"name":"f(a=1), g"}}])",
+           "<invoke>[f(a=1), g()]</invoke>",
+           R"([{"type":"function","function":{"name":"f(a=1), g","arguments":"{}"}}])"},
+          {R"([{"function":{"name":"測試(名>","parameters":{"properties":{"x=y, z>":{}}}}}])",
+           "<invoke>[測試(名>(x=y, z>=True)]</invoke>",
+           R"([{"type":"function","function":{"name":"測試(名>","arguments":"{\"x=y, z>\":true}"}}])"},
+          {R"ROW([{"function":{"name":"f","parameters":{"properties":{")":{},"a":{}}}}}])ROW",
+           R"ROW(<invoke>[f()=1, a=2)]</invoke>)ROW",
+           R"ROW([{"type":"function","function":{"name":"f","arguments":"{\")\":1,\"a\":2}"}}])ROW"},
+          {R"ROW([{"function":{"name":"f","parameters":{"properties":{")":{},"a":{}}}}}])ROW",
+           R"ROW(<invoke>[f(a=2, )=1)]</invoke>)ROW",
+           R"ROW([{"type":"function","function":{"name":"f","arguments":"{\"a\":2,\")\":1}"}}])ROW"},
+          {R"ROW([{"function":{"name":"]</invoke>f"}},{"function":{"name":"g"}}])ROW",
+           R"ROW(<invoke>[]</invoke>f(), g()]</invoke>)ROW",
+           R"ROW([{"type":"function","function":{"name":"]</invoke>f","arguments":"{}"}},{"type":"function","function":{"name":"g","arguments":"{}"}}])ROW"},
+          {R"ROW([{"function":{"name":"]</invoke>f"}},{"function":{"name":"g"}}])ROW",
+           R"ROW(<invoke>[g(), ]</invoke>f()]</invoke>)ROW",
+           R"ROW([{"type":"function","function":{"name":"g","arguments":"{}"}},{"type":"function","function":{"name":"]</invoke>f","arguments":"{}"}}])ROW"},
+          {R"([{"function":{"name":"f"}},{"function":{"name":"f(a=1), g"}},{"function":{"name":"g"}}])",
+           "<invoke>[f(a=1), g()]</invoke>", ""},
+          {R"([{"function":{"name":"f","parameters":{"properties":{"x":{},"x=y, z":{}}}}}])",
+           "<invoke>[f(x=y, z=1)]</invoke>", ""},
+          {R"([{"function":{"name":"f"}},{"function":{"name":"f"}}])",
+           "<invoke>[f()]</invoke>", ""}}) {
+    SCOPED_TRACE(wire);
+    std::unique_ptr<PreparedTemplate> prepared;
+    std::string error;
+    ASSERT_TRUE(PreparedTemplate::Prepare(CallNotationParser(schemas, false),
+                                          root, Required("TEST_TMPDIR"),
+                                          GetParam(), &prepared, &error))
+        << error;
+    if (!expected.empty()) {
+      Expect(*prepared, wire, expected);
+    } else {
+      std::string result = "unchanged";
+      EXPECT_FALSE(prepared->Render(wire, &result, &error));
+      EXPECT_EQ(result, "unchanged");
+      EXPECT_FALSE(error.empty());
+    }
+  }
+}
+
 TEST(OutputEmitterFacts, JsonLikeFixedHookComparesExactSourceFrames) {
   for (int change = 0; change < 7; ++change) {
     TextFormatAnalysis analysis;
@@ -1220,6 +1366,28 @@ TEST_P(OutputEmitterTest, BoundedMarkersUtf8AndTerminalToolSuffix) {
          std::string("\xe2\x82", 2));
   Expect(Scanner("<reason>", "</reason>", "<invoke>", 0, 1, 1, 1, 4, 1), "<inv",
          "<inv");
+}
+
+TEST_P(OutputEmitterTest,
+       CallNotationStreamingLeavesEveryToolByteForFinalParser) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  std::unique_ptr<PreparedTemplate> scanner;
+  std::string error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(RuntimeScanner("", "", "<invoke>["),
+                                        root, Required("TEST_TMPDIR"),
+                                        GetParam(), &scanner, &error))
+      << error;
+  const std::string wire =
+      R"WIRE(<invoke>[f(s='escaped\'quote, ]</invoke>', j={"x":[")",1]})]</invoke>)WIRE";
+  for (size_t size = 0; size <= wire.size(); ++size) {
+    SCOPED_TRACE(size);
+    Expect(*scanner, ScannerInput(0, 1, 0, 0, 0, 1, wire.substr(0, size)), "");
+    if (size >= std::string("<invoke>[").size())
+      Expect(*scanner, ScannerInput(0, 1, 1, 0, 0, 1, wire.substr(0, size)),
+             "");
+  }
 }
 
 TEST_P(OutputEmitterTest, OptionalOpenRequiresExplicitReasoningFrame) {

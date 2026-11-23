@@ -57,6 +57,10 @@ struct Value {
   std::optional<std::string> string;
   std::optional<bool> boolean;
   Parts expansion;
+  // A private source list whose only consumers are literal-separator joins.
+  // Its expansion retains elements, not an already rendered string.
+  bool joined_list = false;
+  std::optional<size_t> list_owner;
   std::optional<bool> defined;
   std::optional<bool> truth;
   bool string_result = false;
@@ -585,6 +589,10 @@ bool DescribeTagged(const TextToolFormat &tools,
     *error = "tagged captures require nonempty structural boundaries";
     return false;
   }
+  if (value->wire == TextValueWire::QuotedStringJsonContainersElseScalar) {
+    *error = "quoted string values require the call-notation decoder";
+    return false;
+  }
   out->value_codec = *value;
   return true;
 }
@@ -1000,6 +1008,19 @@ bool JsonLikeSteps(const Parts &parts, const TextFormatAnalysis &analysis,
                    JsonLikeArguments arguments, bool first, bool last,
                    std::vector<TaggedStep> *out, bool *rejected) {
   for (const auto &part : parts) {
+    if ((HasCapture(part.body, TextCapture::ArgumentValue) ||
+         HasCapture(part.otherwise, TextCapture::ArgumentValue)) &&
+        !HasCapture(part.body, TextCapture::RepeatArguments) &&
+        !HasCapture(part.otherwise, TextCapture::RepeatArguments) &&
+        !HasCapture(part.body, TextCapture::ArgumentKey) &&
+        !HasCapture(part.otherwise, TextCapture::ArgumentKey)) {
+      TaggedStep step{TextCapture::ArgumentValue, {}, {}};
+      std::string error;
+      if (!ClassifyTextValueCodec(part, analysis, &step.codec, &error))
+        return false;
+      AppendTaggedStep(std::move(step), out);
+      continue;
+    }
     if (part.capture == TextCapture::Choice) {
       const auto choice =
           JsonLikePredicate(part.predicate, analysis, arguments, first, last);
@@ -1893,9 +1914,15 @@ private:
         yes.namespace_identity == no.namespace_identity &&
         yes.literal_namespace == no.literal_namespace &&
         yes.loop_owner == no.loop_owner &&
-        yes.generated_record == no.generated_record)
+        yes.generated_record == no.generated_record &&
+        yes.joined_list == no.joined_list &&
+        (!yes.joined_list || SameErrorPattern(yes.expansion, no.expansion)))
       return yes;
     Value value;
+    value.joined_list =
+        yes.joined_list && no.joined_list && yes.list_owner == no.list_owner;
+    if (value.joined_list)
+      value.list_owner = yes.list_owner;
     if (yes.loop_owner == no.loop_owner)
       value.loop_owner = yes.loop_owner;
     if (yes.namespace_identity == no.namespace_identity)
@@ -1955,13 +1982,20 @@ private:
       names.insert(name);
     for (const auto &name : names) {
       const auto a = yes.find(name), b = no.find(name);
+      if (a != yes.end() && b != no.end() &&
+          (a->second.joined_list || b->second.joined_list)) {
+        (*out)[name] = Phi(condition, a->second, b->second);
+        continue;
+      }
       if (!Relevant(name, analysis_needed_)) {
         // Macro formals are deliberately absent from global dependencies. An
         // unchanged actual target binding must still survive a local branch;
         // a later field read cannot become an external request for the formal.
         if (a != yes.end() && b != no.end() &&
-            a->second.origin == Origin::Message &&
-            b->second.origin == Origin::Message &&
+            ((a->second.origin == Origin::Message &&
+              b->second.origin == Origin::Message) ||
+             (a->second.namespace_identity &&
+              a->second.namespace_identity == b->second.namespace_identity)) &&
             SameExpressionIgnoringLocations(a->second.expression,
                                             b->second.expression))
           (*out)[name] = a->second;
@@ -4475,6 +4509,28 @@ private:
         return {Origin::Unknown, expr};
       Value parent = Resolve(expr.args[0], path, context);
       auto member = MemberName(expr);
+      if (member && parent.namespace_identity) {
+        const auto root = Access(expr.args[0]);
+        const auto list = root ? path.bindings.find(*root + "." + *member)
+                               : path.bindings.end();
+        if (list != path.bindings.end() && list->second.joined_list &&
+            list->second.list_owner == parent.namespace_identity)
+          return list->second;
+        if (context.target && !projection_mode_ && !context.continued_user) {
+          const auto *initial =
+              NamespaceConstructor(*parent.namespace_identity);
+          if (initial)
+            for (size_t i = 1; i < initial->expression.args.size(); ++i)
+              if (initial->expression.keywords[i] == *member &&
+                  initial->expression.args[i].kind == Expr::Kind::List &&
+                  initial->expression.args[i].args.empty()) {
+                Fail(
+                    expr.offset,
+                    "future list accumulation is not private to literal joins");
+                return {Origin::Unknown, expr};
+              }
+        }
+      }
       if (member && parent.namespace_identity && context.target &&
           !projection_mode_ && !context.continued_user) {
         const auto field =
@@ -4770,6 +4826,45 @@ private:
     }
     if (expr.kind == Expr::Kind::Filter) {
       Value subject = Resolve(expr.args[0], path, context);
+      if (subject.joined_list) {
+        if (expr.text != "join" || expr.args.size() != 2 ||
+            expr.args[1].kind != Expr::Kind::String) {
+          Fail(expr.offset, "private accumulated list requires a literal join");
+          return {Origin::Unknown, expr};
+        }
+        const auto separator = expr.args[1].text;
+        auto join = [&](auto &&self, Parts *parts) -> bool {
+          for (auto &part : *parts) {
+            if (part.capture == TextCapture::Choice) {
+              if (!self(self, &part.body) || !self(self, &part.otherwise))
+                return false;
+            } else if (part.capture == TextCapture::RepeatCalls ||
+                       part.capture == TextCapture::RepeatArguments) {
+              TextFormatPart between;
+              between.capture = TextCapture::Choice;
+              between.predicate = MakeUnary(
+                  "not", Semantic(Origin::RepeatFirst, expr).expression);
+              between.body = {Literal(separator, Range(expr))};
+              between.source = Range(expr);
+              part.body.insert(part.body.begin(), std::move(between));
+            } else {
+              return false;
+            }
+          }
+          return true;
+        };
+        if (!join(join, &subject.expansion)) {
+          Fail(expr.offset, "private accumulated list lost its repetition");
+          return {Origin::Unknown, expr};
+        }
+        subject.joined_list = false;
+        subject.list_owner.reset();
+        subject.expression = expr;
+        subject.string_result = true;
+        if (subject.expansion.empty())
+          return Constant(std::string(), expr);
+        return subject;
+      }
       if ((expr.text == "length" || expr.text == "count") &&
           subject.origin == Origin::Messages) {
         if (projection_mode_)
@@ -4808,7 +4903,9 @@ private:
           expr.text != "string" && expr.text != "safe" &&
           expr.text != "default" && expr.text != "d" && expr.text != "length" &&
           expr.text != "first" && expr.text != "last" && expr.text != "list" &&
-          expr.text != "join" && !forward_transform) {
+          expr.text != "join" && !forward_transform &&
+          !(expr.text == "replace" &&
+            subject.origin == Origin::ArgumentValue)) {
         if (IsFuture(subject.origin))
           Fail(expr.offset,
                "unsupported payload filter in format analysis: " + expr.text);
@@ -5167,8 +5264,8 @@ private:
         return result;
       }
       if ((expr.text == "+" || expr.text == "~") &&
-          ((IsFuture(a.origin) && b.string) ||
-           (a.string && IsFuture(b.origin)))) {
+          (((IsFuture(a.origin) || !a.expansion.empty()) && b.string) ||
+           (a.string && (IsFuture(b.origin) || !b.expansion.empty())))) {
         Value result;
         result.origin = a.string ? b.origin : a.origin;
         result.expression = MakeBinary(expr.text, a.expression, b.expression);
@@ -6084,6 +6181,125 @@ private:
     own.insert(context.target_loop);
     return true;
   }
+  // A private list is useful only through its original literal joins. Prove
+  // ownership in the declaring lexical frame, including all reads and writes;
+  // same-spelled namespaces in other macros are unrelated.
+  bool PrivateJoinedList(const Node &initial, std::string *field) {
+    const auto &call = initial.expression;
+    if (call.kind != Expr::Kind::Call || call.args.size() != 2 ||
+        call.args[0].kind != Expr::Kind::Name ||
+        call.args[0].text != "namespace" || call.keywords.size() != 2 ||
+        call.keywords[1].empty() || call.args[1].kind != Expr::Kind::List ||
+        !call.args[1].args.empty() || macros_.count("namespace"))
+      return false;
+    const std::vector<Node> *scope = &ast_.body;
+    for (const auto &[name, macro] : macros_)
+      if (macro->offset < initial.offset && initial.end < macro->end &&
+          (scope == &ast_.body ||
+           macro->end - macro->offset <
+               scope->back().end - scope->front().offset))
+        scope = &macro->body;
+    // Reuse the existing source-ordered mutation analysis: a constructor
+    // appearing later or on only one branch cannot make an earlier write local.
+    // Check callees independently too, so mutating a namespace parameter is
+    // never mistaken for a pure element transformation.
+    std::vector<std::pair<const std::vector<Node> *, const Node *>> bodies{
+        {scope, nullptr}};
+    std::set<std::string> seen;
+    std::set<std::string> fields;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+      jinja::VisitSyntax(
+          *bodies[i].first,
+          [&](const Node &n) {
+            if ((n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture) &&
+                n.text.find('.') != std::string::npos)
+              fields.insert(n.text);
+          },
+          [&](const Expr &e) {
+            if (e.kind == Expr::Kind::Call && !e.args.empty() &&
+                e.args[0].kind == Expr::Kind::Name &&
+                macros_.count(e.args[0].text) &&
+                seen.insert(e.args[0].text).second) {
+              const auto *macro = macros_.at(e.args[0].text);
+              bodies.push_back({&macro->body, macro});
+            }
+          });
+    }
+    for (const auto &[body, macro] : bodies)
+      for (const auto &written : fields) {
+        Path state;
+        if (macro)
+          for (const auto &parameter : macro->parameters)
+            state.bindings[parameter] = {Origin::Request, Name(parameter)};
+        if (MacroBlockMayWrite(*body, written, &state, {}))
+          return false;
+      }
+    *field = initial.text + "." + call.keywords[1];
+    const Node *append = nullptr;
+    std::set<size_t> allowed_reads;
+    bool valid = true;
+    size_t joins = 0;
+    auto allow = [&](const Expr &e) {
+      if (e.args.size() == 1 && e.args[0].kind == Expr::Kind::Name &&
+          e.args[0].text == initial.text)
+        allowed_reads.insert(e.args[0].offset);
+      else
+        valid = false;
+    };
+    jinja::VisitSyntax(
+        *scope,
+        [&](const Node &node) {
+          if ((node.kind == Node::Kind::Set ||
+               node.kind == Node::Kind::Capture) &&
+              node.text == initial.text && node.offset != initial.offset)
+            valid = false;
+          if (node.kind == Node::Kind::Set && node.text == *field) {
+            const auto &e = node.expression;
+            if (append || e.kind != Expr::Kind::Binary || e.text != "+" ||
+                e.args.size() != 2 || Access(e.args[0]) != *field ||
+                e.args[1].kind != Expr::Kind::List ||
+                e.args[1].args.size() != 1) {
+              valid = false;
+            } else {
+              append = &node;
+              allow(e.args[0]);
+            }
+          }
+          if (node.kind == Node::Kind::For &&
+              (node.text == initial.text ||
+               node.text.find(initial.text + ",") == 0 ||
+               node.text.find("," + initial.text) != std::string::npos))
+            valid = false;
+          if (node.kind == Node::Kind::Macro &&
+              (node.text == initial.text ||
+               std::find(node.parameters.begin(), node.parameters.end(),
+                         initial.text) != node.parameters.end()))
+            valid = false;
+        },
+        [&](const Expr &e) {
+          if (e.kind == Expr::Kind::Filter && e.text == "join" &&
+              e.args.size() == 2 && Access(e.args[0]) == *field &&
+              e.args[1].kind == Expr::Kind::String) {
+            allow(e.args[0]);
+            ++joins;
+          }
+        });
+    bool tail = false;
+    jinja::VisitSyntax(
+        *scope,
+        [&](const Node &node) {
+          if (node.kind == Node::Kind::For && node.otherwise.empty() &&
+              !node.body.empty() && &node.body.back() == append)
+            tail = true;
+        },
+        [&](const Expr &e) {
+          if (e.kind == Expr::Kind::Name && e.text == initial.text &&
+              !allowed_reads.count(e.offset))
+            valid = false;
+        });
+    return valid && tail && joins;
+  }
+
   // Lower just a private, adjacent first-item separator to loop.first. Treating
   // its namespace field as request data would discard commas from the recipe.
   std::vector<Node> ArgumentSeparator(const std::vector<Node> &siblings,
@@ -6303,7 +6519,20 @@ private:
               }
             }
           }
-          if (!Relevant(node.text, analysis_needed_)) {
+          std::string joined_field;
+          const auto &initial = node.expression;
+          const bool list_namespace =
+              context.target && !projection_mode_ &&
+              initial.kind == Expr::Kind::Call && initial.args.size() == 2 &&
+              initial.args[0].kind == Expr::Kind::Name &&
+              initial.args[0].text == "namespace" &&
+              initial.args[1].kind == Expr::Kind::List &&
+              initial.args[1].args.empty();
+          const bool private_list = context.target && !projection_mode_ &&
+                                    !context.continued_user &&
+                                    !context.namespace_effects &&
+                                    PrivateJoinedList(node, &joined_field);
+          if (!Relevant(node.text, analysis_needed_) && !list_namespace) {
             if (projection_mode_)
               Resolve(node.expression, path, context);
             path.bindings[node.text] = {Origin::Request, Name(node.text)};
@@ -6359,6 +6588,12 @@ private:
               found->second.value = std::move(value);
           } else if (node.text.find('.') == std::string::npos)
             path.bindings[node.text] = std::move(value);
+          if (private_list) {
+            Value list{Origin::Unknown, node.expression.args[1]};
+            list.joined_list = true;
+            list.list_owner = node.offset;
+            path.bindings[joined_field] = std::move(list);
+          }
           next.push_back(std::move(path));
         } else if (node.kind == Node::Kind::If) {
           Value condition = Resolve(node.expression, path, context);
@@ -6586,8 +6821,45 @@ private:
               sequence.origin == Origin::ArgumentItems
                   ? ArgumentSeparator(nodes, &node - nodes.data(), path)
                   : std::vector<Node>{};
-          auto bodies = Walk(separated.empty() ? node.body : separated,
-                             {std::move(repeated)}, nested);
+          std::vector<Node> accumulated;
+          std::string list_field;
+          if (!node.body.empty()) {
+            const auto &tail = node.body.back();
+            const auto found = path.bindings.find(tail.text);
+            if (tail.kind == Node::Kind::Set && found != path.bindings.end() &&
+                found->second.joined_list &&
+                tail.expression.kind == Expr::Kind::Binary &&
+                tail.expression.args.size() == 2 &&
+                tail.expression.args[1].kind == Expr::Kind::List &&
+                tail.expression.args[1].args.size() == 1) {
+              bool emits = false;
+              for (size_t i = 0; i + 1 < node.body.size(); ++i)
+                jinja::VisitSyntax(
+                    std::vector<Node>{node.body[i]},
+                    [&](const Node &n) {
+                      if (n.kind == Node::Kind::Text && !n.text.empty())
+                        emits = true;
+                      if (n.kind == Node::Kind::Output &&
+                          !Raises(std::vector<Node>{n}))
+                        emits = true;
+                    },
+                    [](const Expr &) {});
+              if (emits) {
+                Fail(node.offset,
+                     "private list accumulation has separate loop output");
+                continue;
+              }
+              list_field = tail.text;
+              accumulated = node.body;
+              accumulated.back().kind = Node::Kind::Output;
+              accumulated.back().expression = tail.expression.args[1].args[0];
+              accumulated.back().text.clear();
+            }
+          }
+          const auto &body_nodes = !accumulated.empty() ? accumulated
+                                   : !separated.empty() ? separated
+                                                        : node.body;
+          auto bodies = Walk(body_nodes, {std::move(repeated)}, nested);
           for (auto &body : bodies) {
             if (body.rejected)
               continue;
@@ -6604,7 +6876,16 @@ private:
               part.value_expression = sequence.expression;
             part.body = std::move(body.parts);
             part.source = {node.offset, node.end};
-            Append(&result.parts, std::move(part));
+            if (list_field.empty()) {
+              Append(&result.parts, std::move(part));
+            } else {
+              auto &list = result.bindings.at(list_field);
+              if (!list.expansion.empty()) {
+                Fail(node.offset, "private list is accumulated more than once");
+                continue;
+              }
+              list.expansion = {std::move(part)};
+            }
             next.push_back(std::move(result));
           }
         } else if (node.kind == Node::Kind::Generation) {
@@ -7362,31 +7643,57 @@ private:
     }
     return true;
   }
-  std::string Before(const Parts &parts, TextCapture capture) const {
+  std::string Before(const Parts &parts, TextCapture capture,
+                     TextCapture *previous = nullptr,
+                     bool *crossed_capture = nullptr) const {
     std::string bytes;
+    TextCapture prior = TextCapture::Literal;
+    bool crossed = false;
+    auto finish = [&](std::string result) {
+      if (previous)
+        *previous = prior;
+      if (crossed_capture)
+        *crossed_capture = crossed;
+      return result;
+    };
     for (const auto &part : parts) {
       if (part.capture == capture)
-        return bytes;
-      if (part.capture == TextCapture::Literal)
+        return finish(bytes);
+      if (part.capture == TextCapture::Literal) {
         bytes += part.literal;
-      else if (const auto *found = FindCapture(part.body, capture)) {
-        (void)found;
-        return bytes + Before(part.body, capture);
-      } else if (const auto *found = FindCapture(part.otherwise, capture)) {
-        (void)found;
-        return bytes + Before(part.otherwise, capture);
+      } else if (FindCapture(part.body, capture) ||
+                 FindCapture(part.otherwise, capture)) {
+        const auto &nested =
+            FindCapture(part.body, capture) ? part.body : part.otherwise;
+        TextCapture inner_previous = TextCapture::Literal;
+        bool inner_crossed = false;
+        auto tail =
+            Before(nested, capture, previous ? &inner_previous : nullptr,
+                   crossed_capture ? &inner_crossed : nullptr);
+        // Existing callers ask for their historical literal concatenation.
+        // The call-list boundary additionally needs exact capture provenance:
+        // outer frame bytes do not survive a nested semantic capture.
+        if (inner_crossed) {
+          bytes.clear();
+          crossed = true;
+          prior = inner_previous;
+        }
+        return finish(bytes + tail);
       } else {
         std::string literal;
         if ((part.capture == TextCapture::Choice ||
              part.capture == TextCapture::RepeatCalls ||
              part.capture == TextCapture::RepeatArguments) &&
-            SuccessfulLiteral(part, &literal))
+            SuccessfulLiteral(part, &literal)) {
           bytes += literal;
-        else
+        } else {
           bytes.clear();
+          crossed = true;
+          prior = part.capture;
+        }
       }
     }
-    return {};
+    return finish({});
   }
   std::string After(const Parts &parts, TextCapture capture) const {
     bool seen = false;
@@ -7808,6 +8115,84 @@ private:
     if (!name)
       return Fail(calls->source.begin,
                   "tool call does not expose a bounded function-name capture");
+    auto describe_notation = [&]() {
+      TextFormatAnalysis bindings;
+      bindings.predicate_bindings = predicate_bindings_;
+      std::vector<TaggedStep> first, rest;
+      bool rejected = false;
+      if (!JsonLikeSteps(calls->body, bindings, JsonLikeArguments::Mapping,
+                         true, false, &first, &rejected) ||
+          rejected ||
+          !JsonLikeSteps(calls->body, bindings, JsonLikeArguments::Mapping,
+                         false, false, &rest, &rejected) ||
+          rejected)
+        return false;
+      if (first.size() != 4 || rest.size() != 5 ||
+          first[0].capture != TextCapture::FunctionName ||
+          first[0].codec.wire != TextValueWire::RawScalar ||
+          first[0].codec.trim || first[1].literal != "(" ||
+          first[2].capture != TextCapture::RepeatArguments ||
+          first[3].literal != ")" || rest[0].capture != TextCapture::Literal ||
+          rest[0].literal.empty())
+        return false;
+      const auto &item = first[2].body;
+      if (item.size() != 3 || item[0].capture != TextCapture::ArgumentKey ||
+          item[0].codec.wire != TextValueWire::RawScalar ||
+          item[0].codec.trim || item[1].literal != "=" ||
+          item[2].capture != TextCapture::ArgumentValue ||
+          item[2].codec.wire !=
+              TextValueWire::QuotedStringJsonContainersElseScalar ||
+          item[2].codec.trim || rest[3].body.size() != 4 ||
+          rest[3].body[0].capture != TextCapture::Literal ||
+          rest[3].body[0].literal.empty())
+        return false;
+      const auto call_separator = rest[0].literal;
+      const auto arg_separator = rest[3].body[0].literal;
+      // These separators cannot occur in a raw number/Python literal. More
+      // general joins need their own inversion proof, not a greedy scanner.
+      auto separator = [](const std::string &s) {
+        return !s.empty() && (s[0] == ',' || s[0] == ';') &&
+               std::all_of(s.begin() + 1, s.end(), TaggedSpace);
+      };
+      if (!separator(call_separator) || !separator(arg_separator))
+        return false;
+      rest.erase(rest.begin());
+      rest[2].body.erase(rest[2].body.begin());
+      if (!SameTaggedSteps(first, rest))
+        return false;
+      TextCapture previous_capture = TextCapture::Literal;
+      bool crossed_capture = false;
+      auto prefix = Before(parts, TextCapture::RepeatCalls, &previous_capture,
+                           &crossed_capture);
+      auto suffix = After(parts, TextCapture::RepeatCalls);
+      const auto frame = Trailing(parts, true);
+      if (!frame.empty() && suffix.size() >= frame.size() &&
+          suffix.substr(suffix.size() - frame.size()) == frame)
+        suffix.resize(suffix.size() - frame.size());
+      auto strip_prefix = [&](const std::string &framing) {
+        if (!framing.empty() && prefix.compare(0, framing.size(), framing) == 0)
+          prefix.erase(0, framing.size());
+      };
+      if (!crossed_capture)
+        strip_prefix(out->assistant_header);
+      if (previous_capture == TextCapture::Reasoning)
+        strip_prefix(out->reasoning_before_close + out->reasoning_close +
+                     out->reasoning_after_close);
+      if (prefix.size() <= 1 || prefix.back() != '[' || suffix.size() <= 1 ||
+          suffix[0] != ']')
+        return false;
+      out->tools.kind = TextToolKind::CallNotation;
+      out->tools.open = prefix;
+      out->tools.close = suffix;
+      out->tools.repeat_separator = call_separator;
+      out->tools.argument_separator = arg_separator;
+      out->frame_suffix = frame;
+      return true;
+    };
+    if (describe_notation()) {
+      out->evidence.push_back(calls->source);
+      return true;
+    }
     auto recursive_codec = [&](auto &&self, const Parts &items) -> bool {
       for (const auto &part : items)
         if (part.value_codec || self(self, part.body) ||
@@ -8167,7 +8552,17 @@ public:
       return true;
     };
     TextValueCodec codec;
-    if (matches([](int) { return false; }))
+    const bool any_quoted = std::any_of(encodings.begin(), encodings.end(),
+                                        [](const auto &e) { return e.quoted; });
+    if (any_quoted) {
+      if (!encodings[0].quoted ||
+          std::any_of(encodings.begin() + 1, encodings.end(),
+                      [](const auto &e) { return e.quoted; }) ||
+          !matches([](int type) { return type >= 4; }))
+        return Fail(
+            "quoted string codec requires JSON containers and raw scalars");
+      codec.wire = TextValueWire::QuotedStringJsonContainersElseScalar;
+    } else if (matches([](int) { return false; }))
       codec.wire = TextValueWire::RawScalar;
     else if (matches([](int) { return true; }))
       codec.wire = TextValueWire::Json;
@@ -8193,6 +8588,7 @@ private:
     bool json = false;
     bool trim = false;
     bool coerced = false;
+    bool quoted = false;
   };
   bool Fail(std::string message) {
     if (error_)
@@ -8246,6 +8642,36 @@ private:
     const auto found = analysis_.predicate_bindings.find(expression.text);
     return found != analysis_.predicate_bindings.end() &&
            found->second == capture_;
+  }
+  bool EscapedString(const Expr &expression) const {
+    const Expr *at = &expression;
+    for (const auto &[from, to] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"\r", "\\r"}, {"\n", "\\n"}, {"'", "\\'"}, {"\\", "\\\\"}}) {
+      if (at->kind != Expr::Kind::Filter || at->text != "replace" ||
+          at->args.size() != 3 || at->args[1].kind != Expr::Kind::String ||
+          at->args[2].kind != Expr::Kind::String || at->args[1].text != from ||
+          at->args[2].text != to)
+        return false;
+      at = &at->args[0];
+    }
+    return Subject(*at);
+  }
+  bool QuotedString(const Expr &expression) const {
+    std::vector<const Expr *> pieces;
+    auto flatten = [&](auto &&self, const Expr &e) -> void {
+      if (e.kind == Expr::Kind::Binary && e.args.size() == 2 &&
+          (e.text == "+" || e.text == "~")) {
+        self(self, e.args[0]);
+        self(self, e.args[1]);
+      } else {
+        pieces.push_back(&e);
+      }
+    };
+    flatten(flatten, expression);
+    return pieces.size() == 3 && pieces[0]->kind == Expr::Kind::String &&
+           pieces[0]->text == "'" && pieces[2]->kind == Expr::Kind::String &&
+           pieces[2]->text == "'" && EscapedString(*pieces[1]);
   }
   std::optional<bool> TypePredicate(const Expr &expression, int type) const {
     // Types: string, null, boolean, number, array, object.
@@ -8331,6 +8757,14 @@ private:
   }
   bool PartSequenceEncoding(const std::vector<TextFormatPart> &parts, int type,
                             Encoding *out) {
+    if (type == 0 && parts.size() == 3 &&
+        parts[0].capture == TextCapture::Literal && parts[0].literal == "'" &&
+        parts[2].capture == TextCapture::Literal && parts[2].literal == "'" &&
+        EscapedString(parts[1].value_expression)) {
+      *out = {};
+      out->quoted = true;
+      return true;
+    }
     std::string literal;
     if (type == 1 && LiteralSequence(parts, &literal) && literal == "null") {
       *out = {true};
@@ -8371,7 +8805,7 @@ private:
         !PartSequenceEncoding(part.body, type, &yes) ||
         !PartSequenceEncoding(part.otherwise, type, &no))
       return Fail("value codec has an unsupported conditional source domain");
-    if (yes.json != no.json || yes.trim != no.trim)
+    if (yes.json != no.json || yes.trim != no.trim || yes.quoted != no.quoted)
       return Fail(
           "value codec depends on an unsupported non-type source predicate");
     *out = yes;
@@ -8379,6 +8813,11 @@ private:
     return true;
   }
   bool EncodingFor(const Expr &expression, int type, Encoding *out) {
+    if (type == 0 && QuotedString(expression)) {
+      *out = {};
+      out->quoted = true;
+      return true;
+    }
     if (type == 1 && expression.kind == Expr::Kind::String &&
         expression.text == "null") {
       *out = {true};
@@ -8416,7 +8855,7 @@ private:
       if (!EncodingFor(expression.args[1], type, &yes) ||
           !EncodingFor(expression.args[2], type, &no))
         return false;
-      if (yes.json != no.json || yes.trim != no.trim)
+      if (yes.json != no.json || yes.trim != no.trim || yes.quoted != no.quoted)
         return Fail(
             "value codec depends on an unsupported non-type source predicate");
       *out = yes;

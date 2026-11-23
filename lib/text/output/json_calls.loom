@@ -416,3 +416,341 @@ func.def public @output_json.parse_like_calls(%schemas: buffer, %response: buffe
   %result = func.call @output_json.append(%started, %close) : (buffer, buffer) -> (buffer)
   func.return %result : buffer
 }
+
+// Raw call-notation names are not an unrestricted invertible encoding. Match
+// whole requested names at this position and require one interpretation; do not
+// guess an identifier alphabet or pick the longest prefix. Schemas supply only
+// this lexical vocabulary, never required/type/execution validation.
+func.decl @text.decode(%text: buffer, %begin: i64, %length: i64) -> (buffer)
+
+func.def @output_json.notation_name(%dictionary: buffer, %keys: i1, %text: buffer, %at: offset, %boundary: buffer) -> (buffer, offset, buffer, i1) {
+  %records, %kind, %count = func.call @members(%dictionary) : (buffer) -> (buffer, i32, i64)
+  %bounded = scalar.assume %count [range(%count, 0, 2147483647)] : i64
+  %extent = index.cast %bounded : i64 to index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %empty = buffer.constant utf8("") : buffer
+  %function_key = global.load @output_json.function : buffer
+  %name_key = global.load @output_json.name : buffer
+  %fields = buffer.view %records[%origin] : buffer -> view<[%extent]x5xi64>
+  %name, %selected, %matches = scf.for %i = [%zero to %extent step %one](%prior = %empty : buffer, %previous = %empty : buffer, %seen = %zero64 : i64) -> (buffer, buffer, i64) {
+    %begin = view.load %fields[%i, 2] : view<[%extent]x5xi64> -> i64
+    %length = view.load %fields[%i, 3] : view<[%extent]x5xi64> -> i64
+    %row = func.call @text.range(%dictionary, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    %candidate, %schema = scf.if %keys -> (buffer, buffer) {
+      %kb = view.load %fields[%i, 0] : view<[%extent]x5xi64> -> i64
+      %kl = view.load %fields[%i, 1] : view<[%extent]x5xi64> -> i64
+      %key = func.call @text.decode(%dictionary, %kb, %kl) : (buffer, i64, i64) -> (buffer)
+      scf.yield %key, %row : buffer, buffer
+    } else {
+      %function, %fk, %found = func.call @text.lookup(%row, %function_key) : (buffer, buffer) -> (buffer, i64, i1)
+      %schema = scf.select %found, %function, %row : buffer
+      %name, %has_name = func.call @text.string(%schema, %name_key) : (buffer, buffer) -> (buffer, i1)
+      func.call @text.output_check(%has_name) : (i1)
+      scf.yield %name, %schema : buffer, buffer
+    }
+    %marker = func.call @output_json.append(%candidate, %boundary) : (buffer, buffer) -> (buffer)
+    %match = func.call @text.at(%text, %at, %marker) : (buffer, offset, buffer) -> (i1)
+    %next = scf.select %match, %candidate, %prior : buffer
+    %next_schema = scf.select %match, %schema, %previous : buffer
+    %increment = scalar.extui %match : i1 to i64
+    %total = scalar.addi %seen, %increment : i64
+    scf.yield %next, %next_schema, %total : buffer, buffer, i64
+  }
+  %unambiguous = scalar.cmpi ule, %matches, %one64 : i64
+  func.call @text.output_check(%unambiguous) : (i1)
+  %unique = scalar.cmpi eq, %matches, %one64 : i64
+  %length = buffer.length %name
+  %boundary_length = buffer.length %boundary
+  %end = index.add %at, %length : offset
+  %next = index.add %end, %boundary_length : offset
+  func.return %name, %next, %selected, %unique : buffer, offset, buffer, i1
+}
+
+// A uniquely declared raw name may itself begin with the close marker.
+// Resolve candidates at this position before interpreting structural closure.
+func.def @output_json.notation_more(%dictionary: buffer, %keys: i1, %text: buffer, %at: offset, %boundary: buffer, %close: buffer) -> (i1) {
+  %name, %next, %schema, %found = func.call @output_json.notation_name(%dictionary, %keys, %text, %at, %boundary) : (buffer, i1, buffer, offset, buffer) -> (buffer, offset, buffer, i1)
+  %closed = func.call @text.at(%text, %at, %close) : (buffer, offset, buffer) -> (i1)
+  %valid = scalar.ori %found, %closed : i1
+  func.call @text.output_check(%valid) : (i1)
+  func.return %found : i1
+}
+
+// The exact source escape map is proved by analysis. Unknown escapes are not
+// Python evaluation. Preserve raw UTF8 bytes and quote once through native JSON.
+func.def @output_json.notation_string(%text: buffer, %at: offset) -> (buffer, offset) {
+  %size = buffer.length %text
+  %one = index.constant 1 : offset
+  %start = index.add %at, %one : offset
+  %empty = buffer.constant utf8("") : buffer
+  %false = scalar.constant false : i1
+  %quote = scalar.constant 39 : i32
+  %slash = scalar.constant 92 : i32
+  %n = scalar.constant 110 : i32
+  %r = scalar.constant 114 : i32
+  %lf = buffer.constant utf8("\n") : buffer
+  %cr = buffer.constant utf8("\r") : buffer
+  %end, %decoded, %closed = scf.while(%p = %start : offset, %prior = %empty : buffer, %done = %false : i1) -> (offset, buffer, i1) {
+    %within = index.cmp ult, %p, %size : offset
+    %open = scalar.cmpi eq, %done, %false : i1
+    %go = scalar.andi %within, %open : i1
+    scf.condition %go, %p, %prior, %done : i1, offset, buffer, i1
+  } do(%p: offset, %prior: buffer, %done: i1) {
+    %byte = buffer.load.i8.u %text[%p]
+    %closing = scalar.cmpi eq, %byte, %quote : i32
+    %escaped = scalar.cmpi eq, %byte, %slash : i32
+    %after = index.add %p, %one : offset
+    %next, %value = scf.if %closing -> (offset, buffer) {
+      scf.yield %after, %prior : offset, buffer
+    } else {
+      %next, %piece = scf.if %escaped -> (offset, buffer) {
+        %within = index.cmp ult, %after, %size : offset
+        func.call @text.output_check(%within) : (i1)
+        %escape = buffer.load.i8.u %text[%after]
+        %is_n = scalar.cmpi eq, %escape, %n : i32
+        %is_r = scalar.cmpi eq, %escape, %r : i32
+        %is_quote = scalar.cmpi eq, %escape, %quote : i32
+        %is_slash = scalar.cmpi eq, %escape, %slash : i32
+        %line = scalar.ori %is_n, %is_r : i1
+        %literal = scalar.ori %is_quote, %is_slash : i1
+        %valid = scalar.ori %line, %literal : i1
+        func.call @text.output_check(%valid) : (i1)
+        %next = index.add %after, %one : offset
+        %raw = func.call @text.slice(%text, %after, %next) : (buffer, offset, offset) -> (buffer)
+        %with_lf = scf.select %is_n, %lf, %raw : buffer
+        %piece = scf.select %is_r, %cr, %with_lf : buffer
+        scf.yield %next, %piece : offset, buffer
+      } else {
+        %lf_byte = scalar.constant 10 : i32
+        %cr_byte = scalar.constant 13 : i32
+        %is_lf = scalar.cmpi eq, %byte, %lf_byte : i32
+        %is_cr = scalar.cmpi eq, %byte, %cr_byte : i32
+        %line = scalar.ori %is_lf, %is_cr : i1
+        %encoded = scalar.cmpi eq, %line, %false : i1
+        func.call @text.output_check(%encoded) : (i1)
+        %piece = func.call @text.slice(%text, %p, %after) : (buffer, offset, offset) -> (buffer)
+        scf.yield %after, %piece : offset, buffer
+      }
+      %value = func.call @output_json.append(%prior, %piece) : (buffer, buffer) -> (buffer)
+      scf.yield %next, %value : offset, buffer
+    }
+    scf.yield %next, %value, %closing : offset, buffer, i1
+  }
+  func.call @text.output_check(%closed) : (i1)
+  %json = func.call @text.json_quote(%decoded) : (buffer) -> (buffer)
+  func.return %json, %end : buffer, offset
+}
+
+// Find one nested JSON value, ignoring structural punctuation inside quoted
+// strings. Native strict JSON supplies type, matching-bracket and escape checks.
+func.def @output_json.notation_container(%text: buffer, %at: offset) -> (buffer, offset) {
+  %size = buffer.length %text
+  %one = index.constant 1 : offset
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %false = scalar.constant false : i1
+  %end, %depth_end, %quote_end, %escape_end = scf.while(%p = %at : offset, %depth = %zero64 : i64, %quoted = %false : i1, %escaped = %false : i1) -> (offset, i64, i1, i1) {
+    %within = index.cmp ult, %p, %size : offset
+    %initial = index.cmp eq, %p, %at : offset
+    %nested = scalar.cmpi sgt, %depth, %zero64 : i64
+    %pending = scalar.ori %initial, %nested : i1
+    %go = scalar.andi %within, %pending : i1
+    scf.condition %go, %p, %depth, %quoted, %escaped : i1, offset, i64, i1, i1
+  } do(%p: offset, %depth: i64, %quoted: i1, %escaped: i1) {
+    %b = buffer.load.i8.u %text[%p]
+    %double = scalar.constant 34 : i32
+    %slash = scalar.constant 92 : i32
+    %a = scalar.constant 123 : i32
+    %b0 = scalar.constant 91 : i32
+    %c = scalar.constant 125 : i32
+    %d = scalar.constant 93 : i32
+    %is_quote = scalar.cmpi eq, %b, %double : i32
+    %is_slash = scalar.cmpi eq, %b, %slash : i32
+    %unescaped = scalar.cmpi eq, %escaped, %false : i1
+    %toggle = scalar.andi %is_quote, %unescaped : i1
+    %next_quote = scalar.xori %quoted, %toggle : i1
+    %slash_in = scalar.andi %quoted, %is_slash : i1
+    %next_escape = scalar.andi %slash_in, %unescaped : i1
+    %left_a = scalar.cmpi eq, %b, %a : i32
+    %left_b = scalar.cmpi eq, %b, %b0 : i32
+    %right_a = scalar.cmpi eq, %b, %c : i32
+    %right_b = scalar.cmpi eq, %b, %d : i32
+    %left = scalar.ori %left_a, %left_b : i1
+    %right = scalar.ori %right_a, %right_b : i1
+    %outside = scalar.cmpi eq, %quoted, %false : i1
+    %opening = scalar.andi %outside, %left : i1
+    %closing = scalar.andi %outside, %right : i1
+    %up = scalar.addi %depth, %one64 : i64
+    %down = scalar.subi %depth, %one64 : i64
+    %next0 = scf.select %opening, %up, %depth : i64
+    %next_depth = scf.select %closing, %down, %next0 : i64
+    %next = index.add %p, %one : offset
+    scf.yield %next, %next_depth, %next_quote, %next_escape : offset, i64, i1, i1
+  }
+  %complete = scalar.cmpi eq, %depth_end, %zero64 : i64
+  func.call @text.output_check(%complete) : (i1)
+  %raw = func.call @text.slice(%text, %at, %end) : (buffer, offset, offset) -> (buffer)
+  func.call @output_schema.admit_mapping(%raw) : (buffer)
+  func.return %raw, %end : buffer, offset
+}
+
+func.def @output_json.notation_value(%text: buffer, %at: offset, %separator: buffer) -> (buffer, offset) {
+  %size = buffer.length %text
+  %within = index.cmp ult, %at, %size : offset
+  func.call @text.output_check(%within) : (i1)
+  %b = buffer.load.i8.u %text[%at]
+  %apostrophe = scalar.constant 39 : i32
+  %brace = scalar.constant 123 : i32
+  %bracket = scalar.constant 91 : i32
+  %string = scalar.cmpi eq, %b, %apostrophe : i32
+  %object = scalar.cmpi eq, %b, %brace : i32
+  %array = scalar.cmpi eq, %b, %bracket : i32
+  %container = scalar.ori %object, %array : i1
+  %value, %end = scf.if %string -> (buffer, offset) {
+    %v, %p = func.call @output_json.notation_string(%text, %at) : (buffer, offset) -> (buffer, offset)
+    scf.yield %v, %p : buffer, offset
+  } else {
+    %value, %end = scf.if %container -> (buffer, offset) {
+      %v, %p = func.call @output_json.notation_container(%text, %at) : (buffer, offset) -> (buffer, offset)
+      scf.yield %v, %p : buffer, offset
+    } else {
+      %one = index.constant 1 : offset
+      %false = scalar.constant false : i1
+      %close = buffer.constant utf8(")") : buffer
+      %end = scf.while(%p = %at : offset) -> (offset) {
+        %within = index.cmp ult, %p, %size : offset
+        %go = scf.if %within -> (i1) {
+          %sep = func.call @text.at(%text, %p, %separator) : (buffer, offset, buffer) -> (i1)
+          %closed = func.call @text.at(%text, %p, %close) : (buffer, offset, buffer) -> (i1)
+          %stop = scalar.ori %sep, %closed : i1
+          %go = scalar.cmpi eq, %stop, %false : i1
+          scf.yield %go : i1
+        } else {
+          scf.yield %false : i1
+        }
+        scf.condition %go, %p : i1, offset
+      } do(%p: offset) {
+        %next = index.add %p, %one : offset
+        scf.yield %next : offset
+      }
+      %raw = func.call @text.slice(%text, %at, %end) : (buffer, offset, offset) -> (buffer)
+      %py_true = buffer.constant utf8("True") : buffer
+      %py_false = buffer.constant utf8("False") : buffer
+      %py_none = buffer.constant utf8("None") : buffer
+      %json_true = buffer.constant utf8("true") : buffer
+      %json_false = buffer.constant utf8("false") : buffer
+      %json_null = buffer.constant utf8("null") : buffer
+      %t = func.call @text.equal(%raw, %py_true) : (buffer, buffer) -> (i1)
+      %f = func.call @text.equal(%raw, %py_false) : (buffer, buffer) -> (i1)
+      %n = func.call @text.equal(%raw, %py_none) : (buffer, buffer) -> (i1)
+      %minus = scalar.constant 45 : i32
+      %digit0 = scalar.constant 48 : i32
+      %digit9 = scalar.constant 57 : i32
+      %negative = scalar.cmpi eq, %b, %minus : i32
+      %lo = scalar.cmpi uge, %b, %digit0 : i32
+      %hi = scalar.cmpi ule, %b, %digit9 : i32
+      %digit = scalar.andi %lo, %hi : i1
+      %number = scalar.ori %negative, %digit : i1
+      %boolean = scalar.ori %t, %f : i1
+      %literal = scalar.ori %boolean, %n : i1
+      %valid = scalar.ori %number, %literal : i1
+      func.call @text.output_check(%valid) : (i1)
+      %s0 = scf.select %t, %json_true, %raw : buffer
+      %s1 = scf.select %f, %json_false, %s0 : buffer
+      %json = scf.select %n, %json_null, %s1 : buffer
+      scf.yield %json, %end : buffer, offset
+    }
+    scf.yield %value, %end : buffer, offset
+  }
+  func.return %value, %end : buffer, offset
+}
+
+func.def public @output_json.parse_call_notation(%schemas: buffer, %response: buffer, %open: buffer, %close: buffer, %call_separator: buffer, %arg_separator: buffer) -> (buffer) {
+  %zero = index.constant 0 : offset
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %empty = buffer.constant utf8("") : buffer
+  %empty_object = buffer.constant utf8("{}") : buffer
+  %paren = buffer.constant utf8("(") : buffer
+  %end_paren = buffer.constant utf8(")") : buffer
+  %equals = buffer.constant utf8("=") : buffer
+  %colon = buffer.constant utf8(":") : buffer
+  %brace = buffer.constant utf8("{") : buffer
+  %end_brace = buffer.constant utf8("}") : buffer
+  %parameters_key = buffer.constant utf8("parameters") : buffer
+  %properties_key = buffer.constant utf8("properties") : buffer
+  %list_open = global.load @output_json.list_open : buffer
+  %list_close = global.load @output_json.list_close : buffer
+  %comma = global.load @output_json.comma : buffer
+  %size = buffer.length %response
+  %initial = func.call @output_schema.skip(%response, %zero) : (buffer, offset) -> (offset)
+  %nonempty = index.cmp ult, %initial, %size : offset
+  %result = scf.if %nonempty -> (buffer) {
+    // Whitespace detection above recognizes an empty suffix. A nonempty
+    // protocol starts at zero, including whitespace owned by its literal open.
+    %begin = func.call @output_json.expect_like(%response, %zero, %open) : (buffer, offset, buffer) -> (offset)
+    %end, %calls, %any = scf.while(%p = %begin : offset, %prior = %empty : buffer, %has = %false : i1) -> (offset, buffer, i1) {
+      %go = func.call @output_json.notation_more(%schemas, %false, %response, %p, %paren, %close) : (buffer, i1, buffer, offset, buffer, buffer) -> (i1)
+      scf.condition %go, %p, %prior, %has : i1, offset, buffer, i1
+    } do(%p: offset, %prior: buffer, %has: i1) {
+      %name, %arg_begin, %schema, %name_found = func.call @output_json.notation_name(%schemas, %false, %response, %p, %paren) : (buffer, i1, buffer, offset, buffer) -> (buffer, offset, buffer, i1)
+      func.call @text.output_check(%name_found) : (i1)
+      %parameters, %parameter_kind, %has_parameters = func.call @text.lookup(%schema, %parameters_key) : (buffer, buffer) -> (buffer, i64, i1)
+      %param_source = scf.select %has_parameters, %parameters, %empty_object : buffer
+      %properties, %property_kind, %has_properties = func.call @text.lookup(%param_source, %properties_key) : (buffer, buffer) -> (buffer, i64, i1)
+      %dictionary = scf.select %has_properties, %properties, %empty_object : buffer
+      %arg_end, %args, %has_args = scf.while(%a = %arg_begin : offset, %before = %empty : buffer, %used = %false : i1) -> (offset, buffer, i1) {
+        %go = func.call @output_json.notation_more(%dictionary, %true, %response, %a, %equals, %end_paren) : (buffer, i1, buffer, offset, buffer, buffer) -> (i1)
+        scf.condition %go, %a, %before, %used : i1, offset, buffer, i1
+      } do(%a: offset, %before: buffer, %used: i1) {
+        %key, %value_begin, %ignored, %key_found = func.call @output_json.notation_name(%dictionary, %true, %response, %a, %equals) : (buffer, i1, buffer, offset, buffer) -> (buffer, offset, buffer, i1)
+        func.call @text.output_check(%key_found) : (i1)
+        %value, %value_end = func.call @output_json.notation_value(%response, %value_begin, %arg_separator) : (buffer, offset, buffer) -> (buffer, offset)
+        %key_json = func.call @text.json_quote(%key) : (buffer) -> (buffer)
+        %separator = scf.select %used, %comma, %empty : buffer
+        %with_key = func.call @text.join8(%before, %separator, %key_json, %colon, %value, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+        %closed = func.call @text.at(%response, %value_end, %end_paren) : (buffer, offset, buffer) -> (i1)
+        %next = scf.if %closed -> (offset) {
+          scf.yield %value_end : offset
+        } else {
+          %p = func.call @output_json.expect_like(%response, %value_end, %arg_separator) : (buffer, offset, buffer) -> (offset)
+          // A source join cannot produce a trailing argument separator.
+          %valid = func.call @output_json.notation_more(%dictionary, %true, %response, %p, %equals, %end_paren) : (buffer, i1, buffer, offset, buffer, buffer) -> (i1)
+          func.call @text.output_check(%valid) : (i1)
+          scf.yield %p : offset
+        }
+        scf.yield %next, %with_key, %true : offset, buffer, i1
+      }
+      %arguments = func.call @text.join8(%brace, %args, %end_brace, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+      func.call @output_schema.admit_mapping(%arguments) : (buffer)
+      %record = func.call @output_json.call_record(%name, %arguments) : (buffer, buffer) -> (buffer)
+      %sep = scf.select %has, %comma, %empty : buffer
+      %joined = func.call @text.join8(%prior, %sep, %record, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+      %after = func.call @output_json.expect_like(%response, %arg_end, %end_paren) : (buffer, offset, buffer) -> (offset)
+      %closed = func.call @text.at(%response, %after, %close) : (buffer, offset, buffer) -> (i1)
+      %next = scf.if %closed -> (offset) {
+        scf.yield %after : offset
+      } else {
+        %p = func.call @output_json.expect_like(%response, %after, %call_separator) : (buffer, offset, buffer) -> (offset)
+        %valid = func.call @output_json.notation_more(%schemas, %false, %response, %p, %paren, %close) : (buffer, i1, buffer, offset, buffer, buffer) -> (i1)
+        func.call @text.output_check(%valid) : (i1)
+        scf.yield %p : offset
+      }
+      scf.yield %next, %joined, %true : offset, buffer, i1
+    }
+    %after = func.call @output_json.expect_like(%response, %end, %close) : (buffer, offset, buffer) -> (offset)
+    %finish = func.call @output_schema.skip(%response, %after) : (buffer, offset) -> (offset)
+    %complete = index.cmp eq, %finish, %size : offset
+    func.call @text.output_check(%complete) : (i1)
+    %result = func.call @text.join8(%list_open, %calls, %list_close, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+    scf.yield %result : buffer
+  } else {
+    %none = buffer.constant utf8("[]") : buffer
+    scf.yield %none : buffer
+  }
+  func.return %result : buffer
+}

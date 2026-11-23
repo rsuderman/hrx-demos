@@ -284,6 +284,223 @@ TEST(TextFormatAnalysisTest, JsonCodecRecognizesLiteralFormattingOptions) {
   }
 }
 
+TEST(TextFormatAnalysisTest, QuotedCodecProvesAllSourceBranchesAndEscapeOrder) {
+  const std::string source =
+      R"JINJA({{ ("'" + (v|replace("\\", "\\\\")|replace("'", "\\'")|replace("\n", "\\n")|replace("\r", "\\r")) + "'") if v is string else (v|tojson if v is mapping or v is iterable else v|string) }})JINJA";
+  TextFormatAnalysis bindings;
+  bindings.predicate_bindings["v"] = TextCapture::ArgumentValue;
+  auto classify = [&](std::string_view text, TextValueCodec *codec) {
+    Template ast;
+    Diagnostic diagnostic;
+    EXPECT_TRUE(ParseTemplate(text, &ast, &diagnostic)) << diagnostic.message;
+    if (ast.body.size() != 1)
+      return false;
+    TextFormatPart part;
+    part.capture = TextCapture::ArgumentValue;
+    part.value_expression = ast.body.front().expression;
+    std::string error;
+    return ClassifyTextValueCodec(part, bindings, codec, &error);
+  };
+  TextValueCodec codec;
+  ASSERT_TRUE(classify(source, &codec));
+  EXPECT_EQ(codec.wire, TextValueWire::QuotedStringJsonContainersElseScalar);
+  for (const auto &[before, after] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"v|tojson if", "v|string if"},
+           {"else v|string", "else v|tojson"},
+           {R"(replace("\n", "\\n")|replace("\r", "\\r"))",
+            R"(replace("\r", "\\r")|replace("\n", "\\n"))"}}) {
+    auto changed = source;
+    const auto at = changed.find(before);
+    ASSERT_NE(at, std::string::npos);
+    changed.replace(at, before.size(), after);
+    EXPECT_FALSE(classify(changed, &codec)) << changed;
+  }
+}
+
+std::string JoinedCallList() {
+  return R"JINJA(
+{%- macro value(v) -%}
+{%- if v is string -%}
+{{- "'" + (v|replace("\\", "\\\\")|replace("'", "\\'")|replace("\n", "\\n")|replace("\r", "\\r")) + "'" -}}
+{%- elif v is mapping or v is iterable -%}{{- v|tojson -}}
+{%- else -%}{{- v|string -}}{%- endif -%}
+{%- endmacro -%}
+{%- macro calls(items) -%}
+{%- set acc = namespace(parts=[]) -%}
+{%- for c in items -%}
+{%- set args = namespace(parts=[]) -%}
+{%- for k,v in c.function.arguments.items() -%}
+{%- set args.parts = args.parts + [k + "=" + value(v)] -%}
+{%- endfor -%}
+{%- set acc.parts = acc.parts + [c.function.name + "(" + (args.parts|join(", ")) + ")"] -%}
+{%- endfor -%}
+{{- "<invoke>[" + (acc.parts|join(", ")) + "]</invoke>" -}}
+{%- endmacro -%}
+)JINJA" +
+         Frame(
+             "{{m.content}}{% if m.tool_calls %}{{ calls(m.tool_calls) }}{% endif %}");
+}
+
+TEST(TextFormatAnalysisTest, JoinedCallsRetainSourceRepetitions) {
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(JoinedCallList(), "joined-calls.jinja", {},
+                                &result, &diagnostic))
+      << diagnostic.message;
+  bool calls = false;
+  for (const auto &format : result.alternatives) {
+    if (format.tools.kind == TextToolKind::None)
+      continue;
+    calls = true;
+    EXPECT_EQ(format.tools.kind, TextToolKind::CallNotation);
+    EXPECT_EQ(format.tools.open, "<invoke>[");
+    EXPECT_EQ(format.tools.close, "]</invoke>");
+    EXPECT_EQ(format.tools.repeat_separator, ", ");
+    EXPECT_EQ(format.tools.argument_separator, ", ");
+    EXPECT_EQ(format.frame_suffix, "</turn>");
+  }
+  EXPECT_TRUE(calls);
+}
+
+TEST(TextFormatAnalysisTest,
+     JoinedCallRecipeMatchesOriginalForEmptyAndRepeatedValues) {
+  const auto source = JoinedCallList();
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "joined-recipe.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate original;
+  ASSERT_TRUE(
+      CompileTemplate(source, "joined-recipe.jinja", &original, &diagnostic))
+      << diagnostic.message;
+  for (const auto &format : analysis.alternatives) {
+    hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+    Template ast;
+    std::string error;
+    ASSERT_TRUE(builder.Build(format, &ast, &error)) << error;
+    GeneratedTemplate product;
+    ASSERT_TRUE(CompileTemplateRenderer(source, "joined-recipe.jinja", ast,
+                                        &product, &diagnostic))
+        << diagnostic.message;
+    for (bool bytecode : {false, true}) {
+      auto reference = PrepareProduct(original, bytecode);
+      auto recipe = PrepareProduct(product, bytecode);
+      ASSERT_NE(reference, nullptr);
+      ASSERT_NE(recipe, nullptr);
+      for (
+          const char *calls :
+          {"[]", R"([{"function":{"name":"f","arguments":{}}}])",
+           R"([{"function":{"name":"f","arguments":{"s":"a, b\n\\n","j":[1,true,null]}}},{"function":{"name":"g","arguments":{"n":null}}}])"}) {
+        const std::string assistant =
+            R"({"role":"assistant","content":"A","tool_calls":)" +
+            std::string(calls) + "}";
+        const auto env =
+            R"({"add_generation_prompt":false,"messages":[)" + assistant + "]";
+        std::string expected, actual;
+        ASSERT_TRUE(reference->Render(env + "}", &expected, &error)) << error;
+        ASSERT_TRUE(recipe->Render(env + "," +
+                                       Quote(builder.assistant_binding()) +
+                                       ":" + assistant + "}",
+                                   &actual, &error))
+            << error;
+        EXPECT_EQ(actual, expected);
+      }
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, QuotedCallCodecDoesNotLeakIntoTaggedParsers) {
+  const auto fixture = JoinedCallList();
+  const auto end = fixture.find("{%- macro calls(items) -%}");
+  ASSERT_NE(end, std::string::npos);
+  const auto source =
+      fixture.substr(0, end) +
+      Frame("{{m.content}}" + TaggedCalls(true, "{{value(v)}}"));
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(AnalyzeTextFormat(source, "quoted-tagged.jinja", {}, &result,
+                                 &diagnostic));
+  EXPECT_EQ(diagnostic.message,
+            "quoted string values require the call-notation decoder");
+}
+
+TEST(TextFormatAnalysisTest, JoinedCallsRetainTheirEntireLiteralOpening) {
+  for (const auto &opening :
+       {std::string("Dispatch <invoke>["), std::string("Dispatch["),
+        std::string("<turn>assistant:Dispatch[")}) {
+    auto source = JoinedCallList();
+    const auto at = source.find("<invoke>[");
+    ASSERT_NE(at, std::string::npos);
+    source.replace(at, std::string("<invoke>[").size(), opening);
+    const auto close = source.find("]</invoke>");
+    ASSERT_NE(close, std::string::npos);
+    const auto ending =
+        opening.find('<') == std::string::npos ? "]End" : "]</invoke>";
+    source.replace(close, std::string("]</invoke>").size(), ending);
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "literal-opening.jinja", {}, &result,
+                                  &diagnostic))
+        << diagnostic.message;
+    bool found = false;
+    for (const auto &format : result.alternatives) {
+      if (format.tools.kind == TextToolKind::None)
+        continue;
+      found = true;
+      EXPECT_EQ(format.tools.kind, TextToolKind::CallNotation);
+      EXPECT_EQ(format.tools.open, opening);
+      EXPECT_EQ(format.tools.close, ending);
+    }
+    EXPECT_TRUE(found);
+  }
+}
+
+TEST(TextFormatAnalysisTest, JoinedCallElementCannotReplayExternalMacroWrites) {
+  for (
+      const char *writes :
+      {"{% set observed.n=observed.n+1 %}",
+       "{% set observed.n=observed.n+1 %}{% set observed=namespace(n=0) %}",
+       "{% if v is string %}{% set observed=namespace(n=0) %}{% endif %}{% set observed.n=observed.n+1 %}"}) {
+    SCOPED_TRACE(writes);
+    auto source = JoinedCallList();
+    const auto at = source.find("{%- macro value(v) -%}");
+    ASSERT_NE(at, std::string::npos);
+    source.insert(at + std::string("{%- macro value(v) -%}").size(), writes);
+    source = "{% set observed=namespace(n=0) %}" + source;
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "effectful-element.jinja", {},
+                                   &result, &diagnostic));
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     JoinedCallsRejectEscapingAndConditionalAccumulators) {
+  for (
+      const auto &[before, after] :
+      std::vector<std::pair<std::string, std::string>>{
+          {"set args.parts = args.parts + [k + \"=\" + value(v)]",
+           "if k %}{% set args.parts = args.parts + [k + \"=\" + value(v)] %}{% endif"},
+          {"set args = namespace(parts=[])",
+           "set args = namespace(parts=[]) %}{% set alias = args"},
+          {"set args.parts = args.parts + [k + \"=\" + value(v)]",
+           "set args.parts = args.parts + [k + \"=\" + value(v)] %}{{ 'extra' }}{% set unused=0"}}) {
+    std::string source = JoinedCallList();
+    const auto at = source.find(before);
+    ASSERT_NE(at, std::string::npos);
+    source.replace(at, before.size(), after);
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    Template ast;
+    ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic)) << diagnostic.message;
+    EXPECT_FALSE(AnalyzeTextFormat(source, "nonprivate-list.jinja", {}, &result,
+                                   &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
+
 TEST(TextFormatAnalysisTest, BareToolTerminalDoesNotReplaceContentClosure) {
   const char *source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"

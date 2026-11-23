@@ -76,6 +76,13 @@ const char *ParserDifference(const TextToolFormat &a, const TextToolFormat &b) {
     return "tool grammars";
   if (a.kind == TextToolKind::None)
     return nullptr;
+  if (a.kind == TextToolKind::CallNotation) {
+    if (a.open != b.open || a.close != b.close ||
+        a.repeat_separator != b.repeat_separator ||
+        a.argument_separator != b.argument_separator)
+      return "call-notation boundaries";
+    return nullptr;
+  }
   if (a.kind == TextToolKind::JsonEnvelope) {
     if (a.open != b.open || a.close != b.close)
       return "JSON envelope markers";
@@ -304,6 +311,14 @@ bool EmitOutputParser(std::string_view source_name,
     case TextToolKind::TaggedNamed:
     case TextToolKind::TaggedKeyValue:
       break;
+    case TextToolKind::CallNotation:
+      if (format.tools.open.empty() || format.tools.close.empty() ||
+          format.tools.repeat_separator.empty() ||
+          format.tools.argument_separator.empty())
+        return Fail(source_name,
+                    "output emission needs finalized call notation", offset,
+                    diagnostic);
+      break;
     case TextToolKind::JsonLikeMapping: {
       const auto &shape = format.tools.tagged;
       if (shape.before_name.empty() || shape.after_name != "{" ||
@@ -376,6 +391,10 @@ func.decl @output_json.parse_json_calls(%schemas: buffer, %response: buffer, %op
     source += R"(
 func.decl @output_json.parse_like_calls(%schemas: buffer, %response: buffer, %prefix: buffer, %boundary: buffer, %suffix: buffer, %string_open: buffer, %string_close: buffer) -> (buffer)
 )";
+  if (tools.kind == TextToolKind::CallNotation)
+    source += R"(
+func.decl @output_json.parse_call_notation(%schemas: buffer, %response: buffer, %open: buffer, %close: buffer, %call_separator: buffer, %arg_separator: buffer) -> (buffer)
+)";
   if (any_ambiguous)
     source += R"(
 func.decl @output_json.has_requested_tools(%environment: buffer) -> (i1)
@@ -422,6 +441,14 @@ func.decl @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_calls: i1
           {"suffix", std::string_view(tools.tagged.after_arguments).substr(1)},
           {"string_open", tools.tagged.value_codec.string_open},
           {"string_close", tools.tagged.value_codec.string_close}})
+      AppendBufferLiteral("generated_output.parser." + std::string(name), value,
+                          &source);
+  } else if (tools.kind == TextToolKind::CallNotation) {
+    for (const auto &[name, value] :
+         {std::pair<std::string_view, std::string_view>{"open", tools.open},
+          {"close", tools.close},
+          {"call_separator", tools.repeat_separator},
+          {"arg_separator", tools.argument_separator}})
       AppendBufferLiteral("generated_output.parser." + std::string(name), value,
                           &source);
   } else if (has_tagged) {
@@ -570,6 +597,15 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i6
                 " : buffer\n";
     source += R"(
   %calls = func.call @output_json.parse_like_calls(%schemas, %response, %prefix, %boundary, %suffix, %string_open, %string_close) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  func.return %calls : buffer
+)";
+  } else if (tools.kind == TextToolKind::CallNotation) {
+    for (const auto *key : {"open", "close", "call_separator", "arg_separator"})
+      source += "  %" + std::string(key) +
+                " = global.load @generated_output.parser." + key +
+                " : buffer\n";
+    source += R"(
+  %calls = func.call @output_json.parse_call_notation(%schemas, %response, %open, %close, %call_separator, %arg_separator) : (buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
   func.return %calls : buffer
 )";
   } else {

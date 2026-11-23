@@ -38,7 +38,8 @@ enum class TextToolKind {
   JsonEnvelope,
   TaggedNamed,
   TaggedKeyValue,
-  JsonLikeMapping
+  JsonLikeMapping,
+  CallNotation
 };
 enum class TextJsonArgumentWire { RawJson, Json };
 enum class TextCapture {
@@ -68,6 +69,7 @@ enum class TextValueWire {
   StringElseJson,
   JsonContainersElseScalar,
   JsonContainersAndLiteralsElseScalar,
+  QuotedStringJsonContainersElseScalar,
 };
 struct TextValueCodec {
   TextValueWire wire = TextValueWire::RawScalar;
@@ -131,6 +133,9 @@ struct TextToolFormat {
   std::string name_field;
   std::string arguments_field;
   std::string repeat_separator;
+  // CallNotation proves name(key=value) syntax and the quoted-string codec;
+  // these source join separators remain distinct even when their bytes agree.
+  std::string argument_separator;
   std::vector<TextFormatPart> call_body;
   // Populated for tagged and JSON-like mappings after routes and predicate
   // bindings are final. JSON envelopes do not use this description.
