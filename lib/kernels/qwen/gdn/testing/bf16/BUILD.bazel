@@ -1,0 +1,21 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
+[loom_provider_checks(
+    name = name,
+    checks = [
+        checks,
+        "packet_fixture.loom",
+    ],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = name + "_provider",
+    provider_srcs = [
+        "config.loom",
+        "//lib/architectures/qwen4exp:recurrent_sources",
+    ],
+) for name, checks in [
+    ("recurrence", "recurrent_checks.loom"),
+    ("gate", "gate_checks.loom"),
+    ("convolution", "convolution_checks.loom"),
+]]

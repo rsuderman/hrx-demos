@@ -21,3 +21,8 @@ filegroup(
     name = "all_sources",
     srcs = glob(["*.loom"]),
 )
+
+filegroup(
+    name = "bf16_sources",
+    srcs = ["bf16.loom"],
+)

@@ -1,0 +1,14 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["recurrent_packet.loom"])
+
+filegroup(
+    name = "recurrent_sources",
+    srcs = [
+        "recurrent_packet.loom",
+        "//lib/kernels/decoder:gated_delta.loom",
+        "//lib/kernels/qwen/gdn:bf16.loom",
+    ],
+)

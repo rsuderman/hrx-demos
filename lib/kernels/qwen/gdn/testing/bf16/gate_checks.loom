@@ -1,0 +1,170 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+kernel.decl @qwen4exp_gdn_gate(%live_rows: index) launch(%span: buffer, %raw: buffer, %z: buffer, %weight: buffer, %output: buffer)
+
+command.def public @test.gdn_gate() launch(%span: buffer, %raw: buffer, %z: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 17 : index
+  kernel.launch @qwen4exp_gdn_gate[%rows](%span, %raw, %z, %weight, %output) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @gate.expected0(%epoch: buffer, %raw: buffer, %z: buffer, %weight: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %size = index.constant 0 : index
+  %value = scalar.constant 16187 : i16
+  %out = buffer.view %output[%origin] : buffer -> view<104448xi16>
+  scf.for %i = [%zero to %size step %one] {
+    view.store %value, %out[%i] : i16, view<104448xi16>
+  }
+  func.return
+}
+
+check.scenario @gate.n0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<3xi32>
+    %raw = check.generate.fill value(16256) : tensor<104448xi16>
+    %z = check.generate.fill value(16256) : tensor<104448xi16>
+    %weight = check.generate.fill value(1.0) : tensor<128xf32>
+    %owner = check.generate.fill value(4660) : tensor<104464xi16>
+    %out = check.tensor.view %owner offset(16) : tensor<104464xi16> -> tensor<104448xi16>
+    %prefix = check.tensor.view %owner offset(0) : tensor<104464xi16> -> tensor<8xi16>
+    %suffix = check.tensor.view %owner offset(208912) : tensor<104464xi16> -> tensor<8xi16>
+    check.compare<@test.gdn_gate, @gate.expected0>(%epoch, %raw, %z, %weight, %out) : (tensor<3xi32>, tensor<104448xi16>, tensor<104448xi16>, tensor<128xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<104448xi16>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<3xi32>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<104448xi16>
+      check.expect.bitwise actual(%z) expected(%z) : tensor<104448xi16>
+      check.expect.bitwise actual(%weight) expected(%weight) : tensor<128xf32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi16>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi16>
+    }
+  }
+  check.return
+}
+
+func.def @gate.expected1(%epoch: buffer, %raw: buffer, %z: buffer, %weight: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %size = index.constant 6144 : index
+  %value = scalar.constant 16187 : i16
+  %out = buffer.view %output[%origin] : buffer -> view<104448xi16>
+  scf.for %i = [%zero to %size step %one] {
+    view.store %value, %out[%i] : i16, view<104448xi16>
+  }
+  func.return
+}
+
+check.scenario @gate.n1 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(1) : tensor<3xi32>
+    %raw = check.generate.fill value(16256) : tensor<104448xi16>
+    %z = check.generate.fill value(16256) : tensor<104448xi16>
+    %weight = check.generate.fill value(1.0) : tensor<128xf32>
+    %owner = check.generate.fill value(4660) : tensor<104464xi16>
+    %out = check.tensor.view %owner offset(16) : tensor<104464xi16> -> tensor<104448xi16>
+    %prefix = check.tensor.view %owner offset(0) : tensor<104464xi16> -> tensor<8xi16>
+    %suffix = check.tensor.view %owner offset(208912) : tensor<104464xi16> -> tensor<8xi16>
+    check.compare<@test.gdn_gate, @gate.expected1>(%epoch, %raw, %z, %weight, %out) : (tensor<3xi32>, tensor<104448xi16>, tensor<104448xi16>, tensor<128xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<104448xi16>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<3xi32>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<104448xi16>
+      check.expect.bitwise actual(%z) expected(%z) : tensor<104448xi16>
+      check.expect.bitwise actual(%weight) expected(%weight) : tensor<128xf32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi16>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi16>
+    }
+  }
+  check.return
+}
+
+func.def @gate.expected17(%epoch: buffer, %raw: buffer, %z: buffer, %weight: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %size = index.constant 104448 : index
+  %value = scalar.constant 16187 : i16
+  %out = buffer.view %output[%origin] : buffer -> view<104448xi16>
+  scf.for %i = [%zero to %size step %one] {
+    view.store %value, %out[%i] : i16, view<104448xi16>
+  }
+  func.return
+}
+
+check.scenario @gate.n17 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(17) : tensor<3xi32>
+    %raw = check.generate.fill value(16256) : tensor<104448xi16>
+    %z = check.generate.fill value(16256) : tensor<104448xi16>
+    %weight = check.generate.fill value(1.0) : tensor<128xf32>
+    %owner = check.generate.fill value(4660) : tensor<104464xi16>
+    %out = check.tensor.view %owner offset(16) : tensor<104464xi16> -> tensor<104448xi16>
+    %prefix = check.tensor.view %owner offset(0) : tensor<104464xi16> -> tensor<8xi16>
+    %suffix = check.tensor.view %owner offset(208912) : tensor<104464xi16> -> tensor<8xi16>
+    check.compare<@test.gdn_gate, @gate.expected17>(%epoch, %raw, %z, %weight, %out) : (tensor<3xi32>, tensor<104448xi16>, tensor<104448xi16>, tensor<128xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<104448xi16>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<3xi32>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<104448xi16>
+      check.expect.bitwise actual(%z) expected(%z) : tensor<104448xi16>
+      check.expect.bitwise actual(%weight) expected(%weight) : tensor<128xf32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi16>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi16>
+    }
+  }
+  check.return
+}
+
+func.decl @qwen4exp_gdn_decay(%x: f32) -> (f32)
+
+kernel.def @test.decays() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %o = index.constant 0 : offset
+  %v = buffer.view %output[%o] : buffer -> view<4xf32>
+  %x0 = scalar.constant 0.0 : f32
+  %x1 = scalar.constant -0.001 : f32
+  %x2 = scalar.constant -0.0625 : f32
+  %x3 = scalar.constant -0.125 : f32
+  %v0 = func.call @qwen4exp_gdn_decay(%x0) : (f32) -> (f32)
+  %v1 = func.call @qwen4exp_gdn_decay(%x1) : (f32) -> (f32)
+  %v2 = func.call @qwen4exp_gdn_decay(%x2) : (f32) -> (f32)
+  %v3 = func.call @qwen4exp_gdn_decay(%x3) : (f32) -> (f32)
+  view.store %v0, %v[0] : f32, view<4xf32>
+  view.store %v1, %v[1] : f32, view<4xf32>
+  view.store %v2, %v[2] : f32, view<4xf32>
+  view.store %v3, %v[3] : f32, view<4xf32>
+  kernel.return
+}
+
+command.def public @test.decay_actual() launch(%output: buffer) {
+  kernel.launch @test.decays(%output) : (buffer)
+  command.return
+}
+
+func.def @test.decay_expected(%output: buffer) {
+  %o = index.constant 0 : offset
+  %v = buffer.view %output[%o] : buffer -> view<4xf32>
+  %v0 = scalar.constant 1.0 : f32
+  %v1 = scalar.constant 0.99900049983337502 : f32
+  %v2 = scalar.constant 0.93941306281347581 : f32
+  %v3 = scalar.constant 0.88249690258459546 : f32
+  view.store %v0, %v[0] : f32, view<4xf32>
+  view.store %v1, %v[1] : f32, view<4xf32>
+  view.store %v2, %v[2] : f32, view<4xf32>
+  view.store %v3, %v[3] : f32, view<4xf32>
+  func.return
+}
+
+check.scenario @check.decay_retention {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %output = check.generate.fill value(-99.0) : tensor<4xf32>
+    check.compare<@test.decay_actual, @test.decay_expected>(%output) : (tensor<4xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(9.9999999999999995e-08) rtol(9.9999999999999995e-08) nan(same) : tensor<4xf32>, tensor<4xf32>
+    }
+  }
+  check.return
+}

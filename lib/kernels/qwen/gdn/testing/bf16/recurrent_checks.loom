@@ -1,0 +1,725 @@
+func.decl @test.packet(%n: index, %position: index, %begin: index, %epoch: buffer, %rows: buffer)
+
+kernel.decl @test.packet_kernel() launch(%n: index, %position: index, %begin: index, %epoch: buffer, %rows: buffer)
+
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One-hot scalar recurrence oracle; full state checks detect head routing.
+// Distinct writer poison makes wrong anchor selection observable.
+func.def @test.seed_writer(%state: buffer) {
+  %o = index.constant 3146240 : offset
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %N = index.constant 786432 : index
+  %v = scalar.constant -7.0 : f32
+  %w = buffer.view %state[%o] : buffer -> view<786432xf32>
+  scf.for %i = [%z to %N step %one] {
+    view.store %v, %w[%i] : f32, view<786432xf32>
+  }
+  func.return
+}
+
+kernel.def @test.seed_writer_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%state: buffer) {
+  func.call @test.seed_writer(%state) : (buffer)
+  kernel.return
+}
+
+kernel.decl @qwen4exp_gdn_recur(%spans: index) launch(%epoch: buffer, %rows: buffer, %origin: offset, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer)
+
+func.def @test.inputs(%qkv: buffer) {
+  %o = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %T = index.constant 17 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %D = index.constant 128 : index
+  %ko = index.constant 2048 : index
+  %vo = index.constant 4096 : index
+  %unit = scalar.constant 1.0 : f32
+  %packed_unit = scalar.fptrunc %unit : f32 to bf16
+  %q = buffer.view %qkv[%o] : buffer -> view<17x10240xbf16>
+  scf.for %t = [%zero to %T step %one] {
+    scf.for %h = [%zero to %K step %one] {
+      %base = index.mul %h, %D : index
+      %qi = index.add %base, %h : index
+      %ki = index.add %qi, %ko : index
+      view.store %packed_unit, %q[%t, %qi] : bf16, view<17x10240xbf16>
+      view.store %packed_unit, %q[%t, %ki] : bf16, view<17x10240xbf16>
+    }
+    scf.for %h = [%zero to %H step %one] {
+      %v = index.add %h, %one : index
+      %v32 = index.cast %v : index to i32
+      %vf = scalar.uitofp %v32 : i32 to f32
+      %pv = scalar.fptrunc %vf : f32 to bf16
+      %b = index.madd %h, %D, %vo : index
+      scf.for %c = [%zero to %D step %one] {
+        %i = index.add %b, %c : index
+        view.store %pv, %q[%t, %i] : bf16, view<17x10240xbf16>
+      }
+    }
+  }
+  func.return
+}
+
+kernel.def @test.input_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%qkv: buffer) {
+  func.call @test.inputs(%qkv) : (buffer)
+  kernel.return
+}
+
+command.def public @recur.n0_p0() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %o = index.constant 256 : offset
+  kernel.launch @test.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @test.input_kernel(%qkv) : (buffer)
+  kernel.launch @test.seed_writer_kernel(%state) : (buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected.n0_p0(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  func.call @test.packet(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @test.inputs(%qkv) : (buffer)
+  func.call @test.seed_writer(%state) : (buffer)
+  %D = index.constant 128 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %o = index.constant 0 : offset
+  %writer = index.constant 3146240 : offset
+  %matrix = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+  %out = buffer.view %output[%o] : buffer -> view<17x6144xbf16>
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %initial = scalar.constant 0.0 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  scf.for %h = [%z to %H step %one] {
+    %kh = index.rem %h, %K : index
+    %vi = index.add %h, %one : index
+    %v32 = index.cast %vi : index to i32
+    %v = scalar.uitofp %v32 : i32 to f32
+    %vhalf = scalar.mulf %v, %half : f32
+    %selected, %other = scf.for %t = [%z to %n step %one](%s = %initial : f32, %b = %initial : f32) -> (f32, f32) {
+      %retained = scalar.mulf %s, %quarter : f32
+      %next = scalar.addf %retained, %vhalf : f32
+      %decayed = scalar.mulf %b, %half : f32
+      %f = scalar.mulf %next, %scale : f32
+      %packed = scalar.fptrunc %f : f32 to bf16
+      %base = index.mul %h, %D : index
+      scf.for %c = [%z to %D step %one] {
+        %i = index.add %base, %c : index
+        view.store %packed, %out[%t, %i] : bf16, view<17x6144xbf16>
+      }
+      scf.yield %next, %decayed : f32, f32
+    }
+  }
+  func.return
+}
+
+check.scenario @check.recur.n0_p0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %qkv = check.generate.fill value(0) : tensor<174080xi16>
+    %norm = check.generate.fill value(1.0) : tensor<544xf32>
+    %alpha = check.generate.fill value(0.0) : tensor<816xf32>
+    %beta = check.generate.fill value(0.0) : tensor<816xf32>
+    %a = check.generate.fill value(-1.0) : tensor<48xf32>
+    %bias = check.generate.fill value(0.0) : tensor<48xf32>
+    %state = check.generate.fill value(0.125) : tensor<1573056xf32>
+    %output = check.generate.fill value(4660) : tensor<104448xi16>
+    %anchor = check.tensor.view %state offset(0) : tensor<1573056xf32> -> tensor<786560xf32>
+    %suffix = check.tensor.view %state offset(6291968) : tensor<1573056xf32> -> tensor<64xf32>
+    check.compare<@recur.n0_p0, @expected.n0_p0>(%epoch, %rows, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<174080xi16>, tensor<544xf32>, tensor<816xf32>, tensor<816xf32>, tensor<48xf32>, tensor<48xf32>, tensor<1573056xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%qkv) expected(%qkv) : tensor<174080xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<544xf32>
+      check.expect.bitwise actual(%alpha) expected(%alpha) : tensor<816xf32>
+      check.expect.bitwise actual(%beta) expected(%beta) : tensor<816xf32>
+      check.expect.bitwise actual(%a) expected(%a) : tensor<48xf32>
+      check.expect.bitwise actual(%bias) expected(%bias) : tensor<48xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<1573056xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<104448xi16>
+      check.expect.bitwise actual(%anchor) expected(%anchor) : tensor<786560xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @recur.n1_p0() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %o = index.constant 256 : offset
+  kernel.launch @test.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @test.input_kernel(%qkv) : (buffer)
+  kernel.launch @test.seed_writer_kernel(%state) : (buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected.n1_p0(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  func.call @test.packet(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @test.inputs(%qkv) : (buffer)
+  func.call @test.seed_writer(%state) : (buffer)
+  %D = index.constant 128 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %o = index.constant 0 : offset
+  %writer = index.constant 3146240 : offset
+  %matrix = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+  %out = buffer.view %output[%o] : buffer -> view<17x6144xbf16>
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %initial = scalar.constant 0.0 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  scf.for %h = [%z to %H step %one] {
+    %kh = index.rem %h, %K : index
+    %vi = index.add %h, %one : index
+    %v32 = index.cast %vi : index to i32
+    %v = scalar.uitofp %v32 : i32 to f32
+    %vhalf = scalar.mulf %v, %half : f32
+    %selected, %other = scf.for %t = [%z to %n step %one](%s = %initial : f32, %b = %initial : f32) -> (f32, f32) {
+      %retained = scalar.mulf %s, %quarter : f32
+      %next = scalar.addf %retained, %vhalf : f32
+      %decayed = scalar.mulf %b, %half : f32
+      %f = scalar.mulf %next, %scale : f32
+      %packed = scalar.fptrunc %f : f32 to bf16
+      %base = index.mul %h, %D : index
+      scf.for %c = [%z to %D step %one] {
+        %i = index.add %base, %c : index
+        view.store %packed, %out[%t, %i] : bf16, view<17x6144xbf16>
+      }
+      scf.yield %next, %decayed : f32, f32
+    }
+    scf.for %c = [%z to %D step %one] {
+      scf.for %k = [%z to %D step %one] {
+        %hit = index.cmp eq, %k, %kh : index
+        %value = scf.select %hit, %selected, %other : f32
+        view.store %value, %matrix[%h, %c, %k] : f32, view<48x128x128xf32>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @check.recur.n1_p0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %qkv = check.generate.fill value(0) : tensor<174080xi16>
+    %norm = check.generate.fill value(1.0) : tensor<544xf32>
+    %alpha = check.generate.fill value(0.0) : tensor<816xf32>
+    %beta = check.generate.fill value(0.0) : tensor<816xf32>
+    %a = check.generate.fill value(-1.0) : tensor<48xf32>
+    %bias = check.generate.fill value(0.0) : tensor<48xf32>
+    %state = check.generate.fill value(0.125) : tensor<1573056xf32>
+    %output = check.generate.fill value(4660) : tensor<104448xi16>
+    %anchor = check.tensor.view %state offset(0) : tensor<1573056xf32> -> tensor<786560xf32>
+    %suffix = check.tensor.view %state offset(6291968) : tensor<1573056xf32> -> tensor<64xf32>
+    check.compare<@recur.n1_p0, @expected.n1_p0>(%epoch, %rows, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<174080xi16>, tensor<544xf32>, tensor<816xf32>, tensor<816xf32>, tensor<48xf32>, tensor<48xf32>, tensor<1573056xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%qkv) expected(%qkv) : tensor<174080xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<544xf32>
+      check.expect.bitwise actual(%alpha) expected(%alpha) : tensor<816xf32>
+      check.expect.bitwise actual(%beta) expected(%beta) : tensor<816xf32>
+      check.expect.bitwise actual(%a) expected(%a) : tensor<48xf32>
+      check.expect.bitwise actual(%bias) expected(%bias) : tensor<48xf32>
+      check.expect.approximate actual(%state) expected(%state) atol(2.0000000000000002e-05) rtol(2.0000000000000002e-05) nan(same) : tensor<1573056xf32>, tensor<1573056xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<104448xi16>
+      check.expect.bitwise actual(%anchor) expected(%anchor) : tensor<786560xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @recur.n17_p0() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %o = index.constant 256 : offset
+  kernel.launch @test.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @test.input_kernel(%qkv) : (buffer)
+  kernel.launch @test.seed_writer_kernel(%state) : (buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected.n17_p0(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  func.call @test.packet(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @test.inputs(%qkv) : (buffer)
+  func.call @test.seed_writer(%state) : (buffer)
+  %D = index.constant 128 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %o = index.constant 0 : offset
+  %writer = index.constant 3146240 : offset
+  %matrix = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+  %out = buffer.view %output[%o] : buffer -> view<17x6144xbf16>
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %initial = scalar.constant 0.0 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  scf.for %h = [%z to %H step %one] {
+    %kh = index.rem %h, %K : index
+    %vi = index.add %h, %one : index
+    %v32 = index.cast %vi : index to i32
+    %v = scalar.uitofp %v32 : i32 to f32
+    %vhalf = scalar.mulf %v, %half : f32
+    %selected, %other = scf.for %t = [%z to %n step %one](%s = %initial : f32, %b = %initial : f32) -> (f32, f32) {
+      %retained = scalar.mulf %s, %quarter : f32
+      %next = scalar.addf %retained, %vhalf : f32
+      %decayed = scalar.mulf %b, %half : f32
+      %f = scalar.mulf %next, %scale : f32
+      %packed = scalar.fptrunc %f : f32 to bf16
+      %base = index.mul %h, %D : index
+      scf.for %c = [%z to %D step %one] {
+        %i = index.add %base, %c : index
+        view.store %packed, %out[%t, %i] : bf16, view<17x6144xbf16>
+      }
+      scf.yield %next, %decayed : f32, f32
+    }
+    scf.for %c = [%z to %D step %one] {
+      scf.for %k = [%z to %D step %one] {
+        %hit = index.cmp eq, %k, %kh : index
+        %value = scf.select %hit, %selected, %other : f32
+        view.store %value, %matrix[%h, %c, %k] : f32, view<48x128x128xf32>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @check.recur.n17_p0 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %qkv = check.generate.fill value(0) : tensor<174080xi16>
+    %norm = check.generate.fill value(1.0) : tensor<544xf32>
+    %alpha = check.generate.fill value(0.0) : tensor<816xf32>
+    %beta = check.generate.fill value(0.0) : tensor<816xf32>
+    %a = check.generate.fill value(-1.0) : tensor<48xf32>
+    %bias = check.generate.fill value(0.0) : tensor<48xf32>
+    %state = check.generate.fill value(0.125) : tensor<1573056xf32>
+    %output = check.generate.fill value(4660) : tensor<104448xi16>
+    %anchor = check.tensor.view %state offset(0) : tensor<1573056xf32> -> tensor<786560xf32>
+    %suffix = check.tensor.view %state offset(6291968) : tensor<1573056xf32> -> tensor<64xf32>
+    check.compare<@recur.n17_p0, @expected.n17_p0>(%epoch, %rows, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<174080xi16>, tensor<544xf32>, tensor<816xf32>, tensor<816xf32>, tensor<48xf32>, tensor<48xf32>, tensor<1573056xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%qkv) expected(%qkv) : tensor<174080xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<544xf32>
+      check.expect.bitwise actual(%alpha) expected(%alpha) : tensor<816xf32>
+      check.expect.bitwise actual(%beta) expected(%beta) : tensor<816xf32>
+      check.expect.bitwise actual(%a) expected(%a) : tensor<48xf32>
+      check.expect.bitwise actual(%bias) expected(%bias) : tensor<48xf32>
+      check.expect.approximate actual(%state) expected(%state) atol(2.0000000000000002e-05) rtol(2.0000000000000002e-05) nan(same) : tensor<1573056xf32>, tensor<1573056xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<104448xi16>
+      check.expect.bitwise actual(%anchor) expected(%anchor) : tensor<786560xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @recur.n0_p7() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %o = index.constant 256 : offset
+  kernel.launch @test.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @test.input_kernel(%qkv) : (buffer)
+  kernel.launch @test.seed_writer_kernel(%state) : (buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected.n0_p7(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  func.call @test.packet(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @test.inputs(%qkv) : (buffer)
+  func.call @test.seed_writer(%state) : (buffer)
+  %D = index.constant 128 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %o = index.constant 0 : offset
+  %writer = index.constant 3146240 : offset
+  %matrix = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+  %out = buffer.view %output[%o] : buffer -> view<17x6144xbf16>
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %initial = scalar.constant 0.125 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  scf.for %h = [%z to %H step %one] {
+    %kh = index.rem %h, %K : index
+    %vi = index.add %h, %one : index
+    %v32 = index.cast %vi : index to i32
+    %v = scalar.uitofp %v32 : i32 to f32
+    %vhalf = scalar.mulf %v, %half : f32
+    %selected, %other = scf.for %t = [%z to %n step %one](%s = %initial : f32, %b = %initial : f32) -> (f32, f32) {
+      %retained = scalar.mulf %s, %quarter : f32
+      %next = scalar.addf %retained, %vhalf : f32
+      %decayed = scalar.mulf %b, %half : f32
+      %f = scalar.mulf %next, %scale : f32
+      %packed = scalar.fptrunc %f : f32 to bf16
+      %base = index.mul %h, %D : index
+      scf.for %c = [%z to %D step %one] {
+        %i = index.add %base, %c : index
+        view.store %packed, %out[%t, %i] : bf16, view<17x6144xbf16>
+      }
+      scf.yield %next, %decayed : f32, f32
+    }
+  }
+  func.return
+}
+
+check.scenario @check.recur.n0_p7 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %qkv = check.generate.fill value(0) : tensor<174080xi16>
+    %norm = check.generate.fill value(1.0) : tensor<544xf32>
+    %alpha = check.generate.fill value(0.0) : tensor<816xf32>
+    %beta = check.generate.fill value(0.0) : tensor<816xf32>
+    %a = check.generate.fill value(-1.0) : tensor<48xf32>
+    %bias = check.generate.fill value(0.0) : tensor<48xf32>
+    %state = check.generate.fill value(0.125) : tensor<1573056xf32>
+    %output = check.generate.fill value(4660) : tensor<104448xi16>
+    %anchor = check.tensor.view %state offset(0) : tensor<1573056xf32> -> tensor<786560xf32>
+    %suffix = check.tensor.view %state offset(6291968) : tensor<1573056xf32> -> tensor<64xf32>
+    check.compare<@recur.n0_p7, @expected.n0_p7>(%epoch, %rows, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<174080xi16>, tensor<544xf32>, tensor<816xf32>, tensor<816xf32>, tensor<48xf32>, tensor<48xf32>, tensor<1573056xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%qkv) expected(%qkv) : tensor<174080xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<544xf32>
+      check.expect.bitwise actual(%alpha) expected(%alpha) : tensor<816xf32>
+      check.expect.bitwise actual(%beta) expected(%beta) : tensor<816xf32>
+      check.expect.bitwise actual(%a) expected(%a) : tensor<48xf32>
+      check.expect.bitwise actual(%bias) expected(%bias) : tensor<48xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<1573056xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<104448xi16>
+      check.expect.bitwise actual(%anchor) expected(%anchor) : tensor<786560xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @recur.n1_p7() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %o = index.constant 256 : offset
+  kernel.launch @test.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @test.input_kernel(%qkv) : (buffer)
+  kernel.launch @test.seed_writer_kernel(%state) : (buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected.n1_p7(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  func.call @test.packet(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @test.inputs(%qkv) : (buffer)
+  func.call @test.seed_writer(%state) : (buffer)
+  %D = index.constant 128 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %o = index.constant 0 : offset
+  %writer = index.constant 3146240 : offset
+  %matrix = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+  %out = buffer.view %output[%o] : buffer -> view<17x6144xbf16>
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %initial = scalar.constant 0.125 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  scf.for %h = [%z to %H step %one] {
+    %kh = index.rem %h, %K : index
+    %vi = index.add %h, %one : index
+    %v32 = index.cast %vi : index to i32
+    %v = scalar.uitofp %v32 : i32 to f32
+    %vhalf = scalar.mulf %v, %half : f32
+    %selected, %other = scf.for %t = [%z to %n step %one](%s = %initial : f32, %b = %initial : f32) -> (f32, f32) {
+      %retained = scalar.mulf %s, %quarter : f32
+      %next = scalar.addf %retained, %vhalf : f32
+      %decayed = scalar.mulf %b, %half : f32
+      %f = scalar.mulf %next, %scale : f32
+      %packed = scalar.fptrunc %f : f32 to bf16
+      %base = index.mul %h, %D : index
+      scf.for %c = [%z to %D step %one] {
+        %i = index.add %base, %c : index
+        view.store %packed, %out[%t, %i] : bf16, view<17x6144xbf16>
+      }
+      scf.yield %next, %decayed : f32, f32
+    }
+    scf.for %c = [%z to %D step %one] {
+      scf.for %k = [%z to %D step %one] {
+        %hit = index.cmp eq, %k, %kh : index
+        %value = scf.select %hit, %selected, %other : f32
+        view.store %value, %matrix[%h, %c, %k] : f32, view<48x128x128xf32>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @check.recur.n1_p7 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %qkv = check.generate.fill value(0) : tensor<174080xi16>
+    %norm = check.generate.fill value(1.0) : tensor<544xf32>
+    %alpha = check.generate.fill value(0.0) : tensor<816xf32>
+    %beta = check.generate.fill value(0.0) : tensor<816xf32>
+    %a = check.generate.fill value(-1.0) : tensor<48xf32>
+    %bias = check.generate.fill value(0.0) : tensor<48xf32>
+    %state = check.generate.fill value(0.125) : tensor<1573056xf32>
+    %output = check.generate.fill value(4660) : tensor<104448xi16>
+    %anchor = check.tensor.view %state offset(0) : tensor<1573056xf32> -> tensor<786560xf32>
+    %suffix = check.tensor.view %state offset(6291968) : tensor<1573056xf32> -> tensor<64xf32>
+    check.compare<@recur.n1_p7, @expected.n1_p7>(%epoch, %rows, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<174080xi16>, tensor<544xf32>, tensor<816xf32>, tensor<816xf32>, tensor<48xf32>, tensor<48xf32>, tensor<1573056xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%qkv) expected(%qkv) : tensor<174080xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<544xf32>
+      check.expect.bitwise actual(%alpha) expected(%alpha) : tensor<816xf32>
+      check.expect.bitwise actual(%beta) expected(%beta) : tensor<816xf32>
+      check.expect.bitwise actual(%a) expected(%a) : tensor<48xf32>
+      check.expect.bitwise actual(%bias) expected(%bias) : tensor<48xf32>
+      check.expect.approximate actual(%state) expected(%state) atol(2.0000000000000002e-05) rtol(2.0000000000000002e-05) nan(same) : tensor<1573056xf32>, tensor<1573056xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<104448xi16>
+      check.expect.bitwise actual(%anchor) expected(%anchor) : tensor<786560xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @recur.n17_p7() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %o = index.constant 256 : offset
+  kernel.launch @test.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @test.input_kernel(%qkv) : (buffer)
+  kernel.launch @test.seed_writer_kernel(%state) : (buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected.n17_p7(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  func.call @test.packet(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @test.inputs(%qkv) : (buffer)
+  func.call @test.seed_writer(%state) : (buffer)
+  %D = index.constant 128 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %o = index.constant 0 : offset
+  %writer = index.constant 3146240 : offset
+  %matrix = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+  %out = buffer.view %output[%o] : buffer -> view<17x6144xbf16>
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %initial = scalar.constant 0.125 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  scf.for %h = [%z to %H step %one] {
+    %kh = index.rem %h, %K : index
+    %vi = index.add %h, %one : index
+    %v32 = index.cast %vi : index to i32
+    %v = scalar.uitofp %v32 : i32 to f32
+    %vhalf = scalar.mulf %v, %half : f32
+    %selected, %other = scf.for %t = [%z to %n step %one](%s = %initial : f32, %b = %initial : f32) -> (f32, f32) {
+      %retained = scalar.mulf %s, %quarter : f32
+      %next = scalar.addf %retained, %vhalf : f32
+      %decayed = scalar.mulf %b, %half : f32
+      %f = scalar.mulf %next, %scale : f32
+      %packed = scalar.fptrunc %f : f32 to bf16
+      %base = index.mul %h, %D : index
+      scf.for %c = [%z to %D step %one] {
+        %i = index.add %base, %c : index
+        view.store %packed, %out[%t, %i] : bf16, view<17x6144xbf16>
+      }
+      scf.yield %next, %decayed : f32, f32
+    }
+    scf.for %c = [%z to %D step %one] {
+      scf.for %k = [%z to %D step %one] {
+        %hit = index.cmp eq, %k, %kh : index
+        %value = scf.select %hit, %selected, %other : f32
+        view.store %value, %matrix[%h, %c, %k] : f32, view<48x128x128xf32>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @check.recur.n17_p7 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %qkv = check.generate.fill value(0) : tensor<174080xi16>
+    %norm = check.generate.fill value(1.0) : tensor<544xf32>
+    %alpha = check.generate.fill value(0.0) : tensor<816xf32>
+    %beta = check.generate.fill value(0.0) : tensor<816xf32>
+    %a = check.generate.fill value(-1.0) : tensor<48xf32>
+    %bias = check.generate.fill value(0.0) : tensor<48xf32>
+    %state = check.generate.fill value(0.125) : tensor<1573056xf32>
+    %output = check.generate.fill value(4660) : tensor<104448xi16>
+    %anchor = check.tensor.view %state offset(0) : tensor<1573056xf32> -> tensor<786560xf32>
+    %suffix = check.tensor.view %state offset(6291968) : tensor<1573056xf32> -> tensor<64xf32>
+    check.compare<@recur.n17_p7, @expected.n17_p7>(%epoch, %rows, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<174080xi16>, tensor<544xf32>, tensor<816xf32>, tensor<816xf32>, tensor<48xf32>, tensor<48xf32>, tensor<1573056xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%qkv) expected(%qkv) : tensor<174080xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<544xf32>
+      check.expect.bitwise actual(%alpha) expected(%alpha) : tensor<816xf32>
+      check.expect.bitwise actual(%beta) expected(%beta) : tensor<816xf32>
+      check.expect.bitwise actual(%a) expected(%a) : tensor<48xf32>
+      check.expect.bitwise actual(%bias) expected(%bias) : tensor<48xf32>
+      check.expect.approximate actual(%state) expected(%state) atol(2.0000000000000002e-05) rtol(2.0000000000000002e-05) nan(same) : tensor<1573056xf32>, tensor<1573056xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<104448xi16>
+      check.expect.bitwise actual(%anchor) expected(%anchor) : tensor<786560xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @recur.n17_p7_split() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %o = index.constant 256 : offset
+  kernel.launch @test.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @test.input_kernel(%qkv) : (buffer)
+  kernel.launch @test.seed_writer_kernel(%state) : (buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %tail = index.constant 16 : index
+  %next = index.constant 8 : index
+  kernel.launch @test.packet_kernel(%tail, %next, %one, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %o, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected.n17_p7_split(%epoch: buffer, %rows: buffer, %qkv: buffer, %norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  func.call @test.packet(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @test.inputs(%qkv) : (buffer)
+  func.call @test.seed_writer(%state) : (buffer)
+  %D = index.constant 128 : index
+  %H = index.constant 48 : index
+  %K = index.constant 16 : index
+  %o = index.constant 0 : offset
+  %writer = index.constant 3146240 : offset
+  %matrix = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+  %out = buffer.view %output[%o] : buffer -> view<17x6144xbf16>
+  %half = scalar.constant 0.5 : f32
+  %quarter = scalar.constant 0.25 : f32
+  %initial = scalar.constant 0.125 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  scf.for %h = [%z to %H step %one] {
+    %kh = index.rem %h, %K : index
+    %vi = index.add %h, %one : index
+    %v32 = index.cast %vi : index to i32
+    %v = scalar.uitofp %v32 : i32 to f32
+    %vhalf = scalar.mulf %v, %half : f32
+    %selected, %other = scf.for %t = [%z to %n step %one](%s = %initial : f32, %b = %initial : f32) -> (f32, f32) {
+      %retained = scalar.mulf %s, %quarter : f32
+      %next = scalar.addf %retained, %vhalf : f32
+      %decayed = scalar.mulf %b, %half : f32
+      %f = scalar.mulf %next, %scale : f32
+      %packed = scalar.fptrunc %f : f32 to bf16
+      %base = index.mul %h, %D : index
+      scf.for %c = [%z to %D step %one] {
+        %i = index.add %base, %c : index
+        view.store %packed, %out[%t, %i] : bf16, view<17x6144xbf16>
+      }
+      scf.yield %next, %decayed : f32, f32
+    }
+    scf.for %c = [%z to %D step %one] {
+      scf.for %k = [%z to %D step %one] {
+        %hit = index.cmp eq, %k, %kh : index
+        %value = scf.select %hit, %selected, %other : f32
+        view.store %value, %matrix[%h, %c, %k] : f32, view<48x128x128xf32>
+      }
+    }
+  }
+  %tail = index.constant 16 : index
+  %next = index.constant 8 : index
+  func.call @test.packet(%tail, %next, %one, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.return
+}
+
+check.scenario @check.recur.n17_p7_split {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %qkv = check.generate.fill value(0) : tensor<174080xi16>
+    %norm = check.generate.fill value(1.0) : tensor<544xf32>
+    %alpha = check.generate.fill value(0.0) : tensor<816xf32>
+    %beta = check.generate.fill value(0.0) : tensor<816xf32>
+    %a = check.generate.fill value(-1.0) : tensor<48xf32>
+    %bias = check.generate.fill value(0.0) : tensor<48xf32>
+    %state = check.generate.fill value(0.125) : tensor<1573056xf32>
+    %output = check.generate.fill value(4660) : tensor<104448xi16>
+    %anchor = check.tensor.view %state offset(0) : tensor<1573056xf32> -> tensor<786560xf32>
+    %suffix = check.tensor.view %state offset(6291968) : tensor<1573056xf32> -> tensor<64xf32>
+    check.compare<@recur.n17_p7_split, @expected.n17_p7_split>(%epoch, %rows, %qkv, %norm, %alpha, %beta, %a, %bias, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<174080xi16>, tensor<544xf32>, tensor<816xf32>, tensor<816xf32>, tensor<48xf32>, tensor<48xf32>, tensor<1573056xf32>, tensor<104448xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%qkv) expected(%qkv) : tensor<174080xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<544xf32>
+      check.expect.bitwise actual(%alpha) expected(%alpha) : tensor<816xf32>
+      check.expect.bitwise actual(%beta) expected(%beta) : tensor<816xf32>
+      check.expect.bitwise actual(%a) expected(%a) : tensor<48xf32>
+      check.expect.bitwise actual(%bias) expected(%bias) : tensor<48xf32>
+      check.expect.approximate actual(%state) expected(%state) atol(2.0000000000000002e-05) rtol(2.0000000000000002e-05) nan(same) : tensor<1573056xf32>, tensor<1573056xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<104448xi16>
+      check.expect.bitwise actual(%anchor) expected(%anchor) : tensor<786560xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<64xf32>
+    }
+  }
+  check.return
+}
