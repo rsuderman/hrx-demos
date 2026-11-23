@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/text/serve/testing/tool_dialects_fixture.h"
 #include "lib/text/analysis/selector.h"
 #include "lib/jinja/native/template_runner.h"
 #include "lib/loomify/chat_policy.h"
@@ -716,7 +717,8 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
 std::optional<NativeOutput>
 RunNativeOutput(const OutputFixture &fixture, std::string_view request,
                 bool bytecode, int response_chunk_size = 0,
-                PreparedNativeOutput *prepared = nullptr) {
+                PreparedNativeOutput *prepared = nullptr,
+                bool truncated = false) {
   PreparedNativeOutput fresh;
   if (!prepared)
     prepared = &fresh;
@@ -761,7 +763,8 @@ RunNativeOutput(const OutputFixture &fixture, std::string_view request,
       "--tokenizer=" + tokenizer_path,
       "--request=" + request_path,
       "--response=" + response_path,
-      "--response_chunk_size=" + std::to_string(response_chunk_size)};
+      "--response_chunk_size=" + std::to_string(response_chunk_size),
+      std::string("--response_truncated=") + (truncated ? "true" : "false")};
   std::vector<char *> argv;
   for (const auto &argument : arguments)
     argv.push_back(const_cast<char *>(argument.c_str()));
@@ -921,6 +924,82 @@ protected:
     EXPECT_EQ(result, expected);
   }
 };
+
+TEST_P(OutputEmitterTest, DisjointEnvelopeDialectsRunThroughNativeHooks) {
+  const std::string request =
+      R"({"messages":[{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"x":{"type":"string"}}}}}]})";
+  const std::string json =
+      R"(<tool_call>{"name":"lookup","arguments":{"x":"世界 <tool_call> { literal }"}}</tool_call>)";
+  const std::string xml =
+      "<tool_call>\n<function=lookup>\n<parameter=x>\n世界 <tool_call> { literal }\n</parameter>\n</function>\n</tool_call>";
+  const std::string record =
+      R"({"type":"function","function":{"name":"lookup","arguments":"{\"x\":\"世界 <tool_call> { literal }\"}"}})";
+  OutputFixture fixture;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(kToolDialectsFixture, json, &fixture, &error))
+      << error;
+  PreparedNativeOutput prepared;
+  fixture.response = "Answer";
+  Expect(fixture, request, R"({"content":"Answer","reasoning":"","calls":[]})",
+         &prepared);
+  for (const auto &wire : {json, xml}) {
+    fixture.response = wire;
+    Expect(fixture, request,
+           "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}",
+           &prepared);
+    const auto streamed =
+        RunNativeOutput(fixture, request, GetParam(), 1, &prepared);
+    ASSERT_TRUE(streamed.has_value());
+    EXPECT_EQ(streamed->exit, 0) << streamed->error;
+    fixture.response = wire + "\n" + wire;
+    Expect(fixture, request,
+           "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "," +
+               record + "]}",
+           &prepared);
+    fixture.response = "<think>R</think>A" + wire;
+    Expect(fixture, request,
+           "{\"content\":\"A\",\"reasoning\":\"R\",\"calls\":[" + record + "]}",
+           &prepared);
+  }
+  for (
+      const auto &bad :
+      {json + "\n" + xml, xml + "\n" + json,
+       std::string(
+           R"(<tool_call>{"name":"lookup","name":"bad","arguments":{}}</tool_call>)"),
+       std::string("<tool_call><bogus/></tool_call>"),
+       std::string("<tool_call>"),
+       std::string(
+           R"(<tool_call>{"name":"missing","arguments":{}}</tool_call>)")}) {
+    fixture.response = bad;
+    ExpectRejected(fixture, request, &prepared);
+  }
+  // The native XML backend admits a parameterless unknown name. Preserve
+  // this existing dialect contract; the JSON backend checks known names.
+  std::string xml_only = kToolDialectsFixture;
+  const std::string selection =
+      "tool_call_format if tool_call_format is defined else 'xml'";
+  xml_only.replace(xml_only.find(selection), selection.size(), "'xml'");
+  OutputFixture legacy;
+  ASSERT_TRUE(OutputProgram(
+      xml_only, "<tool_call><function=missing></function></tool_call>", &legacy,
+      &error))
+      << error;
+  const std::string legacy_result =
+      R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"missing","arguments":"{}"}}]})";
+  Expect(legacy, request, legacy_result);
+  fixture.response = legacy.response;
+  Expect(fixture, request, legacy_result, &prepared);
+  for (const auto &pending :
+       {"<tool_call>", "<tool_call>\n<fun", "<tool_call>\n{"}) {
+    fixture.response = pending;
+    const auto limited =
+        RunNativeOutput(fixture, request, GetParam(), 1, &prepared, true);
+    ASSERT_TRUE(limited.has_value());
+    EXPECT_EQ(limited->exit, 0) << limited->error;
+    EXPECT_NE(limited->output.find("\"tool_calls\":[]"), std::string::npos)
+        << limited->output;
+  }
+}
 
 TEST_P(OutputEmitterTest, JsonLikeValuesPreserveTypesAndRawBytes) {
   const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
@@ -1667,6 +1746,36 @@ TEST_P(OutputEmitterTest, SourceDerivedJsonEnvelopeAndMemberNames) {
        R"(<invoke>{"operation":"lookup","inputs":not JSON}</invoke>)"}) {
     EXPECT_FALSE(prepared->Render(bad, &result, &error)) << bad;
     EXPECT_EQ(result, "unchanged");
+  }
+}
+
+TEST(OutputEmitterFacts,
+     ToolDialectUnionRejectsIncompatibleOrOverlappingFacts) {
+  TextFormatAnalysis original;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(kToolDialectsFixture, "tool-dialects.jinja", {},
+                                &original, &diagnostic))
+      << diagnostic.message;
+  for (bool overlapping : {false, true}) {
+    auto analysis = original;
+    bool changed = false;
+    for (auto &format : analysis.alternatives) {
+      if (format.tools.kind != TextToolKind::TaggedNamed)
+        continue;
+      changed = true;
+      if (overlapping)
+        format.tools.tagged.before_name = format.tools.open + "{";
+      else
+        format.tools.close = "</other>";
+    }
+    ASSERT_TRUE(changed);
+    GeneratedTemplate output;
+    output.source = "preserved";
+    output.entrypoint = "preserved.entry";
+    EXPECT_FALSE(EmitOutputParser("tool-dialects.jinja", analysis, &output,
+                                  &diagnostic));
+    EXPECT_EQ(output.source, "preserved");
+    EXPECT_EQ(output.entrypoint, "preserved.entry");
   }
 }
 

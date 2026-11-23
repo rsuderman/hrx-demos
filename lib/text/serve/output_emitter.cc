@@ -354,17 +354,51 @@ bool EmitOutputParser(std::string_view source_name,
     any_ambiguous |= format.ambiguous_bare_json_tools;
   }
   const auto &tools = analysis.alternatives.front().tools;
+  size_t json_id = analysis.alternatives.size(), tagged_id = json_id;
+  for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
+    if (analysis.alternatives[i].tools.kind == TextToolKind::JsonEnvelope)
+      json_id = i;
+    if (analysis.alternatives[i].tools.kind == TextToolKind::TaggedNamed)
+      tagged_id = i;
+  }
+  bool dialect_pair = json_id < analysis.alternatives.size() &&
+                      tagged_id < analysis.alternatives.size();
+  std::string tagged_prefix;
+  if (dialect_pair) {
+    const auto &json = analysis.alternatives[json_id].tools;
+    const auto &tagged = analysis.alternatives[tagged_id].tools;
+    const auto markers = MarkerPieces(tagged.tagged.before_name);
+    dialect_pair = json.open == tagged.open && json.close == tagged.close &&
+                   markers.size() == 2 && markers[0] == json.open &&
+                   !markers[1].empty() && markers[1][0] == '<';
+    if (dialect_pair)
+      tagged_prefix = markers[1];
+    for (const auto &f : analysis.alternatives) {
+      if (f.tools.kind == TextToolKind::JsonEnvelope)
+        dialect_pair &= !ParserDifference(json, f.tools);
+      else if (f.tools.kind == TextToolKind::TaggedNamed)
+        dialect_pair &= !ParserDifference(tagged, f.tools);
+      else
+        dialect_pair = false;
+    }
+  }
   for (size_t i = 1; i < analysis.alternatives.size(); ++i) {
     const auto &format = analysis.alternatives[i];
-    if (const char *difference = ParserDifference(tools, format.tools))
-      return Fail(
-          source_name,
-          "fixed a401 parse_tools has no request or state to select different " +
-              std::string(difference) + " (source alternatives 0 and " +
-              std::to_string(i) + ")",
-          format.evidence.empty() ? 0 : format.evidence.front().begin,
-          diagnostic);
+    if (const char *difference = ParserDifference(tools, format.tools)) {
+      if (!dialect_pair)
+        return Fail(
+            source_name,
+            "fixed a401 parse_tools has no request or state to select different " +
+                std::string(difference) + " (source alternatives 0 and " +
+                std::to_string(i) + ")",
+            format.evidence.empty() ? 0 : format.evidence.front().begin,
+            diagnostic);
+    }
   }
+  const auto &json_tools =
+      dialect_pair ? analysis.alternatives[json_id].tools : tools;
+  const auto &tagged_tools =
+      dialect_pair ? analysis.alternatives[tagged_id].tools : tools;
   GeneratedTemplate generated;
   generated.entrypoint = "output_next";
   generated.helper_requirements = {"lib/text/common/strings.loom",
@@ -383,7 +417,7 @@ bool EmitOutputParser(std::string_view source_name,
 func.decl @text.output_check(%condition: i1)
 func.decl @text.output_scan(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %after_open: buffer, %after_close: buffer) -> (i64, i64, i64, i64)
 )";
-  if (tools.kind == TextToolKind::JsonEnvelope)
+  if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair)
     source += R"(
 func.decl @output_json.parse_json_calls(%schemas: buffer, %response: buffer, %open: buffer, %close: buffer, %name: buffer, %arguments: buffer, %json_arguments: i1) -> (buffer)
 )";
@@ -426,13 +460,15 @@ func.decl @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_calls: i1
                         &source);
     AppendBufferLiteral(prefix + "tool", f.tools.open, &source);
   }
-  if (tools.kind == TextToolKind::JsonEnvelope) {
-    AppendBufferLiteral("generated_output.parser.open", tools.open, &source);
-    AppendBufferLiteral("generated_output.parser.close", tools.close, &source);
-    AppendBufferLiteral("generated_output.parser.name", tools.name_field,
+  if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair) {
+    AppendBufferLiteral("generated_output.parser.open", json_tools.open,
+                        &source);
+    AppendBufferLiteral("generated_output.parser.close", json_tools.close,
+                        &source);
+    AppendBufferLiteral("generated_output.parser.name", json_tools.name_field,
                         &source);
     AppendBufferLiteral("generated_output.parser.arguments",
-                        tools.arguments_field, &source);
+                        json_tools.arguments_field, &source);
   } else if (tools.kind == TextToolKind::JsonLikeMapping) {
     for (const auto &[name, value] :
          {std::pair<std::string_view, std::string_view>{
@@ -567,12 +603,73 @@ func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %ph
                       " : i64, i64, i64, i64\n"
                 : "  func.return %k0, %b0, %e0, %s0 : i64, i64, i64, i64\n}\n";
   }
+  if (dialect_pair) {
+    source += TaggedEmitter(0, tagged_tools.tagged, false).Emit();
+    AppendBufferLiteral("generated_output.parser.tagged_prefix", tagged_prefix,
+                        &source);
+  }
   source += R"(
 func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {
 )";
   // Incomplete-tail and malformed-record behavior belongs to the shared
   // source-qualified dialect. Neither hook argument permits request routing.
-  if (tools.kind == TextToolKind::None) {
+  if (dialect_pair) {
+    for (const auto *key :
+         {"open", "close", "name", "arguments", "tagged_prefix"})
+      source += "  %" + std::string(key) +
+                " = global.load @generated_output.parser." + key +
+                " : buffer\n";
+    source +=
+        "  %json_arguments = scalar.constant " +
+        std::string(json_tools.json_argument_wire == TextJsonArgumentWire::Json
+                        ? "true"
+                        : "false") +
+        " : i1\n";
+    source += R"(
+  %zero = index.constant 0 : offset
+  %zero64 = scalar.constant 0 : i64
+  %limited = scalar.cmpi ne, %truncated, %zero64 : i64
+  %empty_calls = buffer.constant utf8("[]") : buffer
+  %object = buffer.constant utf8("{") : buffer
+  %trimmed = func.call @text.trim(%response) : (buffer) -> (buffer)
+  %size = buffer.length %trimmed
+  %envelope = func.call @text.at(%trimmed, %zero, %open) : (buffer, offset, buffer) -> (i1)
+  %calls = scf.if %envelope -> (buffer) {
+    %open_size = buffer.length %open
+    %body = func.call @output_schema.skip(%trimmed, %open_size) : (buffer, offset) -> (offset)
+    %json = func.call @text.at(%trimmed, %body, %object) : (buffer, offset, buffer) -> (i1)
+    %tagged = func.call @text.at(%trimmed, %body, %tagged_prefix) : (buffer, offset, buffer) -> (i1)
+    %known = scalar.ori %json, %tagged : i1
+    %parsed = scf.if %known -> (buffer) {
+      %selected = scf.if %json -> (buffer) {
+        %result = func.call @output_json.parse_json_calls(%schemas, %response, %open, %close, %name, %arguments, %json_arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
+        scf.yield %result : buffer
+      } else {
+        %result = func.call @generated_output.tagged.0(%schemas, %response) : (buffer, buffer) -> (buffer)
+        scf.yield %result : buffer
+      }
+      scf.yield %selected : buffer
+    } else {
+      %tail = func.call @text.slice(%trimmed, %body, %size) : (buffer, offset, offset) -> (buffer)
+      %tag_partial = func.call @text.at(%tagged_prefix, %zero, %tail) : (buffer, offset, buffer) -> (i1)
+      %object_partial = func.call @text.at(%object, %zero, %tail) : (buffer, offset, buffer) -> (i1)
+      %partial = scalar.ori %tag_partial, %object_partial : i1
+      %pending = scalar.andi %limited, %partial : i1
+      func.call @text.output_check(%pending) : (i1)
+      scf.yield %empty_calls : buffer
+    }
+    scf.yield %parsed : buffer
+  } else {
+    %empty = index.cmp eq, %size, %zero : offset
+    %prefix = func.call @text.at(%open, %zero, %trimmed) : (buffer, offset, buffer) -> (i1)
+    %partial = scalar.andi %limited, %prefix : i1
+    %valid = scalar.ori %empty, %partial : i1
+    func.call @text.output_check(%valid) : (i1)
+    scf.yield %empty_calls : buffer
+  }
+  func.return %calls : buffer
+)";
+  } else if (tools.kind == TextToolKind::None) {
     source += "  %empty = buffer.constant utf8(\"[]\") : buffer\n"
               "  func.return %empty : buffer\n";
   } else if (tools.kind == TextToolKind::JsonEnvelope) {

@@ -1000,6 +1000,7 @@ bool internal::EmitTextTurnControls(
   std::set<std::string> omitted;
   struct FormatterCandidate {
     GeneratedTemplate product;
+    Template ast;
     bool mapping;
     size_t alternative;
     bool factored_singleton = false;
@@ -1009,6 +1010,21 @@ bool internal::EmitTextTurnControls(
   std::vector<std::string> append_checks, append_errors;
   GeneratedTemplate formatter;
   bool have_formatter = false;
+  bool deferred_formatter = false;
+  const bool dialect_pair =
+      std::any_of(analysis.alternatives.begin(), analysis.alternatives.end(),
+                  [](const auto &f) {
+                    return f.tools.kind == TextToolKind::JsonEnvelope;
+                  }) &&
+      std::any_of(analysis.alternatives.begin(), analysis.alternatives.end(),
+                  [](const auto &f) {
+                    return f.tools.kind == TextToolKind::TaggedNamed;
+                  }) &&
+      std::all_of(analysis.alternatives.begin(), analysis.alternatives.end(),
+                  [](const auto &f) {
+                    return f.tools.kind == TextToolKind::JsonEnvelope ||
+                           f.tools.kind == TextToolKind::TaggedNamed;
+                  });
   std::string assistant_binding;
   std::string formatted_tools_binding, ordinal_binding;
   bool mapped_arguments = false;
@@ -1209,7 +1225,8 @@ bool internal::EmitTextTurnControls(
         return false;
       const bool mapping =
           TurnNeedsMapping(body) && !TurnObservesArgumentString(body, analysis);
-      candidates.push_back({std::move(call), mapping, id, factored_singleton});
+      candidates.push_back({std::move(call), std::move(call_ast), mapping, id,
+                            factored_singleton});
     }
   }
   const auto source_bindings = TurnSourceBindings(unit);
@@ -1223,14 +1240,21 @@ bool internal::EmitTextTurnControls(
         TurnAbsentRoute(analysis.format_route_guards[id], omitted,
                         source_bindings))
       continue;
-    if (have_formatter && (candidate.product.source != formatter.source ||
-                           candidate.mapping != mapped_arguments ||
-                           candidate.factored_singleton != factored_formatter))
-      return Fail(
-          source, name, Offset(format),
-          "a401 render_tool has source routes requiring unavailable request context",
-          diagnostic);
-    formatter = std::move(candidate.product);
+    if (have_formatter &&
+        (candidate.product.source != formatter.source ||
+         candidate.mapping != mapped_arguments ||
+         candidate.factored_singleton != factored_formatter)) {
+      if (dialect_pair && !format.historical_single_call &&
+          !singleton_formatter) {
+        deferred_formatter = true;
+      } else {
+        return Fail(
+            source, name, Offset(format),
+            "a401 render_tool has source routes requiring unavailable request context",
+            diagnostic);
+      }
+    }
+    formatter = candidate.product;
     mapped_arguments = candidate.mapping;
     if (have_formatter && singleton_formatter != format.historical_single_call)
       return Fail(
@@ -1250,8 +1274,24 @@ bool internal::EmitTextTurnControls(
         source, name, 0,
         "a401 render_tool has no source route in the admitted request domain",
         diagnostic);
-  if (have_formatter)
+  std::vector<GeneratedTemplate> formatters;
+  std::vector<bool> formatter_mapping;
+  if (deferred_formatter) {
+    formatters.resize(analysis.alternatives.size());
+    formatter_mapping.resize(analysis.alternatives.size());
+    for (const auto &candidate : candidates) {
+      GeneratedTemplate product;
+      if (!CompileTemplateRenderer(
+              source, name, candidate.ast, &product, diagnostic,
+              "_native_call_" + std::to_string(candidate.alternative)))
+        return false;
+      formatters[candidate.alternative] = product;
+      formatter_mapping[candidate.alternative] = candidate.mapping;
+      products.push_back(std::move(product));
+    }
+  } else if (have_formatter) {
     products.push_back(formatter);
+  }
   GeneratedTemplate reflow;
   Template reflow_ast;
   if (!TurnReflow(unit, analysis, &reflow_ast, diagnostic))
@@ -1399,7 +1439,18 @@ func.def public @text.completion_initial(%environment: buffer, %state: i64) -> (
 func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buffer, %reasoning: buffer, %tools: buffer, %initial_state: i64, %final_state: i64) -> (buffer, i32) {
   %shift = scalar.constant 32 : i64
   %format = scalar.shrui %initial_state, %shift : i64
-  %environment = func.call @text.turn_environment(%content, %reasoning, %tools) : (buffer, buffer, buffer) -> (buffer)
+)";
+  if (deferred_formatter) {
+    code +=
+        "  %formatted_tools = func.call @text.turn_format_tools(%tools, %format) : (buffer, i64) -> (buffer)\n";
+    code +=
+        "  %environment = func.call @text.turn_environment(%content, %reasoning, %formatted_tools) : (buffer, buffer, buffer) -> (buffer)\n";
+  } else {
+    code +=
+        "  %environment = func.call @text.turn_environment(%content, %reasoning, %tools) : (buffer, buffer, buffer) -> (buffer)\n";
+  }
+  code += R"(
+
   %append_mask = scalar.constant 16 : i64
   %append_bits = scalar.andi %initial_state, %append_mask : i64
   %zero64 = scalar.constant 0 : i64
@@ -1490,19 +1541,30 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
 }
 )";
   } else {
-    code += R"(
-func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
+    const auto count = deferred_formatter ? formatters.size() : 1;
+    for (size_t id = 0; id < count; ++id) {
+      if (deferred_formatter) {
+        formatter = formatters[id];
+        mapped_arguments = formatter_mapping[id];
+        code +=
+            "func.def @text.turn_call_" + std::to_string(id) +
+            "(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {\n";
+      } else {
+        code +=
+            "func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {\n";
+      }
+      code += R"(
   %object = buffer.constant utf8("{}") : buffer
   %name_key = buffer.constant utf8("name") : buffer
   %arguments_key = buffer.constant utf8("arguments") : buffer
   %function_key = buffer.constant utf8("function") : buffer
   %with_name = func.call @text.turn_set(%object, %name_key, %name) : (buffer, buffer, buffer) -> (buffer)
 )";
-    code +=
-        "  %function = func.call @text." +
-        std::string(mapped_arguments ? "input_set_member" : "turn_set") +
-        "(%with_name, %arguments_key, %arguments) : (buffer, buffer, buffer) -> (buffer)\n";
-    code += R"(
+      code +=
+          "  %function = func.call @text." +
+          std::string(mapped_arguments ? "input_set_member" : "turn_set") +
+          "(%with_name, %arguments_key, %arguments) : (buffer, buffer, buffer) -> (buffer)\n";
+      code += R"(
   %call = func.call @text.input_set_member(%object, %function_key, %function) : (buffer, buffer, buffer) -> (buffer)
   %globals = func.call @text.template_globals() : () -> (buffer)
   %assistant_key = global.load @turn.assistant_key : buffer
@@ -1511,16 +1573,16 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   %ordinal_text = func.call @jinja.integer(%ordinal) : (i64) -> (buffer)
   %environment = func.call @text.input_set_member(%with_call, %ordinal_key, %ordinal_text) : (buffer, buffer, buffer) -> (buffer)
 )";
-    code += "  %rendered_call = func.call @" + formatter.entrypoint +
-            "(%environment) : (buffer) -> (buffer)\n";
-    if (singleton_formatter) {
-      code += R"(
+      code += "  %rendered_call = func.call @" + formatter.entrypoint +
+              "(%environment) : (buffer) -> (buffer)\n";
+      if (singleton_formatter) {
+        code += R"(
   %zero64 = scalar.constant 0 : i64
   %first = scalar.cmpi eq, %ordinal, %zero64 : i64
   func.call @text.turn_check(%first) : (i1)
  )";
-      if (!factored_formatter) {
-        code += R"(
+        if (!factored_formatter) {
+          code += R"(
   %header = global.load @turn.call_header : buffer
   %suffix = global.load @turn.call_suffix : buffer
   %without_suffix = func.call @text.turn_prefix(%rendered_call, %suffix) : (buffer, buffer) -> (buffer)
@@ -1534,17 +1596,96 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   func.call @text.turn_check(%same_header) : (i1)
   %result = func.call @text.slice(%without_suffix, %header_length, %full_length) : (buffer, offset, offset) -> (buffer)
 )";
+        }
       }
+      const std::string result_name = singleton_formatter && !factored_formatter
+                                          ? "%result"
+                                          : "%rendered_call";
+      code += "  %length = buffer.length " + result_name + "\n";
+      code += "  %zero_length = index.constant 0 : offset\n";
+      code += "  %nonempty = index.cmp ne, %length, %zero_length : offset\n";
+      code += "  func.call @text.turn_check(%nonempty) : (i1)\n";
+      code += "  %length64 = index.cast %length : offset to i64\n";
+      code += "  func.return " + result_name + ", %length64 : buffer, i64\n}\n";
     }
-    const std::string result_name = singleton_formatter && !factored_formatter
-                                        ? "%result"
-                                        : "%rendered_call";
-    code += "  %length = buffer.length " + result_name + "\n";
-    code += "  %zero_length = index.constant 0 : offset\n";
-    code += "  %nonempty = index.cmp ne, %length, %zero_length : offset\n";
-    code += "  func.call @text.turn_check(%nonempty) : (i1)\n";
-    code += "  %length64 = index.cast %length : offset to i64\n";
-    code += "  func.return " + result_name + ", %length64 : buffer, i64\n}\n";
+  }
+  if (deferred_formatter) {
+    code += R"(
+// Native concatenates source-owned fragments. They are not public tool JSON.
+func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
+  %object = buffer.constant utf8("{}") : buffer
+  %name_key = buffer.constant utf8("name") : buffer
+  %args_key = buffer.constant utf8("arguments") : buffer
+  %named = func.call @text.turn_set(%object, %name_key, %name) : (buffer, buffer, buffer) -> (buffer)
+  %record = func.call @text.turn_set(%named, %args_key, %arguments) : (buffer, buffer, buffer) -> (buffer)
+  %zero = scalar.constant 0 : i64
+  %valid = scalar.cmpi sge, %ordinal, %zero : i64
+  func.call @text.turn_check(%valid) : (i1)
+  %first = scalar.cmpi eq, %ordinal, %zero : i64
+  %empty = buffer.constant utf8("") : buffer
+  %comma = buffer.constant utf8(",") : buffer
+  %separator = scf.select %first, %empty, %comma : buffer
+  %result = func.call @text.join8(%separator, %record, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %length = buffer.length %result
+  %wide = index.cast %length : offset to i64
+  func.return %result, %wide : buffer, i64
+}
+func.decl import("json") @members(%value: buffer) -> (buffer, i32, i64)
+func.decl @text.input_member(%source: buffer, %members: buffer, %count: i64, %ordinal: i64) -> (buffer, buffer, i64)
+func.decl @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
+func.def @text.turn_format_tools(%fragments: buffer, %format: i64) -> (buffer) {
+  %open = buffer.constant utf8("[") : buffer
+  %close = buffer.constant utf8("]") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %array = func.call @text.join8(%open, %fragments, %close, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %records, %kind, %count0 = func.call @members(%array) : (buffer) -> (buffer, i32, i64)
+  %array_kind = scalar.constant 3 : i32
+  %is_array = scalar.cmpi eq, %kind, %array_kind : i32
+  func.call @text.turn_check(%is_array) : (i1)
+  %count64 = scalar.assume %count0 [range(%count0, 0, 2147483647)] : i64
+  %count = index.cast %count64 : i64 to index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %name_key = buffer.constant utf8("name") : buffer
+  %args_key = buffer.constant utf8("arguments") : buffer
+  %result = scf.for %i = [%zero to %count step %one](%prior = %empty : buffer) -> (buffer) {
+    %ordinal = index.cast %i : index to i64
+    %ignored, %record, %record_kind = func.call @text.input_member(%array, %records, %count64, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
+    %name, %has_name = func.call @text.string(%record, %name_key) : (buffer, buffer) -> (buffer, i1)
+    %args, %has_args = func.call @text.string(%record, %args_key) : (buffer, buffer) -> (buffer, i1)
+    %valid = scalar.andi %has_name, %has_args : i1
+    func.call @text.turn_check(%valid) : (i1)
+)";
+    std::string nesting = "    ";
+    for (size_t id = 0; id < formatters.size(); ++id) {
+      const auto n = std::to_string(id);
+      code += nesting + "%id" + n + " = scalar.constant " + n + " : i64\n";
+      code += nesting + "%is" + n + " = scalar.cmpi eq, %format, %id" + n +
+              " : i64\n";
+      code += nesting + "%call" + n + " = scf.if %is" + n + " -> (buffer) {\n";
+      code +=
+          nesting + "  %call, %length = func.call @text.turn_call_" + n +
+          "(%name, %args, %ordinal) : (buffer, buffer, i64) -> (buffer, i64)\n";
+      code += nesting + "  scf.yield %call : buffer\n" + nesting + "} else {\n";
+      nesting += "  ";
+    }
+    code += nesting + "%invalid = scalar.constant false : i1\n";
+    code += nesting + "func.call @text.turn_check(%invalid) : (i1)\n";
+    code += nesting + "scf.yield %empty : buffer\n";
+    for (size_t id = formatters.size(); id-- > 0;) {
+      nesting.resize(nesting.size() - 2);
+      code += nesting + "}\n";
+      if (id)
+        code +=
+            nesting + "scf.yield %call" + std::to_string(id) + " : buffer\n";
+    }
+    code += R"(
+    %joined = func.call @text.join8(%prior, %call0, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+    scf.yield %joined : buffer
+  }
+  func.return %result : buffer
+}
+)";
   }
   products.push_back(std::move(wrapper));
   GeneratedTemplate result;

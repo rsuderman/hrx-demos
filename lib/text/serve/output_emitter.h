@@ -12,10 +12,11 @@ namespace hrx::text::serve {
 // wire facts must be present exactly for JSON envelopes; malformed producer
 // facts are rejected without classifying source patterns again. The
 // scanner reads the source-selected format from opaque state. The fixed a401
-// tool hook has no request/state, so all alternatives must describe the same
-// parser. Finite tagged captures lower to direct bounded operations and the
-// native XML backend. Returns only this component; the package owns
-// composition. Failure preserves *out and identifies conflicting source facts.
+// tool hook has no request/state. Alternatives must share one parser or a
+// source-proved disjoint JSON/tagged envelope union; other ambiguity fails.
+// Finite tagged captures lower to direct bounded operations and the native XML
+// backend. Returns only this component; the package owns composition. Failure
+// preserves *out and identifies conflicting source facts.
 bool EmitOutputParser(std::string_view source_name,
                       const analysis::TextFormatAnalysis &analysis,
                       hrx::jinja::GeneratedTemplate *out,

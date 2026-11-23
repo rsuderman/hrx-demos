@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/text/serve/testing/tool_dialects_fixture.h"
 #include "lib/text/analysis/selector.h"
 #include "lib/jinja/native/template_runner.h"
 #include "lib/text/serve/template_analysis.h"
@@ -105,7 +106,7 @@ protected:
                std::string_view reasoning = "", std::string_view calls = "",
                int candidate = 1, bool inspect_formatter = false,
                std::string_view response = "", bool replay = false,
-               int formatter_ordinal = 0) {
+               int formatter_ordinal = 0, int native_calls = -1) {
     // Release the old native program before constructing a replacement.
     prepared_.reset();
     Diagnostic diagnostic;
@@ -202,6 +203,32 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
   %response = global.load @test.response : buffer
 )";
     }
+    if (native_calls >= 0) {
+      wrapper.source +=
+          "  %tool_name = buffer.constant utf8(\"lookup\") : buffer\n";
+      wrapper.source +=
+          "  %empty_tools = buffer.constant utf8(\"\") : buffer\n";
+      std::string prior = "%empty_tools";
+      for (int i = 0; i < native_calls; ++i) {
+        const auto n = std::to_string(i);
+        wrapper.source +=
+            "  %ordinal" + n + " = scalar.constant " + n + " : i64\n";
+        wrapper.source +=
+            "  %fragment" + n + ", %length" + n +
+            " = func.call @render_tool(%tool_name, %calls, %ordinal" + n +
+            ") : (buffer, buffer, i64) -> (buffer, i64)\n";
+        wrapper.source +=
+            "  %tools" + n + " = func.call @text.join8(" + prior +
+            ", %fragment" + n +
+            ", %empty_tools, %empty_tools, %empty_tools, %empty_tools, %empty_tools, %empty_tools) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)\n";
+        prior = "%tools" + n;
+      }
+      // The actual native hook outputs, not handwritten neutral fragments,
+      // feed completion in the same order as the native caller.
+      wrapper.source +=
+          "  %native_tools = func.call @text.join8(" + prior +
+          ", %empty_tools, %empty_tools, %empty_tools, %empty_tools, %empty_tools, %empty_tools, %empty_tools) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)\n";
+    }
     if (inspect_formatter) {
       wrapper.source += "  %ordinal = scalar.constant " +
                         std::to_string(formatter_ordinal) + " : i64\n";
@@ -227,6 +254,13 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
   func.return %result : buffer
 }
 )";
+    }
+    if (native_calls >= 0) {
+      const std::string before = "%reasoning, %calls, %initial, %initial";
+      const auto at = wrapper.source.find(before);
+      ASSERT_NE(at, std::string::npos);
+      wrapper.source.replace(at, before.size(),
+                             "%reasoning, %native_tools, %initial, %initial");
     }
     GeneratedTemplate combined;
     ASSERT_TRUE(CombineGeneratedTemplates(
@@ -320,6 +354,32 @@ const std::string kLastAssistantCheckpoint =
     "{% set content = content.split('</think>')[-1] | trim %}"
     "{% endif %}{% endif %}{{ content + '</turn>' }}{% endfor %}"
     "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+
+TEST_P(CompletionTest, SourceSelectedToolDialectsUseActualNativeFragments) {
+  for (const std::string mode : {"", "xml", "json"}) {
+    for (int count : {0, 1, 2}) {
+      SCOPED_TRACE(mode + std::to_string(count));
+      const std::string options =
+          mode.empty()
+              ? ""
+              : ",\"model_options\":{\"tool_call_format\":\"" + mode + "\"}";
+      const std::string request =
+          "{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]" + options +
+          "}";
+      ASSERT_NO_FATAL_FAILURE(Prepare(kToolDialectsFixture, "A", "R",
+                                      R"({"x":"世界"})", 0, false, "A", false,
+                                      0, count));
+      std::string expected = "<user>Hi</turn><assistant><think>R</think>A";
+      for (int i = 0; i < count; ++i)
+        expected +=
+            mode == "json"
+                ? "\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"x\":\"世界\"}}</tool_call>"
+                : "\n<tool_call>\n<function=lookup>\n<parameter=x>\n世界\n</parameter>\n</function>\n</tool_call>";
+      expected += "</turn>";
+      EXPECT_EQ(Render(request), expected);
+    }
+  }
+}
 
 TEST_P(CompletionTest, CompletionCheckpointRetainsNewestAssistantThinking) {
   Prepare(kLastAssistantCheckpoint, "<think>private</think>Answer.");

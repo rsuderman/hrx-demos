@@ -8,7 +8,10 @@ package(default_visibility = ["//visibility:public"])
 
 cc_test(
     name = "completion_test",
-    srcs = ["completion_test.cc"],
+    srcs = [
+        "completion_test.cc",
+        "tool_dialects_fixture.h",
+    ],
     copts = ["-std=c++17"],
     data = [
         "//lib/text/analysis/testing:format_source_fixtures",
@@ -45,7 +48,10 @@ cc_test(
 
 cc_test(
     name = "output_emitter_test",
-    srcs = ["output_emitter_test.cc"],
+    srcs = [
+        "output_emitter_test.cc",
+        "tool_dialects_fixture.h",
+    ],
     copts = ["-std=c++17"],
     data = [
         "//lib/text/analysis/testing:format_source_fixtures",
