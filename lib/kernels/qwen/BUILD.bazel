@@ -67,3 +67,10 @@ loom_merge(
 )
 
 exports_files(["hyperconnection.loom"])
+
+exports_files([
+    "ple_hash.loom",
+    "ple_lookup.loom",
+    "ple_residual.loom",
+    "bf16_projection.loom",
+])

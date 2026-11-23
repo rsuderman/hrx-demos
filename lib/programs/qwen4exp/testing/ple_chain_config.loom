@@ -1,0 +1,75 @@
+config.def @qwen4exp.model.token_capacity = 17 : index
+
+config.def @qwen4exp.model.ple_table_rows = 16 : index
+
+config.def @qwen4exp.model.ple_reset_id = 248044 : index
+
+config.def @qwen4exp.model.ple_multiplier_0 = 23703573157769 : i64
+
+config.def @qwen4exp.model.ple_multiplier_1 = 20109073645365 : i64
+
+config.def @qwen4exp.model.ple_multiplier_2 = 8052911324071 : i64
+
+config.def @qwen4exp.model.ple_prime_0 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_0 = 0 : i32
+
+config.def @qwen4exp.model.ple_prime_1 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_1 = 1 : i32
+
+config.def @qwen4exp.model.ple_prime_2 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_2 = 2 : i32
+
+config.def @qwen4exp.model.ple_prime_3 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_3 = 3 : i32
+
+config.def @qwen4exp.model.ple_prime_4 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_4 = 4 : i32
+
+config.def @qwen4exp.model.ple_prime_5 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_5 = 5 : i32
+
+config.def @qwen4exp.model.ple_prime_6 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_6 = 6 : i32
+
+config.def @qwen4exp.model.ple_prime_7 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_7 = 7 : i32
+
+config.def @qwen4exp.model.ple_prime_8 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_8 = 8 : i32
+
+config.def @qwen4exp.model.ple_prime_9 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_9 = 9 : i32
+
+config.def @qwen4exp.model.ple_prime_10 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_10 = 10 : i32
+
+config.def @qwen4exp.model.ple_prime_11 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_11 = 11 : i32
+
+config.def @qwen4exp.model.ple_prime_12 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_12 = 12 : i32
+
+config.def @qwen4exp.model.ple_prime_13 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_13 = 13 : i32
+
+config.def @qwen4exp.model.ple_prime_14 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_14 = 14 : i32
+
+config.def @qwen4exp.model.ple_prime_15 = 1 : i64
+
+config.def @qwen4exp.model.ple_offset_15 = 15 : i32

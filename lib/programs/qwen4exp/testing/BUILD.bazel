@@ -12,3 +12,26 @@ loom_provider_checks(
         "//lib/programs/qwen4exp:hyperconnection_sources",
     ],
 )
+
+loom_provider_checks(
+    name = "ple_hash",
+    checks = ["ple_hash_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "ple_hash_provider",
+    provider_srcs = [
+        "ple_hash_config.loom",
+        "//lib/kernels/qwen:ple_hash.loom",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+    ],
+)
+
+loom_provider_checks(
+    name = "ple_chain",
+    checks = ["ple_chain_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "ple_chain_provider",
+    provider_srcs = [
+        "ple_chain_config.loom",
+        "//lib/programs/qwen4exp:ple_sources",
+    ],
+)

@@ -1,0 +1,76 @@
+// Exact original GGUF facts; offline fixture, not a production default.
+config.def @qwen4exp.model.token_capacity = 17 : index
+
+config.def @qwen4exp.model.ple_table_rows = 320001536 : index
+
+config.def @qwen4exp.model.ple_reset_id = 248044 : index
+
+config.def @qwen4exp.model.ple_multiplier_0 = 23703573157769 : i64
+
+config.def @qwen4exp.model.ple_multiplier_1 = 20109073645365 : i64
+
+config.def @qwen4exp.model.ple_multiplier_2 = 8052911324071 : i64
+
+config.def @qwen4exp.model.ple_prime_0 = 20000003 : i64
+
+config.def @qwen4exp.model.ple_offset_0 = 0 : i32
+
+config.def @qwen4exp.model.ple_prime_1 = 20000023 : i64
+
+config.def @qwen4exp.model.ple_offset_1 = 20000003 : i32
+
+config.def @qwen4exp.model.ple_prime_2 = 20000033 : i64
+
+config.def @qwen4exp.model.ple_offset_2 = 40000026 : i32
+
+config.def @qwen4exp.model.ple_prime_3 = 20000047 : i64
+
+config.def @qwen4exp.model.ple_offset_3 = 60000059 : i32
+
+config.def @qwen4exp.model.ple_prime_4 = 20000059 : i64
+
+config.def @qwen4exp.model.ple_offset_4 = 80000106 : i32
+
+config.def @qwen4exp.model.ple_prime_5 = 20000063 : i64
+
+config.def @qwen4exp.model.ple_offset_5 = 100000165 : i32
+
+config.def @qwen4exp.model.ple_prime_6 = 20000069 : i64
+
+config.def @qwen4exp.model.ple_offset_6 = 120000228 : i32
+
+config.def @qwen4exp.model.ple_prime_7 = 20000077 : i64
+
+config.def @qwen4exp.model.ple_offset_7 = 140000297 : i32
+
+config.def @qwen4exp.model.ple_prime_8 = 20000081 : i64
+
+config.def @qwen4exp.model.ple_offset_8 = 160000374 : i32
+
+config.def @qwen4exp.model.ple_prime_9 = 20000093 : i64
+
+config.def @qwen4exp.model.ple_offset_9 = 180000455 : i32
+
+config.def @qwen4exp.model.ple_prime_10 = 20000107 : i64
+
+config.def @qwen4exp.model.ple_offset_10 = 200000548 : i32
+
+config.def @qwen4exp.model.ple_prime_11 = 20000147 : i64
+
+config.def @qwen4exp.model.ple_offset_11 = 220000655 : i32
+
+config.def @qwen4exp.model.ple_prime_12 = 20000153 : i64
+
+config.def @qwen4exp.model.ple_offset_12 = 240000802 : i32
+
+config.def @qwen4exp.model.ple_prime_13 = 20000159 : i64
+
+config.def @qwen4exp.model.ple_offset_13 = 260000955 : i32
+
+config.def @qwen4exp.model.ple_prime_14 = 20000161 : i64
+
+config.def @qwen4exp.model.ple_offset_14 = 280001114 : i32
+
+config.def @qwen4exp.model.ple_prime_15 = 20000171 : i64
+
+config.def @qwen4exp.model.ple_offset_15 = 300001275 : i32

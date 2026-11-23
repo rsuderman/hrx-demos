@@ -1,0 +1,514 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Exact Python unsigned-integer ngram oracle, distinct anchor/writer history.
+kernel.decl @qwen4exp_ple_hash(%spans: index) launch(%origin: offset, %epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer)
+
+func.decl pure @qwen4exp_ple_row_origin(%row: index) -> (offset)
+
+func.def @ple.packet(%n: index, %p: index, %begin: index, %epoch: buffer, %rows: buffer) {
+  %o = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = scalar.constant 1 : i32
+  %z32 = scalar.constant 0 : i32
+  %n32 = index.cast %n : index to i32
+  %p32 = index.cast %p : index to i32
+  %b32 = index.cast %begin : index to i32
+  %total = index.add %n, %begin : index
+  %t32 = index.cast %total : index to i32
+  %active = index.cmp ugt, %n, %zero : index
+  %spans = scf.select %active, %one, %z32 : i32
+  %e = buffer.view %epoch[%o] : buffer -> view<9xi32>
+  view.store %t32, %e[0] : i32, view<9xi32>
+  view.store %spans, %e[1] : i32, view<9xi32>
+  view.store %spans, %e[2] : i32, view<9xi32>
+  view.store %n32, %e[3] : i32, view<9xi32>
+  view.store %p32, %e[4] : i32, view<9xi32>
+  view.store %b32, %e[5] : i32, view<9xi32>
+  view.store %z32, %e[6] : i32, view<9xi32>
+  view.store %z32, %e[7] : i32, view<9xi32>
+  view.store %z32, %e[8] : i32, view<9xi32>
+  %r = buffer.view %rows[%o] : buffer -> view<5xi64>
+  %anchor = scalar.constant 0 : i64
+  %writer = scalar.constant 1024 : i64
+  %frontier = scalar.constant 7 : i64
+  view.store %anchor, %r[0] : i64, view<5xi64>
+  view.store %writer, %r[1] : i64, view<5xi64>
+  view.store %anchor, %r[2] : i64, view<5xi64>
+  view.store %frontier, %r[3] : i64, view<5xi64>
+  view.store %anchor, %r[4] : i64, view<5xi64>
+  func.return
+}
+
+kernel.def @ple.packet_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%n: index, %p: index, %begin: index, %epoch: buffer, %rows: buffer) {
+  func.call @ple.packet(%n, %p, %begin, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.return
+}
+
+func.def @ple.seed(%tokens: buffer, %state: buffer) {
+  %o = index.constant 0 : offset
+  %t = buffer.view %tokens[%o] : buffer -> view<17xi32>
+  %v0 = scalar.constant 11 : i32
+  view.store %v0, %t[0] : i32, view<17xi32>
+  %v1 = scalar.constant 248044 : i32
+  view.store %v1, %t[1] : i32, view<17xi32>
+  %v2 = scalar.constant 13 : i32
+  view.store %v2, %t[2] : i32, view<17xi32>
+  %v3 = scalar.constant 248046 : i32
+  view.store %v3, %t[3] : i32, view<17xi32>
+  %v4 = scalar.constant 248076 : i32
+  view.store %v4, %t[4] : i32, view<17xi32>
+  %v5 = scalar.constant 0 : i32
+  view.store %v5, %t[5] : i32, view<17xi32>
+  %v6 = scalar.constant 248044 : i32
+  view.store %v6, %t[6] : i32, view<17xi32>
+  %v7 = scalar.constant 248044 : i32
+  view.store %v7, %t[7] : i32, view<17xi32>
+  %v8 = scalar.constant 9 : i32
+  view.store %v8, %t[8] : i32, view<17xi32>
+  %v9 = scalar.constant 10 : i32
+  view.store %v9, %t[9] : i32, view<17xi32>
+  %v10 = scalar.constant 11 : i32
+  view.store %v10, %t[10] : i32, view<17xi32>
+  %v11 = scalar.constant 12 : i32
+  view.store %v11, %t[11] : i32, view<17xi32>
+  %v12 = scalar.constant 13 : i32
+  view.store %v12, %t[12] : i32, view<17xi32>
+  %v13 = scalar.constant 14 : i32
+  view.store %v13, %t[13] : i32, view<17xi32>
+  %v14 = scalar.constant 15 : i32
+  view.store %v14, %t[14] : i32, view<17xi32>
+  %v15 = scalar.constant 16 : i32
+  view.store %v15, %t[15] : i32, view<17xi32>
+  %v16 = scalar.constant 17 : i32
+  view.store %v16, %t[16] : i32, view<17xi32>
+  %read = index.constant 256 : offset
+  %r = buffer.view %state[%read] : buffer -> view<2xi32>
+  %a = scalar.constant 17 : i32
+  %b = scalar.constant 19 : i32
+  view.store %a, %r[0] : i32, view<2xi32>
+  view.store %b, %r[1] : i32, view<2xi32>
+  func.return
+}
+
+kernel.def @ple.seed_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%tokens: buffer, %state: buffer) {
+  func.call @ple.seed(%tokens, %state) : (buffer, buffer)
+  kernel.return
+}
+
+global.rodata.def @ple.n0.p0.expected = bytes("00000000")
+
+command.def public @ple.n0.p0.actual() launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 0 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @ple.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @ple.seed_kernel(%tokens, %state) : (buffer, buffer)
+  kernel.launch @qwen4exp_ple_hash[%one](%origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple.n0.p0.reference(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 0 : index
+  %p = index.constant 0 : index
+  %begin = index.constant 0 : index
+  func.call @ple.packet(%n, %p, %begin, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @ple.seed(%tokens, %state) : (buffer, buffer)
+  %o = index.constant 0 : offset
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %N = index.constant 0 : index
+  %expected = global.load @ple.n0.p0.expected : buffer
+  %source = buffer.view %expected[%o] : buffer -> view<1xi32>
+  %output = buffer.view %ids[%o] : buffer -> view<272xi32>
+  scf.for %i = [%z to %N step %one] {
+    %v = view.load %source[%i] : view<1xi32> -> i32
+    view.store %v, %output[%i] : i32, view<272xi32>
+  }
+  func.return
+}
+
+check.scenario @ple.n0.p0.check {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-7) : tensor<9xi32>
+    %rows = check.generate.fill value(-7) : tensor<5xi64>
+    %tokens = check.generate.fill value(-7) : tensor<17xi32>
+    %state = check.generate.fill value(-7) : tensor<512xi32>
+    %owner = check.generate.fill value(-7) : tensor<288xi32>
+    %ids = check.tensor.view %owner offset(32) : tensor<288xi32> -> tensor<272xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<288xi32> -> tensor<8xi32>
+    %suffix = check.tensor.view %owner offset(1120) : tensor<288xi32> -> tensor<8xi32>
+    check.compare<@ple.n0.p0.actual, @ple.n0.p0.reference>(%epoch, %rows, %tokens, %state, %ids) : (tensor<9xi32>, tensor<5xi64>, tensor<17xi32>, tensor<512xi32>, tensor<272xi32>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%tokens) expected(%tokens) : tensor<17xi32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<512xi32>
+      check.expect.bitwise actual(%ids) expected(%ids) : tensor<272xi32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi32>
+    }
+  }
+  check.return
+}
+
+global.rodata.def @ple.n1.p0.expected = bytes("1bd7ce0067987b01f43a3c03d2eeca031263dd05a31b00076d0427087ed05f090a37570a365b730b69aeb70c1be3190e05566c0f324fa00fd8f7e61060b8a212")
+
+command.def public @ple.n1.p0.actual() launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @ple.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @ple.seed_kernel(%tokens, %state) : (buffer, buffer)
+  kernel.launch @qwen4exp_ple_hash[%one](%origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple.n1.p0.reference(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 0 : index
+  %begin = index.constant 0 : index
+  func.call @ple.packet(%n, %p, %begin, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @ple.seed(%tokens, %state) : (buffer, buffer)
+  %o = index.constant 0 : offset
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %N = index.constant 16 : index
+  %expected = global.load @ple.n1.p0.expected : buffer
+  %source = buffer.view %expected[%o] : buffer -> view<16xi32>
+  %output = buffer.view %ids[%o] : buffer -> view<272xi32>
+  scf.for %i = [%z to %N step %one] {
+    %v = view.load %source[%i] : view<16xi32> -> i32
+    view.store %v, %output[%i] : i32, view<272xi32>
+  }
+  %writer = index.constant 1280 : offset
+  %history = buffer.view %state[%writer] : buffer -> view<2xi32>
+  %older = scalar.constant 248044 : i32
+  %newest = scalar.constant 11 : i32
+  view.store %older, %history[0] : i32, view<2xi32>
+  view.store %newest, %history[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @ple.n1.p0.check {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-7) : tensor<9xi32>
+    %rows = check.generate.fill value(-7) : tensor<5xi64>
+    %tokens = check.generate.fill value(-7) : tensor<17xi32>
+    %state = check.generate.fill value(-7) : tensor<512xi32>
+    %owner = check.generate.fill value(-7) : tensor<288xi32>
+    %ids = check.tensor.view %owner offset(32) : tensor<288xi32> -> tensor<272xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<288xi32> -> tensor<8xi32>
+    %suffix = check.tensor.view %owner offset(1120) : tensor<288xi32> -> tensor<8xi32>
+    check.compare<@ple.n1.p0.actual, @ple.n1.p0.reference>(%epoch, %rows, %tokens, %state, %ids) : (tensor<9xi32>, tensor<5xi64>, tensor<17xi32>, tensor<512xi32>, tensor<272xi32>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%tokens) expected(%tokens) : tensor<17xi32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<512xi32>
+      check.expect.bitwise actual(%ids) expected(%ids) : tensor<272xi32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi32>
+    }
+  }
+  check.return
+}
+
+global.rodata.def @ple.n17.p0.expected = bytes("1bd7ce0067987b01f43a3c03d2eeca031263dd05a31b00076d0427087ed05f090a37570a365b730b69aeb70c1be3190e05566c0f324fa00fd8f7e61060b8a212eb6547009b8e36016e992203a49273049c62da050058600624bd36071cb86d0871047d0a938fdc0bb669f50c42a6b90d2777030fcaf35b107cc437119bc2071234a35700197971017f10d002fdc180043f6d290530019f06463342088a89ef0861178f097c98be0b176b7a0ce606df0d1195220f72d778107ecf5411274b2c123583e400bbdc5402f652500353a9810407c7c7043eae1e068be7950708993d0986f0c00994b5ba0b8a50560cc375eb0df935510e80cff60f7e54ec1019d83c12daf55f0019c949020920b7020a6f9404d6ab3905958ea506463332080682b20878ffed09dbc7d60a6d98930cf5afee0d598c260f377e62100a7132115da2e612a8af0d001ee3b701d913c602dc488004178405050002d50601e6cd07ed102f099a7ada09a61ac80bd9ee690ce3b0580d91e6130ffaa2b00f997db4105d665312d490fa009f82150242db7e03b5d1db0377dd1f0593af650686b22a079939b0089fd6ae0a5aaf570ba7b4990ce5c32a0e1ea5800eb45f1610250ed2118faa3c12eb759300173f9501b05358034bae7404c5b7cb04f34283067bcde807856c0009b0d4220a7e71800b6a40f60bfde0740dd93b740ff865451044f6bc11b4b0f01119531301d3233e0214a10c034caeaa047c8f9a055d6c5c06e43823089d4d9a08ed068a0a1bc21b0b6254240c5dcab50d5608c30e25fae20f014b781141f95a12023a8a00c314580134c68803db6437048a0da705f054870621c0d707f0216708a4579c0949acc00a9152640c9bc4f80dc81f5d0fbcc9950fa2cc401104ee791258de2c00d29c500180a91303d4d9a203d4f8cb04ba76fa05ab33c0077a02ec08d24e550a2843b00b4251df0ce607360e6b82e30ef6fc900fdc71c711c51f1d1256cab7000c5597010449380376be97039522c9050bfee9064b1a6a07f2a47a0858c4710ac129bd0a1172130c2d45da0dd891980e700c881041ef921154a704122f35240019779001abc677035bbc39042b618e054161cb0671b475075888be08a065130a7280e40a49eaa30c705b600dcc19fa0e82d893105d2782114d299612cf9f1801fa9a8801ae5d8a03f45a710420bde5056b24fc058883e70757804509d44c99091f7d700b7aa0fd0cd16c2a0d419fae0e0bd2321042f21911fe0a0a127047b70033974302c5287102ff2a1f0440f50c05f6658d06dae19c0741966c0964d46e0a0258b30bf037c80c8421d40dad63760e7bd349104e5d4b119e85bf12f28a15006cfd5602f9b6770310b89d03f8427205d6e4d906762ac4072d4162095367450a71e9ea0a0a75770cecb4d30d00a4570f8765aa0fc19cc211f943b2122fb51f01368b2d020b0d4d03e986a204926e4405c093ab06581e9507af3b3209dbc9390a857c130b6cebdc0ce3f4b50d37fc530ffed5c00f5792b010f0e4fc12")
+
+command.def public @ple.n17.p0.actual() launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 0 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @ple.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @ple.seed_kernel(%tokens, %state) : (buffer, buffer)
+  kernel.launch @qwen4exp_ple_hash[%one](%origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple.n17.p0.reference(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 0 : index
+  %begin = index.constant 0 : index
+  func.call @ple.packet(%n, %p, %begin, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @ple.seed(%tokens, %state) : (buffer, buffer)
+  %o = index.constant 0 : offset
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %N = index.constant 272 : index
+  %expected = global.load @ple.n17.p0.expected : buffer
+  %source = buffer.view %expected[%o] : buffer -> view<272xi32>
+  %output = buffer.view %ids[%o] : buffer -> view<272xi32>
+  scf.for %i = [%z to %N step %one] {
+    %v = view.load %source[%i] : view<272xi32> -> i32
+    view.store %v, %output[%i] : i32, view<272xi32>
+  }
+  %writer = index.constant 1280 : offset
+  %history = buffer.view %state[%writer] : buffer -> view<2xi32>
+  %older = scalar.constant 16 : i32
+  %newest = scalar.constant 17 : i32
+  view.store %older, %history[0] : i32, view<2xi32>
+  view.store %newest, %history[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @ple.n17.p0.check {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-7) : tensor<9xi32>
+    %rows = check.generate.fill value(-7) : tensor<5xi64>
+    %tokens = check.generate.fill value(-7) : tensor<17xi32>
+    %state = check.generate.fill value(-7) : tensor<512xi32>
+    %owner = check.generate.fill value(-7) : tensor<288xi32>
+    %ids = check.tensor.view %owner offset(32) : tensor<288xi32> -> tensor<272xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<288xi32> -> tensor<8xi32>
+    %suffix = check.tensor.view %owner offset(1120) : tensor<288xi32> -> tensor<8xi32>
+    check.compare<@ple.n17.p0.actual, @ple.n17.p0.reference>(%epoch, %rows, %tokens, %state, %ids) : (tensor<9xi32>, tensor<5xi64>, tensor<17xi32>, tensor<512xi32>, tensor<272xi32>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%tokens) expected(%tokens) : tensor<17xi32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<512xi32>
+      check.expect.bitwise actual(%ids) expected(%ids) : tensor<272xi32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi32>
+    }
+  }
+  check.return
+}
+
+global.rodata.def @ple.n1.p7.expected = bytes("c88fc80083a2db01dec3fd022eeb560403fbfb04d52d64061f4d4f077e86ee08ce3c3c0aae34440bd9e6dd0c2ac7850d85f43a0fa7f4be0f47dc8111a023f811")
+
+command.def public @ple.n1.p7.actual() launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @ple.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @ple.seed_kernel(%tokens, %state) : (buffer, buffer)
+  kernel.launch @qwen4exp_ple_hash[%one](%origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple.n1.p7.reference(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 7 : index
+  %begin = index.constant 0 : index
+  func.call @ple.packet(%n, %p, %begin, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @ple.seed(%tokens, %state) : (buffer, buffer)
+  %o = index.constant 0 : offset
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %N = index.constant 16 : index
+  %expected = global.load @ple.n1.p7.expected : buffer
+  %source = buffer.view %expected[%o] : buffer -> view<16xi32>
+  %output = buffer.view %ids[%o] : buffer -> view<272xi32>
+  scf.for %i = [%z to %N step %one] {
+    %v = view.load %source[%i] : view<16xi32> -> i32
+    view.store %v, %output[%i] : i32, view<272xi32>
+  }
+  %writer = index.constant 1280 : offset
+  %history = buffer.view %state[%writer] : buffer -> view<2xi32>
+  %older = scalar.constant 19 : i32
+  %newest = scalar.constant 11 : i32
+  view.store %older, %history[0] : i32, view<2xi32>
+  view.store %newest, %history[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @ple.n1.p7.check {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-7) : tensor<9xi32>
+    %rows = check.generate.fill value(-7) : tensor<5xi64>
+    %tokens = check.generate.fill value(-7) : tensor<17xi32>
+    %state = check.generate.fill value(-7) : tensor<512xi32>
+    %owner = check.generate.fill value(-7) : tensor<288xi32>
+    %ids = check.tensor.view %owner offset(32) : tensor<288xi32> -> tensor<272xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<288xi32> -> tensor<8xi32>
+    %suffix = check.tensor.view %owner offset(1120) : tensor<288xi32> -> tensor<8xi32>
+    check.compare<@ple.n1.p7.actual, @ple.n1.p7.reference>(%epoch, %rows, %tokens, %state, %ids) : (tensor<9xi32>, tensor<5xi64>, tensor<17xi32>, tensor<512xi32>, tensor<272xi32>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%tokens) expected(%tokens) : tensor<17xi32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<512xi32>
+      check.expect.bitwise actual(%ids) expected(%ids) : tensor<272xi32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi32>
+    }
+  }
+  check.return
+}
+
+global.rodata.def @ple.n17.p7.expected = bytes("c88fc80083a2db01dec3fd022eeb560403fbfb04d52d64061f4d4f077e86ee08ce3c3c0aae34440bd9e6dd0c2ac7850d85f43a0fa7f4be0f47dc8111a023f811eb6547009b8e36016e992203a49273049c62da050058600624bd36071cb86d082fbeea090a28c20ae16c0d0d5abc7e0dae962c0f5d69b90f891e1d112cae341234a35700197971017f10d002fdc180043f6d290530019f06463342088a89ef0861178f097c98be0b176b7a0ce606df0d1195220f72d778107ecf5411274b2c123583e400bbdc5402f652500353a9810407c7c7043eae1e068be7950708993d0986f0c00994b5ba0b8a50560cc375eb0df935510e80cff60f7e54ec1019d83c12daf55f0019c949020920b7020a6f9404d6ab3905958ea506463332080682b20878ffed09dbc7d60a6d98930cf5afee0d598c260f377e62100a7132115da2e612a8af0d001ee3b701d913c602dc488004178405050002d50601e6cd07ed102f099a7ada09a61ac80bd9ee690ce3b0580d91e6130ffaa2b00f997db4105d665312d490fa009f82150242db7e03b5d1db0377dd1f0593af650686b22a079939b0089fd6ae0a5aaf570ba7b4990ce5c32a0e1ea5800eb45f1610250ed2118faa3c12eb759300173f9501b05358034bae7404c5b7cb04f34283067bcde807856c0009b0d4220a7e71800b6a40f60bfde0740dd93b740ff865451044f6bc11b4b0f01119531301d3233e0214a10c034caeaa047c8f9a055d6c5c06e43823089d4d9a08ed068a0a1bc21b0b6254240c5dcab50d5608c30e25fae20f014b781141f95a12023a8a00c314580134c68803db6437048a0da705f054870621c0d707f0216708a4579c0949acc00a9152640c9bc4f80dc81f5d0fbcc9950fa2cc401104ee791258de2c00d29c500180a91303d4d9a203d4f8cb04ba76fa05ab33c0077a02ec08d24e550a2843b00b4251df0ce607360e6b82e30ef6fc900fdc71c711c51f1d1256cab7000c5597010449380376be97039522c9050bfee9064b1a6a07f2a47a0858c4710ac129bd0a1172130c2d45da0dd891980e700c881041ef921154a704122f35240019779001abc677035bbc39042b618e054161cb0671b475075888be08a065130a7280e40a49eaa30c705b600dcc19fa0e82d893105d2782114d299612cf9f1801fa9a8801ae5d8a03f45a710420bde5056b24fc058883e70757804509d44c99091f7d700b7aa0fd0cd16c2a0d419fae0e0bd2321042f21911fe0a0a127047b70033974302c5287102ff2a1f0440f50c05f6658d06dae19c0741966c0964d46e0a0258b30bf037c80c8421d40dad63760e7bd349104e5d4b119e85bf12f28a15006cfd5602f9b6770310b89d03f8427205d6e4d906762ac4072d4162095367450a71e9ea0a0a75770cecb4d30d00a4570f8765aa0fc19cc211f943b2122fb51f01368b2d020b0d4d03e986a204926e4405c093ab06581e9507af3b3209dbc9390a857c130b6cebdc0ce3f4b50d37fc530ffed5c00f5792b010f0e4fc12")
+
+command.def public @ple.n17.p7.actual() launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @ple.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @ple.seed_kernel(%tokens, %state) : (buffer, buffer)
+  kernel.launch @qwen4exp_ple_hash[%one](%origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple.n17.p7.reference(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 17 : index
+  %p = index.constant 7 : index
+  %begin = index.constant 0 : index
+  func.call @ple.packet(%n, %p, %begin, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @ple.seed(%tokens, %state) : (buffer, buffer)
+  %o = index.constant 0 : offset
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %N = index.constant 272 : index
+  %expected = global.load @ple.n17.p7.expected : buffer
+  %source = buffer.view %expected[%o] : buffer -> view<272xi32>
+  %output = buffer.view %ids[%o] : buffer -> view<272xi32>
+  scf.for %i = [%z to %N step %one] {
+    %v = view.load %source[%i] : view<272xi32> -> i32
+    view.store %v, %output[%i] : i32, view<272xi32>
+  }
+  %writer = index.constant 1280 : offset
+  %history = buffer.view %state[%writer] : buffer -> view<2xi32>
+  %older = scalar.constant 16 : i32
+  %newest = scalar.constant 17 : i32
+  view.store %older, %history[0] : i32, view<2xi32>
+  view.store %newest, %history[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @ple.n17.p7.check {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-7) : tensor<9xi32>
+    %rows = check.generate.fill value(-7) : tensor<5xi64>
+    %tokens = check.generate.fill value(-7) : tensor<17xi32>
+    %state = check.generate.fill value(-7) : tensor<512xi32>
+    %owner = check.generate.fill value(-7) : tensor<288xi32>
+    %ids = check.tensor.view %owner offset(32) : tensor<288xi32> -> tensor<272xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<288xi32> -> tensor<8xi32>
+    %suffix = check.tensor.view %owner offset(1120) : tensor<288xi32> -> tensor<8xi32>
+    check.compare<@ple.n17.p7.actual, @ple.n17.p7.reference>(%epoch, %rows, %tokens, %state, %ids) : (tensor<9xi32>, tensor<5xi64>, tensor<17xi32>, tensor<512xi32>, tensor<272xi32>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%tokens) expected(%tokens) : tensor<17xi32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<512xi32>
+      check.expect.bitwise actual(%ids) expected(%ids) : tensor<272xi32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi32>
+    }
+  }
+  check.return
+}
+
+global.rodata.def @ple.n17.p7.split.expected = bytes("c88fc80083a2db01dec3fd022eeb560403fbfb04d52d64061f4d4f077e86ee08ce3c3c0aae34440bd9e6dd0c2ac7850d85f43a0fa7f4be0f47dc8111a023f811eb6547009b8e36016e992203a49273049c62da050058600624bd36071cb86d082fbeea090a28c20ae16c0d0d5abc7e0dae962c0f5d69b90f891e1d112cae341234a35700197971017f10d002fdc180043f6d290530019f06463342088a89ef0861178f097c98be0b176b7a0ce606df0d1195220f72d778107ecf5411274b2c123583e400bbdc5402f652500353a9810407c7c7043eae1e068be7950708993d0986f0c00994b5ba0b8a50560cc375eb0df935510e80cff60f7e54ec1019d83c12daf55f0019c949020920b7020a6f9404d6ab3905958ea506463332080682b20878ffed09dbc7d60a6d98930cf5afee0d598c260f377e62100a7132115da2e612a8af0d001ee3b701d913c602dc488004178405050002d50601e6cd07ed102f099a7ada09a61ac80bd9ee690ce3b0580d91e6130ffaa2b00f997db4105d665312d490fa009f82150242db7e03b5d1db0377dd1f0593af650686b22a079939b0089fd6ae0a5aaf570ba7b4990ce5c32a0e1ea5800eb45f1610250ed2118faa3c12eb759300173f9501b05358034bae7404c5b7cb04f34283067bcde807856c0009b0d4220a7e71800b6a40f60bfde0740dd93b740ff865451044f6bc11b4b0f01119531301d3233e0214a10c034caeaa047c8f9a055d6c5c06e43823089d4d9a08ed068a0a1bc21b0b6254240c5dcab50d5608c30e25fae20f014b781141f95a12023a8a00c314580134c68803db6437048a0da705f054870621c0d707f0216708a4579c0949acc00a9152640c9bc4f80dc81f5d0fbcc9950fa2cc401104ee791258de2c00d29c500180a91303d4d9a203d4f8cb04ba76fa05ab33c0077a02ec08d24e550a2843b00b4251df0ce607360e6b82e30ef6fc900fdc71c711c51f1d1256cab7000c5597010449380376be97039522c9050bfee9064b1a6a07f2a47a0858c4710ac129bd0a1172130c2d45da0dd891980e700c881041ef921154a704122f35240019779001abc677035bbc39042b618e054161cb0671b475075888be08a065130a7280e40a49eaa30c705b600dcc19fa0e82d893105d2782114d299612cf9f1801fa9a8801ae5d8a03f45a710420bde5056b24fc058883e70757804509d44c99091f7d700b7aa0fd0cd16c2a0d419fae0e0bd2321042f21911fe0a0a127047b70033974302c5287102ff2a1f0440f50c05f6658d06dae19c0741966c0964d46e0a0258b30bf037c80c8421d40dad63760e7bd349104e5d4b119e85bf12f28a15006cfd5602f9b6770310b89d03f8427205d6e4d906762ac4072d4162095367450a71e9ea0a0a75770cecb4d30d00a4570f8765aa0fc19cc211f943b2122fb51f01368b2d020b0d4d03e986a204926e4405c093ab06581e9507af3b3209dbc9390a857c130b6cebdc0ce3f4b50d37fc530ffed5c00f5792b010f0e4fc12")
+
+command.def public @ple.n17.p7.split.actual() launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 1 : index
+  %p = index.constant 7 : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @ple.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @ple.seed_kernel(%tokens, %state) : (buffer, buffer)
+  kernel.launch @qwen4exp_ple_hash[%one](%origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  %tail = index.constant 16 : index
+  %next = index.constant 8 : index
+  kernel.launch @ple.packet_kernel(%tail, %next, %one, %epoch, %rows) : (index, index, index, buffer, buffer)
+  kernel.launch @qwen4exp_ple_hash[%one](%origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple.n17.p7.split.reference(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer) {
+  %n = index.constant 16 : index
+  %p = index.constant 8 : index
+  %begin = index.constant 1 : index
+  func.call @ple.packet(%n, %p, %begin, %epoch, %rows) : (index, index, index, buffer, buffer)
+  func.call @ple.seed(%tokens, %state) : (buffer, buffer)
+  %o = index.constant 0 : offset
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %N = index.constant 272 : index
+  %expected = global.load @ple.n17.p7.split.expected : buffer
+  %source = buffer.view %expected[%o] : buffer -> view<272xi32>
+  %output = buffer.view %ids[%o] : buffer -> view<272xi32>
+  scf.for %i = [%z to %N step %one] {
+    %v = view.load %source[%i] : view<272xi32> -> i32
+    view.store %v, %output[%i] : i32, view<272xi32>
+  }
+  %writer = index.constant 1280 : offset
+  %history = buffer.view %state[%writer] : buffer -> view<2xi32>
+  %older = scalar.constant 16 : i32
+  %newest = scalar.constant 17 : i32
+  view.store %older, %history[0] : i32, view<2xi32>
+  view.store %newest, %history[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @ple.n17.p7.split.check {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-7) : tensor<9xi32>
+    %rows = check.generate.fill value(-7) : tensor<5xi64>
+    %tokens = check.generate.fill value(-7) : tensor<17xi32>
+    %state = check.generate.fill value(-7) : tensor<512xi32>
+    %owner = check.generate.fill value(-7) : tensor<288xi32>
+    %ids = check.tensor.view %owner offset(32) : tensor<288xi32> -> tensor<272xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<288xi32> -> tensor<8xi32>
+    %suffix = check.tensor.view %owner offset(1120) : tensor<288xi32> -> tensor<8xi32>
+    check.compare<@ple.n17.p7.split.actual, @ple.n17.p7.split.reference>(%epoch, %rows, %tokens, %state, %ids) : (tensor<9xi32>, tensor<5xi64>, tensor<17xi32>, tensor<512xi32>, tensor<272xi32>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%tokens) expected(%tokens) : tensor<17xi32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<512xi32>
+      check.expect.bitwise actual(%ids) expected(%ids) : tensor<272xi32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<8xi32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<8xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def @ple.address_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %o = index.constant 0 : offset
+  %r = index.constant 320001445 : index
+  %bytes = func.call pure @qwen4exp_ple_row_origin(%r) : (index) -> (offset)
+  %word = index.cast %bytes : offset to i64
+  %out = buffer.view %output[%o] : buffer -> view<1xi64>
+  view.store %word, %out[0] : i64, view<1xi64>
+  kernel.return
+}
+
+command.def public @ple.address_actual() launch(%output: buffer) {
+  kernel.launch @ple.address_kernel(%output) : (buffer)
+  command.return
+}
+
+func.def @ple.address_reference(%output: buffer) {
+  %o = index.constant 0 : offset
+  %value = scalar.constant 28800130050 : i64
+  %out = buffer.view %output[%o] : buffer -> view<1xi64>
+  view.store %value, %out[0] : i64, view<1xi64>
+  func.return
+}
+
+check.scenario @ple.address_above4gib {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %out = check.generate.fill value(-1) : tensor<1xi64>
+    check.compare<@ple.address_actual, @ple.address_reference>(%out) : (tensor<1xi64>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<1xi64>
+    }
+  }
+  check.return
+}

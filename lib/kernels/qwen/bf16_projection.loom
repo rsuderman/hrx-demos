@@ -1,0 +1,61 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @qwen4exp.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+
+amdgpu.target<gfx11-generic> @qwen4exp_q8_wave32 {subgroup_size = 32}
+
+func.decl @qwen4exp_token_count(%count: buffer, %capacity: index) -> (index)
+
+func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units: index) -> (index)
+
+func.decl @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
+
+kernel.def target(@qwen4exp_q8_wave32) @qwen4exp_q8_project(%columns: index) {
+  %four = index.constant 4 : index
+  %tail = index.constant 3 : index
+  %padded = index.add %columns, %tail : index
+  %groups = index.div %padded, %four : index
+  %T = config.get @qwen4exp.model.token_capacity : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @qwen4exp_token_workers(%T, %groups, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %workers, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width_arg: index, %columns_arg: index, %count_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %count, %input, %weight, %output = buffer.assume.noalias %count_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
+  %K = index.assume %width_arg [range(%width_arg, 32, 32768), multiple_of(%width_arg, 32)] : index
+  %N = index.assume %columns_arg [range(%columns_arg, 1, 32768)] : index
+  %T = config.get @qwen4exp.model.token_capacity : index
+  %end = func.call @qwen4exp_token_count(%count, %T) : (buffer, index) -> (index)
+  %group = kernel.workgroup.id<x> : index
+  %wave = kernel.subgroup.id : index
+  %four = index.constant 4 : index
+  %row = index.madd %group, %four, %wave : index
+  %live_row = index.cmp ult, %row, %N : index
+  scf.if %live_row {
+    %lane = kernel.subgroup.lane.id : index
+    %step = index.constant 32 : index
+    %block_bytes = index.constant 34 : offset
+    %two = index.constant 2 : offset
+    %blocks = index.div %K, %step : index
+    %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
+    %wo = index.scale %row, %row_bytes : index, offset -> offset
+    %input_bytes = index.scale %K, %two : index, offset -> offset
+    %first = kernel.workgroup.id<y> : index
+    %stride = kernel.workgroup.count<y> : index
+    %o = index.constant 0 : offset
+    %out = buffer.view %output[%o] : buffer -> view<[%T]x[%N]xbf16>
+    scf.for %token = [%first to %end step %stride] {
+      %io = index.scale %token, %input_bytes : index, offset -> offset
+      %partial = func.call @ggml.q8_0.bf16_partial(%K, %io, %wo, %lane, %step, %input, %weight) : (index, offset, offset, index, index, buffer, buffer) -> (f32)
+      %sum = kernel.subgroup.reduce<addf> %partial : f32
+      %z = index.constant 0 : index
+      %leader = index.cmp eq, %lane, %z : index
+      scf.if %leader {
+        %packed = scalar.fptrunc %sum : f32 to bf16
+        view.store %packed, %out[%token, %row] : bf16, view<[%T]x[%N]xbf16>
+      }
+    }
+  }
+  kernel.return
+}

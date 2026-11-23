@@ -14,3 +14,21 @@ filegroup(
         "//lib/architectures/qwen4exp:recurrent_packet.loom",
     ],
 )
+
+exports_files(["ple.loom"])
+
+filegroup(
+    name = "ple_sources",
+    srcs = [
+        "ple.loom",
+        "//lib/kernels/qwen:ple_hash.loom",
+        "//lib/kernels/qwen:ple_lookup.loom",
+        "//lib/kernels/qwen:ple_residual.loom",
+        "//lib/kernels/qwen:bf16_projection.loom",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+        "//lib/kernels/projection:bf16_q8.loom",
+        "//lib/kernels/projection:q8_values.loom",
+        "//lib/kernels/projection:iq4_nl.loom",
+        "//lib/kernels/projection:iq4_xs.loom",
+    ],
+)
