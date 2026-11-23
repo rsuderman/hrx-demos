@@ -337,6 +337,93 @@ TEST(TokenMaterialization,
   ASSERT_TRUE(iree_status_is_ok(status));
   EXPECT_EQ(std::string(bytes, size), "<|message|> a");
 }
+TEST(TokenMaterialization, IdentityNormalizationPreservesAddedTokenMatching) {
+  for (const std::string root : {"", "\"normalizer\":null,"}) {
+    SCOPED_TRACE(root);
+    Fixture f({"a", "<|message|>", "<|user|>", "unused-control"}, "flint",
+              {1, 3, 3, 3});
+    TokenConventions c;
+    ASSERT_TRUE(f.Resolve(&c)) << f.error;
+    ASSERT_NE(Repair(c, 1), nullptr);
+    c.repairs = {*Repair(c, 1)};
+    std::string original = json;
+    original.insert(1, root);
+    const auto normalized = original.find("\"normalized\":false");
+    ASSERT_NE(normalized, std::string::npos);
+    original.replace(normalized, std::string("\"normalized\":false").size(),
+                     "\"normalized\":true");
+    std::string derived;
+    ASSERT_TRUE(MaterializeTokenizer(original, c, &derived, &f.error))
+        << f.error;
+    std::string expected = original;
+    expected.replace(expected.find("\"special\":true"),
+                     std::string("\"special\":true").size(),
+                     "\"special\":false");
+    EXPECT_EQ(derived, expected);
+    std::vector<int32_t> baseline;
+    for (const auto &source : {original, derived}) {
+      iree_tokenizer_t *raw = nullptr;
+      auto status = iree_tokenizer_from_huggingface_json(
+          iree_make_cstring_view(source.c_str()), iree_allocator_system(),
+          &raw);
+      ASSERT_TRUE(iree_status_is_ok(status));
+      std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> tok(
+          raw, iree_tokenizer_free);
+      int32_t encoded[32] = {};
+      iree_host_size_t count = 0;
+      status = iree_tokenizer_encode(
+          raw, IREE_SV("a<|message|>a<|message|>"), 0,
+          iree_tokenizer_make_token_output(encoded, nullptr, nullptr, 32),
+          iree_allocator_system(), &count);
+      ASSERT_TRUE(iree_status_is_ok(status));
+      std::vector<int32_t> ids(encoded, encoded + count);
+      ASSERT_FALSE(ids.empty());
+      if (baseline.empty())
+        baseline = ids;
+      else
+        EXPECT_EQ(ids, baseline);
+    }
+    std::string twice = "prior";
+    ASSERT_TRUE(MaterializeTokenizer(derived, c, &twice, &f.error)) << f.error;
+    EXPECT_TRUE(twice.empty());
+  }
+}
+TEST(TokenMaterialization, NormalizedAddedTokensStillRejectRealNormalizers) {
+  for (const std::string normalizer :
+       {R"({"type":"Lowercase"})", R"({"type":"Sequence","normalizers":[]})"}) {
+    SCOPED_TRACE(normalizer);
+    Fixture f({"a", "<|message|>", "<|user|>", "unused-control"}, "flint",
+              {1, 3, 3, 3});
+    TokenConventions c;
+    ASSERT_TRUE(f.Resolve(&c)) << f.error;
+    std::string original = json;
+    original.insert(1, "\"normalizer\":" + normalizer + ",");
+    const auto at = original.find("\"normalized\":false");
+    original.replace(at, std::string("\"normalized\":false").size(),
+                     "\"normalized\":true");
+    std::string out = "prior";
+    EXPECT_FALSE(MaterializeTokenizer(original, c, &out, &f.error));
+    EXPECT_EQ(out, "prior");
+    EXPECT_NE(f.error.find("exact unnormalized"), std::string::npos);
+  }
+}
+TEST(TokenMaterialization, IdentityNormalizationDoesNotPermitBoundaryFlags) {
+  for (const std::string flag : {"lstrip", "rstrip", "single_word"}) {
+    SCOPED_TRACE(flag);
+    Fixture f({"a", "<|message|>", "<|user|>", "unused-control"}, "flint",
+              {1, 3, 3, 3});
+    TokenConventions c;
+    ASSERT_TRUE(f.Resolve(&c)) << f.error;
+    std::string original = json;
+    original.insert(1, "\"normalizer\":null,");
+    const std::string field = "\"" + flag + "\":";
+    original.replace(original.find(field + "false"), field.size() + 5,
+                     field + "true");
+    std::string out = "prior";
+    EXPECT_FALSE(MaterializeTokenizer(original, c, &out, &f.error));
+    EXPECT_EQ(out, "prior");
+  }
+}
 TEST(TokenMaterialization, AbsentUnusedModelPaddingDoesNotInventVocabulary) {
   Fixture f({"a", "<|message|>", "<|user|>", "unused-control", "unused-tail"},
             "flint", {1, 3, 3, 3, 5});

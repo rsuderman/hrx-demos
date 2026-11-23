@@ -62,6 +62,7 @@ struct Rows {
   std::set<int32_t> applied;
   std::vector<std::string> result;
   bool changed = false;
+  bool identity_normalizer = false;
 };
 iree_status_t Row(void *opaque, iree_host_size_t, View value) {
   auto &rows = *static_cast<Rows *>(opaque);
@@ -89,7 +90,10 @@ iree_status_t Row(void *opaque, iree_host_size_t, View value) {
       bool set = false;
       IREE_RETURN_IF_ERROR(
           iree_json_try_lookup_bool(value, V(flag), false, &set));
-      if (set)
+      // With no normalizer, normalized matching is already identity. Preserve
+      // the source flag; all boundary-sensitive matching remains unsupported.
+      if (set &&
+          !(std::string_view(flag) == "normalized" && rows.identity_normalizer))
         return Invalid(
             "token convention requires exact unnormalized added-token matching");
     }
@@ -164,6 +168,11 @@ bool MaterializeTokenizer(std::string_view original, const TokenConventions &c,
   if (!Ok(iree_json_enumerate_object(V(original), Field, &root), error))
     return false;
   Rows rows{&repairs};
+  const auto normalizer = root.values.find("normalizer");
+  rows.identity_normalizer =
+      normalizer == root.values.end() ||
+      iree_string_view_equal(iree_string_view_trim(normalizer->second),
+                             IREE_SV("null"));
   const auto added = root.values.find("added_tokens");
   if (added != root.values.end() &&
       !Ok(iree_json_enumerate_array(added->second, Row, &rows), error))

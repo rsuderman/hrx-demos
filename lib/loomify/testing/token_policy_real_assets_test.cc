@@ -16,6 +16,77 @@
 #include <memory>
 namespace hrx::loomify_gguf {
 namespace {
+TEST(TokenPolicyRealAssets,
+     IdentityNormalizedConventionRepairsPreserveEncoding) {
+  const char *asset = std::getenv("LOOMIFY_TEST_NORMALIZED_GGUF");
+  const char *json_path = std::getenv("LOOMIFY_TEST_NORMALIZED_TOKENIZER");
+  if (!asset && !json_path)
+    GTEST_SKIP()
+        << "optional normalized-token GGUF/tokenizer fixture not supplied";
+  ASSERT_TRUE(asset && json_path)
+      << "explicit immutable GGUF/tokenizer required";
+  std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(asset, "rb"),
+                                                     std::fclose);
+  ASSERT_TRUE(file);
+  ASSERT_EQ(std::setvbuf(file.get(), nullptr, _IONBF, 0), 0);
+  model::GgufCatalog catalog;
+  model::TextMetadata text;
+  std::string error;
+  ASSERT_TRUE(model::ReadGgufCatalog(file.get(), &catalog, &error)) << error;
+  ASSERT_TRUE(model::ReadTextMetadata(file.get(), catalog, &text, &error))
+      << error;
+  TokenConventions conventions;
+  ASSERT_TRUE(ResolveTokenConventions(file.get(), text, &conventions, &error))
+      << error;
+  std::ifstream stream(json_path, std::ios::binary);
+  ASSERT_TRUE(stream);
+  const std::string original{std::istreambuf_iterator<char>(stream),
+                             std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(stream.bad());
+  std::string derived;
+  ASSERT_TRUE(MaterializeTokenizer(original, conventions, &derived, &error))
+      << error;
+  const std::string materialized = derived.empty() ? original : derived;
+  std::string repeated;
+  ASSERT_TRUE(
+      MaterializeTokenizer(materialized, conventions, &repeated, &error))
+      << error;
+  EXPECT_TRUE(repeated.empty());
+  iree_tokenizer_t *before = nullptr, *after = nullptr;
+  auto status = iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(original.c_str()), iree_allocator_system(),
+      &before);
+  ASSERT_TRUE(iree_status_is_ok(status));
+  std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)>
+      before_owner(before, iree_tokenizer_free);
+  status = iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(materialized.c_str()), iree_allocator_system(),
+      &after);
+  ASSERT_TRUE(iree_status_is_ok(status));
+  std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> after_owner(
+      after, iree_tokenizer_free);
+  ASSERT_FALSE(conventions.repairs.empty());
+  for (const auto &repair : conventions.repairs) {
+    const std::string probe = "Hello " + repair.token.piece + " world";
+    SCOPED_TRACE(repair.token.piece);
+    std::vector<int32_t> expected;
+    for (auto *tokenizer : {before, after}) {
+      int32_t ids[1024] = {};
+      iree_host_size_t count = 0;
+      status = iree_tokenizer_encode(
+          tokenizer, iree_make_cstring_view(probe.c_str()), 0,
+          iree_tokenizer_make_token_output(ids, nullptr, nullptr, 1024),
+          iree_allocator_system(), &count);
+      ASSERT_TRUE(iree_status_is_ok(status));
+      std::vector<int32_t> actual(ids, ids + count);
+      ASSERT_FALSE(actual.empty());
+      if (expected.empty())
+        expected = actual;
+      else
+        EXPECT_EQ(actual, expected);
+    }
+  }
+}
 TEST(TokenPolicyRealAssets, BindsActualLlamaAndQwenTokenizers) {
   for (bool llama : {true, false}) {
     const char *asset =
