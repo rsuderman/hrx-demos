@@ -898,3 +898,20 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# Staged source facts only; no public assembly/CLI registration yet.
+iree_cc_library(
+    name = "qwen4exp_configuration",
+    srcs = [
+        "architectures/qwen4exp.cc",
+        "configuration_internal.h",
+    ],
+    hdrs = ["architectures/qwen4exp.h"],
+    cxxopts = _CXXOPTS,
+    visibility = ["//tools/model/testing:__pkg__"],
+    deps = [
+        ":architecture_types",
+        ":configuration",
+        "//tools/model:model_descriptor",
+    ],
+)

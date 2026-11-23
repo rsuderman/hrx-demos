@@ -41,12 +41,14 @@ iree_cc_library(
     name = "model_descriptor",
     srcs = [
         "model_descriptor.cc",
+        "architectures/qwen4exp.cc",
         "model_descriptor_internal.h",
         ":assembly_registry",
         "architectures.h",
     ] + logical_sources(ASSEMBLIES),
     hdrs = [
         "tensor_names.h",
+        "architectures/qwen4exp.h",
         ":assembly_registry.h",
     ],
     cxxopts = _CXXOPTS,

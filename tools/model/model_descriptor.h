@@ -110,6 +110,32 @@ struct DecisionDescriptor {
   double score_temperature = 0;
 };
 
+// Additional source facts for the four-stream qwen4exp decoder. Sizes and hash
+// constants describe the checkpoint, not an allocation or serving state ABI.
+struct Qwen4ExpDescriptor {
+  uint64_t residual_streams = 0;
+  uint64_t hyperconnection_rank = 0;
+  uint64_t indexer_heads = 0;
+  uint64_t indexer_key_width = 0;
+  uint64_t indexer_top_k = 0;
+  std::vector<uint64_t> compression_ratios;
+  std::vector<uint64_t> ple_layers;
+  uint64_t ple_ngram = 0;
+  uint64_t ple_heads_per_ngram = 0;
+  uint64_t ple_convolution = 0;
+  uint64_t ple_width = 0;
+  uint64_t ple_reset_id = 0;
+  uint64_t ple_image_id = 0;
+  uint64_t ple_table_rows = 0;
+  uint64_t ple_logical_rows = 0;
+  std::vector<uint64_t> ple_multipliers;
+  std::vector<uint64_t> ple_offsets;
+  std::vector<uint64_t> ple_vocabularies;
+  // Zero until resolved from the primary header's admitted token-type span.
+  // ModelDescriptor::vocabulary_size continues to describe physical rows.
+  uint64_t logical_vocabulary_size = 0;
+};
+
 struct ModelDescriptor {
   std::string family;
   // Source facts retained even when the selected assembly admits text only.
@@ -138,6 +164,7 @@ struct ModelDescriptor {
   std::optional<ShortConvolutionDescriptor> short_convolution;
   std::optional<RoutedExpertsDescriptor> routed_experts;
   std::optional<DecisionDescriptor> decision;
+  std::optional<Qwen4ExpDescriptor> qwen4exp;
   bool output_tied_to_embedding = false;
   std::vector<TensorBinding> globals;
   std::vector<LayerDescriptor> layers;

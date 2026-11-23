@@ -133,3 +133,18 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# Explicit exact-header checkpoint: never silently skip unavailable split input.
+cc_test(
+    name = "qwen4exp_facts_real_assets_test",
+    size = "small",
+    srcs = ["qwen4exp_facts_test.cc"],
+    copts = _CXXOPTS,
+    tags = ["manual"],
+    deps = [
+        "//tools/model:model_descriptor",
+        "//lib/loomify:qwen4exp_configuration",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
