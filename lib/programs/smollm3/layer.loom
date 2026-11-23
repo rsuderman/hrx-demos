@@ -33,7 +33,7 @@ template.decl @llm.decoder.matrix_attention(%layer: index, %rows: index, %contro
 
 template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
 
-kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows: index, %heads: index) launch(%capacity: index, %rope_log_step: f32, %rope_enabled: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer)
+kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows: index, %heads: index) launch(%capacity: index, %rope_log_step: f32, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$64: index, %width$65: index) launch(%rows$66: index, %width$67: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
@@ -48,8 +48,9 @@ template.def<@llm.decoder.prepare_qkv> @smollm3_prepare_qkv(%layer: index, %rows
   %ordinal = index.add %layer, %one : index
   %slot = index.rem %ordinal, %interval : index
   %enabled = index.cmp ne, %slot, %zero : index
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %rope_step, %enabled, %control_origin, %epoch, %q, %query) : [index, index](index, f32, i1, offset, buffer, buffer, buffer)
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %rope_step, %enabled, %control_origin, %epoch, %k, %key) : [index, index](index, f32, i1, offset, buffer, buffer, buffer)
+  %adjacent_layout = scalar.constant false : i1
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %rope_step, %enabled, %adjacent_layout, %control_origin, %epoch, %q, %query) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %rope_step, %enabled, %adjacent_layout, %control_origin, %epoch, %k, %key) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
   template.return
 }
 

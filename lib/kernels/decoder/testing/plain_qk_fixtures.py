@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
-"""Independent plain NeoX/bypass anchors for the actual decoder operation.
+"""Independent plain NeoX/adjacent/bypass anchors for the actual decoder operation.
 
 Expectations use scalar Python math and explicit F32 wire rounding, without
 importing any production or other fixture oracle. Rotary anchors model the
@@ -89,7 +89,9 @@ def valid_rows(rows, base, active, context):
     return min(active, max(0, context - base))
 
 
-def anchors(rows, heads, base, active, context, enabled, cache_rounding=False):
+def anchors(
+    rows, heads, base, active, context, enabled, cache_rounding=False, adjacent=False
+):
     width = heads * 128
     live = valid_rows(rows, base, active, context)
     # The extra physical input row must remain unmodified and unconsumed.
@@ -118,7 +120,7 @@ def anchors(rows, heads, base, active, context, enabled, cache_rounding=False):
                 if not enabled:
                     value = inputs[start + lane]
                 else:
-                    pair = lane % 64
+                    pair = lane // 2 if adjacent else lane % 64
                     # Current shared rotary specifies exp rounded to F32 and
                     # an F32 phase, reducing radians before approximate trig.
                     # Use independent scalar math, not its polynomial/reduction
@@ -128,10 +130,14 @@ def anchors(rows, heads, base, active, context, enabled, cache_rounding=False):
                     angle = f32((base + row) * frequency)
                     sine = f32(math.sin(angle))
                     cosine = f32(math.cos(angle))
-                    lo, hi = inputs[start + pair], inputs[start + pair + 64]
+                    lo, hi = (
+                        (inputs[start + 2 * pair], inputs[start + 2 * pair + 1])
+                        if adjacent
+                        else (inputs[start + pair], inputs[start + pair + 64])
+                    )
                     value = f32(
                         lo * cosine - hi * sine
-                        if lane < 64
+                        if (lane % 2 == 0 if adjacent else lane < 64)
                         else lo * sine + hi * cosine
                     )
                 expected[start + lane] = value
@@ -155,9 +161,11 @@ def copy_bank(lines, name, argument, count, dtype="f32"):
 
 
 def emit(mode):
+    adjacent = mode.startswith("adjacent_")
+    mode = mode.removeprefix("adjacent_")
     lines = [
         "// Generated fixed plain-QK fixtures: independent scalar anchors.",
-        "kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows:index,%heads:index) launch(%capacity:index,%step:f32,%enabled:i1,%origin:offset,%epoch:buffer,%input:buffer,%output:buffer)",
+        "kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows:index,%heads:index) launch(%capacity:index,%step:f32,%enabled:i1,%adjacent:i1,%origin:offset,%epoch:buffer,%input:buffer,%output:buffer)",
     ]
     if mode == "cache":
         lines.append(
@@ -165,11 +173,18 @@ def emit(mode):
         )
     for ordinal, case in enumerate(cases(mode)):
         label, rows, heads, base, active, context, enabled = case
-        name = f"{mode}.{label}"
+        name = f"{'adjacent_' if adjacent else ''}{mode}.{label}"
         width, size = heads * 128, rows * heads * 128
         cache = mode == "cache"
         inputs, expected, live = anchors(
-            rows, heads, base, active, context, enabled, cache_rounding=cache
+            rows,
+            heads,
+            base,
+            active,
+            context,
+            enabled,
+            cache_rounding=cache,
+            adjacent=adjacent,
         )
         input_size = (rows + 1) * width
         owner_size = size + width + 8
@@ -229,8 +244,9 @@ def emit(mode):
   %capacity = index.constant {context} : index
   %step = scalar.constant {STEP!r} : f32
   %enabled = scalar.constant {str(enabled).lower()} : i1
+  %adjacent = scalar.constant {str(adjacent).lower()} : i1
   %origin = index.constant {origin} : offset
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows,%heads](%capacity,%step,%enabled,%origin,%epoch,%input,%output) : [index,index](index,f32,i1,offset,buffer,buffer,buffer)"""
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows,%heads](%capacity,%step,%enabled,%adjacent,%origin,%epoch,%input,%output) : [index,index](index,f32,i1,i1,offset,buffer,buffer,buffer)"""
         )
         if cache:
             lines.append(

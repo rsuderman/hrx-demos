@@ -12,7 +12,7 @@ kernel.def @llm.decoder.prepare_plain_qk_h128(%rows0: index, %heads0: index) {
   %h = index.constant 128 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
-} launch(%logical_capacity: index, %rope_log_step: f32, %rope_enabled: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer) {
+} launch(%logical_capacity: index, %rope_log_step: f32, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer) {
   %head0 = kernel.workgroup.id<x> : index
   %row0 = kernel.workgroup.id<y> : index
   %heads0 = kernel.workgroup.count<x> : index
@@ -40,10 +40,19 @@ kernel.def @llm.decoder.prepare_plain_qk_h128(%rows0: index, %heads0: index) {
       %scratch_bytes = index.constant 512 : offset
       %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
       %head_view = buffer.view %scratch[%origin] : buffer -> view<128xf32>
-      view.store %raw, %head_view[%lane] : f32, view<128xf32>
+      // Adjacent pairs become split-half pairs in scratch. Reuse the shared
+      // phase/trig recipe while returning each value to its original lane.
+      %two = index.constant 2 : index
+      %pair = index.div %lane, %two : index
+      %odd = index.rem %lane, %two : index
+      %upper = index.mul %odd, %half : index
+      %permuted = index.add %pair, %upper : index
+      %mapped = scf.select %adjacent_layout, %permuted, %lane : index
+      %scratch_lane = index.assume %mapped [range(%mapped, 0, 127)] : index
+      view.store %raw, %head_view[%scratch_lane] : f32, view<128xf32>
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       %position32 = index.cast %position : index to i32
-      %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %half, %h, %rope_log_step, %position32, %lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
+      %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %half, %h, %rope_log_step, %position32, %scratch_lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
       view.store %rotated, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
     } else {
       // Bypass is a load/store, preserving signed zero and the input bits.

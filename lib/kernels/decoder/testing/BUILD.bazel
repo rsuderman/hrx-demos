@@ -183,6 +183,10 @@ genrule(
     "bypass",
     "invalid",
     "cache",
+    "adjacent_rotate",
+    "adjacent_bypass",
+    "adjacent_invalid",
+    "adjacent_cache",
 ]]
 
 [loom_merge(
@@ -208,6 +212,10 @@ genrule(
     "bypass",
     "invalid",
     "cache",
+    "adjacent_rotate",
+    "adjacent_bypass",
+    "adjacent_invalid",
+    "adjacent_cache",
 ] for format in [
     "text",
     "bc",
