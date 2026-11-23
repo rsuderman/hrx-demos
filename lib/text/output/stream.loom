@@ -233,3 +233,116 @@ func.def public @text.output_scan(%response: buffer, %previous: i64, %state: i64
   %end64 = index.cast %end : offset to i64
   func.return %kind, %previous, %end64, %next : i64, i64, i64, i64
 }
+
+// A source-proved message grammar has atomic mandatory headers, rather than
+// optional paired-tag framing. Low states 6/7 mean entry/header; bit 5 records
+// the one optional reasoning message. Content never reinterprets payload bytes.
+func.def public @text.output_scan_message(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %header: buffer, %content_entry: buffer) -> (i64, i64, i64, i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %three = scalar.constant 3 : i64
+  %five = scalar.constant 5 : i64
+  %six = scalar.constant 6 : i64
+  %seven = scalar.constant 7 : i64
+  %seenmask = scalar.constant 32 : i64
+  %reservedmask = scalar.constant 4294967232 : i64
+  %metamask = scalar.constant -4294967240 : i64
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %two32 = scalar.constant 2 : i32
+  %false = scalar.constant false : i1
+  %empty = buffer.constant utf8("") : buffer
+  %size = buffer.length %response
+  %size64 = index.cast %size : offset to i64
+  %lo = scalar.cmpi sge, %previous, %zero : i64
+  %hi = scalar.cmpi ule, %previous, %size64 : i64
+  %valid_cursor = scalar.andi %lo, %hi : i1
+  func.call @text.output_check(%valid_cursor) : (i1)
+  %stream = scalar.cmpi eq, %phase, %zero32 : i32
+  %final = scalar.cmpi eq, %phase, %one32 : i32
+  %valid_phase = scalar.ori %stream, %final : i1
+  func.call @text.output_check(%valid_phase) : (i1)
+  %reserved = scalar.andi %state, %reservedmask : i64
+  %valid_reserved = scalar.cmpi eq, %reserved, %zero : i64
+  func.call @text.output_check(%valid_reserved) : (i1)
+  %raw = scalar.andi %state, %seven : i64
+  %content = scalar.cmpi eq, %raw, %one : i64
+  %reason = scalar.cmpi eq, %raw, %two : i64
+  %first_reason = scalar.cmpi eq, %raw, %three : i64
+  %entry = scalar.cmpi eq, %raw, %six : i64
+  %header_mode = scalar.cmpi eq, %raw, %seven : i64
+  %payload = scalar.ori %content, %reason : i1
+  %payload0 = scalar.ori %payload, %first_reason : i1
+  %framing = scalar.ori %entry, %header_mode : i1
+  %valid_mode = scalar.ori %payload0, %framing : i1
+  func.call @text.output_check(%valid_mode) : (i1)
+  %bounded = scalar.assume %previous [range(%previous, 0, 9223372036854775807)] : i64
+  %start = index.cast %bounded : i64 to offset
+  %seen = scalar.andi %state, %seenmask : i64
+  %kind, %end, %local = scf.if %header_mode -> (i64, offset, i64) {
+    %match = func.call @text.output_match(%response, %start, %header) : (buffer, offset, buffer) -> (i32)
+    %full = scalar.cmpi eq, %match, %two32 : i32
+    %partial = scalar.cmpi eq, %match, %one32 : i32
+    %wait = scalar.andi %partial, %stream : i1
+    %valid = scalar.ori %full, %wait : i1
+    func.call @text.output_check(%valid) : (i1)
+    %length = buffer.length %header
+    %finish = index.add %start, %length : offset
+    %end = scf.select %full, %finish, %start : offset
+    %next = scf.select %full, %six, %seven : i64
+    scf.yield %zero, %end, %next : i64, offset, i64
+  } else {
+    %k, %e, %s = scf.if %entry -> (i64, offset, i64) {
+      %om = func.call @text.output_match(%response, %start, %open) : (buffer, offset, buffer) -> (i32)
+      %um = func.call @text.output_match(%response, %start, %content_entry) : (buffer, offset, buffer) -> (i32)
+      %tm = func.call @text.output_match(%response, %start, %tool) : (buffer, offset, buffer) -> (i32)
+      %o = scalar.cmpi eq, %om, %two32 : i32
+      %u = scalar.cmpi eq, %um, %two32 : i32
+      %t = scalar.cmpi eq, %tm, %two32 : i32
+      %op = scalar.cmpi eq, %om, %one32 : i32
+      %up = scalar.cmpi eq, %um, %one32 : i32
+      %tp = scalar.cmpi eq, %tm, %one32 : i32
+      %p0 = scalar.ori %op, %up : i1
+      %p = scalar.ori %p0, %tp : i1
+      %wait = scalar.andi %p, %stream : i1
+      %full0 = scalar.ori %o, %u : i1
+      %disambiguated = scalar.cmpi eq, %p0, %false : i1
+      %tool_ready = scalar.andi %t, %disambiguated : i1
+      %full = scalar.ori %full0, %tool_ready : i1
+      %valid = scalar.ori %full, %wait : i1
+      func.call @text.output_check(%valid) : (i1)
+      %already = scalar.cmpi ne, %seen, %zero : i64
+      %repeated = scalar.andi %already, %o : i1
+      %unique = scalar.cmpi eq, %repeated, %false : i1
+      func.call @text.output_check(%unique) : (i1)
+      // O/U take precedence over their common short tool prefix. Hold proper
+      // prefixes until a recipient is known; park T untouched for parse_tools.
+      %consume = scalar.ori %o, %u : i1
+      %marker = scf.select %o, %open, %content_entry : buffer
+      %length = buffer.length %marker
+      %finish = index.add %start, %length : offset
+      %end = scf.select %consume, %finish, %start : offset
+      %r = scalar.ori %three, %seenmask : i64
+      %mode = scf.select %o, %r, %one : i64
+      %next = scf.select %consume, %mode, %six : i64
+      scf.yield %zero, %end, %next : i64, offset, i64
+    } else {
+      %mode = scf.select %content, %one, %two : i64
+      %k0, %e0, %s0 = func.call @output_stream.scan(%response, %start, %mode, %phase, %empty, %close) : (buffer, offset, i64, i32, buffer, buffer) -> (i64, offset, i64)
+      %closed = scalar.cmpi eq, %s0, %five : i64
+      %empty_reason = scalar.andi %closed, %first_reason : i1
+      %nonempty_reason = scalar.cmpi eq, %empty_reason, %false : i1
+      func.call @text.output_check(%nonempty_reason) : (i1)
+      %s1 = scf.select %closed, %seven, %s0 : i64
+      scf.yield %k0, %e0, %s1 : i64, offset, i64
+    }
+    scf.yield %k, %e, %s : i64, offset, i64
+  }
+  %metadata = scalar.andi %state, %metamask : i64
+  %packed = scalar.ori %metadata, %local : i64
+  %advanced = index.cmp ne, %end, %start : offset
+  %next = scf.select %advanced, %packed, %state : i64
+  %end64 = index.cast %end : offset to i64
+  func.return %kind, %previous, %end64, %next : i64, i64, i64, i64
+}

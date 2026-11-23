@@ -124,6 +124,12 @@ struct TextFormatPart {
 struct TextTaggedFormat {
   std::string before_name, after_name, after_arguments;
   std::string before_key, after_key, after_value;
+  // Exact literal separators before echoes of the same direct function name.
+  std::vector<std::string> name_echoes;
+  // Source-owned message framing, present only on the closed message grammar.
+  std::string restore_header, intermediate_suffix, final_suffix;
+  // Package token binding proves the entire final suffix is the runtime EOS.
+  bool final_is_terminal = false;
   TextValueCodec value_codec;
 };
 
@@ -163,6 +169,11 @@ struct TextFormatAlternative {
   std::string reasoning_after_open;
   std::string reasoning_before_close;
   std::string reasoning_after_close;
+  // A source-owned optional reasoning message followed by an answer/tool
+  // message. The common header is assistant_header; entry markers are its
+  // residuals, independent of the selected generation prefix.
+  bool reasoning_message = false;
+  std::string content_entry;
   TextToolFormat tools;
   // Source history contains a bare JSON function record, which alone cannot
   // distinguish model-emitted calls from ordinary JSON content. The request

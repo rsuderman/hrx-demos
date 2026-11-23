@@ -72,8 +72,9 @@ bool RecipeBuilder::RetainMacroDeclarations(Template *out, std::string *error) {
 bool RecipeBuilder::BuildTurn(
     const std::vector<TextFormatPart> &parts,
     const std::vector<TextFormatPart> &first_call_prefix, Template *out,
-    std::string *error) {
+    std::string *error, std::string_view last_call_suffix) {
   turn_ = true;
+  last_call_suffix_ = last_call_suffix;
   first_call_prefix_ = &first_call_prefix;
   Bind({}, &out->body);
   return Parts(parts, {}, &out->body, error) &&
@@ -252,6 +253,12 @@ bool RecipeBuilder::Parts(const std::vector<TextFormatPart> &parts,
         fragment.kind = Node::Kind::Output;
         fragment.expression = MakeName(formatted_tools_);
         node.body.push_back(std::move(fragment));
+        if (!last_call_suffix_.empty()) {
+          Node suffix;
+          suffix.kind = Node::Kind::Text;
+          suffix.text = std::string(last_call_suffix_);
+          node.body.push_back(std::move(suffix));
+        }
         break;
       }
       if (continuation_) {

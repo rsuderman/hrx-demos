@@ -1145,10 +1145,21 @@ bool internal::EmitTextTurnControls(
           "a401 complete_text receives formatted calls, not call-list count, records or representation",
           diagnostic);
     TurnParts prefix, body;
-    if (!format.tools.call_body.empty() &&
-        !TurnSplitCall(
-            TurnSimplifyParts(format.tools.call_body, analysis, guards),
-            analysis, &prefix, &body))
+    auto call_body = format.tools.call_body;
+    const auto &message_calls = format.tools.tagged;
+    if (!message_calls.restore_header.empty()) {
+      // Analysis proved the terminal call-owned last choice. Move its final
+      // literal to completion and its intermediate literal before ordinal>0.
+      // The remaining formatter still rejects every other unavailable input.
+      if (call_body.empty() || call_body.back().capture != TextCapture::Choice)
+        return Fail(source, name, Offset(format),
+                    "message call ending lost its analyzed source choice",
+                    diagnostic);
+      call_body.pop_back();
+    }
+    if (!call_body.empty() &&
+        !TurnSplitCall(TurnSimplifyParts(call_body, analysis, guards), analysis,
+                       &prefix, &body))
       return Fail(
           source, name, Offset(format),
           "a401 render_tool cannot factor source call arms with different records",
@@ -1169,7 +1180,8 @@ bool internal::EmitTextTurnControls(
     RecipeBuilder turn_builder(analysis, source);
     Template turn_ast;
     std::string error;
-    if (!turn_builder.BuildTurn(pattern, first_prefix, &turn_ast, &error))
+    if (!turn_builder.BuildTurn(pattern, first_prefix, &turn_ast, &error,
+                                message_calls.final_suffix))
       return Fail(source, name, Offset(format), error, diagnostic);
     GeneratedTemplate turn;
     if (!CompileTemplateRenderer(source, name, turn_ast, &turn, diagnostic,
@@ -1194,6 +1206,12 @@ bool internal::EmitTextTurnControls(
                                  1);
       }
       auto following = TurnSimplifyParts(prefix, analysis, guards, false);
+      if (!message_calls.restore_header.empty()) {
+        TextFormatPart separator;
+        separator.capture = TextCapture::Literal;
+        separator.literal = message_calls.intermediate_suffix;
+        following.insert(following.begin(), std::move(separator));
+      }
       if (TurnForbiddenFormatter(following, analysis) ||
           TurnForbiddenFormatter(body, analysis) ||
           TurnAmbiguousArgumentLast(following, analysis) ||
@@ -1294,8 +1312,18 @@ bool internal::EmitTextTurnControls(
   }
   GeneratedTemplate reflow;
   Template reflow_ast;
-  if (!TurnReflow(unit, analysis, &reflow_ast, diagnostic))
-    return false;
+  if (allow_terminal_reuse) {
+    if (!TurnReflow(unit, analysis, &reflow_ast, diagnostic))
+      return false;
+  } else {
+    // This slice computes only the prior-reflow bit used by reusable
+    // completion admission. With reuse already disabled, neither evaluating
+    // history again nor requiring its snapshot machinery can affect a result.
+    Node unchanged;
+    unchanged.kind = Node::Kind::Text;
+    unchanged.text = "0";
+    reflow_ast.body.push_back(std::move(unchanged));
+  }
   if (!CompileTemplateRenderer(source, name, reflow_ast, &reflow, diagnostic,
                                "_prior_reflow"))
     return false;

@@ -4125,6 +4125,188 @@ TEST(TextFormatAnalysisTest, DefaultFactsCannotEraseEagerEffects) {
   }
 }
 
+TEST(TextFormatAnalysisTest, ForwardLowerPreservesHistoryAndContinuedUser) {
+  for (const bool macro : {false, true}) {
+    SCOPED_TRACE(macro ? "macro condition" : "direct condition");
+    const std::string source =
+        "{% macro render(t) %}{{ t }}{% endmacro %}"
+        "{% macro folded(t) %}{{ t|lower }}{% endmacro %}"
+        "{% for m in messages %}{% if m.role=='system' %}"
+        "{% set text=render(m.content)|replace('EFFORT','STRENGTH') %}"
+        "<S>{{ text }}{% if 'strength' not in " +
+        std::string(macro ? "folded(text)" : "(text|lower)") +
+        " %}!{% endif %}</S>"
+        "{% elif m.role=='user' %}<U>{{ m.content|lower }}</U>"
+        "{% else %}<A>{{ m.content }}</A>{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}<A>{% endif %}";
+    TextFormatAnalysis analysis;
+    TextUserContinuation continuation;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "forward-lower.jinja", {}, &analysis,
+                                  &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(AnalyzeUserContinuation(source, "forward-lower.jinja", {},
+                                        analysis, &continuation, &diagnostic))
+        << diagnostic.message;
+    hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+    Template recipe;
+    std::string error;
+    ASSERT_TRUE(builder.BuildContinuation(continuation, &recipe, &error))
+        << error;
+    GeneratedTemplate full, continued;
+    ASSERT_TRUE(
+        CompileTemplate(source, "forward-lower.jinja", &full, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(CompileTemplateRenderer(source, "forward-lower.jinja", recipe,
+                                        &continued, &diagnostic))
+        << diagnostic.message;
+    for (const bool bytecode : {false, true}) {
+      auto renderer = PrepareProduct(full, bytecode);
+      auto user = PrepareProduct(continued, bytecode);
+      auto adaptation =
+          PrepareSelection(source, analysis.adaptation_selector_template,
+                           bytecode, TemplateSelectorKind::Adaptation);
+      ASSERT_NE(renderer, nullptr);
+      ASSERT_NE(user, nullptr);
+      ASSERT_NE(adaptation, nullptr);
+      for (const auto &system :
+           {std::string("Reasoning EFFORT: HIGH"), std::string(u8"Résumé")}) {
+        const auto environment =
+            "{\"messages\":[{\"role\":\"system\",\"content\":" + Quote(system) +
+            "},{\"role\":\"user\",\"content\":\"É Mixed\"},"
+            "{\"role\":\"assistant\",\"content\":\"É RAW\"}],"
+            "\"add_generation_prompt\":true}";
+        std::string rendered;
+        ASSERT_TRUE(renderer->Render(environment, &rendered, &error)) << error;
+        EXPECT_EQ(rendered,
+                  (system == "Reasoning EFFORT: HIGH"
+                       ? std::string("<S>Reasoning STRENGTH: HIGH</S>")
+                       : std::string(u8"<S>Résumé!</S>")) +
+                      u8"<U>é mixed</U><A>É RAW</A><A>");
+      }
+      std::string rendered;
+      ASSERT_TRUE(
+          user->Render("{" + Quote(continuation.text_binding) + ":\"É Mixed\"}",
+                       &rendered, &error))
+          << error;
+      EXPECT_EQ(rendered, u8"<U>é mixed</U><A>");
+      const std::string record =
+          R"({"role":"user","content":[{"type":"text","text":"É Mixed"}]})";
+      const auto environment =
+          "{\"messages\":[" + record + "],\"add_generation_prompt\":true}";
+      int64_t bits = -1, mode = -1;
+      ASSERT_TRUE(
+          Select(*adaptation,
+                 WorkerEnvironment(analysis, environment, record, 0, "null", 0),
+                 &bits, &mode));
+      TextAdaptation facts;
+      ASSERT_TRUE(DecodeTextAdaptation(bits, &facts));
+      EXPECT_TRUE(facts.content_observes_representation);
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, SeparateReasoningMessageKeepsSourceFrames) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role=='assistant' %}"
+      "{% if m.reasoning_content %}Header{ponder}{{ m.reasoning_content }}{done}{% endif %}"
+      "Header{answer}{{ m.content }}{turn}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}Header{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "message-frames.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  // Both original add_generation_prompt routes retain the same canonical
+  // frame; their residual stream starts differ.
+  ASSERT_EQ(analysis.alternatives.size(), 2u);
+  std::set<std::string> prefixes;
+  for (const auto &format : analysis.alternatives) {
+    EXPECT_TRUE(format.reasoning_message);
+    EXPECT_EQ(format.assistant_header, "Header");
+    EXPECT_EQ(format.reasoning_open, "{ponder}");
+    EXPECT_EQ(format.reasoning_close, "{done}");
+    EXPECT_EQ(format.content_entry, "{answer}");
+    EXPECT_TRUE(format.reasoning_after_close.empty());
+    EXPECT_EQ(format.startup_mode, TextStartupMode::ReasoningMayOpen);
+    prefixes.insert(format.generation_prefix);
+  }
+  EXPECT_EQ(prefixes, (std::set<std::string>{"", "Header"}));
+  const auto &format = analysis.alternatives.front();
+  auto repeated_header = source;
+  for (size_t at = 0;
+       (at = repeated_header.find("Header", at)) != std::string::npos;) {
+    repeated_header.replace(at, 6, "{ponder}Header{done}");
+    at += std::string("{ponder}Header{done}").size();
+  }
+  TextFormatAnalysis renamed;
+  ASSERT_TRUE(AnalyzeTextFormat(repeated_header, "message-header.jinja", {},
+                                &renamed, &diagnostic))
+      << diagnostic.message;
+  for (const auto &item : renamed.alternatives) {
+    EXPECT_EQ(item.assistant_header, "{ponder}Header{done}");
+    EXPECT_EQ(item.reasoning_open, "{ponder}");
+    EXPECT_EQ(item.reasoning_close, "{done}");
+  }
+  for (const std::string &extra :
+       {std::string("{{ m.reasoning_content }}"),
+        std::string("{% if m.reasoning_content %}Header{ponder}"
+                    "{{ m.reasoning_content }}{done}{% endif %}")}) {
+    auto invalid = source;
+    const auto at = invalid.find("{% if m.reasoning_content %}");
+    invalid.insert(at, extra);
+    TextFormatAnalysis rejected;
+    EXPECT_FALSE(AnalyzeTextFormat(invalid, "repeated-reason.jinja", {},
+                                   &rejected, &diagnostic));
+  }
+  hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+  Template recipe;
+  std::string error;
+  ASSERT_TRUE(builder.BuildTurn(format.assistant_pattern, {}, &recipe, &error))
+      << error;
+  GeneratedTemplate original, turn;
+  ASSERT_TRUE(
+      CompileTemplate(source, "message-frames.jinja", &original, &diagnostic))
+      << diagnostic.message;
+  ASSERT_TRUE(CompileTemplateRenderer(source, "message-frames.jinja", recipe,
+                                      &turn, &diagnostic))
+      << diagnostic.message;
+  for (bool bc : {false, true}) {
+    auto renderer = PrepareProduct(original, bc);
+    auto completed = PrepareProduct(turn, bc);
+    ASSERT_NE(renderer, nullptr);
+    ASSERT_NE(completed, nullptr);
+    for (const auto &reason : {std::string(), std::string(u8"Réfléchir")}) {
+      const auto record = "{\"role\":\"assistant\",\"content\":\"Answer\","
+                          "\"reasoning_content\":" +
+                          Quote(reason) + "}";
+      const auto environment =
+          "{\"messages\":[" + record + "],\"add_generation_prompt\":false," +
+          Quote(builder.assistant_binding()) + ":" + record + "}";
+      std::string expected, actual;
+      ASSERT_TRUE(renderer->Render(environment, &expected, &error)) << error;
+      ASSERT_TRUE(completed->Render(environment, &actual, &error)) << error;
+      EXPECT_EQ(actual, expected);
+      EXPECT_EQ(actual,
+                (reason.empty() ? std::string()
+                                : "Header{ponder}" + reason + "{done}") +
+                    "Header{answer}Answer{turn}");
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, AssistantLowerStillNeedsAnOutputContract) {
+  for (const auto &filter : {"lower", "lower('unused')", "lower(flag=true)"}) {
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(
+        AnalyzeTextFormat(Frame("{{ m.content|" + std::string(filter) + " }}"),
+                          "assistant-lower.jinja", {}, &analysis, &diagnostic));
+    EXPECT_EQ(diagnostic.message,
+              "unsupported payload filter in format analysis: lower");
+  }
+}
+
 TEST(TextFormatAnalysisTest, HistoricalReplaceKeepsProjectionAndAssistantRaw) {
   const auto source = ForwardReplaceSource();
   TextFormatAnalysis analysis;

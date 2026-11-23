@@ -19,7 +19,8 @@ public:
                          jinja::Template *out, std::string *error);
   bool BuildTurn(const std::vector<analysis::TextFormatPart> &parts,
                  const std::vector<analysis::TextFormatPart> &first_call_prefix,
-                 jinja::Template *out, std::string *error);
+                 jinja::Template *out, std::string *error,
+                 std::string_view last_call_suffix = {});
   bool BuildCall(const std::vector<analysis::TextFormatPart> &parts,
                  jinja::Template *out, std::string *error);
   const std::string &assistant_binding() const { return assistant_; }
@@ -49,6 +50,7 @@ private:
   bool turn_ = false;
   bool native_call_ = false;
   const std::vector<analysis::TextFormatPart> *first_call_prefix_ = nullptr;
+  std::string_view last_call_suffix_;
   std::string_view source_;
   std::string assistant_;
   std::string formatted_tools_;

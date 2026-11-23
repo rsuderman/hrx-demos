@@ -366,3 +366,42 @@ func.def public @output_tagged.cdata_scalar(%schemas: buffer, %name: buffer, %ke
   func.call @text.output_check(%valid) : (i1)
   func.return
 }
+
+// Only a source-proved closed recipient grammar uses this prospective check.
+// The original forward/history renderer keeps every source-legal name.
+func.def public @output_tagged.check_recipients(%environment: buffer, %prefix: buffer, %after_name: buffer, %reason: buffer, %content: buffer) {
+  %tools_key = buffer.constant utf8("tools") : buffer
+  %function_key = buffer.constant utf8("function") : buffer
+  %name_key = buffer.constant utf8("name") : buffer
+  %zero64 = scalar.constant 0 : i64
+  %array = scalar.constant 3 : i64
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %false = scalar.constant false : i1
+  %empty = buffer.constant utf8("") : buffer
+  %tools, %kind, %found = func.call @text.lookup(%environment, %tools_key) : (buffer, buffer) -> (buffer, i64, i1)
+  %is_array = scalar.cmpi eq, %kind, %array : i64
+  %present = scalar.andi %found, %is_array : i1
+  scf.if %present {
+    %records, %type, %count = func.call @members(%tools) : (buffer) -> (buffer, i32, i64)
+    %bounded = scalar.assume %count [range(%count, 0, 2147483647)] : i64
+    %extent = index.cast %bounded : i64 to index
+    %fields = buffer.view %records[%origin] : buffer -> view<[%extent]x5xi64>
+    scf.for %i = [%zero to %extent step %one] {
+      %begin = view.load %fields[%i, 2] : view<[%extent]x5xi64> -> i64
+      %length = view.load %fields[%i, 3] : view<[%extent]x5xi64> -> i64
+      %row = func.call @text.range(%tools, %begin, %length) : (buffer, i64, i64) -> (buffer)
+      %function, %function_kind, %has_function = func.call @text.lookup(%row, %function_key) : (buffer, buffer) -> (buffer, i64, i1)
+      %schema = scf.select %has_function, %function, %row : buffer
+      %name, %has_name = func.call @text.string(%schema, %name_key) : (buffer, buffer) -> (buffer, i1)
+      %entry = func.call @text.join8(%prefix, %name, %after_name, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+      %r = func.call @text.at(%entry, %origin, %reason) : (buffer, offset, buffer) -> (i1)
+      %c = func.call @text.at(%entry, %origin, %content) : (buffer, offset, buffer) -> (i1)
+      %collision = scalar.ori %r, %c : i1
+      %allowed = scalar.cmpi eq, %collision, %false : i1
+      func.call @text.output_check(%allowed) : (i1)
+    }
+  }
+  func.return
+}

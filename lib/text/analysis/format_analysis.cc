@@ -533,9 +533,48 @@ bool TaggedSteps(const Parts &parts, const TextFormatAnalysis &analysis,
 
 bool DescribeTagged(const TextToolFormat &tools,
                     const TextFormatAnalysis &analysis, TextTaggedFormat *out,
-                    std::string *error) {
+                    std::string *error, std::string_view header = {}) {
+  auto body = tools.call_body;
+  if (!header.empty()) {
+    if (body.empty() || body.back().capture != TextCapture::Choice) {
+      *error = "message calls require a terminal last-call literal choice";
+      return false;
+    }
+    const auto &ending = body.back();
+    auto predicate = ending.predicate;
+    bool invert = false;
+    if (predicate.kind == Expr::Kind::Unary && predicate.text == "not" &&
+        predicate.args.size() == 1) {
+      invert = true;
+      predicate = predicate.args.front();
+    }
+    const auto binding = analysis.predicate_bindings.find(predicate.text);
+    if (predicate.kind != Expr::Kind::Name ||
+        binding == analysis.predicate_bindings.end() ||
+        binding->second != TextCapture::RepeatLast || ending.HasBodyError() ||
+        ending.HasOtherwiseError()) {
+      *error = "message call ending must depend only on its call's last fact";
+      return false;
+    }
+    auto literal = [](const Parts &parts, std::string *bytes) {
+      for (const auto &part : parts) {
+        if (part.capture != TextCapture::Literal)
+          return false;
+        *bytes += part.literal;
+      }
+      return !bytes->empty();
+    };
+    if (!literal(invert ? ending.body : ending.otherwise,
+                 &out->intermediate_suffix) ||
+        !literal(invert ? ending.otherwise : ending.body, &out->final_suffix)) {
+      *error = "message call endings require nonempty literal arms";
+      return false;
+    }
+    out->restore_header = std::string(header);
+    body.pop_back();
+  }
   std::vector<TaggedStep> call;
-  if (!TaggedSteps(tools.call_body, analysis, tools.open, &call, error))
+  if (!TaggedSteps(body, analysis, tools.open, &call, error))
     return false;
   const TaggedStep *name = nullptr, *repeat = nullptr;
   int position = 0;
@@ -543,6 +582,10 @@ bool DescribeTagged(const TextToolFormat &tools,
     if (step.capture == TextCapture::FunctionName && position == 0) {
       name = &step;
       position = 1;
+    } else if (step.capture == TextCapture::FunctionName && position == 1 &&
+               !header.empty() && !out->after_name.empty()) {
+      out->name_echoes.push_back(std::move(out->after_name));
+      out->after_name.clear();
     } else if (step.capture == TextCapture::RepeatArguments && position == 1) {
       repeat = &step;
       position = 2;
@@ -561,7 +604,11 @@ bool DescribeTagged(const TextToolFormat &tools,
     return false;
   }
   out->before_name = std::string(TrimTaggedLeft(out->before_name));
-  if (out->before_name.substr(0, tools.open.size()) != tools.open) {
+  const auto entry = std::string(header) + tools.open;
+  if (out->before_name.substr(0, entry.size()) != entry ||
+      (!header.empty() &&
+       (out->before_name != entry || out->name_echoes.empty() ||
+        out->after_name.empty()))) {
     *error = "tagged call does not begin at its selected tool entry";
     return false;
   }
@@ -1377,7 +1424,13 @@ public:
           continue;
         auto format = body_formats[id];
         TextStartupMode mode = TextStartupMode::Content;
-        if (!prefix.empty() && !format.reasoning_open.empty()) {
+        if (format.reasoning_message) {
+          if (!prefix.empty() && prefix != format.assistant_header)
+            return Fail(
+                0,
+                "message generation prefix does not match its source header");
+          mode = TextStartupMode::ReasoningMayOpen;
+        } else if (!prefix.empty() && !format.reasoning_open.empty()) {
           if (prefix.find(format.reasoning_close) != std::string::npos &&
               !format.reasoning_close.empty())
             mode = TextStartupMode::Content;
@@ -1577,7 +1630,10 @@ private:
           format.tools.kind != TextToolKind::TaggedKeyValue)
         continue;
       std::string error;
-      if (!DescribeTagged(format.tools, *result, &format.tools.tagged, &error))
+      if (!DescribeTagged(format.tools, *result, &format.tools.tagged, &error,
+                          format.reasoning_message
+                              ? std::string_view(format.assistant_header)
+                              : std::string_view()))
         return Fail(format.evidence.empty() ? 0 : format.evidence[0].begin,
                     std::move(error));
     }
@@ -1637,6 +1693,15 @@ private:
       if (format.tools.kind == TextToolKind::JsonEnvelope &&
           !format.tools.json_argument_wire)
         return Fail(offset, "JSON arguments lack a qualified source capture");
+      const auto &tagged = format.tools.tagged;
+      if (!tagged.restore_header.empty() &&
+          (tagged.name_echoes.empty() ||
+           tagged.name_echoes.front().size() + format.tools.open.size() <
+               std::max(format.reasoning_open.size(),
+                        format.content_entry.size()) ||
+           prefix_conflict(tagged.intermediate_suffix, tagged.final_suffix)))
+        return Fail(offset,
+                    "message call recipients/endings lack bounded distinction");
       if (format.reasoning_open.empty() != format.reasoning_close.empty())
         return Fail(offset,
                     "reasoning output requires both source-qualified markers");
@@ -1646,8 +1711,12 @@ private:
            format.tools.arguments_field.empty()))
         return Fail(offset,
                     "JSON calls require nonempty envelope and member names");
-      if (prefix_conflict(format.tools.open, format.reasoning_close) ||
-          prefix_conflict(format.tools.open, format.reasoning_open) ||
+      if ((format.reasoning_message &&
+           (format.assistant_header.empty() || format.content_entry.empty() ||
+            prefix_conflict(format.content_entry, format.reasoning_open))) ||
+          prefix_conflict(format.tools.open, format.reasoning_close) ||
+          (!format.reasoning_message &&
+           prefix_conflict(format.tools.open, format.reasoning_open)) ||
           prefix_conflict(format.reasoning_open, format.reasoning_close))
         return Fail(offset,
                     "output marker prefixes require an unambiguous priority");
@@ -4926,8 +4995,12 @@ private:
                                 expr.keywords[1] == "attribute" &&
                                 expr.args[1].kind == Expr::Kind::String &&
                                 expr.args[1].text == "type";
+      const bool forward_lower =
+          expr.text == "lower" && expr.args.size() == 1 &&
+          std::none_of(expr.keywords.begin(), expr.keywords.end(),
+                       [](const auto &keyword) { return !keyword.empty(); });
       const bool forward_transform =
-          (expr.text == "replace" || forward_sort) &&
+          (expr.text == "replace" || forward_sort || forward_lower) &&
           subject.origin == Origin::Content &&
           (projection_mode_ || context.continued_user);
       if (expr.text != "trim" && expr.text != "lstrip" &&
@@ -4948,9 +5021,10 @@ private:
       for (size_t i = forward_transform ? 1 : 0; i < rebuilt.args.size(); ++i)
         rebuilt.args[i] = Resolve(expr.args[i], path, context).expression;
       if (forward_transform) {
-        // A projection-irrelevant assignment may lose the result's Content
-        // origin before a later loop. The eager sort itself observes it.
-        if (forward_sort && projection_mode_)
+        // Sorting reads the original collection; lower stringifies its
+        // original representation. Observe these eager producers before an
+        // assignment can lose Content provenance.
+        if ((forward_sort || forward_lower) && projection_mode_)
           ObserveProjection(2, path);
         return TransformedPayload(std::move(subject), std::move(rebuilt), expr);
       }
@@ -8105,6 +8179,95 @@ private:
     *out += yes;
     return true;
   }
+  bool DescribeReasoningMessage(const Parts &parts,
+                                TextFormatAlternative *out) {
+    // Use the source's own neutral generation header, never a guessed common
+    // byte prefix of recipient names. Competing headers are not this shape.
+    std::string header;
+    for (const auto &generation : generations_) {
+      std::string candidate;
+      if (!LiteralText(generation.parts, &candidate))
+        return false;
+      if (candidate.empty())
+        continue;
+      if (!header.empty() && header != candidate)
+        return false;
+      header = std::move(candidate);
+    }
+    if (header.empty())
+      return false;
+    const TextFormatPart *region = nullptr;
+    std::string open, close;
+    for (const auto &part : parts) {
+      if (part.capture == TextCapture::Reasoning)
+        return false;
+      if (!HasCapture(part.body, TextCapture::Reasoning) &&
+          !HasCapture(part.otherwise, TextCapture::Reasoning))
+        continue;
+      if (region || part.capture != TextCapture::Choice ||
+          part.HasBodyError() || part.HasOtherwiseError())
+        return false;
+      const Expr *predicate = &part.predicate;
+      bool positive = true;
+      if (predicate->kind == Expr::Kind::Unary && predicate->text == "not" &&
+          predicate->args.size() == 1) {
+        positive = false;
+        predicate = &predicate->args.front();
+      }
+      const auto binding = predicate_bindings_.find(predicate->text);
+      if (predicate->kind != Expr::Kind::Name ||
+          binding == predicate_bindings_.end() ||
+          binding->second != TextCapture::Reasoning)
+        return false;
+      const auto &body = positive ? part.body : part.otherwise;
+      const auto &empty = positive ? part.otherwise : part.body;
+      if (!empty.empty())
+        return false;
+      bool captured = false;
+      std::string before;
+      for (const auto &item : body) {
+        if (item.capture == TextCapture::Literal)
+          (captured ? close : before) += item.literal;
+        else if (item.capture == TextCapture::Reasoning && !captured)
+          captured = true;
+        else
+          return false;
+      }
+      if (!captured || before.size() <= header.size() || close.empty() ||
+          before.compare(0, header.size(), header) != 0)
+        return false;
+      open = before.substr(header.size());
+      region = &part;
+    }
+    if (!region)
+      return false;
+    // There is one optional reasoning emission, not a region inside a call
+    // repetition or an additional semantic prefix to discard.
+    for (const auto &part : parts) {
+      if (&part == region)
+        break;
+      std::string literal;
+      if (part.capture == TextCapture::Literal)
+        literal = part.literal;
+      else if ((part.capture != TextCapture::Choice &&
+                part.capture != TextCapture::RepeatCalls &&
+                part.capture != TextCapture::RepeatArguments) ||
+               !SuccessfulLiteral(part, &literal))
+        return false;
+      if (!literal.empty())
+        return false;
+    }
+    const auto content = Before(parts, TextCapture::Content);
+    if (content.size() <= header.size() ||
+        content.compare(0, header.size(), header) != 0)
+      return false;
+    out->reasoning_message = true;
+    out->assistant_header = std::move(header);
+    out->content_entry = content.substr(out->assistant_header.size());
+    out->reasoning_open = std::move(open);
+    out->reasoning_close = std::move(close);
+    return true;
+  }
   bool Describe(const Parts &parts, TextFormatAlternative *out) {
     out->assistant_pattern = parts;
     auto evidence = [&](auto &&self, const Parts &items) -> void {
@@ -8141,21 +8304,26 @@ private:
       const auto after = After(parts, TextCapture::Reasoning);
       out->reasoning_close = FirstClose(after);
       out->reasoning_open = ReasoningOpen(before, out->reasoning_close);
-      if (out->reasoning_open.empty() || out->reasoning_close.empty())
-        return Fail(reason->source.begin,
-                    "reasoning capture lacks a bounded literal frame");
-      const auto open_at = before.rfind(out->reasoning_open);
-      reasoning_header = before.substr(0, open_at);
-      out->reasoning_after_open =
-          before.substr(open_at + out->reasoning_open.size());
-      const auto close_at = after.find(out->reasoning_close);
-      out->reasoning_before_close = after.substr(0, close_at);
-      out->reasoning_after_close =
-          after.substr(close_at + out->reasoning_close.size());
+      if (out->reasoning_open.empty() || out->reasoning_close.empty()) {
+        if (!DescribeReasoningMessage(parts, out))
+          return Fail(reason->source.begin,
+                      "reasoning capture lacks a bounded literal frame");
+        reasoning_header = out->assistant_header;
+      } else {
+        const auto open_at = before.rfind(out->reasoning_open);
+        reasoning_header = before.substr(0, open_at);
+        out->reasoning_after_open =
+            before.substr(open_at + out->reasoning_open.size());
+        const auto close_at = after.find(out->reasoning_close);
+        out->reasoning_before_close = after.substr(0, close_at);
+        out->reasoning_after_close =
+            after.substr(close_at + out->reasoning_close.size());
+      }
     }
     // The header ends at the first semantic body transition. Keep frame bytes
     // separate from markers: the final turn token is not a tool delimiter.
-    std::string leading = Leading(parts);
+    std::string leading =
+        out->reasoning_message ? out->assistant_header : Leading(parts);
     if (reasoning_header) {
       // The source range before the complete reasoning-open delimiter is
       // frame data. A common byte prefix of open/close marker alternatives
@@ -8166,7 +8334,7 @@ private:
         ++common;
       leading.resize(common);
     }
-    if (!out->reasoning_open.empty()) {
+    if (!out->reasoning_message && !out->reasoning_open.empty()) {
       const auto at = leading.find(out->reasoning_open);
       if (at != std::string::npos)
         leading.resize(at);
@@ -8338,6 +8506,27 @@ private:
       out->evidence.push_back(calls->source);
       return true;
     }
+    if (out->reasoning_message) {
+      const auto &header = out->assistant_header;
+      if (name_before.size() <= header.size() ||
+          name_before.compare(0, header.size(), header) != 0 ||
+          calls->body.size() < 2 ||
+          calls->body.back().capture != TextCapture::Choice ||
+          calls->body[calls->body.size() - 2].capture != TextCapture::Literal)
+        return Fail(calls->source.begin,
+                    "message call lacks its source-owned header/closing frame");
+      const auto &tail = calls->body[calls->body.size() - 2].literal;
+      const auto close = tail.rfind("</");
+      const auto end = tail.find('>', close);
+      if (close == std::string::npos || end == std::string::npos)
+        return Fail(calls->source.begin,
+                    "message call lacks a bounded tagged body close");
+      out->tools.open = name_before.substr(header.size());
+      out->tools.close = tail.substr(close, end - close + 1);
+      out->tools.kind = TextToolKind::TaggedNamed;
+      out->evidence.push_back(calls->source);
+      return true;
+    }
     const auto envelope_at = name_before.find('<');
     if (envelope_at == std::string::npos) {
       // Plain history may contain bare JSON. Its presence does not prove an
@@ -8494,11 +8683,17 @@ private:
       to->reasoning_after_open = from.reasoning_after_open;
       to->reasoning_before_close = from.reasoning_before_close;
       to->reasoning_after_close = from.reasoning_after_close;
+      to->reasoning_message = from.reasoning_message;
+      to->content_entry = from.content_entry;
       if (!from.reasoning_open.empty())
         to->assistant_pattern = from.assistant_pattern;
     } else if (!from.reasoning_open.empty() &&
                (to->reasoning_open != from.reasoning_open ||
-                to->reasoning_close != from.reasoning_close)) {
+                to->reasoning_close != from.reasoning_close ||
+                to->reasoning_message != from.reasoning_message ||
+                ((to->reasoning_message || from.reasoning_message) &&
+                 (to->assistant_header != from.assistant_header ||
+                  to->content_entry != from.content_entry)))) {
       return Fail(
           from.evidence.empty() ? 0 : from.evidence[0].begin,
           "future-dependent reasoning frames are not structurally unique");

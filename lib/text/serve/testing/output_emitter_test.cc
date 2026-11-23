@@ -54,6 +54,7 @@ std::string Required(const char *name) {
 struct OutputFixture : GeneratedTemplate {
   std::string original_source, response, prompt_suffix, frame_suffix, header;
   bool native_tools = false, exact_prompt = false;
+  std::vector<std::string> additional_terminals;
 };
 
 // This wrapper packages actual scanner results through PreparedTemplate's one
@@ -161,9 +162,20 @@ func.def public @test.decode(%response: buffer) -> (buffer) {
 // specialization witnesses. Keep bytes raw so incomplete UTF8 reaches the
 // scanner.
 GeneratedTemplate RuntimeScanner(std::string_view open, std::string_view close,
-                                 std::string_view tool) {
-  auto product = Scanner(open, close, tool, 0, 0, 0, 0, 0, 0);
+                                 std::string_view tool,
+                                 std::string_view header = {},
+                                 std::string_view content_entry = {}) {
+  auto product = Scanner(open, close, tool, 0, 0, 0, 0, 0, 0,
+                         header.empty() ? "\n" : header,
+                         header.empty() ? "\n\n" : content_entry);
   auto &source = product.source;
+  if (!header.empty()) {
+    const std::string symbol = "@text.output_scan";
+    for (size_t at = 0; (at = source.find(symbol, at)) != std::string::npos;) {
+      source.replace(at, symbol.size(), symbol + "_message");
+      at += symbol.size() + 8;
+    }
+  }
   const std::string signature = "@test.scan(%response: buffer) -> (buffer) {";
   source.replace(source.find(signature), signature.size(),
                  R"(@test.scan(%input: buffer) -> (buffer) {
@@ -424,6 +436,11 @@ func.def public @test.output_callbacks(%request: buffer) -> (buffer) {
   out->response = response;
   out->frame_suffix = analysis.alternatives.front().frame_suffix;
   out->header = analysis.alternatives.front().assistant_header;
+  const auto &tagged = analysis.alternatives.front().tools.tagged;
+  if (!tagged.restore_header.empty()) {
+    out->frame_suffix = tagged.final_suffix;
+    out->additional_terminals = {tagged.intermediate_suffix};
+  }
   out->native_tools =
       std::any_of(analysis.alternatives.begin(), analysis.alternatives.end(),
                   [](const auto &format) {
@@ -565,12 +582,15 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
     number(bytes, value.size(), 8);
     bytes += value;
   };
-  const std::vector<std::string> pieces{"a",
-                                        "<|fixture_bos|>",
-                                        "<|fixture_end|>",
-                                        "<|fixture_message|>",
-                                        fixture.frame_suffix,
-                                        fixture.header};
+  std::vector<std::string> pieces{"a",
+                                  "<|fixture_bos|>",
+                                  "<|fixture_end|>",
+                                  "<|fixture_message|>",
+                                  fixture.frame_suffix,
+                                  fixture.header};
+  for (const auto &terminal : fixture.additional_terminals)
+    if (std::find(pieces.begin(), pieces.end(), terminal) == pieces.end())
+      pieces.push_back(terminal);
   std::string bytes = "GGUF";
   number(bytes, 3, 4);
   number(bytes, 0, 8);
@@ -1565,6 +1585,218 @@ TEST_P(OutputEmitterTest, EveryMarkerAndUtf8SplitPreservesCursorAndFinalTail) {
     }
     scan(false, 1, 1, 0, 1, 1 + codepoint.size(), 1,
          "a" + std::string(codepoint), codepoint);
+  }
+}
+
+TEST_P(OutputEmitterTest, MessageEntriesWaitAtomicallyAndPreserveState) {
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  std::unique_ptr<PreparedTemplate> scanner;
+  std::string error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(
+      RuntimeScanner(" to=thought|", "{done}", " to=", "Header", " to=answer|"),
+      root, Required("TEST_TMPDIR"), GetParam(), &scanner, &error))
+      << error;
+  constexpr int64_t facts = (int64_t{3} << 32) | 24;
+  auto scan = [&](int64_t raw, int phase, int64_t kind, int64_t end,
+                  int64_t next, std::string_view wire,
+                  std::string_view visible) {
+    Expect(*scanner,
+           ScannerInput(0, facts | raw, phase, kind, end, facts | next, wire),
+           visible);
+  };
+  struct Marker {
+    const char *bytes;
+    int64_t state, next;
+  };
+  for (const auto &m :
+       {Marker{"Header", 7, 6}, Marker{" to=thought|", 6, 35},
+        Marker{" to=answer|", 6, 1}, Marker{"{done}", 34, 39}}) {
+    const std::string_view bytes(m.bytes);
+    for (size_t n = 0; n < bytes.size(); ++n) {
+      SCOPED_TRACE(std::string(bytes) + " prefix=" + std::to_string(n));
+      scan(m.state, 0, 0, 0, m.state, bytes.substr(0, n), "");
+      // Mandatory entry/header fragments cannot become empty payload at EOF.
+      if (m.state == 6 || m.state == 7) {
+        std::string result, diagnostic;
+        EXPECT_FALSE(
+            scanner->Render(ScannerInput(0, facts | m.state, 1, 0, 0,
+                                         facts | m.state, bytes.substr(0, n)),
+                            &result, &diagnostic));
+      }
+    }
+    scan(m.state, 0, 0, bytes.size(), m.next, bytes, bytes);
+  }
+  scan(6, 0, 0, 0, 6, " to=lookup|payload", "");
+  scan(1, 0, 1, 16, 1, " to=thought|data", " to=thought|data");
+  for (const auto &wire : {" to=thought|", "wrong"}) {
+    std::string result, diagnostic;
+    EXPECT_FALSE(
+        scanner->Render(ScannerInput(0, facts | 38, 1, 0, 0, facts | 38, wire),
+                        &result, &diagnostic));
+  }
+}
+
+constexpr std::string_view kMessageToolsSource =
+    "{% for m in messages %}{% if m.role=='assistant' %}"
+    "{% if m.reasoning_content %}Header to=thought|{{ m.reasoning_content }}{done}{% endif %}"
+    "{% if m.tool_calls %}{% for c in m.tool_calls %}"
+    "Header to={{ c.function.name }}|<calls><invoke name=\"{{ c.function.name }}\">"
+    "{% for k,v in c.function.arguments.items() %}<arg name=\"{{ k }}\">{{ v | tojson }}</arg>{% endfor %}"
+    "</invoke></calls>{% if loop.last %}{turn}{% else %}{next}{% endif %}"
+    "{% endfor %}{% else %}Header to=answer|{{ m.content }}{turn}{% endif %}"
+    "{% endif %}{% endfor %}{% if add_generation_prompt %}Header{% endif %}";
+
+TEST_P(OutputEmitterTest, MessageToolNamesEndingsAndCompletionFollowSource) {
+  struct Case {
+    const char *wire, *reason, *content, *calls, *checkpoint;
+  };
+  for (
+      const auto &row :
+      {Case{" to=answer|plain", "", "plain", "[]",
+            "Header to=answer|plain{turn}"},
+       Case{
+           " to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>",
+           "", "",
+           R"([{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}])",
+           "Header to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>{turn}"},
+       Case{
+           " to=thought|why{done}Header to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>{next}Header to=g|<calls><invoke name=\"g\"><arg name=\"b\">\"yes\"</arg></invoke></calls>{turn}",
+           "why", "",
+           R"([{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}},{"type":"function","function":{"name":"g","arguments":"{\"b\":\"yes\"}"}}])",
+           "Header to=thought|why{done}Header to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>{next}Header to=g|<calls><invoke name=\"g\"><arg name=\"b\">\"yes\"</arg></invoke></calls>{turn}"}}) {
+    SCOPED_TRACE(row.wire);
+    OutputFixture fixture;
+    std::string error;
+    ASSERT_TRUE(OutputProgram(kMessageToolsSource, row.wire, &fixture, &error))
+        << error;
+    PreparedNativeOutput native;
+    for (int chunk : {0, 1}) {
+      const auto result =
+          RunNativeOutput(fixture, kXmlRequest, GetParam(), chunk, &native);
+      ASSERT_TRUE(result.has_value());
+      ASSERT_EQ(result->exit, 0) << result->error;
+      const auto report =
+          iree_make_string_view(result->output.data(), result->output.size());
+      EXPECT_EQ(JsonString(report, "content"), row.content);
+      EXPECT_EQ(JsonString(report, "reasoning_content"), row.reason);
+      EXPECT_EQ(JsonString(report, "checkpoint"), row.checkpoint);
+      Expect(fixture, kXmlRequest,
+             "{\"content\":" + JsonQuote(row.content) + ",\"reasoning\":" +
+                 JsonQuote(row.reason) + ",\"calls\":" + row.calls + "}",
+             &native);
+    }
+  }
+  for (
+      const char *wire :
+      {" to=f|<calls><invoke name=\"g\"></invoke></calls>",
+       " to=f|<calls><invoke name=\"f\"></invoke></calls>{next}",
+       " to=f|<calls><invoke name=\"f\"></invoke></calls>{turn}Header to=g|<calls><invoke name=\"g\"></invoke></calls>",
+       " to=f|<calls><invoke name=\"f\"></invoke></calls>junk"}) {
+    OutputFixture fixture;
+    std::string error;
+    ASSERT_TRUE(OutputProgram(kMessageToolsSource, wire, &fixture, &error))
+        << error;
+    const auto result = RunNativeOutput(fixture, kXmlRequest, GetParam(), 1);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_NE(result->exit, 0);
+    EXPECT_TRUE(result->output.empty());
+  }
+  // Rejection is derived from renamed source recipients, only for requested
+  // prospective calls. Ordinary noncolliding names remain admitted.
+  for (const char *name : {"thought", "answer"}) {
+    OutputFixture fixture;
+    std::string error;
+    ASSERT_TRUE(OutputProgram(kMessageToolsSource, " to=answer|plain", &fixture,
+                              &error))
+        << error;
+    const std::string request =
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":" +
+        JsonQuote(name) +
+        ",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]}";
+    const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_NE(result->exit, 0);
+    EXPECT_TRUE(result->output.empty());
+  }
+}
+
+TEST_P(OutputEmitterTest, MessageFinalLiteralCannotOmitMandatoryFraming) {
+  auto source = std::string(kMessageToolsSource);
+  const auto final_at = source.find("{% if loop.last %}{turn}");
+  ASSERT_NE(final_at, std::string::npos);
+  source.insert(final_at + std::string("{% if loop.last %}").size(),
+                "required");
+  constexpr std::string_view core =
+      " to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>";
+  for (bool complete : {false, true}) {
+    OutputFixture fixture;
+    std::string error;
+    const auto wire = std::string(core) + (complete ? "required{turn}" : "");
+    ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
+    // The actual EOS piece is only {turn}, not the longer source suffix.
+    fixture.frame_suffix = "{turn}";
+    const auto result = RunNativeOutput(fixture, kXmlRequest, GetParam(), 1);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->exit, complete ? 0 : 1) << result->error;
+    if (complete) {
+      const auto report =
+          iree_make_string_view(result->output.data(), result->output.size());
+      EXPECT_EQ(JsonString(report, "checkpoint"), "Header" + wire);
+    } else {
+      EXPECT_TRUE(result->output.empty());
+    }
+  }
+}
+
+TEST_P(OutputEmitterTest, SeparateMessageFramesPreserveChannelsAndCheckpoint) {
+  constexpr std::string_view source =
+      "{% for m in messages %}{% if m.role=='assistant' %}"
+      "{% if m.reasoning_content %}Header{ponder}{{ m.reasoning_content }}{done}{% endif %}"
+      "Header{answer}{{ m.content }}{turn}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}Header{% endif %}";
+  constexpr std::string_view request =
+      R"({"messages":[{"role":"user","content":"a"}]})";
+  struct Case {
+    const char *wire, *content, *reason, *checkpoint;
+  };
+  for (const auto &row :
+       {Case{"{answer}plain{ponder}literal", "plain{ponder}literal", "",
+             "Header{answer}plain{ponder}literal{turn}"},
+        Case{"{ponder}why{done}Header{answer}plain", "plain", "why",
+             "Header{ponder}why{done}Header{answer}plain{turn}"}}) {
+    SCOPED_TRACE(row.wire);
+    OutputFixture fixture;
+    std::string error;
+    ASSERT_TRUE(OutputProgram(source, row.wire, &fixture, &error)) << error;
+    PreparedNativeOutput native;
+    for (int chunk : {0, 1, 2, 7}) {
+      SCOPED_TRACE(chunk);
+      const auto result =
+          RunNativeOutput(fixture, request, GetParam(), chunk, &native);
+      ASSERT_TRUE(result.has_value());
+      ASSERT_EQ(result->exit, 0) << result->error;
+      const auto report =
+          iree_make_string_view(result->output.data(), result->output.size());
+      EXPECT_EQ(JsonString(report, "prompt"), "Header");
+      EXPECT_EQ(JsonString(report, "content"), row.content);
+      EXPECT_EQ(JsonString(report, "reasoning_content"), row.reason);
+      EXPECT_EQ(JsonString(report, "checkpoint"), row.checkpoint);
+    }
+  }
+  for (const char *wire :
+       {"{ponder}why{done}Header{ponder}again", "{answer",
+        "{ponder}why{done}HeadeX{answer}x", "{ponder}{done}Header{answer}x"}) {
+    SCOPED_TRACE(wire);
+    OutputFixture fixture;
+    std::string error;
+    ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
+    const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_NE(result->exit, 0);
+    EXPECT_TRUE(result->output.empty());
+    EXPECT_FALSE(result->error.empty());
   }
 }
 

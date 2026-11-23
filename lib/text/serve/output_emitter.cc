@@ -95,6 +95,11 @@ const char *ParserDifference(const TextToolFormat &a, const TextToolFormat &b) {
   }
   const auto &x = a.tagged;
   const auto &y = b.tagged;
+  if (x.name_echoes != y.name_echoes || x.restore_header != y.restore_header ||
+      x.intermediate_suffix != y.intermediate_suffix ||
+      x.final_suffix != y.final_suffix ||
+      x.final_is_terminal != y.final_is_terminal)
+    return "tagged message framing";
   if (a.kind == TextToolKind::JsonLikeMapping) {
     if (a.open != b.open || a.close != b.close ||
         x.before_name != y.before_name || x.after_name != y.after_name ||
@@ -159,7 +164,10 @@ public:
     auto cursor = Expect(shape_.before_name, "%p");
     std::string name;
     if (!Trim(shape_.after_name).empty()) {
-      const auto captured = Capture(cursor, Trim(shape_.after_name));
+      const auto captured =
+          Capture(cursor, Trim(shape_.name_echoes.empty()
+                                   ? shape_.after_name
+                                   : shape_.name_echoes.front()));
       name = captured.first;
       cursor = captured.second;
     } else {
@@ -184,6 +192,17 @@ public:
       Line(name + " = func.call @text.slice(%response, " + cursor + ", " +
            stop + ") : (buffer, offset, offset) -> (buffer)");
       cursor = stop;
+    }
+    for (size_t i = 0; i < shape_.name_echoes.size(); ++i) {
+      const auto delimiter = i + 1 == shape_.name_echoes.size()
+                                 ? shape_.after_name
+                                 : shape_.name_echoes[i + 1];
+      const auto echo = Capture(cursor, Trim(delimiter));
+      const auto equal = Fresh();
+      Line(equal + " = func.call @text.equal(" + name + ", " + echo.first +
+           ") : (buffer, buffer) -> (i1)");
+      Line("func.call @text.output_check(" + equal + ") : (i1)");
+      cursor = echo.second;
     }
     const auto initial = Fresh();
     Line(initial + " = func.call @output_tagged.begin(" + name +
@@ -257,7 +276,41 @@ public:
          key.first + ", " + value + ") : (buffer, buffer, buffer) -> (buffer)");
     Line("scf.yield " + raw.second + ", " + appended + " : offset, buffer");
     Line("}");
-    const auto end = Expect(shape_.after_arguments, args_end);
+    auto end = Expect(shape_.after_arguments, args_end);
+    if (!shape_.restore_header.empty()) {
+      const auto terminal = Buffer(shape_.final_suffix);
+      const auto middle = Buffer(shape_.intermediate_suffix);
+      const auto has_terminal = Fresh(), at_end = Fresh(), next = Fresh();
+      Line(has_terminal + " = func.call @text.at(%response, " + end + ", " +
+           terminal + ") : (buffer, offset, buffer) -> (i1)");
+      Line(at_end + " = index.cmp eq, " + end + ", %size : offset");
+      const auto final = Fresh();
+      Line(final + " = scalar.ori " + has_terminal + ", " + at_end + " : i1");
+      Line(next + " = scf.if " + final + " -> (offset) {");
+      const auto length = Fresh(), full_end = Fresh(), finish = Fresh(),
+                 valid = Fresh();
+      Line(length + " = buffer.length " + terminal);
+      Line(full_end + " = index.add " + end + ", " + length + " : offset");
+      Line(finish + " = scf.select " + has_terminal + ", " + full_end + ", " +
+           end + " : offset");
+      Line(valid + " = index.cmp eq, " + finish + ", %size : offset");
+      Line("func.call @text.output_check(" + valid + ") : (i1)");
+      if (!shape_.final_is_terminal)
+        Line("func.call @text.output_check(" + has_terminal + ") : (i1)");
+      Line("scf.yield " + finish + " : offset");
+      Line("} else {");
+      const auto after_middle = Fresh(), header = Buffer(shape_.before_name),
+                 has_next = Fresh();
+      Line(after_middle + " = func.call @output_tagged.expect(%response, " +
+           end + ", %size, " + middle +
+           ") : (buffer, offset, offset, buffer) -> (offset)");
+      Line(has_next + " = func.call @text.at(%response, " + after_middle +
+           ", " + header + ") : (buffer, offset, buffer) -> (i1)");
+      Line("func.call @text.output_check(" + has_next + ") : (i1)");
+      Line("scf.yield " + after_middle + " : offset");
+      Line("}");
+      end = next;
+    }
     const auto completed = Fresh(), joined = Fresh();
     Line(completed + " = func.call @output_tagged.end(" + args_xml +
          ") : (buffer) -> (buffer)");
@@ -470,6 +523,7 @@ bool EmitOutputParser(std::string_view source_name,
   source = R"(
 func.decl @text.output_check(%condition: i1)
 func.decl @text.output_scan(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %after_open: buffer, %after_close: buffer) -> (i64, i64, i64, i64)
+func.decl @text.output_scan_message(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %header: buffer, %content_entry: buffer) -> (i64, i64, i64, i64)
 )";
   if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair)
     source += R"(
@@ -493,6 +547,7 @@ func.decl @text.at(%text: buffer, %at: offset, %marker: buffer) -> (i1)
 func.decl @text.find(%text: buffer, %start: offset, %marker: buffer) -> (offset, i1)
 func.decl @text.slice(%text: buffer, %begin: offset, %end: offset) -> (buffer)
 func.decl @text.trim(%text: buffer) -> (buffer)
+func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 func.decl @output_schema.skip(%text: buffer, %start: offset) -> (offset)
 func.decl @output_tagged.expect(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (offset)
 func.decl @output_tagged.capture(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (buffer, offset)
@@ -508,6 +563,7 @@ func.decl @output_tagged.python_scalar(%schemas: buffer, %function: buffer, %key
 func.decl @output_tagged.json_value(%value: buffer) -> (buffer)
 func.decl @output_tagged.end(%prior: buffer) -> (buffer)
 func.decl @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_calls: i1) -> (buffer)
+func.decl @output_tagged.check_recipients(%environment: buffer, %prefix: buffer, %after_name: buffer, %reason: buffer, %content: buffer)
 )";
   for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
     const auto &f = analysis.alternatives[i];
@@ -518,6 +574,13 @@ func.decl @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_calls: i1
     AppendBufferLiteral(prefix + "after_close", f.reasoning_after_close,
                         &source);
     AppendBufferLiteral(prefix + "tool", f.tools.open, &source);
+    if (f.reasoning_message) {
+      AppendBufferLiteral(prefix + "header", f.assistant_header, &source);
+      AppendBufferLiteral(prefix + "content_entry", f.content_entry, &source);
+      if (!f.tools.tagged.restore_header.empty())
+        AppendBufferLiteral(prefix + "first_name_end",
+                            f.tools.tagged.name_echoes.front(), &source);
+    }
   }
   if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair) {
     AppendBufferLiteral("generated_output.parser.open", json_tools.open,
@@ -547,6 +610,8 @@ func.decl @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_calls: i1
       AppendBufferLiteral("generated_output.parser." + std::string(name), value,
                           &source);
   } else if (has_tagged) {
+    AppendBufferLiteral("generated_output.parser.restore_header",
+                        tools.tagged.restore_header, &source);
     source += TaggedEmitter(0, tools.tagged,
                             tools.kind == TextToolKind::TaggedKeyValue)
                   .Emit();
@@ -577,6 +642,26 @@ func.def public @text.output_check_environment(%environment: buffer, %format: i6
   %allowed = scalar.cmpi eq, %unsupported, %false : i1
   func.call @text.output_check(%allowed) : (i1)
 )";
+  }
+  for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
+    const auto &f = analysis.alternatives[i];
+    if (f.tools.tagged.restore_header.empty())
+      continue;
+    const auto n = std::to_string(i);
+    source += "  %recipient_id" + n + " = scalar.constant " + n + " : i64\n";
+    source += "  %recipient_selected" + n +
+              " = scalar.cmpi eq, %format, %recipient_id" + n + " : i64\n";
+    source += "  scf.if %recipient_selected" + n + " {\n";
+    for (const auto *key : {"tool", "first_name_end", "open", "content_entry"})
+      source += "    %recipient_" + std::string(key) + n +
+                " = global.load @generated_output." + n + "." + key +
+                " : buffer\n";
+    source +=
+        "    func.call @output_tagged.check_recipients(%environment, %recipient_tool" +
+        n + ", %recipient_first_name_end" + n + ", %recipient_open" + n +
+        ", %recipient_content_entry" + n +
+        ") : (buffer, buffer, buffer, buffer, buffer)\n";
+    source += "  }\n";
   }
   source += R"(
   func.return
@@ -624,7 +709,22 @@ func.def public @text.output_initial(%format: i64, %startup: i64) -> (i64) {
   %content = scalar.cmpi eq, %startup, %zero : i64
   %optional = scalar.cmpi eq, %startup, %two : i64
   %reason = scf.select %optional, %three, %two : i64
-  %mode = scf.select %content, %one, %reason : i64
+  %base_mode = scf.select %content, %one, %reason : i64
+)";
+  std::string initial = "%base_mode";
+  for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
+    const auto &f = analysis.alternatives[i];
+    if (!f.reasoning_message)
+      continue;
+    const auto n = std::to_string(i);
+    source += "  %message" + n + " = scalar.constant " +
+              std::string(f.generation_prefix.empty() ? "7" : "6") + " : i64\n";
+    source += "  %initial" + n + " = scf.select %same_id" + n + ", %message" +
+              n + ", " + initial + " : i64\n";
+    initial = "%initial" + n;
+  }
+  source += "  %mode = scalar.ori " + initial + ", %zero : i64\n";
+  source += R"(
   %identity = scalar.shli %format, %shift : i64
   %state = scalar.ori %identity, %mode : i64
   func.return %state : i64
@@ -641,15 +741,24 @@ func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %ph
     source += "  %is" + n + " = scalar.cmpi eq, %format, %id" + n + " : i64\n";
     source += "  %k" + n + ", %b" + n + ", %e" + n + ", %s" + n +
               " = scf.if %is" + n + " -> (i64, i64, i64, i64) {\n";
-    for (const auto *key :
-         {"open", "close", "tool", "after_open", "after_close"})
+    const auto &f = analysis.alternatives[i];
+    const std::vector<std::string_view> keys =
+        f.reasoning_message
+            ? std::vector<std::string_view>{"open", "close", "tool", "header",
+                                            "content_entry"}
+            : std::vector<std::string_view>{"open", "close", "tool",
+                                            "after_open", "after_close"};
+    for (const auto key : keys)
       source += "    %" + std::string(key) + n +
-                " = global.load @generated_output." + n + "." + key +
-                " : buffer\n";
+                " = global.load @generated_output." + n + "." +
+                std::string(key) + " : buffer\n";
+    source += "    %k, %b, %e, %s = func.call @text." +
+              std::string(f.reasoning_message ? "output_scan_message"
+                                              : "output_scan") +
+              "(%response, %previous, %state, %phase";
+    for (const auto key : keys)
+      source += ", %" + std::string(key) + n;
     source +=
-        "    %k, %b, %e, %s = func.call @text.output_scan(%response, %previous, %state, %phase, %open" +
-        n + ", %close" + n + ", %tool" + n + ", %after_open" + n +
-        ", %after_close" + n +
         ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
     source += "    scf.yield %k, %b, %e, %s : i64, i64, i64, i64\n  } else {\n";
   }
@@ -765,8 +874,22 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i6
   func.return %calls : buffer
 )";
   } else {
+    if (!tools.tagged.restore_header.empty()) {
+      source += R"(
+  %restore = global.load @generated_output.parser.restore_header : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %zero = index.constant 0 : offset
+  %size = buffer.length %response
+  %nonempty = index.cmp ne, %size, %zero : offset
+  %prefix = scf.select %nonempty, %restore, %empty : buffer
+  %wire = func.call @text.join8(%prefix, %response, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+)";
+    }
+    source += "  %calls = func.call @generated_output.tagged.0(%schemas, " +
+              std::string(tools.tagged.restore_header.empty() ? "%response"
+                                                              : "%wire") +
+              ") : (buffer, buffer) -> (buffer)\n";
     source += R"(
-  %calls = func.call @generated_output.tagged.0(%schemas, %response) : (buffer, buffer) -> (buffer)
   func.return %calls : buffer
 )";
   }

@@ -723,6 +723,11 @@ TEST(CompletionFactsTest, UnsupportedLastSensitiveRewritesFailAtTurnExport) {
         << diagnostic.message;
     EXPECT_EQ(diagnostic.source_name, "history.jinja");
     EXPECT_EQ(turn.renderer.source, "preserved");
+    // With canonical reuse disabled the reflow snapshot has no consumer.
+    // Current-turn/source validation remains part of this generated product.
+    EXPECT_TRUE(EmitTextTurnControls(source, "history.jinja", analysis, {},
+                                     &turn, &diagnostic, false))
+        << diagnostic.message;
   }
 }
 

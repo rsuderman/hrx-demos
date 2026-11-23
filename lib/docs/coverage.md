@@ -1229,10 +1229,30 @@ Checks run only at a reached call. This does not interpret date directives or ad
 clock or trusted date provider to exported packages.
 
 Historical content projection and continued USER rendering preserve forward
-`replace` expressions through the existing renderer. Truth and type tests use the
-transformed value rather than inheriting facts from the original content.
-Replacement of generated assistant content and inferred inverse codecs remain
-unsupported.
+`replace` and zero-argument `lower` expressions through the existing renderer.
+Lowercase uses the existing Unicode helper and preserves original content
+representation before stringification. Truth and type tests use the transformed
+value rather than inheriting facts from the original content. Generated assistant
+content still requires its own output contract; these forward transforms do not
+qualify an inverse. Direct/macro historical predicates and continued USER output
+are covered in [format analysis tests](../text/analysis/testing/format_analysis_test.cc).
+Source-owned separate reasoning messages can use a shared literal header and
+explicit reasoning, answer and tool recipient entries. Atomic streaming waits
+preserve partial headers; ordinary content keeps marker-looking payload bytes.
+The source proof admits one optional reasoning message, preserving the paired-tag
+path independently. Tagged calls can check repeated captures of the same function
+name and source-owned intermediate/final endings. Ordinal formatting owns the
+separator before each later call, while completion adds the last ending once.
+Only a suffix equal to the package's resolved terminal may be omitted at EOF.
+Requested names whose emitted recipient entry collides with reasoning or answer
+are rejected for this prospective inverse; original history rendering is unchanged.
+The [native output tests](../text/serve/testing/output_emitter_test.cc) cover
+source/bytecode channels, chunk boundaries, name echoes, endings and checkpoints.
+When token policy already disables reusable completion, composition skips the
+unused prior-history reflow snapshot. This preserves original prompt history plus
+the source-built current turn; it does not reconstruct rewritten prior history.
+Reuse-enabled exports keep the existing strict history-rewrite checks.
+
 Focused [list/string/consumer cases](../jinja/testing/c4_cases.json) cover
 ownership, macro-local state, generation scope, replacement and reject consumers.
 LFM3's richer tool inputs are

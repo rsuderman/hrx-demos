@@ -197,6 +197,9 @@ bool ObserveJsonCalls(std::string_view assistant, const TextToolFormat &format,
 
 bool ObserveStartup(std::string_view prompt,
                     const TextFormatAlternative &format, int64_t mode) {
+  if (format.reasoning_message)
+    return mode == static_cast<int64_t>(TextStartupMode::ReasoningMayOpen) &&
+           EndsWith(prompt, format.generation_prefix);
   if (format.generation_prefix.empty())
     return mode == static_cast<int64_t>(TextStartupMode::Content);
   if (!EndsWith(prompt, format.generation_prefix))
