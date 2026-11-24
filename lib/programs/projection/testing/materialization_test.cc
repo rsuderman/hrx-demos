@@ -389,7 +389,7 @@ std::vector<Input> Inputs() {
       paired.fixed_count = 1;
     cases.push_back(paired);
   }
-  for (int rows : {1, 8, 16, 17, 512}) {
+  for (int rows : {1, 2, 3, 8, 16, 17, 512}) {
     Input v;
     v.name = "q1_capacity_" + std::to_string(rows);
     v.tag = 41;
@@ -599,9 +599,13 @@ TEST_P(ProjectionMaterializationTest,
              {20, "iq4_nl"}, {21, "iq3_s"}, {11, "q3k"}, {41, "q1_0"}}) {
       const auto launch =
           std::string("kernel.launch @ggml_linear_") + name + "_q8_1_x4[";
-      EXPECT_EQ(text.find(launch) != std::string::npos, input.tag == tag)
-          << text;
+      const bool original = input.tag == tag && (tag != 41 || input.rows < 4);
+      EXPECT_EQ(text.find(launch) != std::string::npos, original) << text;
     }
+    EXPECT_EQ(text.find("kernel.launch @llm.projection.q1_0_cohort[") !=
+                  std::string::npos,
+              input.tag == 41 && input.rows >= 4)
+        << text;
     if (input.matrix_route) {
       EXPECT_NE(text.find("kernel.launch @llm.projection.prepare_f32_prefix["),
                 std::string::npos);

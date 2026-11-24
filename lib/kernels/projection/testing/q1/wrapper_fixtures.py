@@ -12,30 +12,31 @@ text = ["""// Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 """]
-for capacity in (1, 8, 16, 17, 512):
-    for active in sorted({0, capacity // 2, capacity}):
-        name = f"q1_policy_r{capacity}_a{active}"
-        width, columns = 128, 9
-        weights, _, inputs, expected, budget = data(capacity, width, columns, "general")
-        inputs = inputs[: active * width * 4] + struct.pack("<I", 0x7FC11223) * (
-            (capacity - active) * width
-        )
-        expected = expected[: active * columns * 4] + bytes(
-            (capacity - active) * columns * 4
-        )
-        for key, raw in [
-            ("weight", weights),
-            ("input", inputs),
-            ("expected", expected),
-        ]:
-            text.append(
-                f'global.rodata.def @{name}.{key}_data = bytes("{raw.hex()}")\n'
-            )
-        text.append(
-            f"func.def @{name}.init(%weight:buffer,%input:buffer,%count:buffer) {{\n"
-        )
-        for key, size in [("weight", len(weights)), ("input", len(inputs))]:
-            text.append(f""" %{key}_raw = global.load @{name}.{key}_data : buffer
+cases = [
+    (capacity, active, 128, 9)
+    for capacity in (1, 8, 16, 17, 512)
+    for active in sorted({0, capacity // 2, capacity})
+] + [(8, 3, 2560, 9), (17, 5, 2560, 9)]
+for capacity, active, width, columns in cases:
+    name = f"q1_policy_r{capacity}_a{active}"
+    weights, _, inputs, expected, budget = data(capacity, width, columns, "general")
+    inputs = inputs[: active * width * 4] + struct.pack("<I", 0x7FC11223) * (
+        (capacity - active) * width
+    )
+    expected = expected[: active * columns * 4] + bytes(
+        (capacity - active) * columns * 4
+    )
+    for key, raw in [
+        ("weight", weights),
+        ("input", inputs),
+        ("expected", expected),
+    ]:
+        text.append(f'global.rodata.def @{name}.{key}_data = bytes("{raw.hex()}")\n')
+    text.append(
+        f"func.def @{name}.init(%weight:buffer,%input:buffer,%count:buffer) {{\n"
+    )
+    for key, size in [("weight", len(weights)), ("input", len(inputs))]:
+        text.append(f""" %{key}_raw = global.load @{name}.{key}_data : buffer
  %{key}_origin = index.constant 0 : offset
  %{key}_src = buffer.view %{key}_raw[%{key}_origin] : buffer -> view<{size}xi8>
  %{key}_dst = buffer.view %{key}[%{key}_origin] : buffer -> view<{size}xi8>
@@ -47,7 +48,7 @@ for capacity in (1, 8, 16, 17, 512):
   view.store %v,%{key}_dst[%i] : i8,view<{size}xi8>
  }}
 """)
-        text.append(f""" %origin = index.constant 0 : offset
+    text.append(f""" %origin = index.constant 0 : offset
  %c = buffer.view %count[%origin] : buffer -> view<3xi32>
  %active = scalar.constant {active} : i32
  %zero = scalar.constant 0 : i32
@@ -102,16 +103,16 @@ check.scenario @{name}.case {{
    check.expect.bitwise actual(%pre) expected(%pre) : tensor<4xf32>
    check.expect.bitwise actual(%post) expected(%post) : tensor<4xf32>
 """)
-        if active < capacity:
-            text.append(
-                f"   check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(capacity-active)*columns}xf32>\n"
-            )
+    if active < capacity:
         text.append(
-            f"""   check.expect.approximate actual(%y) expected(%y) atol({budget!r}) rtol(0.0) nan(same) : tensor<{capacity*columns}xf32>,tensor<{capacity*columns}xf32>
+            f"   check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(capacity-active)*columns}xf32>\n"
+        )
+    text.append(
+        f"""   check.expect.approximate actual(%y) expected(%y) atol({budget!r}) rtol(0.0) nan(same) : tensor<{capacity*columns}xf32>,tensor<{capacity*columns}xf32>
   }}
  }}
  check.return
 }}
 """
-        )
+    )
 Path(sys.argv[1]).write_text("".join(text))

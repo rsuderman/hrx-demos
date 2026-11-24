@@ -102,10 +102,24 @@ def data(rows, width, columns, kind):
     )
 
 
-def emit_case(rows, width, columns, kind):
+def emit_case(rows, width, columns, kind, cohort=None, capacity=None):
     name = f"q1_contract_r{rows}_k{width}_n{columns}_{kind}"
-    weight, packed, original, expected, budget = data(rows, width, columns, kind)
-    n = rows * columns
+    capacity = rows if capacity is None else capacity
+    assert 0 < rows <= capacity <= 512
+    weight, packed, original, expected, budget = data(capacity, width, columns, kind)
+    if cohort is not None:
+        assert cohort in (2, 4)
+        name += f"_c{capacity}_cohort{cohort}"
+    if capacity > rows:
+        # Undispatched packet rows are deliberately invalid activation data.
+        # Outputs outside the launch extent must retain their initialized bits.
+        packed = packed[: rows * width // 128 * 144] + bytes([255]) * (
+            (capacity - rows) * width // 128 * 144
+        )
+        expected = expected[: rows * columns * 4] + struct.pack("<f", -999.0) * (
+            (capacity - rows) * columns
+        )
+    n = capacity * columns
     out = []
     for key, wire in [
         ("weight", weight),
@@ -130,11 +144,16 @@ def emit_case(rows, width, columns, kind):
  }}
 """)
     out.append(" func.return\n}\n")
+    if cohort is None:
+        launch = "kernel.launch @ggml_linear_q1_0_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%weight,%output) : [index,index,index](index,index,index,buffer,buffer,buffer)"
+    else:
+        launch = f"%cohort = index.constant {cohort} : index\n kernel.launch @llm.projection.q1_0_cohort[%cohort,%R,%K,%N](%cohort,%C,%R,%K,%N,%packed,%weight,%output) : [index,index,index,index](index,index,index,index,index,buffer,buffer,buffer)"
     out.append(f"""command.def @{name}.actual() launch({args}) {{
  %R = index.constant {rows} : index
+ %C = index.constant {capacity} : index
  %K = index.constant {width} : index
  %N = index.constant {columns} : index
- kernel.launch @ggml_linear_q1_0_q8_1_x4[%R,%K,%N](%R,%K,%N,%packed,%weight,%output) : [index,index,index](index,index,index,buffer,buffer,buffer)
+ {launch}
  command.return
 }}
 func.def @{name}.expected({args}) {{
@@ -162,11 +181,13 @@ check.scenario @{name}.case {{
   %output = check.tensor.view %outowner offset(16) : tensor<{n+8}xf32> -> tensor<{n}xf32>
   %prefix = check.tensor.view %outowner offset(0) : tensor<{n+8}xf32> -> tensor<4xf32>
   %suffix = check.tensor.view %outowner offset({(n+4)*4}) : tensor<{n+8}xf32> -> tensor<4xf32>
+{f'  %inactive = check.tensor.view %output offset({rows*columns*4}) : tensor<{n}xf32> -> tensor<{(capacity-rows)*columns}xf32>' if capacity > rows else ''}
   check.compare<@{name}.actual,@{name}.expected>(%weight,%packed,%output) : (tensor<{len(weight)}xi8>,tensor<{len(packed)}xi8>,tensor<{n}xf32>) -> () {{
    check.expect.bitwise actual(%wowner) expected(%wowner) : tensor<{len(weight)+32}xi8>
    check.expect.bitwise actual(%powner) expected(%powner) : tensor<{len(packed)+32}xi8>
    check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<4xf32>
    check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<4xf32>
+{f'   check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(capacity-rows)*columns}xf32>' if capacity > rows else ''}
 """)
     if kind in ("zero", "exact"):
         out.append(
@@ -177,7 +198,7 @@ check.scenario @{name}.case {{
             f"   check.expect.approximate actual(%output) expected(%output) atol({budget!r}) rtol(0.0) nan(same) : tensor<{n}xf32>,tensor<{n}xf32>\n"
         )
     out.append("  }\n }\n check.return\n}\n")
-    if kind in ("exact", "zero", "rounding"):
+    if cohort is None and kind in ("exact", "zero", "rounding"):
         insize, outsize = len(original), len(packed)
         out.append(f"func.def @{name}.init_input(%input:buffer) {{\n")
         for key, arg, size in [("input", "input", insize)]:
@@ -244,6 +265,7 @@ if __name__ == "__main__":
     config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index
     kernel.decl @ggml_quantize_q8_1_x4_f32(%R:index,%K:index) launch(%rows:index,%width:index,%input:buffer,%output:buffer)
     kernel.decl @ggml_linear_q1_0_q8_1_x4(%R:index,%K:index,%N:index) launch(%rows:index,%width:index,%columns:index,%packed:buffer,%weight:buffer,%output:buffer)
+    kernel.decl @llm.projection.q1_0_cohort(%cohort:index,%R:index,%K:index,%N:index) launch(%cohort:index,%capacity:index,%rows:index,%width:index,%columns:index,%packed:buffer,%weight:buffer,%output:buffer)
     """
     # Cover subgroup channel tails and the actual K-loop maximum before outputs exist.
     for shape in [
@@ -261,4 +283,18 @@ if __name__ == "__main__":
         (1, 128, 3, "rounding"),
     ]:
         text += emit_case(*shape)
+    for cohort in (2, 4):
+        for rows, width, columns, kind, capacity in [
+            (1, 128, 1, "exact", 1),
+            (2, 128, 9, "general", 2),
+            (3, 128, 9, "general", 8),
+            (5, 256, 9, "general", 8),
+            (8, 2560, 9, "general", 8),
+            (17, 128, 9, "general", 32),
+            (1, 32768, 9, "general", 1),
+            (4, 9728, 9, "general", 4),
+            (256, 128, 1, "general", 256),
+            (3, 256, 9, "zero", 8),
+        ]:
+            text += emit_case(rows, width, columns, kind, cohort, capacity)
     Path(sys.argv[1]).write_text(text)

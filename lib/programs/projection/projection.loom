@@ -261,6 +261,10 @@ config.decl @ggml.linear_q1_0_q8_1_x4.output_capacity : index
 
 kernel.decl @ggml_linear_q1_0_q8_1_x4(%rows: index, %input_width$126: index, %output_width$127: index) launch(%capacity: index, %input_width$129: index, %output_width$130: index, %packed: buffer, %weight: buffer, %output: buffer)
 
+func.decl pure @ggml_q1_0_row_cohort(%rows: index) -> (index)
+
+kernel.decl @llm.projection.q1_0_cohort(%cohort$464: index, %rows$465: index, %width$466: index, %columns$467: index) launch(%cohort$468: index, %capacity: index, %rows$470: index, %width$471: index, %columns$472: index, %packed: buffer, %weight: buffer, %output: buffer)
+
 template.def<@llm.projection.project_packed> @llm_projection_canonical_q1_0(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 1), eq(%weight_tag, 41), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 128, 32768), multiple_of(%input_width, 128), range(%output_width, 1, 262144)] {
   %block_width = index.constant 128 : index
   %block_bytes = index.constant 18 : index
@@ -270,7 +274,14 @@ template.def<@llm.projection.project_packed> @llm_projection_canonical_q1_0(%pol
   %rows_limit = config.get @ggml.linear_q1_0_q8_1_x4.token_capacity : index
   %width_limit = config.get @ggml.linear_q1_0_q8_1_x4.output_capacity : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %row_capacity, %rows_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  kernel.launch @ggml_linear_q1_0_q8_1_x4[%launch_rows, %input_width, %output_width](%row_capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+  %cohort = func.call pure @ggml_q1_0_row_cohort(%launch_rows) : (index) -> (index)
+  %one = index.constant 1 : index
+  %single = index.cmp eq, %cohort, %one : index
+  scf.if %single {
+    kernel.launch @ggml_linear_q1_0_q8_1_x4[%launch_rows, %input_width, %output_width](%row_capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    kernel.launch @llm.projection.q1_0_cohort[%cohort, %launch_rows, %input_width, %output_width](%cohort, %row_capacity, %launch_rows, %input_width, %output_width, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
   template.return
 }
 

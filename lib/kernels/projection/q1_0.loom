@@ -4,7 +4,7 @@
 // their common group scales. Keep subgroup ownership and group traversal.
 template.decl @ggml.q8_1_x4.word(%input: buffer, %row: offset, %block: index, %word: index) -> (vector<4xi8>, f32)
 
-func.def inline @ggml_q1_0_q8_dot32(%weight: buffer, %origin: offset, %quarter0: index, %input: buffer, %row: offset, %group: index) -> (f32) {
+func.def inline @ggml_q1_0_codes32(%weight: buffer, %origin: offset, %quarter0: index) -> (vector<32xi8>, f32) {
   %quarter = index.assume %quarter0 [range(%quarter0, 0, 3)] : index
   %two = index.constant 2 : offset
   %four = index.constant 4 : offset
@@ -28,6 +28,11 @@ func.def inline @ggml_q1_0_q8_dot32(%weight: buffer, %origin: offset, %quarter0:
   %doubled = vector.shli %bits, %ones : vector<32xi32>
   %signed = vector.subi %doubled, %ones : vector<32xi32>
   %signs = vector.trunci %signed : vector<32xi32> to vector<32xi8>
+  func.return %signs, %weight_scale : vector<32xi8>, f32
+}
+
+func.def inline @ggml_q1_0_q8_codes_dot32(%signs: vector<32xi8>, %weight_scale: f32, %input: buffer, %row: offset, %group: index) -> (f32) {
+  %zero = scalar.constant 0 : i32
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -58,6 +63,12 @@ func.def inline @ggml_q1_0_q8_dot32(%weight: buffer, %origin: offset, %quarter0:
   %combined_scale = scalar.mulf %weight_scale, %scale : f32
   %result = scalar.mulf %sum_f32, %combined_scale : f32
   func.return %result : f32
+}
+
+func.def inline @ggml_q1_0_q8_dot32(%weight: buffer, %origin: offset, %quarter: index, %input: buffer, %row: offset, %group: index) -> (f32) {
+  %codes, %scale = func.call @ggml_q1_0_codes32(%weight, %origin, %quarter) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %value = func.call @ggml_q1_0_q8_codes_dot32(%codes, %scale, %input, %row, %group) : (vector<32xi8>, f32, buffer, offset, index) -> (f32)
+  func.return %value : f32
 }
 
 config.decl @ggml.linear_q1_0_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
@@ -144,4 +155,131 @@ kernel.def target(@llm.platform.projection.q1_0.wave32) export("ggml_linear_q1_0
     }
   }
   kernel.return
+}
+
+// Row-bank reuse follows motif/linear/ggml/q5_k_q8_1_x4_cohort.loom in
+// hrx-loom-library. Each row retains the original Q1 lane/group accumulation;
+// only decoded weight fragments are shared across the small row bank.
+func.def inline @ggml_q1_0_q8_1_x4_cohort(%cohort: index, %dispatched_rows: index, %capacity: index, %width: index, %columns: index, %input: buffer, %weight: buffer, %output: buffer) {
+  %tile = kernel.workgroup.id<x> : index
+  %row_tile = kernel.workgroup.id<y> : index
+  %wave = kernel.subgroup.id : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 63)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %thirty_two = index.constant 32 : index
+  %c128 = index.constant 128 : index
+  %threads = index.constant 256 : index
+  %subgroup = target.subgroup.size : index
+  %channels_per_group = index.div %threads, %subgroup : index
+  %tile_base = index.mul %tile, %channels_per_group : index
+  %channel = index.add %tile_base, %wave : index
+  %valid_channel = index.cmp ult, %channel, %columns : index
+  %first_row = index.mul %row_tile, %cohort : index
+  %any_row = index.cmp ult, %first_row, %dispatched_rows : index
+  %valid = scalar.andi %valid_channel, %any_row : i1
+  %block_bytes = index.constant 18 : offset
+  %packed_bytes = index.constant 144 : offset
+  %superblocks = index.div %width, %c128 : index
+  %weight_row_bytes = index.scale %superblocks, %block_bytes : index, offset -> offset
+  %weight_row = index.scale %channel, %weight_row_bytes : index, offset -> offset
+  %input_row_bytes = index.scale %superblocks, %packed_bytes : index, offset -> offset
+  %groups = index.div %width, %thirty_two : index
+  %zeros = vector.splatf 0.0 : vector<[%cohort]xf32>
+  %partials = scf.if %valid -> (vector<[%cohort]xf32>) {
+    %sums = scf.for %base = [%zero to %groups step %subgroup](%bank = %zeros : vector<[%cohort]xf32>) -> (vector<[%cohort]xf32>) {
+      %group0 = index.add %base, %lane : index
+      %live = index.cmp ult, %group0, %groups : index
+      %next = scf.if %live -> (vector<[%cohort]xf32>) {
+        %group = index.assume %group0 [range(%group0, 0, 1023), lt(%group0, %groups)] : index
+        %block = index.div %group, %four : index
+        %quarter = index.rem %group, %four : index
+        %block_add = index.scale %block, %block_bytes : index, offset -> offset
+        %origin = index.add %weight_row, %block_add : offset
+        %codes, %scale = func.call @ggml_q1_0_codes32(%weight, %origin, %quarter) : (buffer, offset, index) -> (vector<32xi8>, f32)
+        %updated = scf.for %row = [%zero to %cohort step %one](%values = %bank : vector<[%cohort]xf32>) -> (vector<[%cohort]xf32>) {
+          %token0 = index.add %first_row, %row : index
+          %live_row = index.cmp ult, %token0, %dispatched_rows : index
+          %prior = vector.extract %values[%row] : vector<[%cohort]xf32> -> f32
+          %value = scf.if %live_row -> (f32) {
+            %token = index.assume %token0 [lt(%token0, %dispatched_rows), lt(%token0, %capacity)] : index
+            %input_row = index.scale %token, %input_row_bytes : index, offset -> offset
+            %dot = func.call @ggml_q1_0_q8_codes_dot32(%codes, %scale, %input, %input_row, %group) : (vector<32xi8>, f32, buffer, offset, index) -> (f32)
+            %sum = scalar.addf %prior, %dot : f32
+            scf.yield %sum : f32
+          } else {
+            scf.yield %prior : f32
+          }
+          %result = vector.insert %value into %values[%row] : f32, vector<[%cohort]xf32>
+          scf.yield %result : vector<[%cohort]xf32>
+        }
+        scf.yield %updated : vector<[%cohort]xf32>
+      } else {
+        scf.yield %bank : vector<[%cohort]xf32>
+      }
+      scf.yield %next : vector<[%cohort]xf32>
+    }
+    scf.yield %sums : vector<[%cohort]xf32>
+  } else {
+    scf.yield %zeros : vector<[%cohort]xf32>
+  }
+  %first = index.cmp eq, %lane, %zero : index
+  scf.for %row = [%zero to %cohort step %one] {
+    %partial = vector.extract %partials[%row] : vector<[%cohort]xf32> -> f32
+    %value = kernel.subgroup.reduce<addf> %partial : f32
+    %token0 = index.add %first_row, %row : index
+    %live_row = index.cmp ult, %token0, %dispatched_rows : index
+    %write_channel = scalar.andi %valid_channel, %first : i1
+    %write = scalar.andi %write_channel, %live_row : i1
+    scf.if %write {
+      %token = index.assume %token0 [lt(%token0, %dispatched_rows), lt(%token0, %capacity)] : index
+      %bounded_channel = index.assume %channel [lt(%channel, %columns)] : index
+      %origin = index.constant 0 : offset
+      %view = buffer.view %output[%origin] : buffer -> view<[%capacity]x[%columns]xf32>
+      view.store %value, %view[%token, %bounded_channel] : f32, view<[%capacity]x[%columns]xf32>
+    }
+  }
+  func.return
+}
+
+// Explicit candidate entry: dispatched row extent and allocation capacity are
+// separate so an incomplete cohort cannot touch an undispatched suffix.
+kernel.def target(@llm.platform.projection.q1_0.wave32) @llm.projection.q1_0_cohort(%cohort0: index, %launch_rows0: index, %input_size: index, %output_size: index) {
+  %cohort = index.assume %cohort0 [range(%cohort0, 1, 4)] : index
+  %rows = index.assume %launch_rows0 [range(%launch_rows0, 1, 2048)] : index
+  %columns = index.assume %output_size [range(%output_size, 1, 262144)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %subgroup = target.subgroup.size : index
+  %channels = index.div %threads, %subgroup : index
+  %channel_pad = index.sub %channels, %one : index
+  %column_extent = index.add %columns, %channel_pad : index
+  %tiles = index.div %column_extent, %channels : index
+  %row_pad = index.sub %cohort, %one : index
+  %row_extent = index.add %rows, %row_pad : index
+  %row_tiles = index.div %row_extent, %cohort : index
+  kernel.launch.config workgroups(%tiles, %row_tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%cohort0: index, %capacity0: index, %launch_rows0: index, %input_size0: index, %output_size0: index, %input: buffer, %weight: buffer, %output: buffer) {
+  %input_noalias, %weight_noalias, %output_noalias = buffer.assume.noalias %input, %weight, %output : buffer, buffer, buffer
+  %token_limit = config.get @ggml.linear_q1_0_q8_1_x4.token_capacity : index
+  %column_limit = config.get @ggml.linear_q1_0_q8_1_x4.output_capacity : index
+  %cohort = index.assume %cohort0 [range(%cohort0, 1, 4)] : index
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 2048), le(%capacity0, %token_limit)] : index
+  %rows = index.assume %launch_rows0 [range(%launch_rows0, 1, 2048), le(%launch_rows0, %capacity)] : index
+  %width = index.assume %input_size0 [range(%input_size0, 128, 32768), multiple_of(%input_size0, 128)] : index
+  %columns = index.assume %output_size0 [range(%output_size0, 1, 262144), le(%output_size0, %column_limit)] : index
+  func.call @ggml_q1_0_q8_1_x4_cohort(%cohort, %rows, %capacity, %width, %columns, %input_noalias, %weight_noalias, %output_noalias) : (index, index, index, index, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+// One operation-owned row-bank choice, shared by every model using Q1.
+// Tiny/partial pairs did not reliably amortize their cohort overhead.
+func.def pure inline @ggml_q1_0_row_cohort(%rows: index) -> (index) {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %has_four = index.cmp uge, %rows, %four : index
+  %cohort = scf.select %has_four, %four, %one : index
+  func.return %cohort : index
 }
