@@ -1,0 +1,71 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Authored state-transition cuts. These wrappers contain no target arithmetic.
+config.decl @qwen.model.gdn_key_heads : index
+
+config.decl @qwen.model.gdn_value_heads : index
+
+config.decl @qwen.model.gdn_column_tiles : index
+
+template.decl @qwen38.gdn_conv_prepare_prefill.body(%publish: i1, %head: index, %thread: index, %control: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %history: buffer, %output: buffer, %inverse: buffer, %control_origin: offset, %begin: index, %source: offset, %writer: offset)
+
+template.decl @qwen38.gdn_recurrent_prefill_x4.body(%publish: i1, %head: index, %column: index, %lane: index, %control: buffer, %qkv: buffer, %inverse: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer, %control_origin: offset, %begin: index, %source: offset, %writer: offset)
+
+// Seed restoration is part of each measured invocation, not scenario setup.
+kernel.def @stateful.copy_f32(%elements0: index) {
+  %elements = index.assume %elements0 [range(%elements0, 1, 4194432)] : index
+  %threads = index.constant 256 : index
+  %round = index.constant 255 : index
+  %padded = index.add %elements, %round : index
+  %groups = index.div %padded, %threads : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements0: index, %seed: buffer, %state: buffer) {
+  %elements = index.assume %elements0 [range(%elements0, 1, 4194432)] : index
+  %threads = index.constant 256 : index
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %base = index.mul %group, %threads : index
+  %i = index.add %base, %lane : index
+  %live = index.cmp ult, %i, %elements : index
+  scf.if %live {
+    %origin = index.constant 0 : offset
+    %source = buffer.view %seed[%origin] : buffer -> view<[%elements]xf32>
+    %target = buffer.view %state[%origin] : buffer -> view<[%elements]xf32>
+    %v = view.load %source[%i] : view<[%elements]xf32> -> f32
+    view.store %v, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @stateful.gdn.conv(%publish0: i1) {
+  %heads = config.get @qwen.model.gdn_key_heads : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%publish: i1, %control: buffer, %input: buffer, %weight: buffer, %history: buffer, %output: buffer, %inverse: buffer, %control_origin: offset, %begin: index, %source: offset, %writer: offset) {
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 15)] : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  template.apply<@qwen38.gdn_conv_prepare_prefill.body>(%publish, %head, %thread, %control, %epsilon, %input, %weight, %history, %output, %inverse, %control_origin, %begin, %source, %writer) : (i1, index, index, buffer, f32, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset)
+  kernel.return
+}
+
+kernel.def @stateful.gdn.recurrent(%publish0: i1) {
+  %heads = config.get @qwen.model.gdn_value_heads : index
+  %columns = config.get @qwen.model.gdn_column_tiles : index
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%heads, %columns, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%publish: i1, %control: buffer, %qkv: buffer, %inverse: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer, %control_origin: offset, %begin: index, %source: offset, %writer: offset) {
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 63)] : index
+  %column0 = kernel.workgroup.id<y> : index
+  %column = index.assume %column0 [range(%column0, 0, 31)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  template.apply<@qwen38.gdn_recurrent_prefill_x4.body>(%publish, %head, %column, %lane, %control, %qkv, %inverse, %alpha, %beta, %a, %bias, %state, %output, %control_origin, %begin, %source, %writer) : (i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset)
+  kernel.return
+}

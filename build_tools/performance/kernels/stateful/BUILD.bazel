@@ -1,0 +1,69 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+[loom_merge(
+    name = "provider_" + form,
+    testonly = True,
+    srcs = [
+        "programs.loom",
+        "//lib/kernels/qwen/gdn:common.loom",
+        "//lib/kernels/qwen/gdn:prefill.loom",
+        "//lib/kernels/qwen/gdn:clear.loom",
+        "//lib/kernels/convolution:shortconv.loom",
+        "//lib/kernels/convolution:shortconv3.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = family + "_fixtures",
+    testonly = True,
+    srcs = ["fixtures.py"],
+    outs = [family + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) " + family + " $@",
+) for family in [
+    "gdn16",
+    "gdn48",
+    "gdn64",
+    "shortconv",
+]]
+
+[loom_checks(
+    name = family,
+    checks = [":" + family + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for family in [
+    "gdn16",
+    "gdn48",
+    "gdn64",
+    "shortconv",
+]]
+
+# Public runnable products contain scenarios and their separately merged SOURCE
+# or true bytecode provider; they require no custom performance runner.
+[loom_merge(
+    name = "module_" + family + "_" + form,
+    testonly = True,
+    srcs = [
+        ":" + family + "_fixtures",
+        ":provider_" + form,
+    ],
+    output_format = "bc" if form == "bc" else "text",
+) for family in [
+    "gdn16",
+    "gdn48",
+    "gdn64",
+    "shortconv",
+] for form in [
+    "text",
+    "bc",
+]]
