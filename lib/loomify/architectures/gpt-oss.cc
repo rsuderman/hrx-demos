@@ -27,7 +27,7 @@ bool EmitGptOss(const model::ModelDescriptor &m, const std::string &asset,
       m.routed_experts->leading_dense_layers)
     return Fail(error,
                 "unsupported GPT-OSS geometry, rotary or expert profile");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

@@ -26,7 +26,7 @@ bool EmitLaguna(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(error,
                 "unsupported Laguna geometry, rotary or routing profile");
   constexpr uint64_t E = 2048, H = 128, KV = 1024, F = 512, X = 256;
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

@@ -431,7 +431,7 @@ TEST_F(GgufPackageTest,
     }
   }
 }
-TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndExactNumericalSource) {
+TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndServingPoolDeferral) {
   ASSERT_NE(Asset(false), nullptr);
   ASSERT_NE(Tokenizer(false), nullptr);
   std::unique_ptr<GgufModelBuilder> builder;
@@ -448,8 +448,16 @@ TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndExactNumericalSource) {
       << error;
   ASSERT_TRUE(builder->Configure(build, nullptr, &delegated_numerical, &error))
       << error;
-  EXPECT_EQ(numerical_only->configuration_source(), numerical);
-  EXPECT_EQ(delegated_numerical->configuration_source(), numerical);
+  EXPECT_EQ(delegated_numerical->configuration_source(),
+            numerical_only->configuration_source());
+  auto fixed_source = numerical_only->configuration_source();
+  const std::string fixed_pool =
+      "config.def @llama.attention.pool_capacity = 576 : index\n";
+  const auto pool_at = fixed_source.find(fixed_pool);
+  ASSERT_NE(pool_at, std::string::npos);
+  fixed_source.erase(pool_at, fixed_pool.size());
+  EXPECT_EQ(fixed_source, numerical);
+  EXPECT_EQ(numerical.find(fixed_pool), std::string::npos);
   EXPECT_FALSE(numerical_only->has_package_configuration());
   EXPECT_TRUE(numerical_only->package_data_source().empty());
   const auto data = prepared->package_data_source();
@@ -527,7 +535,13 @@ TEST_F(GgufPackageTest, ConfigurationCliKeepsNumericalInspectionResourceFree) {
                    {input, "--tokenizer=" + std::string(Tokenizer(false)),
                     "--configuration-output=" + text.string()}),
             0);
-  EXPECT_EQ(Read(text / "numeric.loom"), numeric_source);
+  auto serving_source = numeric_source;
+  const std::string fixed_pool =
+      "config.def @llama.attention.pool_capacity = 512 : index\n";
+  const auto pool_at = serving_source.find(fixed_pool);
+  ASSERT_NE(pool_at, std::string::npos);
+  serving_source.erase(pool_at, fixed_pool.size());
+  EXPECT_EQ(Read(text / "numeric.loom"), serving_source);
   EXPECT_EQ(
       std::distance(fs::directory_iterator(text), fs::directory_iterator()), 2);
   EXPECT_NE(Read(text / "serve-data.loom").find("@loomify.text.model_name"),
@@ -828,8 +842,8 @@ TEST_F(GgufPackageTest, GgufAliasPreservesFormatSuffixAndRejectsRebinding) {
   ASSERT_TRUE(GgufModelBuilder::Open(target.string(), &direct, &error))
       << error;
   std::unique_ptr<GgufConfiguration> direct_configuration;
-  ASSERT_TRUE(
-      direct->Configure(BuildOptions(), nullptr, &direct_configuration, &error))
+  ASSERT_TRUE(direct->Configure(BuildOptions(), &package, &direct_configuration,
+                                &error))
       << error;
   EXPECT_EQ(configured->configuration_source(),
             direct_configuration->configuration_source());

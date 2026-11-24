@@ -560,35 +560,48 @@ TEST(Qwen35Moe, NonCheckpointShapesMaterializeCompleteSourceAndBytecodeRoots) {
                      {3072, 512, 12},
                      {2048, 1536, 12},
                      {2304, 1536, 8}})
-    for (uint64_t rows : {1u, 17u}) {
-      SCOPED_TRACE(std::to_string(shape[0]) + "/" + std::to_string(shape[1]) +
-                   "/" + std::to_string(rows));
-      auto c = Catalog(shape[0], shape[1], 4, uint32_t(shape[2]));
-      Relayout(c);
-      model::ModelDescriptor m;
-      ConfigurationFacts facts;
-      std::string error;
-      ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
-      ASSERT_TRUE(DeriveConfiguration(m, "synthetic-compile-only", {rows, 128},
-                                      &facts, &error))
-          << error;
-      for (bool bc : {false, true}) {
-        loomc_module_t *raw_module = nullptr;
-        ASSERT_TRUE(LinkConfiguredProducts(
-            context.get(), workspace.get(),
-            facts.source + ::hrx::loomify_gguf::testing::StopFacts({}),
-            {(root / "lib/architectures/qwen35moe" /
-              (bc ? "implementation.loombc" : "implementation_text.loom"))
-                 .string(),
-             (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
-             (root /
-              "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc")
-                 .string()},
-            {"generated.qwen_epoch"}, true, &raw_module, &error))
+    for (uint64_t rows : {1u, 17u})
+      for (bool late_pool : {false, true}) {
+        if (late_pool && (shape[0] != 2048 || shape[1] != 768))
+          continue;
+        SCOPED_TRACE(std::to_string(shape[0]) + "/" + std::to_string(shape[1]) +
+                     "/" + std::to_string(rows));
+        auto c = Catalog(shape[0], shape[1], 4, uint32_t(shape[2]));
+        Relayout(c);
+        model::ModelDescriptor m;
+        ConfigurationFacts facts;
+        std::string error;
+        ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+        ConfigurationSettings settings{rows, 128};
+        if (late_pool)
+          settings.runtime_pool_keys = {"qwen38.attention.pool_capacity"};
+        ASSERT_TRUE(DeriveConfiguration(m, "synthetic-compile-only", settings,
+                                        &facts, &error))
             << error;
-        loomc_module_release(raw_module);
+        for (bool bc : {false, true}) {
+          loomc_module_t *raw_module = nullptr;
+          ASSERT_TRUE(LinkConfiguredProducts(
+              context.get(), workspace.get(),
+              facts.source + ::hrx::loomify_gguf::testing::StopFacts({}),
+              {(root / "lib/architectures/qwen35moe" /
+                (bc ? "implementation.loombc" : "implementation_text.loom"))
+                   .string(),
+               (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+               (root /
+                "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc")
+                   .string()},
+              {"generated.qwen_epoch"}, true, &raw_module, &error, nullptr,
+              nullptr, facts.runtime_pool_defaults))
+              << error;
+          if (late_pool)
+            for (const auto *capacity : {"4096", "74880"})
+              ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+                  context.get(), workspace.get(), raw_module,
+                  {{"qwen38.attention.pool_capacity", capacity}}, &error))
+                  << error;
+          loomc_module_release(raw_module);
+        }
       }
-    }
 }
 TEST(Qwen35Moe, ExactAssetFactsWhenExplicitlySupplied) {
   auto path = std::getenv("LOOMIFY_QWEN35MOE_GGUF");

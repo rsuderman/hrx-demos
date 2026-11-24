@@ -38,7 +38,7 @@ bool EmitInkling2Loop(const model::ModelDescriptor &m, const std::string &asset,
       e.shared_expert_count || e.shared_feed_forward_width ||
       e.leading_dense_layers)
     return Fail(error, "unsupported Inkling loop, attention or expert facts");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

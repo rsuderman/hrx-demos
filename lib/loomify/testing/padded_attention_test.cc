@@ -284,9 +284,26 @@ TEST(H512Native, OrdinaryThirteenWordGeometry) {
                << " : offset\n";
         auto text = EmitWeightSourceConfiguration() + config.str() +
                     "config.def @loomify.serving.map_origin = 2048 : offset\n";
-        text +=
-            "global.rodata.def @root=bytes(\"68656164\")\nfunc.def public @ordinary.epoch_root(%tokens:i64)->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\nfunc.def public @ordinary.unsupported()->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\n" +
-            EmitTerminalMarkerSource("</s>");
+        // This geometry-only fixture supplies its own stage root and records
+        // the same cold pool binding required from generated ordinary joins.
+        text += R"loom(
+global.rodata.def @root = bytes("68656164")
+global.rodata.def @pool_key = bytes("666978747572652e706f6f6c5f6361706163697479")
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+func.def public @ordinary.bind_pool(%stage: i32, %pool: i64) {
+  %key = global.load @pool_key : buffer
+  func.call @config_i64(%stage, %key, %pool) : (i32, buffer, i64)
+  func.return
+}
+func.def public @ordinary.epoch_root(%tokens: i64) -> (buffer) {
+  %v = global.load @root : buffer
+  func.return %v : buffer
+}
+func.def public @ordinary.unsupported() -> (buffer) {
+  %v = global.load @root : buffer
+  func.return %v : buffer
+}
+)loom" + EmitTerminalMarkerSource("</s>");
         loomc_module_t *raw_module = nullptr;
         std::string error;
         ASSERT_TRUE(LinkConfiguredProducts(
@@ -331,6 +348,13 @@ TEST(H512Native, OrdinaryThirteenWordGeometry) {
         EXPECT_EQ(geometry,
                   (std::array<int64_t, 13>{64, 2048, 0, 64, 256, B, 4, 1, 1, B,
                                            2 * L, 2 * P * M, 128 * M}));
+        ASSERT_EQ(out.stages.size(), 4u);
+        ASSERT_EQ(out.configurations.size(), out.stages.size());
+        for (size_t i = 0; i < out.stages.size(); ++i) {
+          EXPECT_EQ(out.configurations[i].stage, out.stages[i].id);
+          EXPECT_EQ(out.configurations[i].key, "fixture.pool_capacity");
+          EXPECT_EQ(out.configurations[i].value, P);
+        }
       }
   }
 }

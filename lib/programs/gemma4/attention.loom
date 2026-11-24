@@ -18,7 +18,7 @@ config.decl @gemma4.model.pool_capacity : index
 
 config.decl @gemma4.model.padded_kv_width : index
 
-config.decl @gemma4.model.cache_bytes : index
+func.decl pure @loomify.config.layer_cache_geometry(%layer: index) -> (index, index, index, index)
 
 config.decl @gemma4.model.map_count : index
 
@@ -39,13 +39,12 @@ func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, 
 command.def @loomify.gemma4.attention(%layer: index, %C: index, %control_origin: offset) launch(%parameters: buffer, %normal: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer, %output: buffer) where [range(%C, 1, 512)] {
   %E = config.get @gemma4.model.hidden_size : index
   %capacity = config.get @gemma4.model.cache_capacity : index
-  %pool = config.get @gemma4.model.pool_capacity : index
   %M = config.get @gemma4.model.padded_kv_width : index
-  %cache_bytes = config.get @gemma4.model.cache_bytes : index
   %maps = config.get @gemma4.model.map_count : index
   %map_origin = config.get @gemma4.model.map_origin : offset
   %epsilon = config.get @gemma4.model.rms_epsilon : f32
-  %H, %QH, %KH, %Q, %KV, %window, %pairs, %ko, %vo = func.call pure @loomify.config.layer_geometry(%layer) : (index) -> (index, index, index, index, index, index, index, index, index)
+  %H, %QH, %KH, %Q, %KV, %window, %pairs, %fixed_ko, %fixed_vo = func.call pure @loomify.config.layer_geometry(%layer) : (index) -> (index, index, index, index, index, index, index, index, index)
+  %cache_bytes, %ko, %vo, %pool = func.call pure @loomify.config.layer_cache_geometry(%layer) : (index) -> (index, index, index, index)
   %owner, %publish, %has_value = func.call pure @loomify.config.layer_cache_role(%layer) : (index) -> (index, index, index)
   %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
   %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)

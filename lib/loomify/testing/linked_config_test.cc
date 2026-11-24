@@ -735,6 +735,48 @@ TEST_P(LinkedConfigTest, InklingModelMaterializesNestedMmaProviders) {
   }
 }
 
+TEST_P(LinkedConfigTest, InklingServingPoolRemainsLateForBothStageRoots) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::model::testing::Inkling2Catalog(), &descriptor, &error))
+      << error;
+  ConfigurationSettings settings{128, 4096};
+  settings.runtime_pool_keys = {"inkling2.attention.pool_capacity"};
+  ConfigurationFacts facts;
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+      << error;
+  EXPECT_EQ(facts.runtime_pool_defaults,
+            (hrx::loom::LateConfiguration{
+                {"inkling2.attention.pool_capacity", "4096"}}));
+  facts.source +=
+      "\nconfig.def @inkling2_loop.publication.eos_id = 200006 : i32\n"
+      "config.def @loomify.publication.terminal_id = 200006 : i32\n";
+  for (const char *name : {"generated.inkling2_loop_epoch",
+                           "generated.inkling2_loop_decode_epoch"}) {
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source,
+        {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
+        {name}, true, &raw, &error, nullptr, nullptr,
+        facts.runtime_pool_defaults))
+        << error;
+    Module module(raw, loomc_module_release);
+    EXPECT_NE(
+        Text(module.get()).find("config.get @inkling2.attention.pool_capacity"),
+        std::string::npos);
+    for (const auto *capacity : {"4096", "74880"})
+      ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+          context.get(), workspace.get(), module.get(),
+          {{"inkling2.attention.pool_capacity", capacity}}, &error))
+          << error;
+  }
+}
+
 TEST_P(LinkedConfigTest, InklingDecodeRootMaterializesDirectExperts) {
   hrx::model::ModelDescriptor descriptor;
   std::string error;

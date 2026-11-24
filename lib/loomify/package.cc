@@ -284,7 +284,7 @@ bool GgufModelBuilder::Configure(const GgufBuildOptions &options,
   if (!out)
     return Fail(error, "configuration output is required");
   std::unique_ptr<GgufConfiguration> configured;
-  if (!ConfigureNumerical(options, &configured, error))
+  if (!ConfigureNumericalImpl(options, package != nullptr, &configured, error))
     return false;
   if (package) {
     if (impl_->descriptor.decision)

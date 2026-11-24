@@ -11,5 +11,8 @@ iree_cc_library(
     srcs = ["native_linking.cc"],
     hdrs = ["native_linking.h"],
     cxxopts = ["-std=c++17"],
-    deps = ["@hrx_system//loom/binding/c:loomc"],
+    deps = [
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//runtime/src/iree/base/internal:json",
+    ],
 )

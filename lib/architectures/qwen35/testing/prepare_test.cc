@@ -202,7 +202,7 @@ protected:
   void Records(const PreparationRequest &request,
                const PreparationObservation &out, bool large = false,
                bool alternating = false) {
-    const int64_t P = ((request.context + 63) / 64) * 64;
+    const int64_t P = request.pool;
     // Independent current-profile contract, not generated/emitter-derived
     // geometry.
     const int64_t S = alternating ? 4 * 4 * (18432 + 262144)
@@ -250,6 +250,12 @@ protected:
     EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
               "<|im_end|>");
     ASSERT_EQ(out.stages.size(), request.shapes.size() + 2);
+    ASSERT_EQ(out.configurations.size(), out.stages.size());
+    for (size_t i = 0; i < out.stages.size(); ++i) {
+      EXPECT_EQ(out.configurations[i].stage, out.stages[i].id);
+      EXPECT_EQ(out.configurations[i].key, "qwen38.attention.pool_capacity");
+      EXPECT_EQ(out.configurations[i].value, request.pool);
+    }
     ASSERT_EQ(out.parameters.size(), out.stages.size());
     std::vector<int64_t> tags = {request.prefill, 1};
     for (auto shape : request.shapes)
@@ -283,28 +289,30 @@ protected:
 };
 TEST_F(QwenPrepareTest, CompleteRecordsAndRegistrationsFromSourceAndBytecode) {
   for (bool bc : {false, true})
-    for (uint64_t T : {1, 128, 129, 512}) {
-      for (uint64_t C : {std::max<uint64_t>(T, 64), std::max<uint64_t>(T, 65),
-                         uint64_t(513), uint64_t(262144)}) {
-        SCOPED_TRACE(::testing::Message()
-                     << "T=" << T << " C=" << C << " BC=" << bc);
-        auto module = Link(T, C, bc);
-        ASSERT_TRUE(module);
-        PreparationRequest request;
-        request.prefill = T;
-        request.context = C;
-        request.pool = (C + 63) / 64 * 64;
-        request.shapes = {{1, 1}, {int64_t(T), 1}};
-        request.weights = "external immutable fixture.gguf";
-        PreparationObservation observed;
-        std::string error;
-        ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
-                                   workspace.get(), module.get(), request,
-                                   &observed, &error))
-            << error;
-        Records(request, observed);
+    for (uint64_t T : {1, 128, 129, 512})
+      for (bool elastic : {false, true}) {
+        for (uint64_t C : {std::max<uint64_t>(T, 64), std::max<uint64_t>(T, 65),
+                           uint64_t(513), uint64_t(262144)}) {
+          SCOPED_TRACE(::testing::Message()
+                       << "T=" << T << " C=" << C << " BC=" << bc);
+          auto module = Link(T, C, bc);
+          ASSERT_TRUE(module);
+          PreparationRequest request;
+          request.prefill = T;
+          request.context = C;
+          request.pool = elastic ? std::max<uint64_t>(74880, (C + 63) / 64 * 64)
+                                 : (C + 63) / 64 * 64;
+          request.shapes = {{1, 1}, {int64_t(T), 1}};
+          request.weights = "external immutable fixture.gguf";
+          PreparationObservation observed;
+          std::string error;
+          ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
+                                     workspace.get(), module.get(), request,
+                                     &observed, &error))
+              << error;
+          Records(request, observed);
+        }
       }
-    }
 }
 TEST_F(QwenPrepareTest, Qwen27AllRecordsAcrossCapacityAndPoolBoundaries) {
   for (bool bc : {false, true})
@@ -421,7 +429,7 @@ TEST_F(QwenPrepareTest, MissingLiveConfigurationFailsNativeLink) {
 TEST_F(QwenPrepareTest,
        NativeRequirementCallbacksObserveAndRejectUnsupportedInputs) {
   for (bool bc : {false, true})
-    for (int bad = 0; bad < 11; ++bad) {
+    for (int bad = 0; bad < 16; ++bad) {
       SCOPED_TRACE(::testing::Message() << "bad=" << bad << " BC=" << bc);
       auto module = Link(128, 512, bc);
       ASSERT_TRUE(module);
@@ -459,6 +467,21 @@ TEST_F(QwenPrepareTest,
         break;
       case 10:
         request.shapes.clear();
+        break;
+      case 11:
+        request.pool = 0;
+        break;
+      case 12:
+        request.pool = 513;
+        break;
+      case 13:
+        request.pool = 4194368;
+        break;
+      case 14:
+        request.pool = -64;
+        break;
+      case 15:
+        request.pool = INT64_MAX;
         break;
       }
       PreparationObservation observed;

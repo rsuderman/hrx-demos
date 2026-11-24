@@ -38,7 +38,7 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
   if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
       Q > 32768 || !Product(KH, H, &KV))
     return Fail(error, "unsupported LFM3 attention head geometry");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

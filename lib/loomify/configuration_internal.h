@@ -167,6 +167,10 @@ struct LayerRotaryFacts {
   float log_step;
 };
 struct Producer {
+  Producer() = default;
+  explicit Producer(const ConfigurationSettings &s)
+      : runtime_pool_keys(s.runtime_pool_keys) {}
+  std::vector<std::string> runtime_pool_keys;
   ConfigurationFacts facts;
   std::map<std::string, model::TensorRecord> identities;
   std::ostringstream text;
@@ -209,6 +213,15 @@ struct Producer {
   }
   void Index(const std::string &name, uint64_t value,
              const char *type = "index") {
+    if (name.size() >= 14 &&
+        name.compare(name.size() - 14, 14, ".pool_capacity") == 0 &&
+        name != "loomify.serving.pool_capacity")
+      facts.attention_pool_keys.push_back(name);
+    if (std::find(runtime_pool_keys.begin(), runtime_pool_keys.end(), name) !=
+        runtime_pool_keys.end()) {
+      facts.runtime_pool_defaults.emplace_back(name, std::to_string(value));
+      return;
+    }
     text << "config.def @" << name << " = " << value << " : " << type << '\n';
   }
   void OrdinaryPreparation(uint64_t hidden, uint64_t layers, uint64_t kv,
@@ -216,6 +229,14 @@ struct Producer {
                            uint64_t pool, uint64_t cache_base,
                            uint64_t map_origin, uint64_t recurrent_origin = 256,
                            uint64_t recurrent_bytes = 4) {
+    // The serving pool guard admits at most 2^22 tokens. Prove all repeated
+    // plane strides and arena additions fit signed native offsets at that
+    // bound.
+    uint64_t planes, stride, arena, end;
+    facts.pool_geometry_valid =
+        Product(layers, 2, &planes) && Product(4194304, kv, &stride) &&
+        Product(stride, 2, &stride) && Product(planes, stride, &arena) &&
+        Sum(cache_base, arena, &end);
     Index("loomify.serving.hidden_size", hidden);
     Index("loomify.serving.layer_count", layers);
     Index("loomify.serving.kv_size", kv);

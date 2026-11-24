@@ -8,7 +8,7 @@ namespace hrx::loomify_gguf::internal {
 bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
               const ConfigurationSettings &o, ConfigurationFacts *out,
               std::string *error) {
-  Producer p;
+  Producer p(o);
   p.model = &m;
   p.asset = asset;
   p.error = error;
@@ -189,7 +189,7 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       !Product(KH, H, &plane_token_bytes) ||
       !Product(2, plane_token_bytes, &plane_token_bytes) ||
       !Product(plane_count, plane_token_bytes, &all_token_bytes) ||
-      !Product(all_token_bytes, pool, &capacity_bytes) ||
+      !Product(all_token_bytes, 4194304, &capacity_bytes) ||
       !Sum(state_bytes, 256 + 2048 + 256, &private_stride) ||
       !Sum(private_stride, capacity_bytes, &arena_bytes))
     return Fail(error, "overflowing Qwen state or cache allocation");

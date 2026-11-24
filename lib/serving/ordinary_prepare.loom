@@ -38,6 +38,8 @@ func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
 
+func.decl @ordinary.bind_pool(%stage: i32, %pool: i64)
+
 func.decl @ordinary.epoch_root(%tokens: i64) -> (buffer)
 
 // weights.loom
@@ -53,8 +55,9 @@ func.decl @ordinary.unsupported() -> (buffer)
 // stages into a distinct one-row root; every ordinal and binding is retained.
 // Each complete command has one immutable weight root followed by six native
 // issue bindings. No proposal, catch-up, verifier or continuation is declared.
-func.def @ordinary_declare_stage(%root: buffer, %tokens: i64, %weights: buffer) -> (i32) {
+func.def @ordinary_declare_stage(%root: buffer, %tokens: i64, %weights: buffer, %pool: i64) -> (i32) {
   %stage = func.call @stage(%root, %tokens) : (buffer, i64) -> (i32)
+  func.call @ordinary.bind_pool(%stage, %pool) : (i32, i64)
   %empty = global.load @empty : buffer
   %policy = global.load @policy : buffer
   %zero = scalar.constant 0 : i32
@@ -78,7 +81,7 @@ func.def @ordinary_allocation(%records: buffer, %slot_value: index, %bytes: i64,
 
 // All geometry below is the admitted one-row pooled profile. Configuration owns
 // capacities and shared offsets; preparation owns the native record layout.
-func.def @ordinary_storage() -> (buffer, buffer, buffer, buffer, buffer) {
+func.def @ordinary_storage(%pool: i64) -> (buffer, buffer, buffer, buffer, buffer) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
@@ -93,7 +96,6 @@ func.def @ordinary_storage() -> (buffer, buffer, buffer, buffer, buffer) {
   %history_i = config.get @loomify.serving.history_capacity : index
   %tokens_i = config.get @loomify.serving.token_capacity : index
   %context_i = config.get @loomify.serving.cache_capacity : index
-  %pool_i = config.get @loomify.serving.pool_capacity : index
   %base_i = config.get @loomify.serving.cache_base : offset
   %map_i = config.get @loomify.serving.map_origin : offset
   %hidden = index.cast %hidden_i : index to i64
@@ -102,7 +104,6 @@ func.def @ordinary_storage() -> (buffer, buffer, buffer, buffer, buffer) {
   %history = index.cast %history_i : index to i64
   %tokens = index.cast %tokens_i : index to i64
   %context = index.cast %context_i : index to i64
-  %pool = index.cast %pool_i : index to i64
   %base = index.cast %base_i : offset to i64
   %map = index.cast %map_i : offset to i64
   %elements = scalar.muli %tokens, %hidden : i64
@@ -258,7 +259,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %single_row = scalar.cmpi eq, %rows, %one64 : i64
   %expected_pool_fact = config.get @loomify.serving.pool_capacity : index
   %expected_pool = index.cast %expected_pool_fact : index to i64
-  %pool_matches = scalar.cmpi eq, %pool, %expected_pool : i64
+  %pool_matches = scalar.cmpi uge, %pool, %expected_pool : i64
   %bounded_profile0 = scalar.andi %context_matches, %prefill_matches : i1
   %bounded_profile1 = scalar.andi %single_row, %pool_matches : i1
   %bounded_profile2 = scalar.andi %bounded_profile0, %bounded_profile1 : i1
@@ -269,9 +270,9 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %count = index.cast %bounded : i64 to index
   %view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
   %epoch_root = func.call @ordinary.epoch_root(%prefill) : (i64) -> (buffer)
-  %prefill_stage = func.call @ordinary_declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
+  %prefill_stage = func.call @ordinary_declare_stage(%epoch_root, %prefill, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
   %decode_root = func.call @ordinary.epoch_root(%one64) : (i64) -> (buffer)
-  %decode_stage = func.call @ordinary_declare_stage(%decode_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
+  %decode_stage = func.call @ordinary_declare_stage(%decode_root, %one64, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
   %maximum = scf.for %i = [%zero to %count step %one](%previous = %zero64 : i64) -> (i64) {
     %tokens = view.load %view[%i, 0] : view<[%count]x2xi64> -> i64
     %spans = view.load %view[%i, 1] : view<[%count]x2xi64> -> i64
@@ -290,7 +291,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     %valid_shape32 = scalar.extui %valid_shape : i1 to i32
     func.call @require(%valid_shape32, %diagnostic) : (i32, buffer)
     %shape_root = func.call @ordinary.epoch_root(%tokens) : (i64) -> (buffer)
-    %stage = func.call @ordinary_declare_stage(%shape_root, %tokens, %weights) : (buffer, i64, buffer) -> (i32)
+    %stage = func.call @ordinary_declare_stage(%shape_root, %tokens, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
     %larger = scalar.cmpi ugt, %tokens, %previous : i64
     %next = scf.select %larger, %tokens, %previous : i64
     scf.yield %next : i64
@@ -307,6 +308,6 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   view.store %prefill_stage, %state_view[0] : i32, view<2xi32>
   view.store %decode_stage, %state_view[1] : i32, view<2xi32>
   %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
-  %allocations, %views, %origins, %draft_origins, %geometry = func.call @ordinary_storage() : () -> (buffer, buffer, buffer, buffer, buffer)
+  %allocations, %views, %origins, %draft_origins, %geometry = func.call @ordinary_storage(%pool) : (i64) -> (buffer, buffer, buffer, buffer, buffer)
   func.return %effective_prefill, %shared, %state, %terminal, %allocations, %views, %origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
 }

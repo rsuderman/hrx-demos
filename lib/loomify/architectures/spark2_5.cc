@@ -26,7 +26,7 @@ bool EmitSpark25(const model::ModelDescriptor &m, const std::string &asset,
       !Product(KH, H, &KV) || !Product(KV, 2, &twiceKV) ||
       !Sum(Q, twiceKV, &fused))
     return Fail(error, "unsupported Spark attention head geometry");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

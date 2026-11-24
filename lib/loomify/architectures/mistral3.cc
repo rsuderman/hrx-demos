@@ -19,7 +19,7 @@ bool EmitMistral3(const model::ModelDescriptor &m, const std::string &asset,
       !PositiveF32(m.rms_epsilon))
     return Fail(error,
                 "unsupported Ministral3 geometry or YaRN/temperature policy");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

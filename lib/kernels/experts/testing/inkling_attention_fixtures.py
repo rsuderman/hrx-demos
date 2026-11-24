@@ -102,16 +102,22 @@ kernel.decl @llm.inkling2.attend(%T:index) launch(%T:index,%capacity:index,%pool
 
     # The distant cases distinguish local masking from zero relative bias on
     # older full-attention keys. Every head and value lane has distinct data.
-    for base, window, active in [
-        (0, 0, 2),
-        (63, 0, 2),
-        (1024, 0, 2),
-        (1024, 1024, 2),
-        (0, 0, 0),
+    for base, window, active, physical_pool in [
+        (0, 0, 2, None),
+        (63, 0, 2, None),
+        (1024, 0, 2, None),
+        (1024, 1024, 2, None),
+        (0, 0, 0, None),
+        (63, 0, 2, 4160),
     ]:
         T, C = 2, (1088 if base > 128 else 128)
+        pool = physical_pool or C
         pages = C // 64
         page_map = list(reversed(range(pages)))
+        if physical_pool:
+            # Logical page zero reaches the last physical token (4159), while
+            # page one starts at zero. Logical context remains only128.
+            page_map = [pool // 64 - 1, 0]
         q = [h.F(((i * 3) % 11 - 5) / 32) for i in range(T * 3072)]
         r = [h.F(((i * 7) % 13 - 6) / 16) for i in range(T * 384)]
         table = [
@@ -134,12 +140,12 @@ kernel.decl @llm.inkling2.attend(%T:index) launch(%T:index,%capacity:index,%pool
             ]
             for p in range(C)
         ]
-        cache = bytearray(2 * C * 1024 * 2)
+        cache = bytearray(2 * pool * 1024 * 2)
         for p in range(C):
             physical = page_map[p // 64] * 64 + p % 64
             for plane, values in enumerate((key, value)):
                 struct.pack_into(
-                    "<1024e", cache, (plane * C + physical) * 2048, *values[p]
+                    "<1024e", cache, (plane * pool + physical) * 2048, *values[p]
                 )
         expected = []
         for row in range(T):
@@ -187,18 +193,70 @@ kernel.decl @llm.inkling2.attend(%T:index) launch(%T:index,%capacity:index,%pool
         }
         command = f""" %T=index.constant {T}:index
  %C=index.constant {C}:index
+ %P=index.constant {pool}:index
  %window=index.constant {window}:index
  %z=index.constant 0:offset
- %vo=index.constant {C*2048}:offset
- kernel.launch @llm.inkling2.attend[%T](%T,%C,%C,%window,%z,%vo,%z,%z,%count,%epoch,%map,%q,%r,%table,%sink,%cache,%output):[index](index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)"""
+ %vo=index.constant {pool*2048}:offset
+ kernel.launch @llm.inkling2.attend[%T](%T,%C,%P,%window,%z,%vo,%z,%z,%count,%epoch,%map,%q,%r,%table,%sink,%cache,%output):[index](index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)"""
         emit(
-            f"relative_b{base}_w{window}_n{active}",
+            f"relative_b{base}_w{window}_n{active}_p{pool}",
             data,
             expected,
             command,
             list(data) + ["output"],
             T * 3072,
         )
+    # Publish across a logical page boundary into unequal physical pages. Check
+    # both complete planes, untouched holes and owner guards bitwise.
+    out.add(
+        "kernel.decl @llm.inkling2.publish_kv(%T:index) launch(%T:index,%capacity:index,%pool:index,%ko:offset,%vo:offset,%mo:offset,%co:offset,%count:buffer,%epoch:buffer,%map:buffer,%key:buffer,%value:buffer,%cache:buffer)"
+    )
+    name, pool = "publish_high_physical_page", 4160
+    key = [((i * 3) % 29 - 14) / 8 for i in range(2048)]
+    value = [((i * 5) % 31 - 15) / 4 for i in range(2048)]
+    data = {
+        "count": packed([2, 0, 0], "i"),
+        "epoch": packed([2, 63, 0, 0, 0], "i"),
+        "map": packed([64, 0], "i"),
+        "key": packed(key),
+        "value": packed(value),
+    }
+    args = list(data) + ["cache"]
+    for k, blob in data.items():
+        raw.blob_initializer(out, name + "." + k, [(0, blob)])
+    chunks = []
+    for plane, values in enumerate([key, value]):
+        for row, physical in enumerate([4159, 0]):
+            chunks.append(
+                (
+                    (plane * pool + physical) * 2048,
+                    packed(values[row * 1024 : (row + 1) * 1024], "e"),
+                )
+            )
+    raw.blob_initializer(out, name + ".reference", chunks)
+    out.func(name + ".init", args)
+    for k in data:
+        out.add(f"  func.call @{name}.{k}(%{k}):(buffer)")
+    out.end()
+    out.func(name + ".expected", args)
+    out.add(f"  func.call @{name}.reference(%cache):(buffer)")
+    out.end()
+    out.command(
+        name + ".actual",
+        args,
+        f""" %T=index.constant 2:index
+ %C=index.constant 128:index
+ %P=index.constant {pool}:index
+ %z=index.constant 0:offset
+ %vo=index.constant {pool*2048}:offset
+ kernel.launch @llm.inkling2.publish_kv[%T](%T,%C,%P,%z,%vo,%z,%z,%count,%epoch,%map,%key,%value,%cache):[index](index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)""",
+    )
+    out.scenario(
+        name,
+        [(k, len(v), "i8", 99) for k, v in data.items()]
+        + [("cache", pool * 1024, "i32", -13)],
+        ["cache"],
+    )
     Path(sys.argv[-1]).write_text("".join(out.lines))
 
 

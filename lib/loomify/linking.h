@@ -3,6 +3,7 @@
 #ifndef HRX_SOLUTIONS_LIB_LOOMIFY_LINKING_H_
 #define HRX_SOLUTIONS_LIB_LOOMIFY_LINKING_H_
 #include "loomc/module.h"
+#include "lib/loom/native_linking.h"
 #include <string>
 #include <vector>
 namespace hrx::loomify_gguf {
@@ -17,7 +18,8 @@ bool LinkNumericalProducts(loomc_context_t *, loomc_workspace_t *,
                            loomc_module_t **out, std::string *error,
                            bool retain_source_identity = false,
                            bool *resources_unavailable = nullptr,
-                           bool *internal_error = nullptr);
+                           bool *internal_error = nullptr,
+                           const hrx::loom::LateConfiguration &late = {});
 // Loomify composition policy over the shared strict LINK operation. Numerical
 // normalization, when requested, precedes concrete-root validation. Only the
 // selected products are read. Returns one owning result; failure preserves
@@ -29,6 +31,7 @@ bool LinkConfiguredProducts(loomc_context_t *, loomc_workspace_t *,
                             bool normalize_numerical, loomc_module_t **out,
                             std::string *error,
                             bool *resources_unavailable = nullptr,
-                            bool *internal_error = nullptr);
+                            bool *internal_error = nullptr,
+                            const hrx::loom::LateConfiguration &late = {});
 } // namespace hrx::loomify_gguf
 #endif

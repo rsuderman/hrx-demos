@@ -6,8 +6,16 @@
 #include "loomc/module.h"
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace hrx::loom {
+
+using LateConfiguration = std::vector<std::pair<std::string, std::string>>;
+// Validate the finite late declarations and strict resolution on a disposable
+// clone, leaving the relocatable module untouched.
+bool ValidateLateConfiguration(loomc_context_t *, loomc_workspace_t *,
+                               loomc_module_t *, const LateConfiguration &,
+                               std::string *, bool *internal_error = nullptr);
 
 // Loads the explicit configuration and products, then performs strict native
 // LINK. Returns an owning module; failure preserves *out. Concrete root
@@ -18,7 +26,8 @@ bool LinkConfiguredProducts(loomc_context_t *, loomc_workspace_t *,
                             const std::vector<const char *> &roots,
                             loomc_module_t **out, std::string *error,
                             bool *resources_unavailable = nullptr,
-                            bool *internal_error = nullptr);
+                            bool *internal_error = nullptr,
+                            const LateConfiguration &late = {});
 
 // Requires each requested global root to have a concrete definition rather
 // than only a declaration. Does not mutate or take ownership of the module.

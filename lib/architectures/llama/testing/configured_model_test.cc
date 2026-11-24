@@ -987,6 +987,91 @@ TEST_F(ConfiguredLlamaModelTest, EmbeddingOperationAdmitsItsOwnStaticFacts) {
     }
   }
 }
+TEST_F(ConfiguredLlamaModelTest, ServingPoolRemainsLateThroughMaterialization) {
+  auto model = testing::LlamaModelFacts();
+  model.layers.resize(1);
+  ConfigurationSettings settings{8, 4096};
+  settings.runtime_pool_keys = {"llama.attention.pool_capacity"};
+  ConfigurationFacts facts;
+  std::string error;
+  ASSERT_TRUE(DeriveConfiguration(model, "asset", settings, &facts, &error))
+      << error;
+  const std::string config =
+      facts.source + testing::StopFacts({128001, 128008, 128009}) +
+      "config.def @llama.publication.end_text_id = 128001 : i32\n"
+      "config.def @llama.publication.end_message_id = 128008 : i32\n"
+      "config.def @llama.publication.end_turn_id = 128009 : i32\n";
+  for (const auto *product :
+       {"implementation_text.loom", "implementation.loombc"}) {
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context, workspace, config,
+        {root + "/lib/architectures/llama/" + product,
+         root + "/lib/platforms/amdgpu/gfx11/targets.loombc"},
+        {"generated.llama_epoch"}, true, &raw, &error, nullptr, nullptr,
+        {{"llama.attention.pool_capacity", "4096"}}))
+        << error;
+    Module module(raw, loomc_module_release);
+    for (bool bytecode : {false, true}) {
+      loomc_source_t *source = nullptr;
+      loomc_module_serialize_options_t options{};
+      options.format =
+          bytecode ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT;
+      ASSERT_TRUE(Ok(loomc_module_serialize_to_source(
+          module.get(), &options, loomc_allocator_system(), &source)));
+      std::unique_ptr<loomc_source_t, decltype(&loomc_source_release)> owned(
+          source, loomc_source_release);
+      loomc_module_t *roundtrip = nullptr;
+      loomc_result_t *result = nullptr;
+      ASSERT_TRUE(Ok(loomc_module_deserialize_from_source(
+          context, workspace, source, nullptr, loomc_allocator_system(),
+          &roundtrip, &result)));
+      ASSERT_TRUE(result && loomc_result_succeeded(result))
+          << Diagnostics(result);
+      loomc_result_release(result);
+      Module reloaded(roundtrip, loomc_module_release);
+      for (const auto *capacity : {"4096", "74880"})
+        ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+            context, workspace, reloaded.get(),
+            {{"llama.attention.pool_capacity", capacity}}, &error))
+            << error;
+    }
+  }
+}
+TEST_F(ConfiguredLlamaModelTest, LatePoolAdmissionRemainsStrict) {
+  const auto check = [&](const std::string &declarations,
+                         const hrx::loom::LateConfiguration &late,
+                         bool accepted) {
+    const auto text = declarations +
+                      "func.def public @pool_probe() -> (index) {\n"
+                      " %pool = config.get @pool : index\n"
+                      " func.return %pool : index\n}\n";
+    loomc_module_t *raw = nullptr;
+    std::string error;
+    EXPECT_EQ(LinkConfiguredProducts(
+                  context, workspace, text, {},
+                  declarations.find("@other_probe") == std::string::npos
+                      ? std::vector<const char *>{"pool_probe"}
+                      : std::vector<const char *>{"pool_probe", "other_probe"},
+                  true, &raw, &error, nullptr, nullptr, late),
+              accepted)
+        << error;
+    if (raw)
+      loomc_module_release(raw);
+  };
+  check("config.decl @pool : index\n", {{"pool", "4096"}}, true);
+  check("config.decl @pool : index\n", {}, false);
+  check("config.decl @pool : f32\n", {{"pool", "4096"}}, false);
+  check("config.decl @pool : index\n", {{"absent", "4096"}}, false);
+  check("config.decl @pool : index\n", {{"pool", "4096"}, {"pool", "4096"}},
+        false);
+  check("config.decl @pool : index\n", {{"pool", "invalid"}}, false);
+  check("config.def @pool = 4096 : index\n", {{"pool", "74880"}}, false);
+  check(
+      "config.decl @pool : index\nconfig.decl @other : index\n"
+      "func.def public @other_probe() -> (index) {\n %o = config.get @other : index\n func.return %o : index\n}\n",
+      {{"pool", "4096"}}, false);
+}
 TEST_F(ConfiguredLlamaModelTest, MissingLiveConfigOrProviderRejects) {
   ConfigurationFacts facts;
   std::string error;

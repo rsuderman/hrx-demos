@@ -172,6 +172,11 @@ bool GgufModelBuilder::OpenMembers(const std::vector<std::string> &paths,
 bool GgufModelBuilder::ConfigureNumerical(
     const GgufBuildOptions &options, std::unique_ptr<GgufConfiguration> *out,
     std::string *error) const {
+  return ConfigureNumericalImpl(options, false, out, error);
+}
+bool GgufModelBuilder::ConfigureNumericalImpl(
+    const GgufBuildOptions &options, bool serving,
+    std::unique_ptr<GgufConfiguration> *out, std::string *error) const {
   std::string ignored_error;
   if (!error)
     error = &ignored_error;
@@ -189,6 +194,9 @@ bool GgufModelBuilder::ConfigureNumerical(
   auto prepared = std::make_unique<GgufConfiguration::Impl>();
   ConfigurationSettings settings{options.prefill_capacity,
                                  options.context_capacity};
+  if (serving)
+    for (const auto *key : architecture->runtime_pool_keys)
+      settings.runtime_pool_keys.emplace_back(key);
   for (const auto &member : impl_->members)
     settings.weight_members.push_back(member.alias);
   if (!DeriveConfiguration(impl_->descriptor, impl_->source_asset, settings,
@@ -235,11 +243,11 @@ bool GgufConfiguration::BuildModule(loomc_context_t *context,
         "module build requires context, workspace, library root and output");
   const auto &architecture = *impl_->architecture;
   loomc_module_t *module = nullptr;
-  if (!LinkNumericalProducts(context, workspace, impl_->options.library_root,
-                             impl_->numerical.source, architecture,
-                             *impl_->platform, &module, error,
-                             !impl_->members.empty(), resources_unavailable,
-                             internal_error))
+  if (!LinkNumericalProducts(
+          context, workspace, impl_->options.library_root,
+          impl_->numerical.source, architecture, *impl_->platform, &module,
+          error, !impl_->members.empty(), resources_unavailable, internal_error,
+          impl_->numerical.runtime_pool_defaults))
     return false;
   auto built_impl = std::make_unique<BuiltGgufModule::Impl>();
   built_impl->module.reset(module);

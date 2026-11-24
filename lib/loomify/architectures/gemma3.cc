@@ -19,7 +19,7 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
       (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear") ||
       !PositiveF32(m.rms_epsilon))
     return Fail(error, "unsupported Gemma3 geometry, rotary or output binding");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

@@ -25,7 +25,7 @@ bool EmitPhi3(const model::ModelDescriptor &m, const std::string &asset,
   const bool long_rope = s.context_capacity > m.rope.original_context;
   const char *factor_role =
       long_rope ? "rope_factors_long" : "rope_factors_short";
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

@@ -92,7 +92,7 @@ kernel.def @llm.inkling2.publish_kv(%T: index) {
   %live = scalar.andi %active, %valid : i1
   scf.if %live {
     %p = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %position, %pool) : (index, buffer, offset, index, index) -> (index)
-    %physical = index.assume %p [range(%p, 0, 4095), lt(%p, %pool)] : index
+    %physical = index.assume %p [range(%p, 0, 4194303), lt(%p, %pool)] : index
     %H = index.constant 128 : index
     %c0 = index.madd %head, %H, %lane : index
     %column = index.assume %c0 [range(%c0, 0, 1023)] : index
@@ -162,7 +162,7 @@ kernel.def @llm.inkling2.attend(%T: index) {
     %maximum, %denominator, %numerator = scf.for %k0 = [%start to %end step %one](%m = %zero_f : f32, %z = %one_f : f32, %a = %zero_f : f32) -> (f32, f32, f32) {
       %logical = index.assume %k0 [range(%k0, 0, 4095), lt(%k0, %capacity)] : index
       %p = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
-      %physical = index.assume %p [range(%p, 0, 4095), lt(%p, %pool)] : index
+      %physical = index.assume %p [range(%p, 0, 4194303), lt(%p, %pool)] : index
       %k16 = view.load %kc[%physical, %column] : view<[%pool]x1024xf16> -> f16
       %k = scalar.extf %k16 : f16 to f32
       %product = scalar.mulf %qv, %k : f32

@@ -22,7 +22,7 @@ bool EmitMiniCpm3(const model::ModelDescriptor &m, const std::string &asset,
       !m.output_tied_to_embedding)
     return Fail(error,
                 "unsupported MiniCPM3 low-rank geometry or scalar profile");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

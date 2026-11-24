@@ -29,7 +29,7 @@ bool EmitLlama(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(
         error,
         "inconsistent Llama geometry or unsupported rotary/output binding");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

@@ -63,7 +63,7 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
                  feed_forward =
                      routed ? 2112
                             : (dense12 ? 15360 : (dense31 ? 21504 : 10240));
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;
@@ -266,6 +266,52 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
   p.Lookup("loomify.config.layer_experts", experts);
   p.Lookup("loomify.config.layer_ple", ple);
   p.Lookup("loomify.config.layer_cache_role", cache_roles);
+  if (!s.runtime_pool_keys.empty())
+    p.text << "config.decl @gemma4.model.pool_capacity : index\n";
+  // Plane identities are fixed; their byte origins depend on the cold pool.
+  // The serving-only assumptions follow from preparation's bounds and the
+  // checked maximum geometry above. Direct numerical declarations stay intact.
+  const bool late_pool = !s.runtime_pool_keys.empty();
+  p.text
+      << "func.def public pure inline @loomify.config.layer_cache_geometry(%layer: index) -> (index, index, index, index) {\n"
+         "  %owner, %publish, %value = func.call pure @loomify.config.layer_cache_role(%layer) : (index) -> (index, index, index)\n"
+         "  %pool = config.get @gemma4.model.pool_capacity : index\n";
+  if (late_pool)
+    p.text << "  %bounded_pool = index.assume %pool [range(%pool, " << pool
+           << ", 4194304), multiple_of(%pool, 64)] : index\n";
+  p.text << "  %width = index.constant " << M << " : index\n"
+         << "  %base = index.constant " << base << " : index\n"
+         << "  %planes = index.constant " << 2 * m.layers.size()
+         << " : index\n"
+            "  %one = index.constant 1 : index\n"
+            "  %two = index.constant 2 : index\n"
+         << "  %elements = index.mul %" << (late_pool ? "bounded_pool" : "pool")
+         << ", %width : index\n"
+            "  %stride = index.mul %elements, %two : index\n"
+            "  %kp = index.mul %owner, %two : index\n"
+            "  %ko0 = index.mul %kp, %stride : index\n"
+            "  %ko = index.add %base, %ko0 : index\n";
+  if (late_pool)
+    p.text
+        << "  %bounded_ko = index.assume %ko [range(%ko, 0, 9223372036854775807), multiple_of(%ko, 4)] : index\n";
+  p.text << "  %vo = index.add %" << (late_pool ? "bounded_ko" : "ko")
+         << ", %stride : index\n";
+  if (late_pool)
+    p.text
+        << "  %bounded_vo = index.assume %vo [range(%vo, 0, 9223372036854775807), multiple_of(%vo, 4)] : index\n";
+  p.text << "  %bytes0 = index.mul %planes, %stride : index\n"
+            "  %bytes = index.add %base, %bytes0 : index\n";
+  // owner < layer_count, so the owner's V-plane end is a safe prefix of
+  // the full admitted arena. Using that exact view extent also preserves the
+  // native padded operation's containment predicate without correlated bounds.
+  if (late_pool)
+    p.text
+        << "  %end = index.add %bounded_vo, %stride : index\n"
+           "  %bounded_bytes = index.assume %end [range(%end, 1, 9223372036854775807)] : index\n"
+           "  func.return %bounded_bytes, %bounded_ko, %bounded_vo, %bounded_pool : index, index, index, index\n}\n";
+  else
+    p.text
+        << "  func.return %bytes, %ko, %vo, %pool : index, index, index, index\n}\n";
   std::vector<std::pair<uint64_t, uint64_t>> ranges;
   for (const auto &x : p.identities)
     ranges.push_back({x.second.absolute_offset,

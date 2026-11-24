@@ -46,7 +46,8 @@ bool LinkNumericalProducts(loomc_context_t *context,
                            const ArchitectureFiles &architecture,
                            const PlatformFiles &platform, loomc_module_t **out,
                            std::string *error, bool retain_source_identity,
-                           bool *resources_unavailable, bool *internal_error) {
+                           bool *resources_unavailable, bool *internal_error,
+                           const hrx::loom::LateConfiguration &late) {
   const auto fail = [&](const char *reason) {
     if (error)
       *error = std::string("numerical composition for ") + architecture.family +
@@ -90,7 +91,7 @@ bool LinkNumericalProducts(loomc_context_t *context,
     roots.push_back("loomify.source_identity");
   return LinkConfiguredProducts(context, workspace, configuration, paths, roots,
                                 true, out, error, resources_unavailable,
-                                internal_error);
+                                internal_error, late);
 }
 bool LinkConfiguredProducts(loomc_context_t *context,
                             loomc_workspace_t *workspace,
@@ -99,7 +100,8 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                             const std::vector<const char *> &roots,
                             bool normalize_numerical, loomc_module_t **out,
                             std::string *error, bool *resources_unavailable,
-                            bool *internal_error) {
+                            bool *internal_error,
+                            const hrx::loom::LateConfiguration &late) {
   if (!context || !workspace || !out || roots.empty()) {
     if (error)
       *error = "native link requires context, workspace, roots and output";
@@ -108,7 +110,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   loomc_module_t *raw_linked = nullptr;
   if (!hrx::loom::LinkConfiguredProducts(
           context, workspace, configuration, product_paths, roots, &raw_linked,
-          error, resources_unavailable, internal_error))
+          error, resources_unavailable, internal_error, late))
     return false;
   Owner<loomc_module_t, loomc_module_release> linked(raw_linked,
                                                      loomc_module_release);
@@ -171,6 +173,10 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     if (!Status(status, error, internal_error) || !Result(result.get(), error))
       return false;
   }
+  if (!late.empty() &&
+      !hrx::loom::ValidateLateConfiguration(context, workspace, linked.get(),
+                                            late, error, internal_error))
+    return false;
   if (!hrx::loom::RequireRootDefinitions(context, linked.get(), roots, error,
                                          internal_error))
     return false;

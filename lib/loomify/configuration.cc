@@ -63,9 +63,28 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
   if (!s.token_capacity || s.token_capacity > 512 ||
       s.context_capacity < s.token_capacity || s.context_capacity > limit)
     return Fail(error, "unsupported configuration token/context capacities");
+  if (!s.runtime_pool_keys.empty()) {
+    std::vector<std::string> expected;
+    for (const auto *key : architecture->runtime_pool_keys)
+      expected.emplace_back(key);
+    if (s.runtime_pool_keys != expected)
+      return Fail(error,
+                  "runtime pool keys do not match architecture provider");
+  }
   ConfigurationFacts facts;
   if (!architecture->emit_configuration(m, asset, s, &facts, error))
     return false;
+  std::vector<std::string> provider_keys;
+  for (const auto *key : architecture->runtime_pool_keys)
+    provider_keys.emplace_back(key);
+  if (facts.attention_pool_keys != provider_keys)
+    return Fail(
+        error,
+        "attention pool facts do not match architecture provider metadata");
+  if (!facts.pool_geometry_valid)
+    return Fail(error, "runtime pool geometry overflows native offsets");
+  if (facts.runtime_pool_defaults.size() != s.runtime_pool_keys.size())
+    return Fail(error, "runtime pool metadata does not match generated facts");
   facts.source += EmitWeightSourceConfiguration(s.weight_members);
   *out = std::move(facts);
   return true;

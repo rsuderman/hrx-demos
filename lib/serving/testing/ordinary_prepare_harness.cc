@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/serving/testing/ordinary_prepare_harness.h"
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/architectures.h"
 #include "lib/loomify/token_policy.h"
 #include "lib/loomify/testing/prepare_vm.h"
 #include "loomc/link.h"
@@ -210,7 +211,7 @@ public:
     // Independently stated native record contract. Never read production config
     // values or call a production geometry builder to compute expected records.
     const int64_t t = request.prefill, c = request.context;
-    const int64_t p = ((c + 63) / 64) * 64;
+    const int64_t p = request.pool;
     const int64_t h = std::max<int64_t>(t, 129);
     const int64_t header = 768 + 4 * h;
     const int64_t recurrence = case_.recurrent_state_bytes;
@@ -264,6 +265,18 @@ public:
     EXPECT_EQ(
         Words<int32_t>(observed.buffers[0]),
         (std::vector<int32_t>{observed.stages[0].id, observed.stages[1].id}));
+    const auto *architecture = SelectArchitecture(case_.model().family);
+    ASSERT_NE(architecture, nullptr);
+    ASSERT_EQ(observed.configurations.size(),
+              observed.stages.size() * architecture->runtime_pool_keys.size());
+    size_t binding = 0;
+    for (const auto &stage : observed.stages)
+      for (const auto *key : architecture->runtime_pool_keys) {
+        EXPECT_EQ(observed.configurations[binding].stage, stage.id);
+        EXPECT_EQ(observed.configurations[binding].key, key);
+        EXPECT_EQ(observed.configurations[binding].value, request.pool);
+        ++binding;
+      }
     ASSERT_EQ(observed.parameters.size(), observed.stages.size());
     for (size_t i = 0; i < observed.parameters.size(); ++i) {
       const auto &parameter = observed.parameters[i];
@@ -294,30 +307,33 @@ void CheckPreparationRecords(const OrdinaryPreparationCase &test_case,
   PreparationContext context(test_case);
   ASSERT_NO_FATAL_FAILURE(context.Init());
   for (const auto &capacity : capacities)
-    for (bool bytecode : {false, true}) {
-      SCOPED_TRACE(::testing::Message()
-                   << "T=" << capacity[0] << " C=" << capacity[1]
-                   << " bytecode=" << bytecode);
-      auto linked = context.Build(capacity[0], capacity[1], bytecode);
-      ASSERT_TRUE(linked);
-      auto reloaded = context.RoundTrip(linked.get(),
-                                        bytecode ? LOOMC_SOURCE_FORMAT_BYTECODE
-                                                 : LOOMC_SOURCE_FORMAT_TEXT);
-      ASSERT_TRUE(reloaded);
-      PreparationRequest request;
-      request.prefill = capacity[0];
-      request.context = capacity[1];
-      request.pool = (capacity[1] + 63) / 64 * 64;
-      request.shapes = {{1, 1}, {capacity[0], 1}};
-      request.weights = "external/immutable fixture.gguf";
-      PreparationObservation observed;
-      std::string error;
-      ASSERT_TRUE(testing::RunPreparation(
-          context.environment_, context.context_, context.workspace_,
-          reloaded.get(), request, &observed, &error))
-          << error;
-      context.CheckRecords(request, observed);
-    }
+    for (bool bytecode : {false, true})
+      for (bool elastic : {false, true}) {
+        SCOPED_TRACE(::testing::Message()
+                     << "T=" << capacity[0] << " C=" << capacity[1]
+                     << " bytecode=" << bytecode);
+        auto linked = context.Build(capacity[0], capacity[1], bytecode);
+        ASSERT_TRUE(linked);
+        auto reloaded = context.RoundTrip(
+            linked.get(),
+            bytecode ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT);
+        ASSERT_TRUE(reloaded);
+        PreparationRequest request;
+        request.prefill = capacity[0];
+        request.context = capacity[1];
+        request.pool =
+            elastic ? std::max<int64_t>(74880, (capacity[1] + 63) / 64 * 64)
+                    : (capacity[1] + 63) / 64 * 64;
+        request.shapes = {{1, 1}, {capacity[0], 1}};
+        request.weights = "external/immutable fixture.gguf";
+        PreparationObservation observed;
+        std::string error;
+        ASSERT_TRUE(testing::RunPreparation(
+            context.environment_, context.context_, context.workspace_,
+            reloaded.get(), request, &observed, &error))
+            << error;
+        context.CheckRecords(request, observed);
+      }
 }
 
 void CheckEffectivePrefill(const OrdinaryPreparationCase &test_case) {
@@ -367,7 +383,7 @@ void CheckRejectedPreparationRequests(
   SCOPED_TRACE(test_case.name);
   PreparationContext context(test_case);
   ASSERT_NO_FATAL_FAILURE(context.Init());
-  for (int variant = 0; variant < 12; ++variant) {
+  for (int variant = 0; variant < 17; ++variant) {
     SCOPED_TRACE(variant);
     auto linked = context.Build(128, 512, variant % 2 != 0);
     ASSERT_TRUE(linked);
@@ -395,7 +411,7 @@ void CheckRejectedPreparationRequests(
       request.context = 511;
       break;
     case 7:
-      request.pool = 576;
+      request.pool = 448;
       break;
     case 8:
       request.shapes = {{1, 2}};
@@ -408,6 +424,21 @@ void CheckRejectedPreparationRequests(
       break;
     case 11:
       request.shapes.clear();
+      break;
+    case 12:
+      request.pool = 0;
+      break;
+    case 13:
+      request.pool = 513;
+      break;
+    case 14:
+      request.pool = 4194368;
+      break;
+    case 15:
+      request.pool = -64;
+      break;
+    case 16:
+      request.pool = INT64_MAX;
       break;
     }
     PreparationObservation observed;

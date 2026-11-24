@@ -6,12 +6,15 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <utility>
 namespace hrx::loomify_gguf {
 struct ConfigurationSettings {
   uint64_t token_capacity = 128;
   uint64_t context_capacity = 512;
   // Complete ordered explicit member aliases; empty selects one runtime input.
   std::vector<std::string> weight_members;
+  // Serving-only finite provider keys; direct numerical generation stays fixed.
+  std::vector<std::string> runtime_pool_keys;
 };
 struct TensorRequirement {
   std::string role;
@@ -24,6 +27,9 @@ struct ConfigurationFacts {
   std::string source;
   // Derived numerical execution policy, not a GGUF metadata field.
   bool specialized_decode = false;
+  bool pool_geometry_valid = true;
+  std::vector<std::string> attention_pool_keys;
+  std::vector<std::pair<std::string, std::string>> runtime_pool_defaults;
 };
 // Shared preparation source; the first member is supplied by the runtime's
 // primary weights argument. Additional members are explicit immutable aliases.

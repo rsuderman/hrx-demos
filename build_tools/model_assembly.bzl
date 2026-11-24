@@ -35,10 +35,11 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, publisher_symbol = None, source_facts_symbol = None, specialized_decode = False):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, runtime_pool_keys, publisher_symbol = None, source_facts_symbol = None, specialized_decode = False):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
+        runtime_pool_keys = runtime_pool_keys,
         reader_symbol = reader_symbol,
         emitter_symbol = emitter_symbol,
         resource_stem = resource_stem,
@@ -56,10 +57,11 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, arch
         ordinary = True,
     )
 
-def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, required_operations, roots, products, decode_root = None):
+def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, required_operations, roots, products, runtime_pool_keys = [], decode_root = None):
     """Register real custom products without generating their host/numerical ABI."""
     return struct(
         family = family,
+        runtime_pool_keys = runtime_pool_keys,
         reader_symbol = reader_symbol,
         emitter_symbol = emitter_symbol,
         resource_stem = resource_stem,
@@ -80,6 +82,11 @@ def validate_assemblies(entries):
     stems = {}
     for entry in entries:
         _loom_identity(entry.family)
+        if len(entry.runtime_pool_keys) != len({key: True for key in entry.runtime_pool_keys}):
+            fail("duplicate runtime pool key: " + entry.family)
+        for key in entry.runtime_pool_keys:
+            for part in key.split("."):
+                _loom_identity(part)
         for value in [entry.reader_symbol, entry.emitter_symbol, entry.resource_stem] + entry.required_operations:
             _identifier(value)
         if entry.family in families:
@@ -156,7 +163,7 @@ def native_registry(name, entries):
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
         resources = ["resources::k" + e.resource_stem + suffix for suffix in ["Implementation", "Preparation", "Execution"]]
-        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "{" + ", ".join(["RequiredOperation::" + op for op in e.required_operations]) + "}", "internal::" + e.emitter_symbol, "PublicationLayout::" + _PUBLICATIONS[e.publication], str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr"]) + "},\n"
+        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "{" + ", ".join(["RequiredOperation::" + op for op in e.required_operations]) + "}", "internal::" + e.emitter_symbol, "PublicationLayout::" + _PUBLICATIONS[e.publication], str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}"]) + "},\n"
     source += "  };\n  for (const auto &entry : entries)\n    if (family == entry.family) return &entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 
@@ -182,7 +189,15 @@ def _hex_ascii(value):
     return result
 
 def _prepare(entry):
-    source = _BANNER + '''global.rodata.def @ordinary_root = bytes("ROOT_HEX")
+    binder = 'func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)\n'
+    for i, key in enumerate(entry.runtime_pool_keys):
+        binder += "global.rodata.def @ordinary_pool_key_" + str(i) + ' = bytes("' + _hex_ascii(key) + '")\n'
+    binder += "func.def public inline @ordinary.bind_pool(%stage: i32, %pool: i64) {\n"
+    for i, _ in enumerate(entry.runtime_pool_keys):
+        binder += "  %key" + str(i) + " = global.load @ordinary_pool_key_" + str(i) + " : buffer\n"
+        binder += "  func.call @config_i64(%stage, %key" + str(i) + ", %pool) : (i32, buffer, i64)\n"
+    binder += "  func.return\n}\n"
+    source = binder + _BANNER + '''global.rodata.def @ordinary_root = bytes("ROOT_HEX")
 global.rodata.def @ordinary_diagnostic = bytes("DIAGNOSTIC_HEX")
 func.def public inline @ordinary.unsupported() -> (buffer) {
   %value = global.load @ordinary_diagnostic : buffer

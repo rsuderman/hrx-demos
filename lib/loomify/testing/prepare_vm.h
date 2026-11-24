@@ -25,7 +25,13 @@ struct PreparationParameter {
   int32_t stage, binding, source;
   std::string directory, path, policy;
 };
+struct PreparationConfig {
+  int32_t stage;
+  std::string key;
+  int64_t value;
+};
 struct PreparationObservation {
+  std::vector<PreparationConfig> configurations;
   std::vector<int32_t> requirements;
   std::vector<PreparationStage> stages;
   std::vector<PreparationParameter> parameters;

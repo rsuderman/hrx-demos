@@ -124,6 +124,9 @@ public:
                  std::string *error) const;
 
 private:
+  bool ConfigureNumericalImpl(const GgufBuildOptions &, bool serving,
+                              std::unique_ptr<GgufConfiguration> *,
+                              std::string *) const;
   static bool OpenMembers(const std::vector<std::string> &,
                           std::unique_ptr<GgufModelBuilder> *, std::string *);
   struct Impl;

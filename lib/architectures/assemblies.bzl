@@ -7,6 +7,7 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 ASSEMBLIES = [
     ordinary_assembly(
         family = "inkling2_loop",
+        runtime_pool_keys = ["inkling2.attention.pool_capacity"],
         reader_symbol = "kInkling2LoopArchitecture",
         emitter_symbol = "EmitInkling2Loop",
         resource_stem = "Inkling2Loop",
@@ -20,6 +21,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "smollm3",
+        runtime_pool_keys = ["smollm3.attention.pool_capacity"],
         resource_stem = "SmolLm3",
         reader_symbol = "kSmolLm3Architecture",
         emitter_symbol = "EmitSmolLm3",
@@ -45,6 +47,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "gemma4",
+        runtime_pool_keys = ["gemma4.model.pool_capacity"],
         resource_stem = "Gemma4",
         reader_symbol = "kGemma4Architecture",
         emitter_symbol = "EmitGemma4",
@@ -65,6 +68,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "gpt-oss",
+        runtime_pool_keys = ["qwen3.attention.pool_capacity"],
         publisher_symbol = "gpt_oss_publish_epoch_id",
         resource_stem = "GptOss",
         reader_symbol = "kGptOssArchitecture",
@@ -99,6 +103,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "minicpm3",
+        runtime_pool_keys = ["minicpm3.attention.pool_capacity"],
         publisher_symbol = "minicpm3_publish_epoch_id",
         resource_stem = "MiniCpm3",
         reader_symbol = "kMiniCpm3Architecture",
@@ -123,6 +128,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "qwen2vl",
+        runtime_pool_keys = ["qwen2.attention.pool_capacity"],
         resource_stem = "Qwen2Vl",
         reader_symbol = "kQwen2VlArchitecture",
         emitter_symbol = "EmitQwen2Vl",
@@ -149,6 +155,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "qwen3vl",
+        runtime_pool_keys = ["qwen3.attention.pool_capacity"],
         resource_stem = "Qwen3Vl",
         reader_symbol = "kQwen3VlArchitecture",
         emitter_symbol = "EmitQwen3Vl",
@@ -175,6 +182,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "muse-glimmer",
+        runtime_pool_keys = ["muse-glimmer.attention.pool_capacity"],
         publisher_symbol = "muse_glimmer_publish_epoch_id",
         resource_stem = "MuseGlimmer",
         reader_symbol = "kMuseGlimmerArchitecture",
@@ -199,6 +207,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "flint",
+        runtime_pool_keys = ["qwen3.attention.pool_capacity"],
         resource_stem = "Flint",
         reader_symbol = "kFlintArchitecture",
         emitter_symbol = "EmitFlint",
@@ -235,6 +244,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "mellum",
+        runtime_pool_keys = ["mellum.attention.pool_capacity"],
         resource_stem = "Mellum",
         reader_symbol = "kMellumArchitecture",
         emitter_symbol = "EmitMellum",
@@ -258,6 +268,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "laguna",
+        runtime_pool_keys = ["laguna.attention.pool_capacity"],
         resource_stem = "Laguna",
         reader_symbol = "kLagunaArchitecture",
         emitter_symbol = "EmitLaguna",
@@ -281,6 +292,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "phi3",
+        runtime_pool_keys = ["phi3.attention.pool_capacity"],
         resource_stem = "Phi3",
         reader_symbol = "kPhi3Architecture",
         emitter_symbol = "EmitPhi3",
@@ -300,6 +312,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "lfm2",
+        runtime_pool_keys = ["lfm2.attention.pool_capacity"],
         resource_stem = "Lfm2",
         reader_symbol = "kLfm2Architecture",
         emitter_symbol = "EmitLfm2",
@@ -319,6 +332,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "lfm2moe",
+        runtime_pool_keys = ["lfm2.attention.pool_capacity"],
         resource_stem = "Lfm2Moe",
         reader_symbol = "kLfm2MoeArchitecture",
         emitter_symbol = "EmitLfm2Moe",
@@ -342,6 +356,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "spark2_5",
+        runtime_pool_keys = ["spark2_5.attention.pool_capacity"],
         resource_stem = "Spark25",
         reader_symbol = "kSpark25Architecture",
         emitter_symbol = "EmitSpark25",
@@ -361,6 +376,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "lfm3",
+        runtime_pool_keys = ["lfm3.attention.pool_capacity"],
         resource_stem = "Lfm3",
         reader_symbol = "kLfm3Architecture",
         emitter_symbol = "EmitLfm3",
@@ -380,6 +396,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "qwen2",
+        runtime_pool_keys = ["qwen2.attention.pool_capacity"],
         resource_stem = "Qwen2",
         reader_symbol = "kQwen2Architecture",
         emitter_symbol = "EmitQwen2",
@@ -405,6 +422,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "mistral3",
+        runtime_pool_keys = ["mistral3.attention.pool_capacity"],
         resource_stem = "Mistral3",
         reader_symbol = "kMistral3Architecture",
         emitter_symbol = "EmitMistral3",
@@ -430,6 +448,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "qwen3",
+        runtime_pool_keys = ["qwen3.attention.pool_capacity"],
         resource_stem = "Qwen3",
         reader_symbol = "kQwen3Architecture",
         emitter_symbol = "EmitQwen3",
@@ -455,6 +474,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "qwen3moe",
+        runtime_pool_keys = ["qwen3.attention.pool_capacity"],
         resource_stem = "Qwen3Moe",
         reader_symbol = "kQwen3MoeArchitecture",
         emitter_symbol = "EmitQwen3Moe",
@@ -481,6 +501,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "llama",
+        runtime_pool_keys = ["llama.attention.pool_capacity"],
         resource_stem = "Llama",
         reader_symbol = "kLlamaArchitecture",
         emitter_symbol = "EmitLlama",
@@ -502,6 +523,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "gemma3",
+        runtime_pool_keys = ["gemma3.attention.pool_capacity"],
         resource_stem = "Gemma",
         reader_symbol = "kGemma3Architecture",
         emitter_symbol = "EmitGemma",
@@ -519,6 +541,7 @@ ASSEMBLIES = [
     ),
     custom_assembly(
         family = "qwen35",
+        runtime_pool_keys = ["qwen38.attention.pool_capacity"],
         resource_stem = "Qwen",
         reader_symbol = "kQwen35Architecture",
         emitter_symbol = "EmitQwen",
@@ -535,6 +558,7 @@ ASSEMBLIES = [
     ),
     custom_assembly(
         family = "qwen35moe",
+        runtime_pool_keys = ["qwen38.attention.pool_capacity"],
         resource_stem = "Qwen35Moe",
         reader_symbol = "kQwen35MoeArchitecture",
         emitter_symbol = "EmitQwen35Moe",

@@ -5,6 +5,7 @@
 load("//build_tools:model_assembly.bzl", "ordinary_assembly")
 
 DECODE_ENTRY = ordinary_assembly(
+    runtime_pool_keys = [],  # Test-only count kernel has no attention.
     family = "decode_fixture",
     reader_symbol = "ReadDecodeFixture",
     emitter_symbol = "EmitDecodeFixture",
@@ -18,6 +19,7 @@ DECODE_ENTRY = ordinary_assembly(
     specialized_decode = True,
 )
 DEFAULT_ENTRY = ordinary_assembly(
+    runtime_pool_keys = [],  # Test-only count kernel has no attention.
     family = "decode_fixture_default",
     reader_symbol = "ReadDecodeFixtureDefault",
     emitter_symbol = "EmitDecodeFixtureDefault",

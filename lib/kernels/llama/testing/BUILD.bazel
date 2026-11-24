@@ -257,3 +257,46 @@ _PLAIN_PROOFS = {
     "text",
     "bc",
 ]]
+
+# Same logical512 profile, unequal physical capacities and highest physical page.
+[genrule(
+    name = "pool_capacity_%d_fixture" % pool,
+    testonly = True,
+    srcs = [
+        "pool_capacity_fixtures.py",
+        "attention_regions_pooled_programs.loom",
+        "attention_regions_pooled_checks.loom",
+        "attention_regions_reference.loom",
+    ],
+    outs = ["pool_capacity_%d.loom" % pool],
+    cmd = "python3 $(location pool_capacity_fixtures.py) --pool %d --programs $(location attention_regions_pooled_programs.loom) --checks $(location attention_regions_pooled_checks.loom) --reference $(location attention_regions_reference.loom) --output $@" % pool,
+) for pool in [
+    576,
+    768,
+]]
+
+[loom_merge(
+    name = "pool_capacity_%d_%s" % (pool, form),
+    testonly = True,
+    srcs = [":pool_capacity_%d_fixture" % pool] + _NUMERICAL,
+    output_format = form,
+) for pool in [
+    576,
+    768,
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "pool_capacity_%d_%s_execution_test" % (pool, form),
+    srcs = [":pool_capacity_%d_%s" % (pool, form)],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for pool in [
+    576,
+    768,
+] for form in [
+    "text",
+    "bc",
+]]

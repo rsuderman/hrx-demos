@@ -50,7 +50,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
     if (settings.weight_members.front() != asset)
       return Fail(error, "split primary alias mismatch");
   }
-  Producer p;
+  Producer p(settings);
   p.asset = asset;
   p.error = error;
   std::set<std::string> names, roles;

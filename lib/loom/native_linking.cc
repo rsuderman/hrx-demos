@@ -3,6 +3,9 @@
 #include "lib/loom/native_linking.h"
 #include "loomc/link.h"
 #include "loomc/link_index.h"
+#include "loomc/module_config.h"
+#include <set>
+#include "iree/base/internal/json.h"
 #include <memory>
 #include <fstream>
 
@@ -36,6 +39,95 @@ bool Result(loomc_result_t *result, std::string *error) {
   return false;
 }
 } // namespace
+bool ValidateLateConfiguration(loomc_context_t *context,
+                               loomc_workspace_t *workspace,
+                               loomc_module_t *module,
+                               const LateConfiguration &late,
+                               std::string *error, bool *internal_error) {
+  loomc_result_t *raw_result = nullptr;
+  auto status = loomc_module_query_config_schema(
+      module, loomc_allocator_system(), &raw_result);
+  Owner<loomc_result_t, loomc_result_release> result(raw_result,
+                                                     loomc_result_release);
+  if (!Status(status, error, internal_error) || !Result(result.get(), error))
+    return false;
+  const auto *artifact = loomc_result_artifact_at(result.get(), 0);
+  if (!artifact)
+    return false;
+  std::string schema;
+  if (!Status(loomc_byte_sequence_enumerate(
+                  artifact->contents,
+                  {[](void *user, loomc_byte_span_t bytes) {
+                     static_cast<std::string *>(user)->append(
+                         reinterpret_cast<const char *>(bytes.data),
+                         bytes.data_length);
+                     return loomc_ok_status();
+                   },
+                   &schema}),
+              error, internal_error))
+    return false;
+  auto json = iree_make_string_view(schema.data(), schema.size());
+  iree_string_view_t configs;
+  auto json_status =
+      iree_json_lookup_object_value(json, IREE_SV("configs"), &configs);
+  iree_host_size_t count = 0;
+  if (iree_status_is_ok(json_status))
+    json_status = iree_json_array_length(configs, &count);
+  if (!iree_status_is_ok(json_status)) {
+    iree_status_ignore(json_status);
+    if (error)
+      *error = "invalid native configuration schema";
+    return false;
+  }
+  std::set<std::string> names;
+  std::vector<loomc_config_binding_t> bindings;
+  for (const auto &[name, value] : late) {
+    bool declaration = false;
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      iree_string_view_t item, key, state, type;
+      auto status = iree_json_array_get(configs, i, &item);
+      if (iree_status_is_ok(status))
+        status = iree_json_lookup_object_value(item, IREE_SV("name"), &key);
+      if (iree_status_is_ok(status))
+        status = iree_json_lookup_object_value(item, IREE_SV("state"), &state);
+      if (iree_status_is_ok(status))
+        status = iree_json_lookup_object_value(item, IREE_SV("type"), &type);
+      if (!iree_status_is_ok(status)) {
+        iree_status_ignore(status);
+        continue;
+      }
+      if (iree_string_view_equal(
+              key, iree_make_string_view(name.data(), name.size())))
+        declaration = iree_string_view_equal(state, IREE_SV("decl")) &&
+                      iree_string_view_equal(type, IREE_SV("index"));
+    }
+    if (!names.insert(name).second || !declaration) {
+      if (error)
+        *error =
+            "late pool configuration requires a unique live index declaration: " +
+            name;
+      return false;
+    }
+    bindings.push_back({loomc_make_cstring_view(name.c_str()),
+                        loomc_make_cstring_view(value.c_str())});
+  }
+  loomc_module_t *raw_clone = nullptr;
+  if (!Status(loomc_module_clone(module, workspace, loomc_allocator_system(),
+                                 &raw_clone),
+              error, internal_error))
+    return false;
+  Owner<loomc_module_t, loomc_module_release> clone(raw_clone,
+                                                    loomc_module_release);
+  loomc_module_config_options_t options{};
+  options.config.bindings = bindings.data();
+  options.config.binding_count = bindings.size();
+  options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+  raw_result = nullptr;
+  status = loomc_module_apply_config(clone.get(), workspace, &options,
+                                     loomc_allocator_system(), &raw_result);
+  result.reset(raw_result);
+  return Status(status, error, internal_error) && Result(result.get(), error);
+}
 bool RequireRootDefinitions(loomc_context_t *context,
                             const loomc_module_t *module,
                             const std::vector<const char *> &roots,
@@ -83,7 +175,8 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                             const std::vector<std::string> &product_paths,
                             const std::vector<const char *> &roots,
                             loomc_module_t **out, std::string *error,
-                            bool *resources_unavailable, bool *internal_error) {
+                            bool *resources_unavailable, bool *internal_error,
+                            const LateConfiguration &late) {
   if (!context || !workspace || !out || roots.empty()) {
     if (error)
       *error = "native link requires context, workspace, roots and output";
@@ -160,7 +253,8 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   options.module_provider_count = providers.size();
   options.root_symbols = root_names.data();
   options.root_symbol_count = root_names.size();
-  options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+  options.config.flags =
+      late.empty() ? LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED : 0;
   loomc_module_t *raw_linked = nullptr;
   raw_result = nullptr;
   status = loomc_link_module(linker.get(), workspace, &options, &raw_linked,
@@ -170,6 +264,10 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   Owner<loomc_result_t, loomc_result_release> result(raw_result,
                                                      loomc_result_release);
   if (!Status(status, error, internal_error) || !Result(result.get(), error))
+    return false;
+  if (!late.empty() &&
+      !ValidateLateConfiguration(context, workspace, linked.get(), late, error,
+                                 internal_error))
     return false;
   *out = linked.release();
   if (error)

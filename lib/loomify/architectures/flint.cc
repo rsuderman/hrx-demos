@@ -33,7 +33,7 @@ bool EmitFlint(const model::ModelDescriptor &m, const std::string &asset,
   if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, 128, &Q) ||
       Q > 32768 || !Product(KH, 128, &KV))
     return Fail(error, "unsupported Flint attention head geometry");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

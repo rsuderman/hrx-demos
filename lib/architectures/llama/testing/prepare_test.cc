@@ -23,6 +23,7 @@ TEST(LlamaPreparationTest, CompleteRecordsRegistrationsAndNativeImports) {
                                   {128, 128},
                                   {128, 129},
                                   {129, 129},
+                                  {128, 4096},
                                   {512, 512},
                                   {512, 513},
                                   {512, 131072}});

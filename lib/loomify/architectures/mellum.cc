@@ -25,7 +25,7 @@ bool EmitMellum(const model::ModelDescriptor &m, const std::string &asset,
       m.rope.yarn_low > m.rope.yarn_high || m.rope.yarn_high > H - 1)
     return Fail(error, "unsupported Mellum resolved YaRN facts");
   constexpr uint64_t QH = 32, KH = 4, Q = 4096, KV = 512, F = 896, X = 64;
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;

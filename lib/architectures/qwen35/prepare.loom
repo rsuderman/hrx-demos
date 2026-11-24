@@ -22,8 +22,6 @@ config.decl @qwen.model.target_kv_token_bytes : index
 
 config.decl @qwen38.attention.cache_capacity : index
 
-config.decl @qwen38.attention.pool_capacity : index
-
 config.decl @runner.qwen38.prefill_token_count : index
 
 config.decl @runner.qwen38.specialized_decode : index
@@ -31,6 +29,10 @@ config.decl @runner.qwen38.specialized_decode : index
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+
+global.rodata.def @pool_key = bytes("7177656e33382e617474656e74696f6e2e706f6f6c5f6361706163697479")
 
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
@@ -49,8 +51,10 @@ global.rodata.def @empty = bytes("")
 // Ordinary Qwen0.8B requires the exact generated capacities, one row/span and no draft/options.
 global.rodata.def @unsupported_options = bytes("4f7264696e617279205177656e302e3842207265717569726573207468652067656e65726174656420636170616369746965732c206f6e6520726f772f7370616e20616e64206e6f2064726166742f6f7074696f6e73")
 
-func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer) -> (i32) {
+func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer, %pool: i64) -> (i32) {
   %entry = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+  %key = global.load @pool_key : buffer
+  func.call @config_i64(%entry, %key, %pool) : (i32, buffer, i64)
   %zero = scalar.constant 0 : i32
   %empty = global.load @empty : buffer
   %policy = global.load @policy : buffer
@@ -258,11 +262,20 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   func.call @require(%supported32, %diagnostic) : (i32, buffer)
   %expected_context_index = config.get @qwen38.attention.cache_capacity : index
   %expected_context = index.cast %expected_context_index : index to i64
-  %expected_pool_index = config.get @qwen38.attention.pool_capacity : index
-  %expected_pool = index.cast %expected_pool_index : index to i64
+  %page_size = scalar.constant 64 : i64
+  %page_bias = scalar.constant 63 : i64
+  %rounded_context = scalar.addi %expected_context, %page_bias : i64
+  %pages = scalar.divui %rounded_context, %page_size : i64
+  %minimum_pool = scalar.muli %pages, %page_size : i64
+  %maximum_pool = scalar.constant 4194304 : i64
+  %pool_min = scalar.cmpi uge, %pool, %minimum_pool : i64
+  %pool_max = scalar.cmpi ule, %pool, %maximum_pool : i64
+  %remainder = scalar.remui %pool, %page_size : i64
+  %pool_aligned = scalar.cmpi eq, %remainder, %zero64 : i64
+  %pool_bounded = scalar.andi %pool_min, %pool_max : i1
   %context_matches = scalar.cmpi eq, %context, %expected_context : i64
   %prefill_matches = scalar.cmpi eq, %prefill, %capacity : i64
-  %pool_matches = scalar.cmpi eq, %pool, %expected_pool : i64
+  %pool_matches = scalar.andi %pool_bounded, %pool_aligned : i1
   %single_row = scalar.cmpi eq, %rows, %one64 : i64
   %no_pins = scalar.cmpi eq, %pins, %zero64 : i64
   %has_shapes = scalar.cmpi sgt, %shape_count, %zero64 : i64
@@ -281,8 +294,8 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %specialization = config.get @runner.qwen38.specialized_decode : index
   %specialized = index.cmp ne, %specialization, %zero : index
   %decode_root = scf.select %specialized, %decode_candidate, %epoch_root : buffer
-  %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
-  %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
+  %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
+  %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
   %maximum = scf.for %i = [%zero to %count step %one](%previous = %zero64 : i64) -> (i64) {
     %tokens = view.load %view[%i, 0] : view<[%count]x2xi64> -> i64
     %spans = view.load %view[%i, 1] : view<[%count]x2xi64> -> i64
@@ -299,7 +312,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     func.call @require(%shape32, %diagnostic) : (i32, buffer)
     %one_token = scalar.cmpi eq, %tokens, %one64 : i64
     %shape_root = scf.select %one_token, %decode_root, %epoch_root : buffer
-    %target = func.call @declare_stage(%shape_root, %tokens, %weights) : (buffer, i64, buffer) -> (i32)
+    %target = func.call @declare_stage(%shape_root, %tokens, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
     %larger = scalar.cmpi ugt, %tokens, %previous : i64
     %next = scf.select %larger, %tokens, %previous : i64
     scf.yield %next : i64

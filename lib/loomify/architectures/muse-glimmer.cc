@@ -19,7 +19,7 @@ bool EmitMuseGlimmer(const model::ModelDescriptor &m, const std::string &asset,
       s.context_capacity > 131072 || m.output_tied_to_embedding || m.ssm ||
       m.short_convolution || m.routed_experts)
     return Fail(error, "unsupported Muse-Glimmer geometry or scalar profile");
-  Producer p;
+  Producer p(s);
   p.model = &m;
   p.asset = asset;
   p.error = error;
