@@ -88,6 +88,67 @@ package(default_visibility = ["//visibility:public"])
 ]]
 
 genrule(
+    name = "inkling_rows_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_rows_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_rows_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_rows_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "inkling_rows_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/inkling2:rows.loom",
+        "//lib/kernels/experts:common.loom",
+        "//lib/kernels/selection:greedy_argmax.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "inkling_rows",
+    checks = [":inkling_rows_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_rows_provider",
+)
+
+genrule(
+    name = "inkling_attention_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_attention_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_attention_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_attention_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "inkling_attention_provider_" + format,
+    testonly = True,
+    srcs = ["//lib/kernels/inkling2:attention_sources"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "inkling_attention",
+    checks = [":inkling_attention_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_attention_provider",
+)
+
+genrule(
     name = "grouping_fixtures",
     testonly = True,
     srcs = [
@@ -413,4 +474,160 @@ filegroup(
     name = "bf16_fixture_generator",
     testonly = True,
     srcs = ["bf16_fixtures.py"],
+)
+
+genrule(
+    name = "inkling_routing_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_routing_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_routing_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_routing_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "inkling_routing_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/routing:inkling2.loom",
+        "//lib/kernels/routing:project_f32.loom",
+        "//lib/kernels/routing:selected_weights.loom",
+        "//lib/kernels/routing:sigmoid_topk.loom",
+        "//lib/kernels/experts:common.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "inkling_routing",
+    checks = [":inkling_routing_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_routing_provider",
+)
+
+genrule(
+    name = "inkling_convolution_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_convolution_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_convolution_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_convolution_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "inkling_convolution_provider_" + format,
+    testonly = True,
+    srcs = ["//lib/kernels/inkling2:convolution_sources"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "inkling_convolution",
+    checks = [":inkling_convolution_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_convolution_provider",
+)
+
+genrule(
+    name = "inkling_publication_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_publication_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_publication_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_publication_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "inkling_publication_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/programs/inkling2:publication_sources",
+        "//lib/programs/inkling2:slots.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "inkling_publication",
+    checks = [":inkling_publication_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_publication_provider",
+)
+
+genrule(
+    name = "inkling_depth_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_depth_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_depth_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_depth_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "inkling_depth_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/inkling2:depth_mix.loom",
+        "//lib/kernels/experts:common.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "inkling_depth",
+    checks = [":inkling_depth_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_depth_provider",
+)
+
+genrule(
+    name = "inkling_controller_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_controller_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_controller_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_controller_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "inkling_controller_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/inkling2:controller_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "inkling_controller",
+    checks = [":inkling_controller_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_controller_provider",
 )

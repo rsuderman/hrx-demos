@@ -1,0 +1,208 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Inkling NoPE attention. Full-layer logarithmic Q/R scaling is exactly one
+// throughout the admitted context<=4096 (source scale floor8192).
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
+
+// mode0: plain L2 clip; mode1: learned-scale L2 clip; mode2: unweighted RMS.
+kernel.def @llm.inkling2.prepare_heads(%T: index, %heads: index, %H: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%heads, %T, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%T0: index, %heads0: index, %H0: index, %mode: index, %limit: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+  %T = index.assume %T0 [range(%T0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 8, 24)] : index
+  %H = index.assume %H0 [range(%H0, 16, 128)] : index
+  %r0 = kernel.workgroup.id<y> : index
+  %h0 = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %row = index.assume %r0 [lt(%r0, %T)] : index
+  %head = index.assume %h0 [lt(%h0, %heads)] : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %origin = index.constant 0 : offset
+  %zero = scalar.constant 0.0 : f32
+  %unit = scalar.constant 1.0 : f32
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %live = func.call @llm.experts.active(%T, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %inside = index.cmp ult, %lane, %H : index
+  %read = scalar.andi %live, %inside : i1
+  %value = scf.if %read -> (f32) {
+    %column = index.assume %lane [lt(%lane, %H)] : index
+    %values = buffer.view %input[%origin] : buffer -> view<[%T]x[%heads]x[%H]xf32>
+    %raw = view.load %values[%row, %head, %column] : view<[%T]x[%heads]x[%H]xf32> -> f32
+    %weighted = index.cmp eq, %mode, %one : index
+    %scaled = scf.if %weighted -> (f32) {
+      %weights = buffer.view %gamma[%origin] : buffer -> view<[%heads]x[%H]xf32>
+      %g = view.load %weights[%head, %column] : view<[%heads]x[%H]xf32> -> f32
+      %v = scalar.mulf %raw, %g : f32
+      scf.yield %v : f32
+    } else {
+      scf.yield %raw : f32
+    }
+    scf.yield %scaled : f32
+  } else {
+    scf.yield %zero : f32
+  }
+  %square = scalar.mulf %value, %value : f32
+  %energy = kernel.workgroup.reduce<addf> %square : f32
+  %rms = index.cmp eq, %mode, %two : index
+  %factor = scf.if %rms -> (f32) {
+    %h32 = index.cast %H : index to i32
+    %divisor = scalar.uitofp %h32 : i32 to f32
+    %mean = scalar.divf %energy, %divisor : f32
+    %biased = scalar.addf %mean, %epsilon : f32
+    %inverse = scalar.rsqrtf %biased : f32
+    scf.yield %inverse : f32
+  } else {
+    %root = scalar.sqrtf %energy : f32
+    %denominator = scalar.addf %root, %epsilon : f32
+    %ratio = scalar.divf %limit, %denominator : f32
+    %bounded = scalar.minnumf %ratio, %unit : f32
+    scf.yield %bounded : f32
+  }
+  scf.if %inside {
+    %column = index.assume %lane [lt(%lane, %H)] : index
+    %out = buffer.view %output[%origin] : buffer -> view<[%T]x[%heads]x[%H]xf32>
+    %normal = scalar.mulf %value, %factor : f32
+    view.store %normal, %out[%row, %head, %column] : f32, view<[%T]x[%heads]x[%H]xf32>
+  }
+  kernel.return
+}
+
+// Both prepared planes are published once, before any query observes this chunk.
+kernel.def @llm.inkling2.publish_kv(%T: index) {
+  %heads = index.constant 8 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%heads, %T, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%T0: index, %capacity: index, %pool: index, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
+  %T = index.assume %T0 [range(%T0, 1, 512)] : index
+  %r0 = kernel.workgroup.id<y> : index
+  %head = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %row = index.assume %r0 [lt(%r0, %T)] : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%T, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %valid, %position = func.call @llm.decoder.position(%row, %T, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  %live = scalar.andi %active, %valid : i1
+  scf.if %live {
+    %p = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %position, %pool) : (index, buffer, offset, index, index) -> (index)
+    %physical = index.assume %p [range(%p, 0, 4095), lt(%p, %pool)] : index
+    %H = index.constant 128 : index
+    %c0 = index.madd %head, %H, %lane : index
+    %column = index.assume %c0 [range(%c0, 0, 1023)] : index
+    %origin = index.constant 0 : offset
+    %k = buffer.view %key[%origin] : buffer -> view<[%T]x1024xf32>
+    %v = buffer.view %value[%origin] : buffer -> view<[%T]x1024xf32>
+    %kc = buffer.view %cache[%key_origin] : buffer -> view<[%pool]x1024xf16>
+    %vc = buffer.view %cache[%value_origin] : buffer -> view<[%pool]x1024xf16>
+    %kf = view.load %k[%row, %column] : view<[%T]x1024xf32> -> f32
+    %vf = view.load %v[%row, %column] : view<[%T]x1024xf32> -> f32
+    %kh = scalar.fptrunc %kf : f32 to f16
+    %vh = scalar.fptrunc %vf : f32 to f16
+    view.store %kh, %kc[%physical, %column] : f16, view<[%pool]x1024xf16>
+    view.store %vh, %vc[%physical, %column] : f16, view<[%pool]x1024xf16>
+  }
+  kernel.return
+}
+
+kernel.def @llm.inkling2.attend(%T: index) {
+  %heads = index.constant 24 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%heads, %T, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%T0: index, %capacity: index, %pool: index, %window: index, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %query: buffer, %relative: buffer, %table: buffer, %sink: buffer, %cache: buffer, %output: buffer) {
+  %T = index.assume %T0 [range(%T0, 1, 512)] : index
+  %r0 = kernel.workgroup.id<y> : index
+  %h0 = kernel.workgroup.id<x> : index
+  %l0 = kernel.workitem.id<x> : index
+  %row = index.assume %r0 [lt(%r0, %T)] : index
+  %head = index.assume %h0 [range(%h0, 0, 23)] : index
+  %lane = index.assume %l0 [range(%l0, 0, 127)] : index
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %H = index.constant 128 : index
+  %extent = index.constant 1024 : index
+  %relative_width = index.constant 16 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %one_f = scalar.constant 1.0 : f32
+  %scale = scalar.constant 0.088388347648318447 : f32
+  %active = func.call @llm.experts.active(%T, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %valid, %position = func.call @llm.decoder.position(%row, %T, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  %live = scalar.andi %active, %valid : i1
+  %out = buffer.view %output[%origin] : buffer -> view<[%T]x24x128xf32>
+  %result = scf.if %live -> (f32) {
+    %q = buffer.view %query[%origin] : buffer -> view<[%T]x24x128xf32>
+    %r = buffer.view %relative[%origin] : buffer -> view<[%T]x24x16xf32>
+    %bias = buffer.view %table[%origin] : buffer -> view<1024x16xf32>
+    %sinks = buffer.view %sink[%origin] : buffer -> view<[%T]x24xf32>
+    %kc = buffer.view %cache[%key_origin] : buffer -> view<[%pool]x1024xf16>
+    %vc = buffer.view %cache[%value_origin] : buffer -> view<[%pool]x1024xf16>
+    %qv = view.load %q[%row, %head, %lane] : view<[%T]x24x128xf32> -> f32
+    %sink_value = view.load %sinks[%row, %head] : view<[%T]x24xf32> -> f32
+    %kh = index.div %head, %three : index
+    %c0 = index.madd %kh, %H, %lane : index
+    %column = index.assume %c0 [range(%c0, 0, 1023)] : index
+    %end = index.add %position, %one : index
+    %local = index.cmp ne, %window, %zero : index
+    // Clamp before subtraction, following the shared attention core's gfx11
+    // schedule-safe window formulation.
+    %requested = scf.select %local, %window, %end : index
+    %shorter = index.cmp ult, %requested, %end : index
+    %retained = scf.select %shorter, %requested, %end : index
+    %start = index.sub %end, %retained : index
+    // All lanes share max/denominator; each lane owns one value component.
+    %maximum, %denominator, %numerator = scf.for %k0 = [%start to %end step %one](%m = %zero_f : f32, %z = %one_f : f32, %a = %zero_f : f32) -> (f32, f32, f32) {
+      %logical = index.assume %k0 [range(%k0, 0, 4095), lt(%k0, %capacity)] : index
+      %p = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
+      %physical = index.assume %p [range(%p, 0, 4095), lt(%p, %pool)] : index
+      %k16 = view.load %kc[%physical, %column] : view<[%pool]x1024xf16> -> f16
+      %k = scalar.extf %k16 : f16 to f32
+      %product = scalar.mulf %qv, %k : f32
+      %dot = kernel.workgroup.reduce<addf> %product : f32
+      %distance0 = index.sub %position, %logical : index
+      %near = index.cmp ult, %distance0, %extent : index
+      %relative_lane = index.cmp ult, %lane, %relative_width : index
+      %has_bias = scalar.andi %near, %relative_lane : i1
+      %term = scf.if %has_bias -> (f32) {
+        %distance = index.assume %distance0 [range(%distance0, 0, 1023)] : index
+        %component = index.assume %lane [range(%lane, 0, 15)] : index
+        %rv = view.load %r[%row, %head, %component] : view<[%T]x24x16xf32> -> f32
+        %bv = view.load %bias[%distance, %component] : view<1024x16xf32> -> f32
+        %v = scalar.mulf %rv, %bv : f32
+        scf.yield %v : f32
+      } else {
+        scf.yield %zero_f : f32
+      }
+      %relative_dot = kernel.workgroup.reduce<addf> %term : f32
+      %scaled_dot = scalar.mulf %dot, %scale : f32
+      %biased = scalar.addf %scaled_dot, %relative_dot : f32
+      %score = scalar.subf %biased, %sink_value : f32
+      %next_m = scalar.maxnumf %m, %score : f32
+      %old_delta = scalar.subf %m, %next_m : f32
+      %new_delta = scalar.subf %score, %next_m : f32
+      %old_weight = scalar.expf<afn> %old_delta : f32
+      %weight = scalar.expf<afn> %new_delta : f32
+      %old_z = scalar.mulf %z, %old_weight : f32
+      %next_z = scalar.addf %old_z, %weight : f32
+      %v16 = view.load %vc[%physical, %column] : view<[%pool]x1024xf16> -> f16
+      %v = scalar.extf %v16 : f16 to f32
+      %old_a = scalar.mulf %a, %old_weight : f32
+      %next_a = scalar.fmaf %weight, %v, %old_a : f32
+      scf.yield %next_m, %next_z, %next_a : f32, f32, f32
+    }
+    %value = scalar.divf %numerator, %denominator : f32
+    scf.yield %value : f32
+  } else {
+    scf.yield %zero_f : f32
+  }
+  view.store %result, %out[%row, %head, %lane] : f32, view<[%T]x24x128xf32>
+  kernel.return
+}

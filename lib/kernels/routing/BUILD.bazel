@@ -3,6 +3,7 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "inkling2.loom",
     "project_f32.loom",
     "sigmoid_topk.loom",
     "softmax_top8.loom",

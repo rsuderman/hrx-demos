@@ -89,6 +89,9 @@ struct Value {
   std::optional<size_t> namespace_identity;
   // Candidate only: identity stays native unless all writes are proved absent.
   const Node *literal_namespace = nullptr;
+  // Immutable primitive dictionary fact, independent of the prelude's runtime
+  // name. Retained at joins only when both branches prove the same literal.
+  std::optional<Expr> literal_mapping;
 };
 std::optional<bool> Truth(const Value &value) {
   if (value.boolean)
@@ -115,6 +118,7 @@ struct Path {
   std::map<std::pair<size_t, std::string>, NamespaceEffect> namespace_effects;
   Bindings bindings;
   Bindings module_bindings;
+  std::map<std::pair<size_t, std::string>, Value> namespace_literals;
   Parts parts;
   std::vector<Expr> guards;
   // Completed-target admission can prove a framing arm unreachable without
@@ -129,6 +133,9 @@ struct Path {
   std::optional<Template> rejection_statements;
   std::map<Origin, unsigned> domains;
   std::map<Origin, bool> future_truth;
+  // Resolved completed-record predicates are analysis facts, never request
+  // guards. Branch joins retain the parent vector rather than either arm.
+  std::vector<std::pair<Expr, bool>> future_conditions;
   size_t emission = 0;
   std::map<size_t, Retention> retention;
   std::vector<SourceRange> unreachable;
@@ -942,7 +949,9 @@ private:
   bool Loop(const Node &node, Flags *flags, Atoms *out) {
     if (kind_ == Map) {
       const auto &e = node.expression;
-      if (e.kind != Expr::Kind::Filter || e.args.size() != 1 ||
+      if (e.kind != Expr::Kind::Filter ||
+          !(jinja::internal::DictSortCase(e) ||
+            (e.text == "items" && e.args.size() == 1)) ||
           (e.text != "dictsort" && e.text != "items") ||
           !Named(e.args[0], subject_))
         return false;
@@ -1012,6 +1021,24 @@ private:
 // Project source type/loop guards only to describe the generated mapping wire.
 // The original parts, including STRING/NULL history arms, remain intact.
 enum class JsonLikeArguments { Mapping, String, Null };
+const Expr *EmptyArgumentFallback(const Expr &expression) {
+  if (expression.kind != Expr::Kind::Conditional ||
+      expression.args.size() != 3 ||
+      expression.args[2].kind != Expr::Kind::Dict ||
+      !expression.args[2].args.empty())
+    return nullptr;
+  const auto &guard = expression.args[0], &subject = expression.args[1];
+  const auto self = [&](const Expr &value) {
+    return SameExpressionIgnoringLocations(value, subject);
+  };
+  if (self(guard) ||
+      (guard.kind == Expr::Kind::Binary && guard.text == "and" &&
+       guard.args.size() == 2 && guard.args[0].kind == Expr::Kind::Test &&
+       guard.args[0].text == "defined" && guard.args[0].args.size() == 1 &&
+       self(guard.args[0].args[0]) && self(guard.args[1])))
+    return &subject;
+  return nullptr;
+}
 std::optional<bool> JsonLikePredicate(const Expr &e,
                                       const TextFormatAnalysis &analysis,
                                       JsonLikeArguments arguments, bool first,
@@ -1023,7 +1050,8 @@ std::optional<bool> JsonLikePredicate(const Expr &e,
     if (found != analysis.predicate_bindings.end()) {
       if (found->second == TextCapture::RepeatFirst)
         return first;
-      if (found->second == TextCapture::RepeatLast)
+      if (found->second == TextCapture::RepeatLast ||
+          found->second == TextCapture::ArgumentLast)
         return last;
     }
   }
@@ -1032,9 +1060,18 @@ std::optional<bool> JsonLikePredicate(const Expr &e,
             JsonLikePredicate(e.args[0], analysis, arguments, first, last))
       return !*value;
   }
-  if (e.kind == Expr::Kind::Test && e.args.size() == 1 &&
-      e.args[0].kind == Expr::Kind::Name) {
-    const auto found = analysis.predicate_bindings.find(e.args[0].text);
+  if (e.kind == Expr::Kind::Test && e.args.size() == 1) {
+    const Expr *subject = &e.args[0];
+    if (const auto *fallback = EmptyArgumentFallback(*subject)) {
+      // A mapping remains a mapping whether empty or nonempty. A STRING
+      // fallback is value-dependent, so that world must stay unknown.
+      if (arguments != JsonLikeArguments::Mapping)
+        return std::nullopt;
+      subject = fallback;
+    }
+    if (subject->kind != Expr::Kind::Name)
+      return std::nullopt;
+    const auto found = analysis.predicate_bindings.find(subject->text);
     if (found != analysis.predicate_bindings.end() &&
         found->second == TextCapture::Arguments) {
       if (e.text == "mapping")
@@ -1257,6 +1294,89 @@ bool DescribeJsonLike(TextToolFormat *tools,
   return true;
 }
 
+// Recognize the complete finite wire, including both encodings of the same
+// immutable call name and every JSON key/value/separator in the pair loop.
+bool DescribeNamedJson(TextToolFormat *tools,
+                       const TextFormatAnalysis &analysis) {
+  std::vector<TaggedStep> steps;
+  bool rejected = false;
+  if (!JsonLikeSteps(tools->call_body, analysis, JsonLikeArguments::Mapping,
+                     true, true, &steps, &rejected) ||
+      rejected || steps.size() != 7)
+    return false;
+  const auto scalar = [](const TaggedStep &step, TextCapture capture,
+                         TextValueWire wire) {
+    return step.capture == capture && step.codec.wire == wire &&
+           !step.codec.trim;
+  };
+  if (steps[0].capture != TextCapture::Literal || steps[0].literal.empty() ||
+      !scalar(steps[1], TextCapture::FunctionName, TextValueWire::RawScalar) ||
+      steps[2].capture != TextCapture::Literal ||
+      !scalar(steps[3], TextCapture::FunctionName, TextValueWire::Json) ||
+      steps[4].capture != TextCapture::Literal ||
+      steps[5].capture != TextCapture::RepeatArguments ||
+      steps[6].capture != TextCapture::Literal)
+    return false;
+  const auto marker_end = steps[2].literal.find('>');
+  if (marker_end == std::string::npos)
+    return false;
+  const auto boundary = steps[2].literal.substr(0, marker_end + 1);
+  const auto name_before = steps[2].literal.substr(marker_end + 1);
+  const auto &arguments_before = steps[4].literal;
+  const auto &tail = steps[6].literal;
+  const auto json_key = [](std::string_view literal, char first,
+                           std::string *key) {
+    if (literal.size() < 5 || literal[0] != first || literal[1] != '"' ||
+        literal.substr(literal.size() - 2) != "\":")
+      return false;
+    const auto name = literal.substr(2, literal.size() - 4);
+    if (name.empty() ||
+        name.find_first_of("\\\"\r\n") != std::string_view::npos)
+      return false;
+    *key = std::string(name);
+    return true;
+  };
+  std::string name_key, arguments_key;
+  if (!json_key(name_before, '{', &name_key) || arguments_before.empty() ||
+      arguments_before.back() != '{' ||
+      !json_key(std::string_view(arguments_before)
+                    .substr(0, arguments_before.size() - 1),
+                ',', &arguments_key) ||
+      name_key == arguments_key || tail.size() <= 2 ||
+      tail.substr(0, 2) != "}}")
+    return false;
+  const auto entry = steps[5].body;
+  if (entry.size() != 3 ||
+      !scalar(entry[0], TextCapture::ArgumentKey, TextValueWire::Json) ||
+      entry[1].capture != TextCapture::Literal || entry[1].literal != ":" ||
+      !scalar(entry[2], TextCapture::ArgumentValue, TextValueWire::Json))
+    return false;
+  // Singleton, first/middle/last projections prove commas and framing without
+  // replacing the actual source pair loop or its sort operation.
+  for (const auto [first, last] :
+       {std::pair{true, false}, {false, false}, {false, true}}) {
+    std::vector<TaggedStep> projected;
+    bool error = false;
+    if (!JsonLikeSteps(tools->call_body, analysis, JsonLikeArguments::Mapping,
+                       first, last, &projected, &error) ||
+        error || projected.size() != steps.size())
+      return false;
+    auto expected = steps;
+    if (!last)
+      AppendTaggedStep({TextCapture::Literal, ",", {}}, &expected[5].body);
+    if (!SameTaggedSteps(projected, expected))
+      return false;
+  }
+  tools->kind = TextToolKind::JsonEnvelope;
+  tools->open = steps[0].literal;
+  tools->name_boundary = boundary;
+  tools->close = tail.substr(2);
+  tools->name_field = std::move(name_key);
+  tools->arguments_field = std::move(arguments_key);
+  tools->json_argument_wire = TextJsonArgumentWire::RawJson;
+  return true;
+}
+
 class Analysis {
 public:
   Analysis(const SourceTemplate &source, const TextFormatBindings &globals,
@@ -1273,6 +1393,7 @@ public:
     GatherDependencies(ast.body, {}, false);
     CloseNamespaceAliasDependencies(ast.body);
     GatherHistorySearches(ast.body);
+    ProveMacroPromptPrefixes();
     if (failed_)
       return false;
     analysis_needed_ = NeededClosure(analysis_roots_);
@@ -1346,13 +1467,15 @@ public:
     for (const auto &path : generations_)
       for (const auto &guard : path.guards)
         References(guard, &selector_roots);
+    std::set<std::string> adaptation_roots;
     for (const auto &rules : projection_rules_)
       for (const auto &guard : rules)
-        References(guard, &selector_roots);
+        References(guard, &adaptation_roots);
     for (const auto &guard : projection_raw_mapping_rules_)
-      References(guard, &selector_roots);
+      References(guard, &adaptation_roots);
     for (const auto &guard : projection_rejection_rules_)
-      References(guard, &selector_roots);
+      References(guard, &adaptation_roots);
+    selector_roots.insert(adaptation_roots.begin(), adaptation_roots.end());
     if (!recursive_target_outputs_.empty())
       selector_roots.insert(target_missing_);
     selector_needed_ = SelectorDependencies(std::move(selector_roots));
@@ -1467,7 +1590,25 @@ public:
       result.target_missing_binding = target_missing_;
     result.selector_template.body.insert(result.selector_template.body.end(),
                                          tail.begin(), tail.end());
-    result.adaptation_selector_template.body = std::move(prelude);
+    // Projection runs on canonical wire arguments, before source rendering.
+    // Only its own dependencies/effects may execute here; the format selector
+    // above still owns complete buffered source validation after adaptation.
+    auto format_needed = std::move(selector_needed_);
+    auto format_effects = std::move(selector_effect_outputs_);
+    selector_effect_outputs_.clear();
+    selector_needed_ = SelectorDependencies(std::move(adaptation_roots), true);
+    if (selector_needed_.count(target_missing_)) {
+      Node missing;
+      missing.kind = Node::Kind::Set;
+      missing.text = target_missing_;
+      missing.expression = MakeInteger(1);
+      result.adaptation_selector_template.body.push_back(std::move(missing));
+    }
+    EmitCountDefinitions(0, false, true,
+                         &result.adaptation_selector_template.body);
+    SlicePrelude(ast.body, &result.adaptation_selector_template.body, true);
+    selector_needed_ = std::move(format_needed);
+    selector_effect_outputs_ = std::move(format_effects);
     std::vector<Expr> projection_predicates;
     for (size_t feature = 0; feature < 3; ++feature)
       projection_predicates.push_back(ProjectionPredicate(feature));
@@ -1828,6 +1969,78 @@ private:
             Domain(origin, *path) & (truth ? mask : 127 ^ mask);
       }
   }
+  // Only these three identities belong to the same completed record across
+  // nested calls/argument loops. In particular, ArgumentValue is rebound for
+  // each member and must never acquire facts from an earlier iteration.
+  std::optional<Origin> RecordField(const Expr &expression) const {
+    if (expression.kind != Expr::Kind::Name)
+      return std::nullopt;
+    for (const auto origin :
+         {Origin::Content, Origin::Reasoning, Origin::Calls}) {
+      const auto found = semantic_names_.find(origin);
+      if (found != semantic_names_.end() && found->second == expression.text)
+        return origin;
+    }
+    return std::nullopt;
+  }
+  std::optional<bool> RecordTruth(const Expr &expression,
+                                  const Path &path) const {
+    if (expression.kind == Expr::Kind::Boolean)
+      return expression.text == "true" || expression.text == "True";
+    if (const auto origin = RecordField(expression)) {
+      if (const auto found = path.future_truth.find(*origin);
+          found != path.future_truth.end())
+        return found->second;
+      if (!(Domain(*origin, path) & ~3u))
+        return false; // Only undefined/NULL; strings may also be empty.
+    }
+    if (expression.kind == Expr::Kind::Test && expression.args.size() == 1) {
+      if (const auto origin = RecordField(expression.args[0])) {
+        unsigned domain = Domain(*origin, path);
+        if (const auto found = path.future_truth.find(*origin);
+            found != path.future_truth.end() && found->second)
+          domain &= ~3u; // A truthy record field cannot be undefined/NULL.
+        const auto selected = domain & TestMask(expression.text);
+        if (domain && !selected)
+          return false;
+        if (domain && selected == domain && TestMask(expression.text) != 127)
+          return true;
+      }
+    }
+    if (expression.kind == Expr::Kind::Unary && expression.text == "not" &&
+        expression.args.size() == 1) {
+      if (const auto truth = RecordTruth(expression.args[0], path))
+        return !*truth;
+    }
+    if (expression.kind == Expr::Kind::Binary && expression.args.size() == 2 &&
+        (expression.text == "and" || expression.text == "or")) {
+      const bool conjunction = expression.text == "and";
+      const auto a = RecordTruth(expression.args[0], path);
+      const auto b = RecordTruth(expression.args[1], path);
+      if ((a && *a != conjunction) || (b && *b != conjunction))
+        return !conjunction;
+      if (a && b)
+        return conjunction;
+    }
+    return std::nullopt;
+  }
+  std::optional<bool> RecordCondition(const Expr &expression,
+                                      const Path &path) {
+    if (const auto truth = RecordTruth(expression, path))
+      return truth;
+    // Retain composite false-AND/true-OR facts which simple domain narrowing
+    // cannot encode. Reject an arm only when a predicate becomes provably
+    // contradictory; unknown subexpressions never establish a contradiction.
+    for (const bool assumed : {true, false}) {
+      Path narrowed = path;
+      Narrow(expression, assumed, &narrowed);
+      for (const auto &[predicate, expected] : path.future_conditions)
+        if (const auto truth = RecordTruth(predicate, narrowed);
+            truth && *truth != expected)
+          return !assumed;
+    }
+    return std::nullopt;
+  }
   Value Semantic(Origin origin, const Expr &source) {
     if (projection_mode_) {
       Expr message = Name(worker_message_);
@@ -1982,6 +2195,10 @@ private:
         yes.origin == no.origin &&
         yes.namespace_identity == no.namespace_identity &&
         yes.literal_namespace == no.literal_namespace &&
+        yes.literal_mapping.has_value() == no.literal_mapping.has_value() &&
+        (!yes.literal_mapping ||
+         SameExpressionIgnoringLocations(*yes.literal_mapping,
+                                         *no.literal_mapping)) &&
         yes.loop_owner == no.loop_owner &&
         yes.generated_record == no.generated_record &&
         yes.joined_list == no.joined_list &&
@@ -2179,6 +2396,11 @@ private:
           if (module && (*out)[name].origin == Origin::Request)
             (*out)[name].expression = Name(name);
         }
+        (*out)[name].literal_mapping.reset();
+        if (a->second.literal_mapping && b->second.literal_mapping &&
+            SameExpressionIgnoringLocations(*a->second.literal_mapping,
+                                            *b->second.literal_mapping))
+          (*out)[name].literal_mapping = a->second.literal_mapping;
       } else if (a != yes.end())
         (*out)[name] = Phi(condition, a->second, {Origin::Request, Name(name)});
       else
@@ -2525,11 +2747,14 @@ private:
   void SelectorEffectRoots(const std::vector<Node> &nodes,
                            const std::set<std::string> &needed,
                            std::set<std::string> *roots,
-                           std::set<std::string> controls = {}) {
+                           std::set<std::string> controls = {},
+                           bool adaptation = false) {
     for (const auto &node : nodes) {
       if (node.kind == Node::Kind::Macro)
         continue;
-      if (node.kind == Node::Kind::Capture || node.predicate) {
+      if ((node.kind == Node::Kind::Capture &&
+           (!adaptation || Relevant(node.text, needed))) ||
+          (node.predicate && !adaptation)) {
         // Buffered computations execute even when their text is unused. Keep
         // their transitive macro/scalar inputs and source error paths alive.
         NodeReferences(node.body, roots);
@@ -2539,7 +2764,9 @@ private:
           References(*node.predicate, roots);
         roots->insert(controls.begin(), controls.end());
       }
-      if (node.kind == Node::Kind::Output || node.kind == Node::Kind::If) {
+      if (node.kind == Node::Kind::Output || node.kind == Node::Kind::If ||
+          (adaptation &&
+           (node.kind == Node::Kind::For || node.kind == Node::Kind::Set))) {
         const auto &e = node.expression;
         bool retain = false;
         for (const auto &field : needed) {
@@ -2548,11 +2775,16 @@ private:
               !namespace_roots_.count(field.substr(0, dot)))
             continue;
           Path caller;
-          retain = MacroExpressionMayWrite(e, field, caller, {});
+          retain =
+              MacroExpressionMayWrite(e, field, caller, {}) ||
+              (adaptation && node.predicate &&
+               MacroExpressionMayWrite(*node.predicate, field, caller, {}));
         }
         if (retain) {
           selector_effect_outputs_.insert(node.offset);
           References(e, roots);
+          if (node.predicate)
+            References(*node.predicate, roots);
           roots->insert(controls.begin(), controls.end());
         }
       }
@@ -2561,17 +2793,18 @@ private:
         References(node.expression, &nested);
       if (node.predicate)
         References(*node.predicate, &nested);
-      SelectorEffectRoots(node.body, needed, roots, nested);
-      SelectorEffectRoots(node.otherwise, needed, roots, nested);
+      SelectorEffectRoots(node.body, needed, roots, nested, adaptation);
+      SelectorEffectRoots(node.otherwise, needed, roots, nested, adaptation);
     }
   }
-  std::set<std::string> SelectorDependencies(std::set<std::string> roots) {
+  std::set<std::string> SelectorDependencies(std::set<std::string> roots,
+                                             bool adaptation = false) {
     // Reuse the existing source write query and ordinary dependency closure.
     // A retained call may read another field whose earlier writer is needed.
     for (;;) {
       auto needed = NeededClosure(roots);
       const auto prior_roots = roots.size();
-      SelectorEffectRoots(ast_.body, needed, &roots);
+      SelectorEffectRoots(ast_.body, needed, &roots, {}, adaptation);
       if (roots.size() == prior_roots)
         return needed;
     }
@@ -2734,11 +2967,19 @@ private:
     return expression;
   }
   Expr RepresentationWorld(const Expr &expression, bool mapping) const {
-    if (expression.kind == Expr::Kind::Test && !expression.args.empty() &&
-        RawArguments(expression.args[0])) {
-      const auto mask = TestMask(expression.text);
-      if (mask != 127)
-        return MakeBoolean((mask & (mapping ? 32 : 4)) != 0);
+    if (expression.kind == Expr::Kind::Test && !expression.args.empty()) {
+      const Expr *subject = &expression.args[0];
+      // The exact absent/falsy-to-empty-object idiom preserves a mapping in
+      // both branches. Its STRING world remains value-dependent, so retain
+      // that original expression rather than assuming a nonempty wire value.
+      if (mapping)
+        if (const auto *fallback = EmptyArgumentFallback(*subject))
+          subject = fallback;
+      if (RawArguments(*subject)) {
+        const auto mask = TestMask(expression.text);
+        if (mask != 127)
+          return MakeBoolean((mask & (mapping ? 32 : 4)) != 0);
+      }
     }
     if (mapping && expression.kind == Expr::Kind::Binary &&
         expression.args.size() == 2 &&
@@ -4367,6 +4608,242 @@ private:
         TargetCounts(Name(count_definitions_[count->second].ordinary));
     return CountComparison("==", bound.expression, length) == true;
   }
+  // A successful native prompt render precedes generated completion. This
+  // narrow source theorem proves it already executed an identical pure macro:
+  // flag starts false; its sole true write follows that call; the final
+  // top-level !flag arm calls it otherwise. The exact loop/fallback placement
+  // additionally proves its prefix bytes already belong to the live prompt.
+  // Ordinary/full recipes retain the macro; only completion drops that region.
+  void ProveMacroPromptPrefixes() {
+    const auto meaningful = [](const std::vector<Node> &nodes) {
+      std::vector<const Node *> out;
+      for (const auto &n : nodes)
+        if (n.kind != Node::Kind::Text ||
+            n.text.find_first_not_of(" \t\r\n") != std::string::npos)
+          out.push_back(&n);
+      return out;
+    };
+    const auto literal = [&](auto &&self, const Expr &e) -> bool {
+      if (e.kind == Expr::Kind::None || e.kind == Expr::Kind::String ||
+          e.kind == Expr::Kind::Boolean || e.kind == Expr::Kind::Integer ||
+          e.kind == Expr::Kind::Floating)
+        return true;
+      return (e.kind == Expr::Kind::Dict || e.kind == Expr::Kind::List ||
+              e.kind == Expr::Kind::Tuple) &&
+             std::all_of(e.args.begin(), e.args.end(),
+                         [&](const Expr &a) { return self(self, a); });
+    };
+    const auto writes = [&](std::string_view binding) {
+      size_t count = 0;
+      jinja::VisitSyntax(
+          ast_.body,
+          [&](const Node &n) {
+            if ((n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture ||
+                 n.kind == Node::Kind::For) &&
+                (n.text == binding ||
+                 n.text.rfind(std::string(binding) + ".", 0) == 0 ||
+                 (n.kind == Node::Kind::For &&
+                  (n.text.rfind(std::string(binding) + ",", 0) == 0 ||
+                   (n.text.size() > binding.size() &&
+                    n.text.compare(n.text.size() - binding.size(),
+                                   binding.size(), binding) == 0 &&
+                    n.text[n.text.size() - binding.size() - 1] == ',')))))
+              ++count;
+            if (n.kind == Node::Kind::Macro &&
+                std::find(n.parameters.begin(), n.parameters.end(), binding) !=
+                    n.parameters.end())
+              ++count;
+          },
+          [](const Expr &) {});
+      return count;
+    };
+    for (const auto &entry : macros_) {
+      const auto &macro_name = entry.first;
+      const auto &macro = entry.second;
+      if (!macro->parameters.empty() || writes(macro_name) ||
+          writes("raise_exception") || macros_.count("raise_exception") ||
+          writes("namespace") || macros_.count("namespace"))
+        continue;
+      bool pure = true;
+      std::set<std::string> locals, reads;
+      jinja::VisitSyntax(
+          macro->body,
+          [&](const Node &n) {
+            if (n.kind == Node::Kind::Set) {
+              locals.insert(n.text);
+              if (n.text.find('.') != std::string::npos ||
+                  n.text == "reasoning_effort")
+                pure = false;
+            } else if (n.kind != Node::Kind::Text &&
+                       n.kind != Node::Kind::Output && n.kind != Node::Kind::If)
+              pure = false;
+          },
+          [&](const Expr &e) {
+            if (e.kind == Expr::Kind::Name)
+              reads.insert(e.text);
+            if (e.kind == Expr::Kind::GetAttr ||
+                (e.kind == Expr::Kind::Call &&
+                 (e.args.empty() || e.args[0].kind != Expr::Kind::Name ||
+                  e.args[0].text != "raise_exception")))
+              pure = false;
+            if (e.kind == Expr::Kind::Filter && e.text != "trim" &&
+                e.text != "float")
+              pure = false;
+          });
+      for (const auto &read : reads) {
+        if (locals.count(read) || read == "raise_exception")
+          continue;
+        if (read == "reasoning_effort") {
+          pure &= writes(read) == 0;
+          continue;
+        }
+        const Node *definition = nullptr;
+        for (const auto &n : ast_.body)
+          if (n.kind == Node::Kind::Set && n.text == read &&
+              n.offset < macro->offset)
+            definition = &n;
+        pure &= definition && writes(read) == 1 &&
+                literal(literal, definition->expression);
+      }
+      if (!pure)
+        continue;
+      const auto call = [&](const Node &n) {
+        return n.kind == Node::Kind::Output &&
+               n.expression.kind == Expr::Kind::Call &&
+               n.expression.args.size() == 1 &&
+               n.expression.args[0].kind == Expr::Kind::Name &&
+               n.expression.args[0].text == macro_name;
+      };
+      for (const auto &initial : ast_.body) {
+        const auto &e = initial.expression;
+        if (initial.kind != Node::Kind::Set ||
+            initial.text.find('.') != std::string::npos ||
+            e.kind != Expr::Kind::Call || e.args.size() != 2 ||
+            e.args[0].kind != Expr::Kind::Name ||
+            e.args[0].text != "namespace" || e.keywords.size() != 2 ||
+            e.keywords[1].empty() || e.args[1].kind != Expr::Kind::Boolean ||
+            e.args[1].text != "false" ||
+            NamespaceEscapes(ast_.body, initial.text))
+          continue;
+        const auto flag = initial.text + "." + e.keywords[1];
+        size_t roots = 0, fields = 0;
+        const Node *write = nullptr;
+        bool flag_safe = true;
+        const auto inspect = [&](auto &&self,
+                                 const std::vector<Node> &nodes) -> void {
+          const auto body = meaningful(nodes);
+          for (size_t i = 0; i < body.size(); ++i) {
+            const auto &n = *body[i];
+            if (n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture ||
+                n.kind == Node::Kind::For) {
+              if (n.text == initial.text ||
+                  (n.kind == Node::Kind::For &&
+                   (n.text.rfind(initial.text + ",", 0) == 0 ||
+                    (n.text.size() > initial.text.size() &&
+                     n.text.compare(n.text.size() - initial.text.size(),
+                                    initial.text.size(), initial.text) == 0 &&
+                     n.text[n.text.size() - initial.text.size() - 1] == ','))))
+                ++roots;
+              if (n.text == flag) {
+                ++fields;
+                write = &n;
+                flag_safe &= n.kind == Node::Kind::Set &&
+                             n.expression.kind == Expr::Kind::Boolean &&
+                             n.expression.text == "true" && i > 0 &&
+                             call(*body[i - 1]);
+              } else if (n.text.rfind(initial.text + ".", 0) == 0)
+                flag_safe = false;
+            }
+            self(self, n.body);
+            self(self, n.otherwise);
+          }
+        };
+        inspect(inspect, ast_.body);
+        if (!flag_safe || roots != 1 || fields != 1 || !write ||
+            write->offset <= initial.offset)
+          continue;
+        for (const auto &last : ast_.body) {
+          const auto &condition = last.expression;
+          const auto body = meaningful(last.body);
+          if (!(last.offset > write->offset && last.kind == Node::Kind::If &&
+                condition.kind == Expr::Kind::Unary &&
+                condition.text == "not" && condition.args.size() == 1 &&
+                Access(condition.args[0]) == flag && body.size() == 1 &&
+                call(*body[0]) && last.otherwise.empty()))
+            continue;
+          const auto roots = meaningful(ast_.body);
+          const auto final = std::find(roots.begin(), roots.end(), &last);
+          if (final == roots.begin() || final == roots.end() ||
+              final + 1 != roots.end())
+            continue;
+          const auto &loop = **(final - 1);
+          if (loop.kind != Node::Kind::For ||
+              loop.expression.kind != Expr::Kind::Name ||
+              loop.expression.text != "messages" || loop.predicate ||
+              !loop.otherwise.empty())
+            continue;
+          const auto rows = meaningful(loop.body);
+          for (size_t at = 0; at < rows.size(); ++at) {
+            const auto &first = *rows[at];
+            if (first.kind != Node::Kind::If)
+              break;
+            if (SoleRaise(first.body) && first.otherwise.empty())
+              continue;
+            const auto &guard = first.expression;
+            const auto entries = meaningful(first.body);
+            if (!first.otherwise.empty() || entries.size() != 2 ||
+                !call(*entries[0]) || entries[1] != write ||
+                guard.kind != Expr::Kind::Binary || guard.text != "and" ||
+                guard.args.size() != 2 ||
+                guard.args[0].kind != Expr::Kind::Unary ||
+                guard.args[0].text != "not" || guard.args[0].args.size() != 1 ||
+                Access(guard.args[0].args[0]) != flag)
+              break;
+            const auto &role = guard.args[1];
+            if (role.kind != Expr::Kind::Binary || role.text != "!=" ||
+                role.args.size() != 2 ||
+                Access(role.args[0]) != loop.text + ".role" ||
+                role.args[1].kind != Expr::Kind::String ||
+                role.args[1].text == "assistant")
+              break;
+            size_t names = 0, calls = 0;
+            jinja::VisitSyntax(
+                ast_.body, [](const Node &) {},
+                [&](const Expr &e) {
+                  if (e.kind == Expr::Kind::Name && e.text == macro_name)
+                    ++names;
+                  if (e.kind == Expr::Kind::Call && e.args.size() == 1 &&
+                      e.args[0].kind == Expr::Kind::Name &&
+                      e.args[0].text == macro_name)
+                    ++calls;
+                });
+            if (names == 2 && calls == 2)
+              completion_prompt_prefixes_.push_back(
+                  {{first.offset, first.end},
+                   Range(entries[0]->expression),
+                   macro_name,
+                   true});
+            break;
+          }
+        }
+      }
+    }
+  }
+  bool SoleRaise(const std::vector<Node> &nodes) const {
+    bool raised = false;
+    for (const auto &n : nodes) {
+      if (n.kind == Node::Kind::Text &&
+          n.text.find_first_not_of(" \t\r\n") == std::string::npos)
+        continue;
+      if (raised || n.kind != Node::Kind::Output ||
+          n.expression.kind != Expr::Kind::Call || n.expression.args.empty() ||
+          n.expression.args[0].kind != Expr::Kind::Name ||
+          n.expression.args[0].text != "raise_exception")
+        return false;
+      raised = true;
+    }
+    return raised;
+  }
   void MarkUnreachable(const std::vector<Node> &nodes, Path *path,
                        const Context &context) const {
     if (DirectTarget(context))
@@ -4389,6 +4866,82 @@ private:
            kind != Expr::Kind::Integer && kind != Expr::Kind::String))
         return false;
     }
+    return true;
+  }
+  bool SnapshotNamespace(const Node &node, Path *path, const Context &context) {
+    if (!DirectTarget(context))
+      return false;
+    const auto primitive = [](const Expr &e) {
+      return e.kind == Expr::Kind::None || e.kind == Expr::Kind::Boolean ||
+             e.kind == Expr::Kind::Integer || e.kind == Expr::Kind::String;
+    };
+    const auto &call = node.expression;
+    if (call.kind != Expr::Kind::Call || call.args.empty() ||
+        call.args[0].kind != Expr::Kind::Name ||
+        call.args[0].text != "namespace" ||
+        call.keywords.size() != call.args.size() ||
+        macros_.count("namespace") || path->bindings.count("namespace"))
+      return false;
+    std::set<std::string> fields;
+    // Check the whole constructor before resolving any value. The only new
+    // expression is a literal dictionary indexed by the direct target role.
+    for (size_t i = 1; i < call.args.size(); ++i) {
+      const auto &e = call.args[i];
+      if (call.keywords[i].empty() || !fields.insert(call.keywords[i]).second)
+        return false;
+      if (primitive(e))
+        continue;
+      if (e.kind != Expr::Kind::GetItem || e.args.size() != 2 ||
+          e.args[0].kind != Expr::Kind::Name ||
+          e.args[1].kind != Expr::Kind::GetAttr || e.args[1].text != "role" ||
+          e.args[1].args.size() != 1 ||
+          e.args[1].args[0].kind != Expr::Kind::Name)
+        return false;
+      const auto map = path->bindings.find(e.args[0].text);
+      const auto message = path->bindings.find(e.args[1].args[0].text);
+      if (map == path->bindings.end() || !map->second.literal_mapping ||
+          message == path->bindings.end() ||
+          message->second.origin != Origin::Message ||
+          !message->second.generated_record ||
+          std::any_of(map->second.literal_mapping->args.begin(),
+                      map->second.literal_mapping->args.end(),
+                      [&](const Expr &entry) { return !primitive(entry); }))
+        return false;
+    }
+    std::vector<Value> values;
+    for (size_t i = 1; i < call.args.size(); ++i) {
+      const auto &initializer = call.args[i];
+      Value value;
+      if (primitive(initializer)) {
+        value = Resolve(initializer, *path, context);
+      } else {
+        const auto key = Resolve(initializer.args[1], *path, context);
+        if (!key.string)
+          return false;
+        const auto &entries =
+            path->bindings.at(initializer.args[0].text).literal_mapping->args;
+        if (entries.size() % 2)
+          return false;
+        bool found = false;
+        // Literal dictionary construction uses the last duplicate key.
+        for (size_t j = entries.size(); j; j -= 2) {
+          if (entries[j - 2].kind != Expr::Kind::String)
+            return false;
+          if (!found && entries[j - 2].text == *key.string) {
+            value = Resolve(entries[j - 1], *path, context);
+            found = true;
+          }
+        }
+        if (!found)
+          return false;
+      }
+      if (!primitive(value.expression))
+        return false;
+      values.push_back(std::move(value));
+    }
+    for (size_t i = 1; i < call.args.size(); ++i)
+      path->namespace_literals[{node.offset, call.keywords[i]}] =
+          std::move(values[i - 1]);
     return true;
   }
   bool NamespaceUnwritten(const Node &constructor, std::string_view member,
@@ -4653,8 +5206,16 @@ private:
         }
         const auto &constructor = parent.literal_namespace->expression;
         for (size_t i = 1; i < constructor.args.size(); ++i)
-          if (constructor.keywords[i] == *member)
-            return Resolve(constructor.args[i], path, context);
+          if (constructor.keywords[i] == *member) {
+            const auto found = path.namespace_literals.find(
+                {parent.literal_namespace->offset, *member});
+            if (found == path.namespace_literals.end()) {
+              Fail(expr.offset,
+                   "namespace literal snapshot lost at control-flow join");
+              return {Origin::Unknown, expr};
+            }
+            return found->second;
+          }
         Expr missing;
         missing.kind = Expr::Kind::Undefined;
         return Resolve(missing, path, context);
@@ -4982,7 +5543,9 @@ private:
         return ResolveDefault(expr, std::move(subject), path, context);
       if ((expr.text == "items" ||
            (expr.text == "dictsort" && context.argument_iteration == &expr)) &&
-          expr.args.size() == 1 && subject.origin == Origin::Arguments) {
+          (jinja::internal::DictSortCase(expr) ||
+           (expr.text == "items" && expr.args.size() == 1)) &&
+          subject.origin == Origin::Arguments) {
         ObserveProjection(0, path);
         Expr iteration = expr;
         iteration.args[0] = subject.expression;
@@ -5274,6 +5837,17 @@ private:
         rhs.guards.push_back(
             expr.text == "and" ? a.expression : MakeUnary("not", a.expression));
       Value b = Resolve(expr.args[1], projection_mode_ ? rhs : path, context);
+      if (!projection_mode_ && context.target && a.string &&
+          b.literal_mapping && (expr.text == "in" || expr.text == "not in")) {
+        const auto &entries = b.literal_mapping->args;
+        bool valid = entries.size() % 2 == 0, contains = false;
+        for (size_t i = 0; i + 1 < entries.size(); i += 2) {
+          valid &= entries[i].kind == Expr::Kind::String;
+          contains |= entries[i].text == *a.string;
+        }
+        if (valid)
+          return Constant(expr.text == "in" ? contains : !contains, expr);
+      }
       if (context.continued_user && expr.text == "%" &&
           a.expression.kind == Expr::Kind::Name &&
           a.expression.text == user_ordinal_ && IntegerIs(b.expression, 2))
@@ -5440,6 +6014,30 @@ private:
       }
       Value a = Resolve(expr.args[1], projection_mode_ ? yes : path, context);
       Value b = Resolve(expr.args[2], projection_mode_ ? no : path, context);
+      // This source idiom changes only absent/falsy arguments into an empty
+      // mapping. Keep the lazy conditional itself, including native checks;
+      // only its call-argument provenance survives for immediate pair loops.
+      if (a.origin == Origin::Arguments &&
+          (DirectSemantic(a) ||
+           (projection_mode_ && RawArguments(a.expression))) &&
+          b.expression.kind == Expr::Kind::Dict && b.expression.args.empty()) {
+        const auto self = [&](const Expr &value) {
+          return SameExpressionIgnoringLocations(value, a.expression);
+        };
+        const auto &guard = condition.expression;
+        const bool defined_self =
+            guard.kind == Expr::Kind::Binary && guard.text == "and" &&
+            guard.args.size() == 2 && guard.args[0].kind == Expr::Kind::Test &&
+            guard.args[0].text == "defined" && guard.args[0].args.size() == 1 &&
+            self(guard.args[0].args[0]) && self(guard.args[1]);
+        if (self(guard) || defined_self) {
+          Expr rebuilt = expr;
+          rebuilt.args = {guard, a.expression, b.expression};
+          a.expression = std::move(rebuilt);
+          a.defined = true;
+          return a;
+        }
+      }
       if (a.expression.kind == Expr::Kind::Undefined ||
           b.expression.kind == Expr::Kind::Undefined)
         return Phi(condition.expression, a, b);
@@ -5475,7 +6073,16 @@ private:
       return {a.origin == b.origin ? a.origin : Origin::Request,
               std::move(rebuilt)};
     }
-    return {Origin::Request, expr};
+    Value result{Origin::Request, expr};
+    if (expr.kind == Expr::Kind::Dict &&
+        std::all_of(expr.args.begin(), expr.args.end(), [](const Expr &entry) {
+          return entry.kind == Expr::Kind::None ||
+                 entry.kind == Expr::Kind::Boolean ||
+                 entry.kind == Expr::Kind::Integer ||
+                 entry.kind == Expr::Kind::String;
+        }))
+      result.literal_mapping = expr;
+    return result;
   }
   std::vector<Path> Emit(const Expr &expression, Path path,
                          const Context &context) {
@@ -5538,6 +6145,23 @@ private:
     if (expression.kind == Expr::Kind::Call && !expression.args.empty() &&
         expression.args[0].kind == Expr::Kind::Name) {
       const auto &name = expression.args[0].text;
+      if (context.target && !projection_mode_ && !context.continued_user &&
+          std::any_of(completion_prompt_prefixes_.begin(),
+                      completion_prompt_prefixes_.end(),
+                      [&](const TextPromptPrefix &prefix) {
+                        return prefix.macro_call &&
+                               prefix.capture_binding == name &&
+                               prefix.expression_source.begin ==
+                                   expression.offset &&
+                               prefix.expression_source.end == expression.end;
+                      })) {
+        TextFormatPart part;
+        part.capture = TextCapture::Expression;
+        part.source = Range(expression);
+        part.value_expression = expression;
+        Append(&path.parts, std::move(part));
+        return {std::move(path)};
+      }
       if (name == "raise_exception") {
         if (projection_mode_) {
           Expr rejected = RepresentationWorld(Conjunction(path.guards), false);
@@ -6715,7 +7339,7 @@ private:
             value.expression = Name(node.text, {node.offset, node.end});
             value.namespace_identity = node.offset;
           }
-          if (DirectTarget(context) && LiteralNamespace(node, path))
+          if (SnapshotNamespace(node, &path, context))
             value.literal_namespace = &node;
           if (projection_mode_ && node.expression.kind == Expr::Kind::Call &&
               !node.expression.args.empty() &&
@@ -6758,6 +7382,11 @@ private:
           next.push_back(std::move(path));
         } else if (node.kind == Node::Kind::If) {
           Value condition = Resolve(node.expression, path, context);
+          const bool record_choice = context.target && !projection_mode_ &&
+                                     !context.continued_user &&
+                                     Future(condition.expression);
+          if (!Truth(condition) && record_choice)
+            condition.truth = RecordCondition(condition.expression, path);
           if (condition.last_expression && !projection_mode_ &&
               context.target && !context.continued_user &&
               !context.loops.empty() &&
@@ -6800,6 +7429,12 @@ private:
             if (Future(condition.expression)) {
               Narrow(condition.expression, true, &yes_path);
               Narrow(condition.expression, false, &no_path);
+              if (record_choice) {
+                yes_path.future_conditions.emplace_back(condition.expression,
+                                                        true);
+                no_path.future_conditions.emplace_back(condition.expression,
+                                                       false);
+              }
             } else if (projection_mode_) {
               yes_path.guards.push_back(condition.expression);
               no_path.guards.push_back(MakeUnary("not", condition.expression));
@@ -7688,7 +8323,8 @@ private:
     }
     return paths;
   }
-  void SlicePrelude(const std::vector<Node> &nodes, std::vector<Node> *out) {
+  void SlicePrelude(const std::vector<Node> &nodes, std::vector<Node> *out,
+                    bool adaptation = false) {
     for (const auto &node : nodes) {
       EmitCountDefinitions(node.offset, false, false, out);
       if (node.kind == Node::Kind::Output) {
@@ -7712,7 +8348,7 @@ private:
       }
       if (node.kind == Node::Kind::Text)
         continue;
-      if (node.kind == Node::Kind::For && node.predicate) {
+      if (node.kind == Node::Kind::For && node.predicate && !adaptation) {
         // Preserve lazy predicate/body effects and errors, while consuming the
         // ordinary source text privately rather than emitting selector pairs.
         Node capture;
@@ -7725,7 +8361,8 @@ private:
         continue;
       }
       if (node.kind == Node::Kind::Set &&
-          !Relevant(node.text, selector_needed_))
+          !Relevant(node.text, selector_needed_) &&
+          !(adaptation && selector_effect_outputs_.count(node.offset)))
         continue;
       if (node.kind == Node::Kind::Macro &&
           !Relevant(node.text, selector_needed_))
@@ -7756,10 +8393,14 @@ private:
         out->push_back(std::move(set));
         condition_snapshotted = true;
       }
-      // Captures execute once and retain their full buffered source and
-      // effects, including when their string result is not used by the
-      // selector.
-      if (node.kind != Node::Kind::Macro && node.kind != Node::Kind::Capture) {
+      // Format selection retains complete buffered validation. Before
+      // adaptation, an unused capture retains only needed effects, inside its
+      // original scope; source formatting executes after wire projection.
+      const bool unused_capture = adaptation &&
+                                  node.kind == Node::Kind::Capture &&
+                                  !Relevant(node.text, selector_needed_);
+      if (node.kind != Node::Kind::Macro &&
+          (node.kind != Node::Kind::Capture || unused_capture)) {
         copy.body.clear();
         copy.otherwise.clear();
         if (const auto historical = recursive_history_guards_.find(node.offset);
@@ -7776,8 +8417,8 @@ private:
                                            MakeUnary("not", std::move(last)));
           copy.body.push_back(std::move(snapshot));
         }
-        SlicePrelude(node.body, &copy.body);
-        SlicePrelude(node.otherwise, &copy.otherwise);
+        SlicePrelude(node.body, &copy.body, adaptation);
+        SlicePrelude(node.otherwise, &copy.otherwise, adaptation);
       }
       if ((node.kind == Node::Kind::If || node.kind == Node::Kind::For ||
            node.kind == Node::Kind::Generation) &&
@@ -7791,6 +8432,11 @@ private:
             !condition_snapshotted) {
           copy.kind = Node::Kind::Set;
           copy.text = FreshCountName("__text_discarded_condition");
+          out->push_back(std::move(copy));
+        } else if (adaptation && node.kind == Node::Kind::For &&
+                   selector_effect_outputs_.count(node.offset)) {
+          // An otherwise-unused loop still evaluates its iterable and lazy
+          // predicate; either can update a namespace needed by projection.
           out->push_back(std::move(copy));
         }
       } else {
@@ -7942,6 +8588,26 @@ private:
     if (end == std::string_view::npos)
       return {};
     return std::string(before.substr(begin, end - begin + 1));
+  }
+  bool AdjacentPipeReasoning(std::string_view before, std::string_view after,
+                             std::string *open, std::string *close) const {
+    const auto valid = [](std::string_view marker) {
+      return marker.size() > 4 && marker.substr(0, 2) == "<|" &&
+             marker.substr(marker.size() - 2) == "|>" &&
+             std::none_of(marker.begin() + 2, marker.end() - 2, [](char c) {
+               return TaggedSpace(c) || c == '<' || c == '>' || c == '|';
+             });
+    };
+    const auto at = before.rfind("<|");
+    const auto end = after.find("|>");
+    if (at == std::string_view::npos || end == std::string_view::npos)
+      return false;
+    const auto a = before.substr(at), b = after.substr(0, end + 2);
+    if (!valid(a) || !valid(b) || a == b)
+      return false;
+    *open = std::string(a);
+    *close = std::string(b);
+    return true;
   }
   std::string JsonField(std::string_view before) const {
     size_t colon = before.rfind(':');
@@ -8305,11 +8971,25 @@ private:
       out->reasoning_close = FirstClose(after);
       out->reasoning_open = ReasoningOpen(before, out->reasoning_close);
       if (out->reasoning_open.empty() || out->reasoning_close.empty()) {
-        if (!DescribeReasoningMessage(parts, out))
-          return Fail(reason->source.begin,
-                      "reasoning capture lacks a bounded literal frame");
-        reasoning_header = out->assistant_header;
-      } else {
+        if (DescribeReasoningMessage(parts, out)) {
+          reasoning_header = out->assistant_header;
+        } else {
+          const auto count = [&](auto &&self, const Parts &items) -> size_t {
+            size_t n = 0;
+            for (const auto &item : items) {
+              n += item.capture == TextCapture::Reasoning;
+              n += self(self, item.body) + self(self, item.otherwise);
+            }
+            return n;
+          };
+          if (count(count, parts) != 1 ||
+              !AdjacentPipeReasoning(before, after, &out->reasoning_open,
+                                     &out->reasoning_close))
+            return Fail(reason->source.begin,
+                        "reasoning capture lacks a bounded literal frame");
+        }
+      }
+      if (!out->reasoning_message) {
         const auto open_at = before.rfind(out->reasoning_open);
         reasoning_header = before.substr(0, open_at);
         out->reasoning_after_open =
@@ -8467,6 +9147,32 @@ private:
         return Fail(
             calls->source.begin,
             "recursive argument codec lacks a supported JSON-like call envelope");
+      out->evidence.push_back(calls->source);
+      return true;
+    }
+    TextFormatAnalysis named_bindings;
+    named_bindings.predicate_bindings = predicate_bindings_;
+    if (DescribeNamedJson(&out->tools, named_bindings)) {
+      const auto content_before = Before(parts, TextCapture::Content);
+      const auto content_after = After(parts, TextCapture::Content);
+      const auto &header = out->tools.open;
+      const auto &close = out->tools.close;
+      const auto reasoning_prefix = header + out->reasoning_open;
+      const auto reasoning_before = Before(parts, TextCapture::Reasoning);
+      if (header.empty() || out->reasoning_open.empty() || close.empty() ||
+          reasoning_before.size() < reasoning_prefix.size() ||
+          reasoning_before.compare(
+              reasoning_before.size() - reasoning_prefix.size(),
+              reasoning_prefix.size(), reasoning_prefix) != 0 ||
+          content_before.compare(0, header.size(), header) != 0 ||
+          content_before.size() == header.size() ||
+          content_after.compare(0, close.size(), close) != 0 ||
+          out->reasoning_close != close)
+        return Fail(calls->source.begin,
+                    "named JSON calls lack consistent message framing");
+      out->messages =
+          TextMessageFormat{header, content_before.substr(header.size()),
+                            out->reasoning_open, close, out->frame_suffix};
       out->evidence.push_back(calls->source);
       return true;
     }

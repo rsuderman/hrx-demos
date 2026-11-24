@@ -3,6 +3,8 @@
 #include "lib/jinja/parser.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <utility>
@@ -100,7 +102,7 @@ void RStrip(std::string *s) {
 }
 
 struct Token {
-  enum Kind { End, Name, Integer, String, Symbol } kind = End;
+  enum Kind { End, Name, Integer, Floating, String, Symbol } kind = End;
   std::string text;
   size_t begin = 0;
   size_t end = 0;
@@ -130,9 +132,35 @@ public:
         t.kind = Token::Integer;
         while (i < end_ && Digit(source_[i]))
           t.text += source_[i++];
+        if (i < end_ && source_[i] == '.') {
+          t.kind = Token::Floating;
+          t.text += source_[i++];
+          if (i == end_ || !Digit(source_[i]))
+            return Error(i, "decimal point requires fractional digits");
+          while (i < end_ && Digit(source_[i]))
+            t.text += source_[i++];
+        }
+        if (i < end_ && (source_[i] == 'e' || source_[i] == 'E')) {
+          t.kind = Token::Floating;
+          t.text += source_[i++];
+          if (i < end_ && (source_[i] == '+' || source_[i] == '-'))
+            t.text += source_[i++];
+          if (i == end_ || !Digit(source_[i]))
+            return Error(i, "floating exponent requires digits");
+          while (i < end_ && Digit(source_[i]))
+            t.text += source_[i++];
+        }
         if (i < end_ && (source_[i] == '.' || NameStart(source_[i])))
-          return Error(i, "only decimal integer literals are supported");
-        if (t.text.size() > 1 && t.text[0] == '0') {
+          return Error(i, "invalid decimal numeric literal");
+        if (t.kind == Token::Floating) {
+          double value = 0;
+          const auto parsed = std::from_chars(
+              t.text.data(), t.text.data() + t.text.size(), value);
+          if (parsed.ec != std::errc{} ||
+              parsed.ptr != t.text.data() + t.text.size() ||
+              !std::isfinite(value))
+            return Error(t.begin, "floating literal must be finite binary64");
+        } else if (t.text.size() > 1 && t.text[0] == '0') {
           if (t.text.find_first_not_of('0') != std::string::npos)
             return Error(t.begin, "leading zeros in decimal integer literal");
           t.text = "0";
@@ -647,9 +675,11 @@ private:
         out->text = "false";
       return true;
     }
-    if (t.kind == Token::String || t.kind == Token::Integer) {
-      *out = Make(t.kind == Token::String ? Expr::Kind::String
-                                          : Expr::Kind::Integer,
+    if (t.kind == Token::String || t.kind == Token::Integer ||
+        t.kind == Token::Floating) {
+      *out = Make(t.kind == Token::String     ? Expr::Kind::String
+                  : t.kind == Token::Floating ? Expr::Kind::Floating
+                                              : Expr::Kind::Integer,
                   t.text, t.begin, t.end);
       return true;
     }

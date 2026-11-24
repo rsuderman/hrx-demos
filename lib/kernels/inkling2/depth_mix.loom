@@ -1,0 +1,111 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Candidates and learned queries are contiguous E2304 rows. Mixing normalizes
+// both scoring keys and values; it does not apply a learned RMS gamma.
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+kernel.def @llm.inkling2.depth_mix(%tokens: index, %candidates: index, %queries: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %queries, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %candidates_arg: index, %queries_arg: index, %count: buffer, %bank: buffer, %query: buffer, %output: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %candidates = index.assume %candidates_arg [range(%candidates_arg, 2, 5)] : index
+  %queries = index.assume %queries_arg [range(%queries_arg, 1, 4)] : index
+  %token0 = kernel.workgroup.id<x> : index
+  %token = index.assume %token0 [lt(%token0, %tokens)] : index
+  %q0 = kernel.workgroup.id<y> : index
+  %q = index.assume %q0 [lt(%q0, %queries)] : index
+  %thread = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %step = index.constant 256 : index
+  %width = index.constant 2304 : index
+  %origin = index.constant 0 : offset
+  %zero_f32 = scalar.constant 0.0 : f32
+  %destination = buffer.view %output[%origin] : buffer -> view<[%queries]x[%tokens]x2304xf32>
+  %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %source = buffer.view %bank[%origin] : buffer -> view<[%candidates]x[%tokens]x2304xf32>
+    %learned = buffer.view %query[%origin] : buffer -> view<[%queries]x2304xf32>
+    %metadata_bytes = index.constant 60 : offset
+    %storage = buffer.alloca<workgroup> align(16) %metadata_bytes : buffer
+    %metadata = buffer.view %storage[%origin] : buffer -> view<5x3xf32>
+    %writer = index.cmp eq, %thread, %zero : index
+    %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+    %elements = scalar.constant 2304.0 : f32
+    %root_elements = scalar.constant 48.0 : f32
+    scf.for %candidate0 = [%zero to %candidates step %one] {
+      %candidate = index.assume %candidate0 [range(%candidate0, 0, 4), lt(%candidate0, %candidates)] : index
+      %local_energy = scf.for %c = [%thread to %width step %step](%sum = %zero_f32 : f32) -> (f32) {
+        %column = index.assume %c [range(%c, 0, 2303)] : index
+        %v = view.load %source[%candidate, %token, %column] : view<[%candidates]x[%tokens]x2304xf32> -> f32
+        %next = scalar.fmaf %v, %v, %sum : f32
+        scf.yield %next : f32
+      }
+      %energy = kernel.workgroup.reduce<addf> %local_energy : f32
+      %mean = scalar.divf %energy, %elements : f32
+      %biased = scalar.addf %mean, %epsilon : f32
+      %inverse = scalar.rsqrtf<afn> %biased : f32
+      %local_score = scf.for %c = [%thread to %width step %step](%sum = %zero_f32 : f32) -> (f32) {
+        %column = index.assume %c [range(%c, 0, 2303)] : index
+        %v = view.load %source[%candidate, %token, %column] : view<[%candidates]x[%tokens]x2304xf32> -> f32
+        %w = view.load %learned[%q, %column] : view<[%queries]x2304xf32> -> f32
+        %normalized = scalar.mulf %v, %inverse : f32
+        %next = scalar.fmaf %normalized, %w, %sum : f32
+        scf.yield %next : f32
+      }
+      %dot = kernel.workgroup.reduce<addf> %local_score : f32
+      %score = scalar.divf %dot, %root_elements : f32
+      scf.if %writer {
+        view.store %inverse, %metadata[%candidate, 0] : f32, view<5x3xf32>
+        view.store %score, %metadata[%candidate, 1] : f32, view<5x3xf32>
+      }
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %writer {
+      %lowest = scalar.constant -3.4028234663852886e+38 : f32
+      %maximum = scf.for %i = [%zero to %candidates step %one](%acc = %lowest : f32) -> (f32) {
+        %candidate = index.assume %i [range(%i, 0, 4)] : index
+        %score = view.load %metadata[%candidate, 1] : view<5x3xf32> -> f32
+        %next = scalar.maxnumf %acc, %score : f32
+        scf.yield %next : f32
+      }
+      %total = scf.for %i = [%zero to %candidates step %one](%acc = %zero_f32 : f32) -> (f32) {
+        %candidate = index.assume %i [range(%i, 0, 4)] : index
+        %score = view.load %metadata[%candidate, 1] : view<5x3xf32> -> f32
+        %shifted = scalar.subf %score, %maximum : f32
+        %weight = scalar.expf<afn> %shifted : f32
+        view.store %weight, %metadata[%candidate, 2] : f32, view<5x3xf32>
+        %next = scalar.addf %acc, %weight : f32
+        scf.yield %next : f32
+      }
+      scf.for %i = [%zero to %candidates step %one] {
+        %candidate = index.assume %i [range(%i, 0, 4)] : index
+        %weight = view.load %metadata[%candidate, 2] : view<5x3xf32> -> f32
+        %normalized = scalar.divf %weight, %total : f32
+        view.store %normalized, %metadata[%candidate, 2] : f32, view<5x3xf32>
+      }
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.for %c = [%thread to %width step %step] {
+      %column = index.assume %c [range(%c, 0, 2303)] : index
+      %combined = scf.for %i = [%zero to %candidates step %one](%acc = %zero_f32 : f32) -> (f32) {
+        %candidate = index.assume %i [range(%i, 0, 4), lt(%i, %candidates)] : index
+        %v = view.load %source[%candidate, %token, %column] : view<[%candidates]x[%tokens]x2304xf32> -> f32
+        %inverse = view.load %metadata[%candidate, 0] : view<5x3xf32> -> f32
+        %weight = view.load %metadata[%candidate, 2] : view<5x3xf32> -> f32
+        %normalized = scalar.mulf %v, %inverse : f32
+        %next = scalar.fmaf %normalized, %weight, %acc : f32
+        scf.yield %next : f32
+      }
+      view.store %combined, %destination[%q, %token, %column] : f32, view<[%queries]x[%tokens]x2304xf32>
+    }
+  } else {
+    scf.for %c = [%thread to %width step %step] {
+      %column = index.assume %c [range(%c, 0, 2303)] : index
+      view.store %zero_f32, %destination[%q, %token, %column] : f32, view<[%queries]x[%tokens]x2304xf32>
+    }
+  }
+  kernel.return
+}

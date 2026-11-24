@@ -10,6 +10,7 @@ filegroup(
     name = "format_source_fixtures",
     testonly = True,
     srcs = [
+        "//lib/text/inkling2:templates/53a9035f.jinja",
         "//lib/text/llama:templates/5816fce1.jinja",
         "//lib/text/qwen35:templates/7f0e5290.jinja",
         "//lib/text/qwen35:templates/c3cf9e34.jinja",

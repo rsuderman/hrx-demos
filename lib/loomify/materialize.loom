@@ -4,6 +4,13 @@
 // callable expansion and device loop policies belong to target compilation.
 // Only command assembly needs unrolling before template selection completes.
 pass.pipeline<module> @materialize pipeline {
+  repeat until_converged(max_iterations = 32) {
+    select-templates(mode = "early", rewrite = "inline")
+    inline-callables(budget = 0, hot-budget = 0)
+    for func {
+      canonicalize
+    }
+  }
   for func {
     canonicalize
   }

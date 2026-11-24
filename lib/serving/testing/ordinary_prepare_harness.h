@@ -20,6 +20,7 @@ struct OrdinaryPreparationCase {
   const char *epoch_root;
   const char *terminal_marker;
   int64_t recurrent_state_bytes = 0;
+  const char *decode_root = nullptr;
 };
 using Capacity = std::array<int64_t, 2>;
 

@@ -5,6 +5,9 @@
 #include "lib/text/analysis/selector.h"
 #include "lib/jinja/source_template.h"
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include "lib/jinja/ast_tools.h"
 #include <cstdint>
 #include <functional>
 #include <iterator>
@@ -136,7 +139,195 @@ struct EffortGuard {
   std::set<std::string> domain;
   std::vector<Node> selector;
   size_t offset = 0;
+  bool numeric_profile = false;
+  std::string numeric_default;
 };
+
+// A numeric-map effort macro still advertises only native STRING options.
+// Recognize its value flow, then execute both the selector and original source.
+// Raw numeric/null/bool admission is a distinct source-only contract.
+std::optional<EffortGuard> NumericEffortGuard(const SourceTemplate &unit) {
+  const auto name = [](const Expr &e, std::string_view text) {
+    return e.kind == Expr::Kind::Name && e.text == text;
+  };
+  const auto number = [](const Expr &e) -> std::optional<double> {
+    if (e.kind != Expr::Kind::Floating && e.kind != Expr::Kind::Integer)
+      return std::nullopt;
+    double value;
+    const auto parsed =
+        std::from_chars(e.text.data(), e.text.data() + e.text.size(), value);
+    if (parsed.ec != std::errc{} ||
+        parsed.ptr != e.text.data() + e.text.size() || !std::isfinite(value))
+      return std::nullopt;
+    return value;
+  };
+  const auto test = [&](const Expr &e, std::string_view kind,
+                        std::string_view subject) {
+    return e.kind == Expr::Kind::Test && e.text == kind && e.args.size() == 1 &&
+           name(e.args[0], subject);
+  };
+  const auto meaningful = [](const std::vector<Node> &nodes) {
+    std::vector<Node> result;
+    for (const auto &n : nodes)
+      if (n.kind != Node::Kind::Text ||
+          n.text.find_first_not_of(" \t\r\n") != std::string::npos)
+        result.push_back(n);
+    return result;
+  };
+  std::optional<EffortGuard> selected;
+  for (const auto &[macro_name, macro] : unit.analysis_macros()) {
+    if (!macro->parameters.empty())
+      continue;
+    const auto body = meaningful(macro->body);
+    if (body.size() < 3 || body[0].kind != Node::Kind::Set ||
+        body[1].kind != Node::Kind::If || body[2].kind != Node::Kind::If)
+      continue;
+    const auto &initial = body[0].expression;
+    const auto &eff = body[0].text;
+    if (initial.kind != Expr::Kind::Conditional || initial.args.size() != 3 ||
+        !name(initial.args[1], "reasoning_effort") || !number(initial.args[2]))
+      continue;
+    const auto &present = initial.args[0];
+    if (present.kind != Expr::Kind::Binary || present.text != "and" ||
+        present.args.size() != 2 ||
+        !test(present.args[0], "defined", "reasoning_effort") ||
+        present.args[1].kind != Expr::Kind::Unary ||
+        present.args[1].text != "not" || present.args[1].args.size() != 1 ||
+        !test(present.args[1].args[0], "none", "reasoning_effort") ||
+        !test(body[1].expression, "string", eff))
+      continue;
+    const auto strings = meaningful(body[1].body),
+               numbers = meaningful(body[1].otherwise);
+    if (strings.size() != 3 || numbers.size() != 1 ||
+        strings[0].kind != Node::Kind::Set ||
+        strings[1].kind != Node::Kind::If ||
+        strings[2].kind != Node::Kind::Set ||
+        numbers[0].kind != Node::Kind::Set)
+      continue;
+    const auto &key = strings[0].text, &num = strings[2].text;
+    const auto &trim = strings[0].expression,
+               &membership = strings[1].expression;
+    const auto &lookup = strings[2].expression,
+               &convert = numbers[0].expression;
+    if (trim.kind != Expr::Kind::Filter || trim.text != "trim" ||
+        trim.args.size() != 1 || !name(trim.args[0], eff) ||
+        membership.kind != Expr::Kind::Binary || membership.text != "not in" ||
+        membership.args.size() != 2 || !name(membership.args[0], key) ||
+        membership.args[1].kind != Expr::Kind::Name ||
+        !Raises(strings[1].body) || !strings[1].otherwise.empty() ||
+        lookup.kind != Expr::Kind::GetItem || lookup.args.size() != 2 ||
+        !name(lookup.args[0], membership.args[1].text) ||
+        !name(lookup.args[1], key) || numbers[0].text != num ||
+        convert.kind != Expr::Kind::Filter || convert.text != "float" ||
+        convert.args.size() != 1 || !name(convert.args[0], eff))
+      continue;
+    const auto &range = body[2].expression;
+    if (range.kind != Expr::Kind::Binary || range.text != "or" ||
+        range.args.size() != 2 || !Raises(body[2].body) ||
+        !body[2].otherwise.empty())
+      continue;
+    const auto &lo = range.args[0], &hi = range.args[1];
+    if (lo.kind != Expr::Kind::Binary || lo.text != "<" ||
+        lo.args.size() != 2 || !name(lo.args[0], num) ||
+        hi.kind != Expr::Kind::Binary || hi.text != ">" ||
+        hi.args.size() != 2 || !name(hi.args[0], num) || !number(lo.args[1]) ||
+        !number(hi.args[1]))
+      continue;
+    const Node *map = nullptr;
+    const auto &map_name = membership.args[1].text;
+    for (const auto &n : unit.ast().body)
+      if (n.kind == Node::Kind::Set && n.text == map_name &&
+          n.offset < macro->offset)
+        map = &n;
+    if (!map || map->expression.kind != Expr::Kind::Dict ||
+        map->expression.args.empty() || map->expression.args.size() % 2)
+      continue;
+    bool safe = true;
+    size_t writes = 0;
+    jinja::VisitSyntax(
+        unit.ast().body,
+        [&](const Node &n) {
+          if ((n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture ||
+               n.kind == Node::Kind::For) &&
+              (n.text == map_name || n.text.rfind(map_name + ".", 0) == 0))
+            ++writes;
+          if (n.kind == Node::Kind::Macro &&
+              std::find(n.parameters.begin(), n.parameters.end(), map_name) !=
+                  n.parameters.end())
+            safe = false;
+        },
+        [](const Expr &) {});
+    safe &= writes == 1;
+    const std::set<std::string> locals{
+        eff, key, num, map_name, "reasoning_effort", "raise_exception"};
+    jinja::VisitSyntax(
+        macro->body,
+        [&](const Node &n) {
+          if (n.kind == Node::Kind::For || n.kind == Node::Kind::Capture ||
+              n.kind == Node::Kind::Macro ||
+              (n.kind == Node::Kind::Set &&
+               (n.text.find('.') != std::string::npos ||
+                !locals.count(n.text))))
+            safe = false;
+        },
+        [&](const Expr &e) {
+          if ((e.kind == Expr::Kind::Name && !locals.count(e.text)) ||
+              (e.kind == Expr::Kind::Call &&
+               (e.args.empty() || !name(e.args[0], "raise_exception"))))
+            safe = false;
+        });
+    for (size_t i = 3; i < body.size(); ++i)
+      jinja::VisitSyntax(
+          std::vector<Node>{body[i]},
+          [&](const Node &n) {
+            if (n.kind != Node::Kind::Text && n.kind != Node::Kind::Output &&
+                n.kind != Node::Kind::If)
+              safe = false;
+          },
+          [&](const Expr &e) {
+            if ((e.kind == Expr::Kind::Name && e.text != num) ||
+                e.kind == Expr::Kind::Call)
+              safe = false;
+          });
+    if (!safe)
+      continue;
+    EffortGuard guard;
+    guard.offset = macro->offset;
+    guard.numeric_profile = true;
+    size_t defaults = 0;
+    for (size_t i = 0; i < map->expression.args.size(); i += 2) {
+      const auto &k = map->expression.args[i], &v = map->expression.args[i + 1];
+      const auto value = number(v);
+      if (k.kind != Expr::Kind::String || !value ||
+          *value < *number(lo.args[1]) || *value > *number(hi.args[1]) ||
+          !guard.domain.insert(k.text).second) {
+        safe = false;
+        break;
+      }
+      if (*value == *number(initial.args[2])) {
+        guard.numeric_default = k.text;
+        ++defaults;
+      }
+    }
+    if (!safe || defaults != 1 || selected)
+      return std::nullopt;
+    guard.selector = {*map, body[0]};
+    Node choice = body[1];
+    choice.body = {strings[0]};
+    Node member = strings[1];
+    member.body = {EffortSelection(1)};
+    member.otherwise = {EffortSelection(0)};
+    choice.body.push_back(std::move(member));
+    choice.otherwise = {numbers[0]};
+    Node bound = body[2];
+    bound.body = {EffortSelection(1)};
+    bound.otherwise = {EffortSelection(0)};
+    choice.otherwise.push_back(std::move(bound));
+    guard.selector.push_back(std::move(choice));
+    selected = std::move(guard);
+  }
+  return selected;
+}
 
 void ForgetAssigned(const std::vector<Node> &nodes, EffortAliases *aliases) {
   for (const auto &node : nodes) {
@@ -255,7 +446,10 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
     return true;
   }
   const auto &original = unit.ast();
-  const auto guards = FindEffortGuards(original.body);
+  auto guards = FindEffortGuards(original.body);
+  if (guards.empty())
+    if (const auto numeric = NumericEffortGuard(unit))
+      guards.push_back(*numeric);
   if (guards.size() != 1)
     return Fail(source, source_name, 0,
                 "cold reasoning requires one source-qualified finite literal "
@@ -263,8 +457,10 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
                 diagnostic);
   const auto &guard = guards.front();
   std::string fallback;
-  if (!hrx::jinja::internal::ReadTemplateStringDefault(unit, "reasoning_effort",
-                                                       &fallback, diagnostic))
+  if (guard.numeric_profile)
+    fallback = guard.numeric_default;
+  else if (!hrx::jinja::internal::ReadTemplateStringDefault(
+               unit, "reasoning_effort", &fallback, diagnostic))
     return false;
   const auto &vocabulary = EffortVocabulary();
   for (const auto &value : guard.domain) {
@@ -365,8 +561,13 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
             std::vector<std::pair<std::string, bool>> values{{kMissing, true}};
             for (const auto &value : vocabulary)
               values.emplace_back(Quote(value), guard.domain.count(value));
-            values.emplace_back("null", false);
-            values.emplace_back("false", false);
+            values.emplace_back("null", guard.numeric_profile);
+            values.emplace_back("false", guard.numeric_profile);
+            if (guard.numeric_profile) {
+              values.emplace_back("0.7", true);
+              values.emplace_back("true", false);
+              values.emplace_back("1.0", false);
+            }
             values.emplace_back(Quote("PROBE_UNKNOWN_EFFORT"), false);
             for (const auto &[value, expected] : values) {
               context["reasoning_effort"] = value;

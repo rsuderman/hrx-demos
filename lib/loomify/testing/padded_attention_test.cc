@@ -285,7 +285,7 @@ TEST(H512Native, OrdinaryThirteenWordGeometry) {
         auto text = EmitWeightSourceConfiguration() + config.str() +
                     "config.def @loomify.serving.map_origin = 2048 : offset\n";
         text +=
-            "global.rodata.def @root=bytes(\"68656164\")\nfunc.def public @ordinary.epoch_root()->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\nfunc.def public @ordinary.unsupported()->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\n" +
+            "global.rodata.def @root=bytes(\"68656164\")\nfunc.def public @ordinary.epoch_root(%tokens:i64)->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\nfunc.def public @ordinary.unsupported()->(buffer){%v=global.load @root : buffer\nfunc.return %v : buffer}\n" +
             EmitTerminalMarkerSource("</s>");
         loomc_module_t *raw_module = nullptr;
         std::string error;

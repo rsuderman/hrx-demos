@@ -142,8 +142,14 @@ bool TurnPromptOwned(const TextFormatPart &part,
                               const TextPromptPrefix &prefix) {
     return value.capture == TextCapture::Expression &&
            same_range(value.source, prefix.expression_source) &&
-           value.value_expression.kind == Expr::Kind::Name &&
-           value.value_expression.text == prefix.capture_binding &&
+           ((!prefix.macro_call &&
+             value.value_expression.kind == Expr::Kind::Name &&
+             value.value_expression.text == prefix.capture_binding) ||
+            (prefix.macro_call &&
+             value.value_expression.kind == Expr::Kind::Call &&
+             value.value_expression.args.size() == 1 &&
+             value.value_expression.args[0].kind == Expr::Kind::Name &&
+             value.value_expression.args[0].text == prefix.capture_binding)) &&
            value.body.empty() && value.otherwise.empty() &&
            !value.HasBodyError() && !value.HasOtherwiseError();
   };

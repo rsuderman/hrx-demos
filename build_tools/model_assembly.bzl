@@ -182,17 +182,36 @@ def _hex_ascii(value):
     return result
 
 def _prepare(entry):
-    return _BANNER + '''global.rodata.def @ordinary_root = bytes("ROOT_HEX")
+    source = _BANNER + '''global.rodata.def @ordinary_root = bytes("ROOT_HEX")
 global.rodata.def @ordinary_diagnostic = bytes("DIAGNOSTIC_HEX")
-func.def public inline @ordinary.epoch_root() -> (buffer) {
-  %value = global.load @ordinary_root : buffer
-  func.return %value : buffer
-}
 func.def public inline @ordinary.unsupported() -> (buffer) {
   %value = global.load @ordinary_diagnostic : buffer
   func.return %value : buffer
 }
 '''.replace("ROOT_HEX", _hex_ascii(entry.roots[0])).replace("DIAGNOSTIC_HEX", _hex_ascii(entry.unsupported))
+    if entry.decode_root:
+        source += '''config.decl @loomify.serving.token_capacity : index
+global.rodata.def @ordinary_decode_root = bytes("DECODE_HEX")
+func.def public inline @ordinary.epoch_root(%tokens: i64) -> (buffer) {
+  %prefill = global.load @ordinary_root : buffer
+  %decode = global.load @ordinary_decode_root : buffer
+  %capacity = config.get @loomify.serving.token_capacity : index
+  %one = index.constant 1 : index
+  %one64 = scalar.constant 1 : i64
+  %multiple = index.cmp ugt, %capacity, %one : index
+  %singleton = scalar.cmpi eq, %tokens, %one64 : i64
+  %specialized = scalar.andi %multiple, %singleton : i1
+  %selected = scf.select %specialized, %decode, %prefill : buffer
+  func.return %selected : buffer
+}
+'''.replace("DECODE_HEX", _hex_ascii(entry.decode_root))
+    else:
+        source += """func.def public inline @ordinary.epoch_root(%tokens: i64) -> (buffer) {
+  %value = global.load @ordinary_root : buffer
+  func.return %value : buffer
+}
+"""
+    return source
 
 def _epoch(entry, decode = False):
     source = _BANNER + """command.decl @loomify.FAMILY.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer)

@@ -1,0 +1,26 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// State is chronological; parameters are physically shared across core passes.
+func.def public pure inline @llm.inkling2.physical_layer(%slot: index) -> (index) where [range(%slot, 0, 47)] {
+  %six = index.constant 6 : index
+  %twelve = index.constant 12 : index
+  %twenty_four = index.constant 24 : index
+  %forty_two = index.constant 42 : index
+  %prelude = index.cmp ult, %slot, %six : index
+  %layer = scf.if %prelude -> (index) {
+    scf.yield %slot : index
+  } else {
+    %core = index.cmp ult, %slot, %forty_two : index
+    %result = scf.if %core -> (index) {
+      %relative = index.sub %slot, %six : index
+      %within = index.rem %relative, %twelve : index
+      %physical = index.add %six, %within : index
+      scf.yield %physical : index
+    } else {
+      %physical = index.sub %slot, %twenty_four : index
+      scf.yield %physical : index
+    }
+    scf.yield %result : index
+  }
+  func.return %layer : index
+}

@@ -1,0 +1,53 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+kernel.decl @llm.decoder.output_norm_last(%T$0: index, %E$1: index) launch(%T$2: index, %E$3: index, %begin: index, %origin: offset, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
+
+template.decl @llm.projection.pack_input(%policy: index, %rows: index, %capacity: index, %width: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %output: buffer)
+
+template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %K: index, %N: index, %tag: index, %B: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+kernel.decl @llm.inkling2.softcap() launch(%logits: buffer)
+
+kernel.decl @llm.inkling2.finish_selected() launch(%count: buffer, %selected: buffer)
+
+kernel.decl @qwen38_greedy_argmax_partial_rows_f32(%T$40: index, %N$41: index) launch(%T$42: index, %N$43: index, %logits: buffer, %values: buffer, %ids: buffer)
+
+kernel.decl @qwen38_greedy_argmax_reduce_rows_f32(%T$47: index, %N$48: index) launch(%T$49: index, %N$50: index, %values: buffer, %ids: buffer, %output: buffer)
+
+config.decl @inkling2.model.output_weight_bytes : index
+
+command.def @loomify.inkling2.head(%T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %selected: buffer) {
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %one32 = scalar.constant 1 : i32
+  %E = index.constant 2304 : index
+  %V = index.constant 201024 : index
+  %tag = index.constant 8 : index
+  %policy = index.constant 1 : index
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %B = config.get @inkling2.model.output_weight_bytes : index
+  %gamma = command.parameter %parameters, "output_norm.weight" : view<2304xf32>
+  %weight = command.parameter %parameters, "output.weight" : view<[%B]xi8>
+  %normal_bytes = index.constant 9216 : offset
+  %logit_bytes = index.constant 804096 : offset
+  %partial_bytes = index.constant 200 : offset
+  %group_bytes = index.constant 144 : offset
+  %groups = func.call pure @ggml.q8_1_x4.groups_per_row(%E) : (index) -> (index)
+  %packed_bytes = index.scale %groups, %group_bytes : index, offset -> offset
+  %normal = buffer.alloca<global> align(256) %normal_bytes : buffer
+  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+  %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
+  %partials = buffer.alloca<global> align(256) %partial_bytes : buffer
+  %ids = buffer.alloca<global> align(256) %partial_bytes : buffer
+  kernel.launch @llm.decoder.output_norm_last[%T, %E](%T, %E, %zero, %origin, %epsilon, %count, %input, %gamma, %normal) : [index, index](index, index, index, offset, f32, buffer, buffer, view<2304xf32>, buffer)
+  template.apply<@llm.projection.pack_input>(%policy, %one, %one, %E, %zero, %one32, %origin, %count, %normal, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  template.apply<@llm.projection.project_prepared>(%policy, %one, %one, %E, %V, %tag, %B, %one32, %origin, %count, %normal, %packed, %weight, %logits) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  kernel.launch @llm.inkling2.softcap(%logits) : (buffer)
+  kernel.launch @qwen38_greedy_argmax_partial_rows_f32[%one, %V](%one, %V, %logits, %partials, %ids) : [index, index](index, index, buffer, buffer, buffer)
+  kernel.launch @qwen38_greedy_argmax_reduce_rows_f32[%one, %V](%one, %V, %partials, %ids, %selected) : [index, index](index, index, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.finish_selected(%count, %selected) : (buffer, buffer)
+  command.return
+}

@@ -1,0 +1,202 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+// A chunk is accepted as a whole before any model state is touched. The
+// ordinary runtime owns sequential positions; no rewind/fork ABI is added.
+kernel.def @llm.inkling2.validate_chunk(%T: index, %capacity: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%T: index, %capacity: index, %epoch: buffer, %ids: buffer, %count: buffer, %checked_epoch: buffer) {
+  %origin = index.constant 0 : offset
+  %descriptor_origin = index.constant 12 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %packet = buffer.view %epoch[%descriptor_origin] : buffer -> view<5xi32>
+  %target_header = buffer.view %checked_epoch[%origin] : buffer -> view<3xi32>
+  %target = buffer.view %checked_epoch[%descriptor_origin] : buffer -> view<5xi32>
+  %counts = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %n32 = view.load %packet[0] : view<5xi32> -> i32
+  %b32 = view.load %packet[1] : view<5xi32> -> i32
+  %i32 = view.load %packet[2] : view<5xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %positive = scalar.cmpi sgt, %n32, %zero32 : i32
+  %base_ok = scalar.cmpi sge, %b32, %zero32 : i32
+  // Ordinary control compacts each chunk, including decode, to input offset0.
+  %begin_ok = scalar.cmpi eq, %i32, %zero32 : i32
+  %n = index.cast %n32 : i32 to index
+  %base = index.cast %b32 : i32 to index
+  %begin = index.cast %i32 : i32 to index
+  %end = index.add %base, %n : index
+  %input_end = index.add %begin, %n : index
+  %fits = index.cmp ule, %n, %T : index
+  %context_ok = index.cmp ule, %end, %capacity : index
+  %input_ok = index.cmp ule, %input_end, %T : index
+  %a = scalar.andi %positive, %base_ok : i1
+  %b = scalar.andi %begin_ok, %fits : i1
+  %c = scalar.andi %context_ok, %input_ok : i1
+  %d = scalar.andi %a, %b : i1
+  %valid_packet = scalar.andi %c, %d : i1
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %five = index.constant 5 : index
+  %valid = scf.if %valid_packet -> (i1) {
+    %tokens = buffer.view %ids[%origin] : buffer -> view<[%T]xi32>
+    %yes = scalar.constant true : i1
+    %vocab = scalar.constant 200058 : i32
+    %all = scf.for %r = [%zero to %n step %one](%ok = %yes : i1) -> (i1) {
+      %at = index.add %begin, %r : index
+      %index = index.assume %at [lt(%at, %T)] : index
+      %id = view.load %tokens[%index] : view<[%T]xi32> -> i32
+      %lo = scalar.cmpi sge, %id, %zero32 : i32
+      %hi = scalar.cmpi slt, %id, %vocab : i32
+      %bounded = scalar.andi %lo, %hi : i1
+      %next = scalar.andi %ok, %bounded : i1
+      scf.yield %next : i1
+    }
+    scf.yield %all : i1
+  } else {
+    %no = scalar.constant false : i1
+    scf.yield %no : i1
+  }
+  %safe_n = scf.select %valid, %n32, %zero32 : i32
+  view.store %safe_n, %counts[0] : i32, view<3xi32>
+  view.store %zero32, %counts[1] : i32, view<3xi32>
+  view.store %zero32, %counts[2] : i32, view<3xi32>
+  scf.for %i = [%zero to %three step %one] {
+    %v = view.load %header[%i] : view<3xi32> -> i32
+    view.store %v, %target_header[%i] : i32, view<3xi32>
+  }
+  view.store %safe_n, %target[0] : i32, view<5xi32>
+  scf.for %i = [%one to %five step %one] {
+    %v = view.load %packet[%i] : view<5xi32> -> i32
+    view.store %v, %target[%i] : i32, view<5xi32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.inkling2.copy_rows(%T: index) {
+  %one = index.constant 1 : index
+  %blocks = index.constant 9 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%T, %blocks, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%T0: index, %source_origin: offset, %target_origin: offset, %add: i1, %count: buffer, %input: buffer, %output: buffer) {
+  %T = index.assume %T0 [range(%T0, 1, 512)] : index
+  %r0 = kernel.workgroup.id<x> : index
+  %row = index.assume %r0 [lt(%r0, %T)] : index
+  %block = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %c0 = index.madd %block, %step, %lane : index
+  %column = index.assume %c0 [range(%c0, 0, 2303)] : index
+  %one = index.constant 1 : index
+  %live = func.call @llm.experts.active(%T, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %live {
+    %source = buffer.view %input[%source_origin] : buffer -> view<[%T]x2304xf32>
+    %target = buffer.view %output[%target_origin] : buffer -> view<[%T]x2304xf32>
+    %x = view.load %source[%row, %column] : view<[%T]x2304xf32> -> f32
+    %value = scf.if %add -> (f32) {
+      %old = view.load %target[%row, %column] : view<[%T]x2304xf32> -> f32
+      %sum = scalar.addf %old, %x : f32
+      scf.yield %sum : f32
+    } else {
+      scf.yield %x : f32
+    }
+    view.store %value, %target[%row, %column] : f32, view<[%T]x2304xf32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.inkling2.gate_attention(%T: index) {
+  %one = index.constant 1 : index
+  %blocks = index.constant 12 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%T, %blocks, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%T0: index, %count: buffer, %gate: buffer, %input: buffer, %output: buffer) {
+  %T = index.assume %T0 [range(%T0, 1, 512)] : index
+  %r0 = kernel.workgroup.id<x> : index
+  %row = index.assume %r0 [lt(%r0, %T)] : index
+  %block = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %c0 = index.madd %block, %step, %lane : index
+  %column = index.assume %c0 [range(%c0, 0, 3071)] : index
+  %origin = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %live = func.call @llm.experts.active(%T, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %out = buffer.view %output[%origin] : buffer -> view<[%T]x3072xf32>
+  %value = scf.if %live -> (f32) {
+    %g = buffer.view %gate[%origin] : buffer -> view<[%T]x3072xf32>
+    %x = buffer.view %input[%origin] : buffer -> view<[%T]x3072xf32>
+    %gv = view.load %g[%row, %column] : view<[%T]x3072xf32> -> f32
+    %xv = view.load %x[%row, %column] : view<[%T]x3072xf32> -> f32
+    %negative = scalar.negf %gv : f32
+    %exponential = scalar.expf<afn> %negative : f32
+    %unit = scalar.constant 1.0 : f32
+    %denominator = scalar.addf %unit, %exponential : f32
+    %scaled = scalar.divf %xv, %denominator : f32
+    scf.yield %scaled : f32
+  } else {
+    %zero = scalar.constant 0.0 : f32
+    scf.yield %zero : f32
+  }
+  view.store %value, %out[%row, %column] : f32, view<[%T]x3072xf32>
+  kernel.return
+}
+
+kernel.def @llm.inkling2.softcap() {
+  %groups = index.constant 786 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%logits: buffer) {
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %stride = index.constant 256 : index
+  %i0 = index.madd %group, %stride, %lane : index
+  %padded = index.constant 201024 : index
+  %inside = index.cmp ult, %i0, %padded : index
+  scf.if %inside {
+    %i = index.assume %i0 [range(%i0, 0, 201023)] : index
+    %logical = index.constant 200058 : index
+    %valid = index.cmp ult, %i, %logical : index
+    %origin = index.constant 0 : offset
+    %values = buffer.view %logits[%origin] : buffer -> view<201024xf32>
+    %value = scf.if %valid -> (f32) {
+      %x = view.load %values[%i] : view<201024xf32> -> f32
+      %cap = scalar.constant 30.0 : f32
+      %small = scalar.divf %x, %cap : f32
+      %bounded = scalar.tanhf<afn> %small : f32
+      %scaled = scalar.mulf %bounded, %cap : f32
+      scf.yield %scaled : f32
+    } else {
+      %suppressed = scalar.constant -3.4028234663852886e+38 : f32
+      scf.yield %suppressed : f32
+    }
+    view.store %value, %values[%i] : f32, view<201024xf32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.inkling2.finish_selected() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%count: buffer, %selected: buffer) {
+  // The model passes its checked count, which may exceed one during prefill.
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %n = view.load %counts[0] : view<3xi32> -> i32
+  %z = scalar.constant 0 : i32
+  %positive = scalar.cmpi sgt, %n, %z : i32
+  %out = buffer.view %selected[%origin] : buffer -> view<4xi32>
+  %id = view.load %out[0] : view<4xi32> -> i32
+  %vocab = scalar.constant 200058 : i32
+  %lower = scalar.cmpi sge, %id, %z : i32
+  %upper = scalar.cmpi slt, %id, %vocab : i32
+  %bounded = scalar.andi %lower, %upper : i1
+  %valid = scalar.andi %positive, %bounded : i1
+  %unit = scalar.constant 1 : i32
+  %flag = scf.select %valid, %unit, %z : i32
+  view.store %flag, %out[1] : i32, view<4xi32>
+  kernel.return
+}

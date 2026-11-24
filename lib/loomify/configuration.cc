@@ -53,7 +53,8 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
     return Fail(error, "unsupported low-rank attention for model family");
   if (m.routed_experts && m.family != "qwen3moe" && m.family != "qwen35moe" &&
       m.family != "mellum" && m.family != "lfm2moe" && m.family != "laguna" &&
-      m.family != "flint" && m.family != "gpt-oss" && m.family != "gemma4")
+      m.family != "flint" && m.family != "gpt-oss" && m.family != "gemma4" &&
+      m.family != "inkling2_loop")
     return Fail(error, "unsupported routed experts for model family");
   const auto *architecture = SelectArchitecture(m.family);
   if (!architecture)

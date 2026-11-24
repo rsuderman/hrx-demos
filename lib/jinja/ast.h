@@ -14,6 +14,7 @@ struct Expr {
     Name,
     String,
     Integer,
+    Floating,
     Boolean,
     None,
     Undefined,

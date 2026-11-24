@@ -322,6 +322,92 @@ void CheckReferences(bool bytecode, bool capability_only) {
   EXPECT_EQ(deferred, capability_only ? 0u : expected_deferred);
 }
 class JinjaExecutionTest : public ::testing::TestWithParam<bool> {};
+TEST_P(JinjaExecutionTest, FloatingSourceAndEffortValues) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{{ 1.00 }}|{{ -0.0 }}|{{ 1e-5 }}|{{ 1e16 }}|{{ 1e15 }}|"
+      "{{ true|float }}|{{ false|float }}|{% set x=0.7 %}{{ -x }}|"
+      "{{ value|float }}|{{ value < 0.99 }}|{{ value >= 0.0 }}",
+      GetParam(), 0));
+  std::string output;
+  auto status = evaluator.Evaluate("{\"value\":0.7}", &output);
+  ASSERT_TRUE(iree_status_is_ok(status)) << StatusText(status);
+  EXPECT_EQ(
+      output,
+      "1.0|-0.0|1e-05|1e+16|1000000000000000.0|1.0|0.0|-0.7|0.7|True|True");
+  for (const char *input : {"{\"value\":{}}", "{\"value\":9007199254740993}"}) {
+    output = "preserved";
+    status = evaluator.Evaluate(input, &output);
+    EXPECT_FALSE(iree_status_is_ok(status));
+    iree_status_ignore(status);
+    EXPECT_EQ(output, "preserved");
+  }
+}
+TEST_P(JinjaExecutionTest, NativeIntegerValuesFeedFloatingOperations) {
+  Evaluator evaluator;
+  ASSERT_TRUE(
+      evaluator.Init("{{ 7|float }}|{{ (2+3)|float }}|{{ 3<4.5 }}|{{ 4.5>=3 }}|"
+                     "{% set f=(2+3)|float %}{{ -f }}",
+                     GetParam(), 0));
+  std::string output;
+  const auto status = evaluator.Evaluate("{}", &output);
+  ASSERT_TRUE(iree_status_is_ok(status)) << StatusText(status);
+  EXPECT_EQ(output, "7.0|5.0|True|True|-5.0");
+}
+
+TEST_P(JinjaExecutionTest, SortedJsonPreservesNestedChildrenAndUnicodeKeys) {
+  Evaluator evaluator;
+  ASSERT_TRUE(
+      evaluator.Init("{{ value|tojson(sort_keys=true,separators=(',',':')) }}|"
+                     "{{ value|tojson(sort_keys=false,separators=(',',':')) }}",
+                     GetParam(), 0));
+  std::string output;
+  auto status = evaluator.Evaluate(
+      R"({"value":{"z":[{"b":2,"a":1},3],"aa":0,"a":{"\u00e9":4,"Z":3,"":2,"a":1}}})",
+      &output);
+  ASSERT_TRUE(iree_status_is_ok(status)) << StatusText(status);
+  EXPECT_EQ(
+      output,
+      "{\"a\":{\"\":2,\"Z\":3,\"a\":1,\"é\":4},\"aa\":0,\"z\":[{\"a\":1,\"b\":2},3]}|"
+      "{\"z\":[{\"b\":2,\"a\":1},3],\"aa\":0,\"a\":{\"é\":4,\"Z\":3,\"\":2,\"a\":1}}");
+}
+TEST_P(JinjaExecutionTest, SortedJsonCopiesCompleteStringMembers) {
+  Evaluator evaluator;
+  ASSERT_TRUE(
+      evaluator.Init("{{ value|tojson(sort_keys=true,separators=(',',':')) }}",
+                     GetParam(), 0));
+  std::string output;
+  auto status = evaluator.Evaluate(
+      R"({"value":[{"z":"","a":"quotes\" and braces {}","nested":{"z":"é","a":"first"}},{},true]})",
+      &output);
+  ASSERT_TRUE(iree_status_is_ok(status)) << StatusText(status);
+  EXPECT_EQ(
+      output,
+      R"([{"a":"quotes\" and braces {}","nested":{"a":"first","z":"é"},"z":""},{},true])");
+}
+TEST_P(JinjaExecutionTest, CaseSensitiveDictsortRetainsDefaultOrder) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% for k,v in value|dictsort(case_sensitive=true) %}{{ k }}{% endfor %}|"
+      "{% for k,v in value|dictsort(case_sensitive=false) %}{{ k }}{% endfor %}|"
+      "{% for k,v in value|dictsort %}{{ k }}{% endfor %}",
+      GetParam(), 0));
+  std::string output;
+  auto status =
+      evaluator.Evaluate(R"({"value":{"b":1,"a":2,"Z":3,"A":4}})", &output);
+  ASSERT_TRUE(iree_status_is_ok(status)) << StatusText(status);
+  EXPECT_EQ(output, "AZab|aAbZ|aAbZ");
+}
+TEST(JinjaCompilerTest, RejectsMalformedFloatingAndDuplicateSortOptions) {
+  for (const char *source :
+       {"{{1e999}}", "{{1.}}", "{{1e+}}",
+        "{{value|tojson(sort_keys=true,sort_keys=false)}}"}) {
+    GeneratedTemplate output;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(
+        CompileTemplate(source, "numeric.jinja", &output, &diagnostic));
+  }
+}
 TEST_P(JinjaExecutionTest, IndependentOriginalTemplateAndSemanticCases) {
   CheckReferences(GetParam(), false);
 }

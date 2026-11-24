@@ -71,12 +71,15 @@ func.def @jinja.collection_append(%body: buffer, %item: buffer, %ordinal: i64) -
 // Eagerly normalize every string key exactly once. Retain the original kind
 // separately: Undefined uses a null scratch payload without acquiring null's
 // comparison semantics or failing a singleton sort through tojson.
-func.def @jinja.collection_key_record(%value: buffer, %kind: i64) -> (buffer) {
+func.def @jinja.collection_key_record(%value: buffer, %kind: i64, %case_sensitive: i1) -> (buffer) {
   %zero = scalar.constant 0 : i64
   %seven = scalar.constant 7 : i64
   %default = scalar.constant -1 : i64
   %string = scalar.cmpi eq, %kind, %zero : i64
-  %normalized = scf.if %string -> (buffer) {
+  %insensitive = scalar.constant false : i1
+  %fold = scalar.cmpi eq, %case_sensitive, %insensitive : i1
+  %normalize = scalar.andi %string, %fold : i1
+  %normalized = scf.if %normalize -> (buffer) {
     %lower = func.call @jinja.lower(%value, %kind) : (buffer, i64) -> (buffer)
     scf.yield %lower : buffer
   } else {
@@ -255,7 +258,7 @@ func.def @jinja.collection_order(%keys: buffer) -> (buffer) {
 // Extract all keys before comparisons, then reorder original values rather
 // than their normalized keys. from_pairs selects a fixed compiler-owned key
 // extraction route, not a dynamic source attribute/filter dispatch.
-func.def @jinja.collection_sort(%sequence: buffer, %from_pairs: i1) -> (buffer, i64) {
+func.def @jinja.collection_sort(%sequence: buffer, %from_pairs: i1, %case_sensitive: i1) -> (buffer, i64) {
   %zero64 = scalar.constant 0 : i64
   %three64 = scalar.constant 3 : i64
   %default = scalar.constant -1 : i64
@@ -276,7 +279,7 @@ func.def @jinja.collection_sort(%sequence: buffer, %from_pairs: i1) -> (buffer, 
       %key, %kind = func.call @jinja.get(%item, %item_kind, %type_key) : (buffer, i64, buffer) -> (buffer, i64)
       scf.yield %key, %kind : buffer, i64
     }
-    %record = func.call @jinja.collection_key_record(%key, %key_kind) : (buffer, i64) -> (buffer)
+    %record = func.call @jinja.collection_key_record(%key, %key_kind, %case_sensitive) : (buffer, i64, i1) -> (buffer)
     %next = func.call @jinja.collection_append(%prior, %record, %ordinal) : (buffer, buffer, i64) -> (buffer)
     scf.yield %next : buffer
   }
@@ -299,7 +302,7 @@ func.def @jinja.collection_sort(%sequence: buffer, %from_pairs: i1) -> (buffer, 
 func.def public @jinja.sort_type(%value: buffer, %kind: i64) -> (buffer, i64) {
   %sequence, %sequence_kind = func.call @jinja.list(%value, %kind) : (buffer, i64) -> (buffer, i64)
   %false = scalar.constant false : i1
-  %result, %result_kind = func.call @jinja.collection_sort(%sequence, %false) : (buffer, i1) -> (buffer, i64)
+  %result, %result_kind = func.call @jinja.collection_sort(%sequence, %false, %false) : (buffer, i1, i1) -> (buffer, i64)
   func.return %result, %result_kind : buffer, i64
 }
 
@@ -307,7 +310,15 @@ func.def public @jinja.dictsort(%value: buffer, %kind: i64) -> (buffer, i64) {
   %false = scalar.constant false : i1
   %true = scalar.constant true : i1
   %pairs, %pairs_kind = func.call @jinja.items(%value, %kind, %false) : (buffer, i64, i1) -> (buffer, i64)
-  %result, %result_kind = func.call @jinja.collection_sort(%pairs, %true) : (buffer, i1) -> (buffer, i64)
+  %result, %result_kind = func.call @jinja.collection_sort(%pairs, %true, %false) : (buffer, i1, i1) -> (buffer, i64)
+  func.return %result, %result_kind : buffer, i64
+}
+
+func.def public @jinja.dictsort_sensitive(%value: buffer, %kind: i64) -> (buffer, i64) {
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %pairs, %pairs_kind = func.call @jinja.items(%value, %kind, %false) : (buffer, i64, i1) -> (buffer, i64)
+  %result, %result_kind = func.call @jinja.collection_sort(%pairs, %true, %true) : (buffer, i1, i1) -> (buffer, i64)
   func.return %result, %result_kind : buffer, i64
 }
 

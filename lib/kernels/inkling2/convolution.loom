@@ -1,0 +1,131 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Four static taps are oldest first; dynamic taps use current-first lag order.
+// Compute and history publication are separate ordered launches. No aliasing.
+func.decl @llm.convolution.shortconv3_control(%rows: index, %origin: offset, %count: buffer, %epoch: buffer) -> (i1, index, i1)
+
+func.def inline @llm.inkling2.convolution_input(%rows: index, %width: index, %row: index, %lag: index, %column: index, %fresh: i1, %history_origin: offset, %input: buffer, %state: buffer) -> (f32) {
+  %origin = index.constant 0 : offset
+  %in_chunk = index.cmp uge, %row, %lag : index
+  %value = scf.if %in_chunk -> (f32) {
+    %source0 = index.sub %row, %lag : index
+    %source = index.assume %source0 [range(%source0, 0, 511), lt(%source0, %rows)] : index
+    %values = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %loaded = view.load %values[%source, %column] : view<[%rows]x[%width]xf32> -> f32
+    scf.yield %loaded : f32
+  } else {
+    %prior = scf.if %fresh -> (f32) {
+      %zero = scalar.constant 0.0 : f32
+      scf.yield %zero : f32
+    } else {
+      %three = index.constant 3 : index
+      %ahead = index.add %row, %three : index
+      %position0 = index.sub %ahead, %lag : index
+      %position = index.assume %position0 [range(%position0, 0, 2)] : index
+      %history = buffer.view %state[%history_origin] : buffer -> view<[%width]x3xf32>
+      %loaded = view.load %history[%column, %position] : view<[%width]x3xf32> -> f32
+      scf.yield %loaded : f32
+    }
+    scf.yield %prior : f32
+  }
+  func.return %value : f32
+}
+
+kernel.def @llm.inkling2.convolution(%rows: index, %width: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %blocks = index.div %width, %threads : index
+  kernel.launch.config workgroups(%rows, %blocks, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %width_arg: index, %dynamic: i1, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %input: buffer, %weight: buffer, %taps: buffer, %state: buffer, %output: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 512)] : index
+  %width = index.assume %width_arg [range(%width_arg, 1024, 2304), multiple_of(%width_arg, 256)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %block = kernel.workgroup.id<y> : index
+  %thread = kernel.workitem.id<x> : index
+  %stride = index.constant 256 : index
+  %column0 = index.madd %block, %stride, %thread : index
+  %column = index.assume %column0 [range(%column0, 0, 2303), lt(%column0, %width)] : index
+  %valid, %active, %fresh = func.call @llm.convolution.shortconv3_control(%rows, %control_origin, %count, %epoch) : (index, offset, buffer, buffer) -> (i1, index, i1)
+  %in_active = index.cmp ult, %row, %active : index
+  %live = scalar.andi %valid, %in_active : i1
+  %origin = index.constant 0 : offset
+  %destination = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %zero_f32 = scalar.constant 0.0 : f32
+  %value = scf.if %live -> (f32) {
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    %three = index.constant 3 : index
+    %four = index.constant 4 : index
+    %head_width = index.constant 128 : index
+    %heads = index.div %width, %head_width : index
+    %head = index.div %column, %head_width : index
+    %coefficients = buffer.view %weight[%origin] : buffer -> view<[%width]x4xf32>
+    %static = scf.for %tap = [%zero to %four step %one](%acc = %zero_f32 : f32) -> (f32) {
+      %bounded_tap = index.assume %tap [range(%tap, 0, 3)] : index
+      %lag = index.sub %three, %bounded_tap : index
+      %source = func.call @llm.inkling2.convolution_input(%rows, %width, %row, %lag, %column, %fresh, %history_origin, %input, %state) : (index, index, index, index, index, i1, offset, buffer, buffer) -> (f32)
+      %coefficient = view.load %coefficients[%column, %bounded_tap] : view<[%width]x4xf32> -> f32
+      %next = scalar.fmaf %coefficient, %source, %acc : f32
+      scf.yield %next : f32
+    }
+    %current = func.call @llm.inkling2.convolution_input(%rows, %width, %row, %zero, %column, %fresh, %history_origin, %input, %state) : (index, index, index, index, index, i1, offset, buffer, buffer) -> (f32)
+    %residual = scalar.addf %current, %static : f32
+    %combined = scf.if %dynamic -> (f32) {
+      %dynamic_taps = buffer.view %taps[%origin] : buffer -> view<[%rows]x[%heads]x4xf32>
+      %extra = scf.for %lag = [%zero to %four step %one](%acc = %zero_f32 : f32) -> (f32) {
+        %bounded_lag = index.assume %lag [range(%lag, 0, 3)] : index
+        %source = func.call @llm.inkling2.convolution_input(%rows, %width, %row, %bounded_lag, %column, %fresh, %history_origin, %input, %state) : (index, index, index, index, index, i1, offset, buffer, buffer) -> (f32)
+        %coefficient = view.load %dynamic_taps[%row, %head, %bounded_lag] : view<[%rows]x[%heads]x4xf32> -> f32
+        %next = scalar.fmaf %coefficient, %source, %acc : f32
+        scf.yield %next : f32
+      }
+      %sum = scalar.addf %residual, %extra : f32
+      %divisor = scalar.constant 3.0 : f32
+      %scaled = scalar.divf %sum, %divisor : f32
+      scf.yield %scaled : f32
+    } else {
+      %divisor = scalar.constant 2.2360679774997898 : f32
+      %scaled = scalar.divf %residual, %divisor : f32
+      scf.yield %scaled : f32
+    }
+    scf.yield %combined : f32
+  } else {
+    scf.yield %zero_f32 : f32
+  }
+  view.store %value, %destination[%row, %column] : f32, view<[%rows]x[%width]xf32>
+  kernel.return
+}
+
+kernel.def @llm.inkling2.convolution_commit(%rows: index, %width: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %blocks = index.div %width, %threads : index
+  kernel.launch.config workgroups(%blocks, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %width_arg: index, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %input: buffer, %state: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 512)] : index
+  %width = index.assume %width_arg [range(%width_arg, 1024, 2304), multiple_of(%width_arg, 256)] : index
+  %block = kernel.workgroup.id<x> : index
+  %thread = kernel.workitem.id<x> : index
+  %stride = index.constant 256 : index
+  %column0 = index.madd %block, %stride, %thread : index
+  %column = index.assume %column0 [range(%column0, 0, 2303), lt(%column0, %width)] : index
+  %valid, %active0, %fresh = func.call @llm.convolution.shortconv3_control(%rows, %control_origin, %count, %epoch) : (index, offset, buffer, buffer) -> (i1, index, i1)
+  scf.if %valid {
+    %active = index.assume %active0 [range(%active0, 1, 512), le(%active0, %rows)] : index
+    %one = index.constant 1 : index
+    %two = index.constant 2 : index
+    %three = index.constant 3 : index
+    %last = index.sub %active, %one : index
+    // Read all three into private values before any retained-state store.
+    %oldest = func.call @llm.inkling2.convolution_input(%rows, %width, %last, %two, %column, %fresh, %history_origin, %input, %state) : (index, index, index, index, index, i1, offset, buffer, buffer) -> (f32)
+    %middle = func.call @llm.inkling2.convolution_input(%rows, %width, %last, %one, %column, %fresh, %history_origin, %input, %state) : (index, index, index, index, index, i1, offset, buffer, buffer) -> (f32)
+    %zero = index.constant 0 : index
+    %newest = func.call @llm.inkling2.convolution_input(%rows, %width, %last, %zero, %column, %fresh, %history_origin, %input, %state) : (index, index, index, index, index, i1, offset, buffer, buffer) -> (f32)
+    %history = buffer.view %state[%history_origin] : buffer -> view<[%width]x3xf32>
+    view.store %oldest, %history[%column, 0] : f32, view<[%width]x3xf32>
+    view.store %middle, %history[%column, 1] : f32, view<[%width]x3xf32>
+    view.store %newest, %history[%column, 2] : f32, view<[%width]x3xf32>
+  }
+  kernel.return
+}

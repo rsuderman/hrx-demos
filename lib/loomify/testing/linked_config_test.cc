@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/configuration.h"
+#include "tools/model/testing/inkling2_fixture.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/configuration_fixture.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
@@ -19,6 +20,8 @@
 #include "loomc/target/cmd/program.h"
 #include "loomc/workspace.h"
 #include "gtest/gtest.h"
+#include <algorithm>
+#include <set>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -496,6 +499,34 @@ protected:
     EXPECT_EQ(std::string(executable.symbol.data, executable.symbol.size),
               root_name);
     EXPECT_GT(executable.entry_requirement_count, 0u);
+    if (name.rfind("inkling-direct-decode-", 0) == 0) {
+      std::set<std::string> selected;
+      for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
+        loomc_cmd_entry_requirement_t entry{};
+        ASSERT_TRUE(loomc_cmd_program_product_entry_requirement_at(
+            product, executable.entry_requirement_ordinals[i], &entry));
+        selected.emplace(entry.symbol.data, entry.symbol.size);
+      }
+      for (const char *required :
+           {"situ_gate_up_decode", "situ_down_decode", "combine_decode"})
+        EXPECT_TRUE(std::any_of(selected.begin(), selected.end(),
+                                [&](const auto &symbol) {
+                                  return symbol.find(required) !=
+                                         std::string::npos;
+                                }))
+            << required;
+      for (const auto &symbol : selected)
+        for (const char *forbidden :
+             {"compressed_mma", "group_counts", "group_offsets", "group_pack",
+              "prepare_grouped_scaled_f16", "situ_grouped", "combine_grouped",
+              "q8_scaled_f16_store", "prepare_scaled_f16"})
+          EXPECT_EQ(symbol.find(forbidden), std::string::npos) << symbol;
+      if (directory) {
+        std::ofstream entries(output / "selected-entries.txt");
+        for (const auto &symbol : selected)
+          entries << symbol << '\n';
+      }
+    }
     if (directory) {
       const auto path = output / "command-program.bin";
       ASSERT_TRUE(Ok(loomc_artifact_write_to_path(
@@ -670,6 +701,74 @@ TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
             name);
   }
 }
+TEST_P(LinkedConfigTest, InklingModelMaterializesNestedMmaProviders) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::model::testing::Inkling2Catalog(), &descriptor, &error))
+      << error;
+  for (const uint32_t rows : {17u, 128u, 512u}) {
+    ConfigurationFacts facts;
+    ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {rows, 4096}, &facts,
+                                    &error))
+        << error;
+    facts.source +=
+        "\nconfig.def @inkling2_loop.publication.eos_id = 200006 : i32\n"
+        "config.def @loomify.publication.terminal_id = 200006 : i32\n";
+    const std::string root_name = "generated.inkling2_loop_epoch";
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source,
+        {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
+        {root_name.c_str()}, true, &raw, &error))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    EXPECT_EQ(text.find("template.apply"), std::string::npos);
+    EXPECT_NE(text.find("llm.platform.experts.compressed_mma"),
+              std::string::npos);
+    Observe(module.get(), "inkling-t" + std::to_string(rows), false, {},
+            root_name);
+  }
+}
+
+TEST_P(LinkedConfigTest, InklingDecodeRootMaterializesDirectExperts) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::model::testing::Inkling2Catalog(), &descriptor, &error))
+      << error;
+  for (const uint32_t rows : {1u, 17u, 128u, 512u}) {
+    ConfigurationFacts facts;
+    ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {rows, 4096}, &facts,
+                                    &error))
+        << error;
+    EXPECT_EQ(facts.specialized_decode, rows > 1);
+    facts.source +=
+        "\nconfig.def @inkling2_loop.publication.eos_id = 200006 : i32\n"
+        "config.def @loomify.publication.terminal_id = 200006 : i32\n";
+    const std::string root_name = rows == 1
+                                      ? "generated.inkling2_loop_epoch"
+                                      : "generated.inkling2_loop_decode_epoch";
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source,
+        {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
+        {root_name.c_str()}, true, &raw, &error))
+        << error;
+    Module module(raw, loomc_module_release);
+    EXPECT_EQ(Text(module.get()).find("template.apply"), std::string::npos);
+    Observe(module.get(), "inkling-direct-decode-t" + std::to_string(rows),
+            false, {}, root_name);
+  }
+}
+
 TEST_P(LinkedConfigTest, MatrixAlignmentComesFromSelectedProduct) {
   const auto config =
       std::string("config.def @") + kAlignment + " = 128 : index\n";

@@ -1,0 +1,48 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Ranking uses biased probabilities; mixture weights use unbiased probabilities.
+func.decl @llm.routing.project_f32(%tokens: index, %token: index, %experts: index, %width: index, %input: buffer, %router: buffer, %logits: buffer)
+
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+func.decl @llm.routing.sigmoid_select_mode(%tokens: index, %token: index, %experts: index, %topk: index, %scale: f32, %biased: i1, %normalization: index, %lg: buffer, %bias: buffer, %ids: buffer, %wts: buffer)
+
+target.decl @llm.platform.experts.wave32
+
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.inkling2_top8_kernel(%tokens: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %row = kernel.workgroup.id<x> : index
+  %token = index.assume %row [lt(%row, %tokens)] : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  %experts = index.constant 128 : index
+  %topk = index.constant 8 : index
+  scf.if %active {
+    %bytes = index.constant 512 : offset
+    %lg = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %width = index.constant 2304 : index
+    func.call @llm.routing.project_f32(%tokens, %token, %experts, %width, %x, %w, %lg) : (index, index, index, index, buffer, buffer, buffer)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %scale = scalar.constant 8.0 : f32
+    %biased = scalar.constant true : i1
+    %normalization = index.constant 1 : index
+    func.call @llm.routing.sigmoid_select_mode(%tokens, %token, %experts, %topk, %scale, %biased, %normalization, %lg, %bias, %ids, %wts) : (index, index, index, index, f32, i1, index, buffer, buffer, buffer, buffer)
+  } else {
+    %thread = kernel.workitem.id<x> : index
+    %writer = index.cmp ult, %thread, %topk : index
+    scf.if %writer {
+      %origin = index.constant 0 : offset
+      %id_view = buffer.view %ids[%origin] : buffer -> view<[%tokens]x8xi32>
+      %wt_view = buffer.view %wts[%origin] : buffer -> view<[%tokens]x8xf32>
+      %id_zero = scalar.constant 0 : i32
+      %wt_zero = scalar.constant 0.0 : f32
+      view.store %id_zero, %id_view[%token, %thread] : i32, view<[%tokens]x8xi32>
+      view.store %wt_zero, %wt_view[%token, %thread] : f32, view<[%tokens]x8xf32>
+    }
+  }
+  kernel.return
+}

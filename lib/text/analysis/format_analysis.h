@@ -139,6 +139,8 @@ struct TextToolFormat {
   std::string close;
   std::string name_field;
   std::string arguments_field;
+  // Optional raw name between open and this boundary, repeated as JSON name.
+  std::string name_boundary;
   std::string repeat_separator;
   // CallNotation proves name(key=value) syntax and the quoted-string codec;
   // these source join separators remain distinct even when their bytes agree.
@@ -152,7 +154,13 @@ struct TextToolFormat {
   std::optional<TextJsonArgumentWire> json_argument_wire;
 };
 
+struct TextMessageFormat {
+  std::string header, content, reasoning, close, terminal;
+};
+
 struct TextFormatAlternative {
+  // Present only for source-proved separate content/reasoning/tool messages.
+  std::optional<TextMessageFormat> messages;
   // Exact terminal mode emitted for this alternative by the format selector.
   TextStartupMode startup_mode = TextStartupMode::Content;
   std::string assistant_header;
@@ -223,6 +231,7 @@ struct TextPromptPrefix {
   SourceRange choice_source;
   SourceRange expression_source;
   std::string capture_binding;
+  bool macro_call = false;
 };
 
 struct TextFormatAnalysis {

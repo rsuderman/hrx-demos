@@ -1,0 +1,206 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+"""Independent clipping, causal relative bias, sink and paged F16 attention."""
+
+import importlib.util
+import math
+from pathlib import Path
+import struct
+import sys
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def packed(values, kind="f"):
+    return struct.pack("<" + kind * len(values), *values)
+
+
+def main():
+    paths = {Path(p).name: p for p in sys.argv[1:-1]}
+    h = load(paths["fixtures.py"], "attention_helpers")
+    raw = load(paths["real_weight_fixtures.py"], "attention_wire")
+    out = h.Emit()
+    out.add(
+        """kernel.decl @llm.inkling2.prepare_heads(%T:index,%heads:index,%H:index) launch(%T:index,%heads:index,%H:index,%mode:index,%limit:f32,%count:buffer,%input:buffer,%gamma:buffer,%output:buffer)
+kernel.decl @llm.inkling2.attend(%T:index) launch(%T:index,%capacity:index,%pool:index,%window:index,%ko:offset,%vo:offset,%mo:offset,%co:offset,%count:buffer,%epoch:buffer,%map:buffer,%q:buffer,%r:buffer,%table:buffer,%sink:buffer,%cache:buffer,%output:buffer)"""
+    )
+
+    def emit(name, data, expected, command, args, size):
+        for key, blob in {**data, "reference": packed(expected)}.items():
+            raw.blob_initializer(out, name + "." + key, [(0, blob)])
+        out.func(name + ".init", args)
+        for key in args[:-1]:
+            out.add(f"  func.call @{name}.{key}(%{key}):(buffer)")
+        out.end()
+        out.func(name + ".expected", args)
+        out.add(f"  func.call @{name}.reference(%output):(buffer)")
+        out.end()
+        out.command(name + ".actual", args, command)
+        out.scenario(
+            name,
+            [(key, len(data[key]), "i8", 99) for key in args[:-1]]
+            + [("output", size, "f32", -13.0)],
+            ["output"],
+            approx={"output": (2e-5, 2e-5)},
+        )
+
+    for heads, width, mode in [(24, 128, 1), (8, 128, 0), (8, 128, 2), (24, 16, 1)]:
+        for active in [0, 1, 2, -1, 3]:
+            T = 2
+            limit = h.F(8 if width == 16 else math.sqrt(512))
+            x = [h.F(((i * 7) % 29 - 14) / 2) for i in range(T * heads * width)]
+            gamma = [h.F(((i * 3) % 11 - 5) / 4) for i in range(heads * width)]
+            expected = []
+            for row in range(T):
+                for head in range(heads):
+                    values = [
+                        (
+                            h.F(
+                                x[(row * heads + head) * width + c]
+                                * gamma[head * width + c]
+                            )
+                            if mode == 1
+                            else x[(row * heads + head) * width + c]
+                        )
+                        for c in range(width)
+                    ]
+                    energy = math.fsum(v * v for v in values)
+                    factor = (
+                        1 / math.sqrt(energy / width + 1e-6)
+                        if mode == 2
+                        else min(1, limit / (math.sqrt(energy) + 1e-6))
+                    )
+                    expected.extend(
+                        v * factor if 0 <= active <= T and row < active else 0
+                        for v in values
+                    )
+            name = f"head_h{heads}_w{width}_m{mode}_n{'neg' if active < 0 else active}"
+            data = {
+                "count": packed([active, 0, 0], "i"),
+                "input": packed(x),
+                "gamma": packed(gamma),
+            }
+            command = f""" %T=index.constant {T}:index
+ %heads=index.constant {heads}:index
+ %H=index.constant {width}:index
+ %mode=index.constant {mode}:index
+ %limit=scalar.constant {limit}:f32
+ kernel.launch @llm.inkling2.prepare_heads[%T,%heads,%H](%T,%heads,%H,%mode,%limit,%count,%input,%gamma,%output):[index,index,index](index,index,index,index,f32,buffer,buffer,buffer,buffer)"""
+            emit(
+                name,
+                data,
+                expected,
+                command,
+                ["count", "input", "gamma", "output"],
+                len(x),
+            )
+
+    # The distant cases distinguish local masking from zero relative bias on
+    # older full-attention keys. Every head and value lane has distinct data.
+    for base, window, active in [
+        (0, 0, 2),
+        (63, 0, 2),
+        (1024, 0, 2),
+        (1024, 1024, 2),
+        (0, 0, 0),
+    ]:
+        T, C = 2, (1088 if base > 128 else 128)
+        pages = C // 64
+        page_map = list(reversed(range(pages)))
+        q = [h.F(((i * 3) % 11 - 5) / 32) for i in range(T * 3072)]
+        r = [h.F(((i * 7) % 13 - 6) / 16) for i in range(T * 384)]
+        table = [
+            h.F(((d + 3 * c) % 17 - 8) / 32) for d in range(1024) for c in range(16)
+        ]
+        sink = [h.F((head % 5 - 2) * 4) for row in range(T) for head in range(24)]
+        key = [
+            [
+                h.H(((p + head * 3 + c) % 13 - 6) / 16)
+                for head in range(8)
+                for c in range(128)
+            ]
+            for p in range(C)
+        ]
+        value = [
+            [
+                h.H(((p * 3 + head + c * 2) % 19 - 9) / 8)
+                for head in range(8)
+                for c in range(128)
+            ]
+            for p in range(C)
+        ]
+        cache = bytearray(2 * C * 1024 * 2)
+        for p in range(C):
+            physical = page_map[p // 64] * 64 + p % 64
+            for plane, values in enumerate((key, value)):
+                struct.pack_into(
+                    "<1024e", cache, (plane * C + physical) * 2048, *values[p]
+                )
+        expected = []
+        for row in range(T):
+            pos = base + row
+            positions = list(range(max(0, pos - window + 1) if window else 0, pos + 1))
+            for head in range(24):
+                scores = []
+                for p in positions:
+                    dot = math.fsum(
+                        q[(row * 24 + head) * 128 + c] * key[p][(head // 3) * 128 + c]
+                        for c in range(128)
+                    )
+                    distance = pos - p
+                    bias = (
+                        math.fsum(
+                            r[(row * 24 + head) * 16 + c] * table[distance * 16 + c]
+                            for c in range(16)
+                        )
+                        if distance < 1024
+                        else 0
+                    )
+                    scores.append(dot / math.sqrt(128) + bias - sink[row * 24 + head])
+                maximum = max([0] + scores)
+                weights = [math.exp(v - maximum) for v in scores]
+                denominator = math.exp(-maximum) + math.fsum(weights)
+                for c in range(128):
+                    expected.append(
+                        math.fsum(
+                            w * value[p][(head // 3) * 128 + c]
+                            for w, p in zip(weights, positions)
+                        )
+                        / denominator
+                        if row < active
+                        else 0
+                    )
+        data = {
+            "count": packed([active, 0, 0], "i"),
+            "epoch": packed([active, base, 0, 0, 0], "i"),
+            "map": packed(page_map, "i"),
+            "q": packed(q),
+            "r": packed(r),
+            "table": packed(table),
+            "sink": packed(sink),
+            "cache": bytes(cache),
+        }
+        command = f""" %T=index.constant {T}:index
+ %C=index.constant {C}:index
+ %window=index.constant {window}:index
+ %z=index.constant 0:offset
+ %vo=index.constant {C*2048}:offset
+ kernel.launch @llm.inkling2.attend[%T](%T,%C,%C,%window,%z,%vo,%z,%z,%count,%epoch,%map,%q,%r,%table,%sink,%cache,%output):[index](index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)"""
+        emit(
+            f"relative_b{base}_w{window}_n{active}",
+            data,
+            expected,
+            command,
+            list(data) + ["output"],
+            T * 3072,
+        )
+    Path(sys.argv[-1]).write_text("".join(out.lines))
+
+
+if __name__ == "__main__":
+    main()

@@ -38,7 +38,7 @@ func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
 
-func.decl @ordinary.epoch_root() -> (buffer)
+func.decl @ordinary.epoch_root(%tokens: i64) -> (buffer)
 
 // weights.loom
 global.rodata.def @policy = bytes("776569676874732e6c6f6f6d")
@@ -49,7 +49,8 @@ global.rodata.def @empty = bytes("")
 
 func.decl @ordinary.unsupported() -> (buffer)
 
-// Reserved slots0/1 retain T/1 tags; all slots register the same epoch root.
+// Reserved slots0/1 retain T/1 tags. The selected assembly may opt singleton
+// stages into a distinct one-row root; every ordinal and binding is retained.
 // Each complete command has one immutable weight root followed by six native
 // issue bindings. No proposal, catch-up, verifier or continuation is declared.
 func.def @ordinary_declare_stage(%root: buffer, %tokens: i64, %weights: buffer) -> (i32) {
@@ -267,9 +268,10 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %bounded = scalar.assume %shape_count [range(%shape_count, 0, 2147483645)] : i64
   %count = index.cast %bounded : i64 to index
   %view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
-  %epoch_root = func.call @ordinary.epoch_root() : () -> (buffer)
+  %epoch_root = func.call @ordinary.epoch_root(%prefill) : (i64) -> (buffer)
   %prefill_stage = func.call @ordinary_declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
-  %decode_stage = func.call @ordinary_declare_stage(%epoch_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
+  %decode_root = func.call @ordinary.epoch_root(%one64) : (i64) -> (buffer)
+  %decode_stage = func.call @ordinary_declare_stage(%decode_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
   %maximum = scf.for %i = [%zero to %count step %one](%previous = %zero64 : i64) -> (i64) {
     %tokens = view.load %view[%i, 0] : view<[%count]x2xi64> -> i64
     %spans = view.load %view[%i, 1] : view<[%count]x2xi64> -> i64
@@ -287,7 +289,8 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     %valid_shape = scalar.andi %token_fit, %span_range : i1
     %valid_shape32 = scalar.extui %valid_shape : i1 to i32
     func.call @require(%valid_shape32, %diagnostic) : (i32, buffer)
-    %stage = func.call @ordinary_declare_stage(%epoch_root, %tokens, %weights) : (buffer, i64, buffer) -> (i32)
+    %shape_root = func.call @ordinary.epoch_root(%tokens) : (i64) -> (buffer)
+    %stage = func.call @ordinary_declare_stage(%shape_root, %tokens, %weights) : (buffer, i64, buffer) -> (i32)
     %larger = scalar.cmpi ugt, %tokens, %previous : i64
     %next = scf.select %larger, %tokens, %previous : i64
     scf.yield %next : i64

@@ -9,6 +9,125 @@ func.decl import("json") @parse_i64(%source: buffer, %begin: i64, %length: i64) 
 
 func.decl import("json") @parse_f64(%source: buffer, %begin: i64, %length: i64) -> (f64)
 
+global.rodata.def @jinja.float_suffix = utf8(".0")
+
+// The finite numeric/boolean subset used by source-defined effort controls.
+// Integer operations retain their separate exact signed64 path.
+func.def @jinja.checked_floating(%value: buffer, %kind: i64) -> (f64) {
+  %one = scalar.constant 1 : i64
+  %four = scalar.constant 4 : i64
+  %five = scalar.constant 5 : i64
+  %number = scalar.cmpi eq, %kind, %one : i64
+  %yes = scalar.cmpi eq, %kind, %four : i64
+  %no = scalar.cmpi eq, %kind, %five : i64
+  %boolean = scalar.ori %yes, %no : i1
+  %numeric = scalar.ori %number, %boolean : i1
+  func.call @jinja.check(%numeric) : (i1)
+  %text = func.call @jinja.numeric_text(%value, %kind) : (buffer, i64) -> (buffer)
+  %integer = func.call @jinja.is_integer(%text) : (buffer) -> (i1)
+  scf.if %integer {
+    func.call @jinja.check_exact_float_integer(%text) : (buffer)
+  }
+  %length = buffer.length %text
+  %size = index.cast %length : offset to i64
+  %zero = scalar.constant 0 : i64
+  %result = func.call @parse_f64(%text, %zero, %size) : (buffer, i64, i64) -> (f64)
+  %maximum = scalar.constant 1.7976931348623157e+308 : f64
+  %minimum = scalar.constant -1.7976931348623157e+308 : f64
+  %lower = scalar.cmpf oge, %result, %minimum : f64
+  %upper = scalar.cmpf ole, %result, %maximum : f64
+  %finite = scalar.andi %lower, %upper : i1
+  func.call @jinja.check(%finite) : (i1)
+  func.return %result : f64
+}
+
+func.def @jinja.floating_value(%value: buffer, %kind: i64) -> (buffer, i64) {
+  %checked = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
+  %text = func.call @jinja.numeric_text(%value, %kind) : (buffer, i64) -> (buffer)
+  %integer = func.call @jinja.is_integer(%text) : (buffer) -> (i1)
+  %result = scf.if %integer -> (buffer) {
+    %canonical = func.call @text.json_dump(%text) : (buffer) -> (buffer)
+    %suffix = global.load @jinja.float_suffix : buffer
+    %floating = func.call @jinja.join(%canonical, %suffix) : (buffer, buffer) -> (buffer)
+    scf.yield %floating : buffer
+  } else {
+    scf.yield %text : buffer
+  }
+  %number = scalar.constant 1 : i64
+  func.return %result, %number : buffer, i64
+}
+
+func.def @jinja.floating_order(%a: buffer, %ak: i64, %b: buffer, %bk: i64, %mode: i64) -> (i1) {
+  %av = func.call @jinja.checked_floating(%a, %ak) : (buffer, i64) -> (f64)
+  %bv = func.call @jinja.checked_floating(%b, %bk) : (buffer, i64) -> (f64)
+  %lt = scalar.cmpf olt, %av, %bv : f64
+  %le = scalar.cmpf ole, %av, %bv : f64
+  %gt = scalar.cmpf ogt, %av, %bv : f64
+  %ge = scalar.cmpf oge, %av, %bv : f64
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %is_lt = scalar.cmpi eq, %mode, %zero : i64
+  %is_le = scalar.cmpi eq, %mode, %one : i64
+  %is_gt = scalar.cmpi eq, %mode, %two : i64
+  %upper = scf.select %is_gt, %gt, %ge : i1
+  %middle = scf.select %is_le, %le, %upper : i1
+  %result = scf.select %is_lt, %lt, %middle : i1
+  func.return %result : i1
+}
+
+func.def @jinja.floating_negate(%value: buffer, %kind: i64) -> (buffer, i64) {
+  %checked = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
+  %text = func.call @jinja.numeric_text(%value, %kind) : (buffer, i64) -> (buffer)
+  %zero = index.constant 0 : offset
+  %first = buffer.load.i8.u %text[%zero]
+  %minus = scalar.constant 45 : i32
+  %negative = scalar.cmpi eq, %first, %minus : i32
+  %result = scf.if %negative -> (buffer) {
+    %length = buffer.length %text
+    %one = index.constant 1 : offset
+    %remaining = index.sub %length, %one : offset
+    %size = index.cast %remaining : offset to i64
+    %begin = scalar.constant 1 : i64
+    %positive = func.call @text.range(%text, %begin, %size) : (buffer, i64, i64) -> (buffer)
+    scf.yield %positive : buffer
+  } else {
+    %prefix = buffer.constant utf8("-") : buffer
+    %negated = func.call @jinja.join(%prefix, %text) : (buffer, buffer) -> (buffer)
+    scf.yield %negated : buffer
+  }
+  %number = scalar.constant 1 : i64
+  func.return %result, %number : buffer, i64
+}
+
+func.decl @text.json_sorted(%document: buffer) -> (buffer)
+
+func.def @jinja.tojson_sorted(%value: buffer, %kind: i64, %indent: i64) -> (buffer) {
+  %compact_mode = scalar.constant -2 : i64
+  %raw = func.call @jinja.tojson(%value, %kind, %compact_mode) : (buffer, i64, i64) -> (buffer)
+  %sorted = func.call @text.json_sorted(%raw) : (buffer) -> (buffer)
+  %two = scalar.constant 2 : i64
+  %four = scalar.constant 4 : i64
+  %two_spaces = scalar.cmpi eq, %indent, %two : i64
+  %four_spaces = scalar.cmpi eq, %indent, %four : i64
+  %pretty = scalar.ori %two_spaces, %four_spaces : i1
+  %result = scf.if %pretty -> (buffer) {
+    %formatted = func.call @jinja.pretty(%sorted, %indent) : (buffer, i64) -> (buffer)
+    scf.yield %formatted : buffer
+  } else {
+    %compact = scalar.cmpi eq, %indent, %compact_mode : i64
+    %formatted = scf.if %compact -> (buffer) {
+      %text = func.call @text.json_dump_compact(%sorted) : (buffer) -> (buffer)
+      scf.yield %text : buffer
+    } else {
+      %text = func.call @text.json_dump(%sorted) : (buffer) -> (buffer)
+      scf.yield %text : buffer
+    }
+    scf.yield %formatted : buffer
+  }
+  func.return %result : buffer
+}
+
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)

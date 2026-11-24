@@ -346,3 +346,95 @@ func.def public @text.output_scan_message(%response: buffer, %previous: i64, %st
   %end64 = index.cast %end : offset to i64
   func.return %kind, %previous, %end64, %next : i64, i64, i64, i64
 }
+
+// Separate source messages may share a role header but have distinct body
+// discriminators. Mode6 waits at a whole header: a raw-name tool header is
+// never partly consumed because native parse_tools receives the remaining tail.
+// The full source markers are supplied by the generated caller, never guessed.
+func.def public @text.output_scan_messages(%response: buffer, %previous: i64, %state: i64, %phase: i32, %header: buffer, %content: buffer, %reasoning: buffer, %close: buffer, %terminal: buffer) -> (i64, i64, i64, i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %six = scalar.constant 6 : i64
+  %seven = scalar.constant 7 : i64
+  %metadata_mask = scalar.constant -8 : i64
+  %false = scalar.constant false : i1
+  %z32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %two32 = scalar.constant 2 : i32
+  %stream = scalar.cmpi eq, %phase, %z32 : i32
+  %final = scalar.cmpi eq, %phase, %one32 : i32
+  %phase_valid = scalar.ori %stream, %final : i1
+  func.call @text.output_check(%phase_valid) : (i1)
+  %size = buffer.length %response
+  %size64 = index.cast %size : offset to i64
+  %lo = scalar.cmpi sge, %previous, %zero : i64
+  %hi = scalar.cmpi ule, %previous, %size64 : i64
+  %cursor_valid = scalar.andi %lo, %hi : i1
+  func.call @text.output_check(%cursor_valid) : (i1)
+  %bounded = scalar.assume %previous [range(%previous, 0, 9223372036854775807)] : i64
+  %start = index.cast %bounded : i64 to offset
+  %mode = scalar.andi %state, %seven : i64
+  %body = scalar.cmpi eq, %mode, %one : i64
+  %thought = scalar.cmpi eq, %mode, %two : i64
+  %head = scalar.cmpi eq, %mode, %six : i64
+  %payload = scalar.ori %body, %thought : i1
+  %done = scalar.cmpi eq, %mode, %seven : i64
+  %header_mode = scalar.ori %head, %done : i1
+  %valid_mode = scalar.ori %payload, %header_mode : i1
+  func.call @text.output_check(%valid_mode) : (i1)
+  %kind, %end, %next = scf.if %header_mode -> (i64, offset, i64) {
+    %at_end = index.cmp eq, %start, %size : offset
+    %not_done = scalar.cmpi eq, %done, %false : i1
+    %terminal_valid = scalar.ori %not_done, %at_end : i1
+    func.call @text.output_check(%terminal_valid) : (i1)
+    %cm = func.call @text.output_match(%response, %start, %content) : (buffer, offset, buffer) -> (i32)
+    %rm = func.call @text.output_match(%response, %start, %reasoning) : (buffer, offset, buffer) -> (i32)
+    %tm = func.call @text.output_match(%response, %start, %terminal) : (buffer, offset, buffer) -> (i32)
+    %cf = scalar.cmpi eq, %cm, %two32 : i32
+    %rf = scalar.cmpi eq, %rm, %two32 : i32
+    %tf = scalar.cmpi eq, %tm, %two32 : i32
+    %cr = scalar.ori %cf, %rf : i1
+    %matched = scalar.ori %cr, %tf : i1
+    %finish, %new = scf.if %matched -> (offset, i64) {
+      %marker0 = scf.select %cf, %content, %reasoning : buffer
+      %marker = scf.select %tf, %terminal, %marker0 : buffer
+      %length = buffer.length %marker
+      %end = index.add %start, %length : offset
+      %body_mode = scf.select %cf, %one, %two : i64
+      %new = scf.select %tf, %seven, %body_mode : i64
+      scf.yield %end, %new : offset, i64
+    } else {
+      %hm = func.call @text.output_match(%response, %start, %header) : (buffer, offset, buffer) -> (i32)
+      %header_possible = scalar.cmpi ne, %hm, %z32 : i32
+      %terminal_possible = scalar.cmpi ne, %tm, %z32 : i32
+      %possible = scalar.ori %header_possible, %terminal_possible : i1
+      %valid = scalar.ori %possible, %at_end : i1
+      func.call @text.output_check(%valid) : (i1)
+      scf.yield %start, %six : offset, i64
+    }
+    scf.yield %zero, %finish, %new : i64, offset, i64
+  } else {
+    %empty = buffer.constant utf8("") : buffer
+    %visible = func.call @output_stream.visible(%response, %start, %close, %empty, %stream) : (buffer, offset, buffer, buffer, i1) -> (offset)
+    %more = index.cmp ugt, %visible, %start : offset
+    %kind, %finish, %new = scf.if %more -> (i64, offset, i64) {
+      scf.yield %mode, %visible, %mode : i64, offset, i64
+    } else {
+      %match = func.call @text.output_match(%response, %start, %close) : (buffer, offset, buffer) -> (i32)
+      %full = scalar.cmpi eq, %match, %two32 : i32
+      %length = buffer.length %close
+      %closed = index.add %start, %length : offset
+      %end = scf.select %full, %closed, %start : offset
+      %new = scf.select %full, %six, %mode : i64
+      scf.yield %zero, %end, %new : i64, offset, i64
+    }
+    scf.yield %kind, %finish, %new : i64, offset, i64
+  }
+  %metadata = scalar.andi %state, %metadata_mask : i64
+  %packed = scalar.ori %metadata, %next : i64
+  %advanced = index.cmp ugt, %end, %start : offset
+  %result = scf.select %advanced, %packed, %state : i64
+  %end64 = index.cast %end : offset to i64
+  func.return %kind, %previous, %end64, %result : i64, i64, i64, i64
+}

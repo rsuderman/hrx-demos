@@ -1124,6 +1124,81 @@ TEST_P(OutputEmitterTest, JsonLikeValuesCheckBeginAndNonemptyFrames) {
   }
 }
 
+TEST_P(OutputEmitterTest, InklingOriginalMessageFramesRunPublicCallbacks) {
+  const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
+                    Required("TEST_WORKSPACE");
+  std::ifstream file(root / "lib/text/inkling2/templates/53a9035f.jinja");
+  ASSERT_TRUE(file.good());
+  const std::string source((std::istreambuf_iterator<char>(file)), {});
+  for (
+      const std::string response :
+      {"<|message_model|><|content_text|>Hello é<|end_message|>",
+       "<|message_model|><|content_text|>Hello é<|end_message|><|content_model_end_sampling|>",
+       "<|message_model|><|content_thinking|>Think é<|end_message|>"
+       "<|message_model|><|content_text|>Hello é<|end_message|>"}) {
+    OutputFixture fixture;
+    std::string error;
+    ASSERT_TRUE(OutputProgram(source, response, &fixture, &error)) << error;
+    for (const std::string request :
+         {R"({"messages":[{"role":"user","content":"Hi"}]})",
+          R"({"messages":[{"role":"system","content":"Be brief"}]})",
+          R"({"messages":[]})"}) {
+      const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
+      ASSERT_TRUE(result.has_value());
+      ASSERT_EQ(result->exit, 0) << result->error;
+      const auto report =
+          iree_make_string_view(result->output.data(), result->output.size());
+      EXPECT_EQ(JsonString(report, "content"), "Hello é");
+      EXPECT_EQ(JsonString(report, "reasoning_content"),
+                response.find("Think") == std::string::npos ? "" : "Think é");
+    }
+  }
+}
+
+TEST_P(OutputEmitterTest, InklingNamedJsonCallsUseOriginalNativeFormatter) {
+  const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
+                    Required("TEST_WORKSPACE");
+  std::ifstream input(root / "lib/text/inkling2/templates/53a9035f.jinja");
+  ASSERT_TRUE(input);
+  const std::string source((std::istreambuf_iterator<char>(input)), {});
+  const std::string prefix =
+      "<|message_model|>lookup<|content_invoke_tool_json|>";
+  const std::string suffix = "<|end_message|>";
+  const std::string wire =
+      prefix + R"({"name":"lookup","args":{"z":"é","a":1}})" + suffix;
+  const std::string request =
+      R"({"messages":[{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"integer"}}}}}]})";
+  OutputFixture fixture;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
+  fixture.native_tools = true;
+  PreparedNativeOutput prepared;
+  const std::string record =
+      R"({"type":"function","function":{"name":"lookup","arguments":"{\"z\":\"é\",\"a\":1}"}})";
+  Expect(fixture, request,
+         "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}",
+         &prepared);
+  const auto streamed =
+      RunNativeOutput(fixture, request, GetParam(), 1, &prepared);
+  ASSERT_TRUE(streamed.has_value());
+  EXPECT_EQ(streamed->exit, 0) << streamed->error;
+  fixture.response = wire + wire;
+  Expect(fixture, request,
+         "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "," +
+             record + "]}",
+         &prepared);
+  for (const auto &bad :
+       {R"({"name":"different","args":{}})", R"({"name":"lookup","args":"{}"})",
+        R"({"name":"lookup","args":[]})", R"({"name":"lookup","args":null})",
+        R"({"name":"lookup","args":1})", R"({"name":"lookup"})"}) {
+    fixture.response = prefix + bad + suffix;
+    const auto rejected =
+        RunNativeOutput(fixture, request, GetParam(), 1, &prepared);
+    ASSERT_TRUE(rejected.has_value());
+    EXPECT_NE(rejected->exit, 0) << bad;
+  }
+}
+
 TEST_P(OutputEmitterTest, PairedPipeFramesRunThroughPublicStreamCallbacks) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}{{ '<reply>' }}"

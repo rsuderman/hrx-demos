@@ -19,7 +19,9 @@ namespace internal {
 // Recognizes the literal JSON formatting subset shared by lowering and codec
 // analysis. On failure leaves indent unchanged. Modes are default(-1),
 // compact(-2), or pretty-print widths 2 and 4.
-bool ToJsonIndent(const Expr &expression, int64_t *indent);
+bool ToJsonIndent(const Expr &expression, int64_t *indent,
+                  bool *sort_keys = nullptr);
+bool DictSortCase(const Expr &expression, bool *case_sensitive = nullptr);
 
 } // namespace internal
 

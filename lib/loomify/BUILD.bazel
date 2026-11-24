@@ -69,6 +69,7 @@ iree_cc_library(
         "architectures/ordinary_decoder.cc",
         "architectures/ordinary_decoder.h",
         "architectures/lfm2.h",
+        "architectures/inkling2_loop.h",
         "configuration_internal.h",
         "architectures/lfm3_internal.h",
         "publication.cc",
@@ -154,6 +155,44 @@ iree_cc_library(
     deps = [
         "//tools/model:gguf_catalog",
         "//tools/model:model_descriptor",
+    ],
+)
+
+cc_test(
+    name = "inkling2_configuration_test",
+    srcs = [
+        "architectures/inkling2_loop.cc",
+        "architectures/inkling2_loop.h",
+        "configuration_internal.h",
+        "//lib/loomify/testing:inkling2_configuration_test.cc",
+    ],
+    copts = ["-std=c++17"],
+    deps = [
+        ":architecture_types",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "//tools/model/testing:inkling2_fixture",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "inkling2_real_assets_test",
+    srcs = [
+        "architectures/inkling2_loop.cc",
+        "architectures/inkling2_loop.h",
+        "configuration_internal.h",
+        "//lib/loomify/testing:inkling2_configuration_test.cc",
+    ],
+    copts = ["-std=c++17"],
+    defines = ["LOOMIFY_INKLING2_REAL_ASSETS=1"],
+    tags = ["manual"],
+    deps = [
+        ":architecture_types",
+        "//tools/model:gguf_catalog",
+        "//tools/model:model_descriptor",
+        "//tools/model/testing:inkling2_fixture",
+        "@googletest//:gtest_main",
     ],
 )
 

@@ -85,7 +85,8 @@ const char *ParserDifference(const TextToolFormat &a, const TextToolFormat &b) {
     return nullptr;
   }
   if (a.kind == TextToolKind::JsonEnvelope) {
-    if (a.open != b.open || a.close != b.close)
+    if (a.open != b.open || a.close != b.close ||
+        a.name_boundary != b.name_boundary)
       return "JSON envelope markers";
     if (a.name_field != b.name_field || a.arguments_field != b.arguments_field)
       return "JSON member names";
@@ -522,11 +523,13 @@ bool EmitOutputParser(std::string_view source_name,
   auto &source = generated.source;
   source = R"(
 func.decl @text.output_check(%condition: i1)
+func.decl @text.output_scan_messages(%response: buffer, %previous: i64, %state: i64, %phase: i32, %header: buffer, %content: buffer, %reasoning: buffer, %close: buffer, %terminal: buffer) -> (i64, i64, i64, i64)
 func.decl @text.output_scan(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %after_open: buffer, %after_close: buffer) -> (i64, i64, i64, i64)
 func.decl @text.output_scan_message(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %header: buffer, %content_entry: buffer) -> (i64, i64, i64, i64)
 )";
   if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair)
     source += R"(
+func.decl @output_json.parse_named_json_calls(%schemas: buffer, %response: buffer, %open: buffer, %boundary: buffer, %close: buffer, %name: buffer, %arguments: buffer) -> (buffer)
 func.decl @output_json.parse_json_calls(%schemas: buffer, %response: buffer, %open: buffer, %close: buffer, %name: buffer, %arguments: buffer, %json_arguments: i1) -> (buffer)
 )";
   if (tools.kind == TextToolKind::JsonLikeMapping)
@@ -581,10 +584,22 @@ func.decl @output_tagged.check_recipients(%environment: buffer, %prefix: buffer,
         AppendBufferLiteral(prefix + "first_name_end",
                             f.tools.tagged.name_echoes.front(), &source);
     }
+    if (f.messages) {
+      const auto &m = *f.messages;
+      AppendBufferLiteral(prefix + "message_header", m.header, &source);
+      AppendBufferLiteral(prefix + "message_content", m.header + m.content,
+                          &source);
+      AppendBufferLiteral(prefix + "message_reasoning", m.header + m.reasoning,
+                          &source);
+      AppendBufferLiteral(prefix + "message_close", m.close, &source);
+      AppendBufferLiteral(prefix + "message_terminal", m.terminal, &source);
+    }
   }
   if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair) {
     AppendBufferLiteral("generated_output.parser.open", json_tools.open,
                         &source);
+    AppendBufferLiteral("generated_output.parser.boundary",
+                        json_tools.name_boundary, &source);
     AppendBufferLiteral("generated_output.parser.close", json_tools.close,
                         &source);
     AppendBufferLiteral("generated_output.parser.name", json_tools.name_field,
@@ -666,7 +681,7 @@ func.def public @text.output_check_environment(%environment: buffer, %format: i6
   source += R"(
   func.return
 }
-func.def public @text.output_initial(%format: i64, %startup: i64) -> (i64) {
+func.def @generated_output.initial(%format: i64, %startup: i64) -> (i64) {
   %zero = scalar.constant 0 : i64
   %one = scalar.constant 1 : i64
   %two = scalar.constant 2 : i64
@@ -741,25 +756,38 @@ func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %ph
     source += "  %is" + n + " = scalar.cmpi eq, %format, %id" + n + " : i64\n";
     source += "  %k" + n + ", %b" + n + ", %e" + n + ", %s" + n +
               " = scf.if %is" + n + " -> (i64, i64, i64, i64) {\n";
-    const auto &f = analysis.alternatives[i];
-    const std::vector<std::string_view> keys =
-        f.reasoning_message
-            ? std::vector<std::string_view>{"open", "close", "tool", "header",
-                                            "content_entry"}
-            : std::vector<std::string_view>{"open", "close", "tool",
-                                            "after_open", "after_close"};
-    for (const auto key : keys)
-      source += "    %" + std::string(key) + n +
-                " = global.load @generated_output." + n + "." +
-                std::string(key) + " : buffer\n";
-    source += "    %k, %b, %e, %s = func.call @text." +
-              std::string(f.reasoning_message ? "output_scan_message"
-                                              : "output_scan") +
-              "(%response, %previous, %state, %phase";
-    for (const auto key : keys)
-      source += ", %" + std::string(key) + n;
-    source +=
-        ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
+    if (analysis.alternatives[i].messages) {
+      for (const auto *key :
+           {"header", "content", "reasoning", "close", "terminal"})
+        source += "    %" + std::string(key) + n +
+                  " = global.load @generated_output." + n + ".message_" + key +
+                  " : buffer\n";
+      source +=
+          "    %k, %b, %e, %s = func.call @text.output_scan_messages(%response, %previous, %state, %phase, %header" +
+          n + ", %content" + n + ", %reasoning" + n + ", %close" + n +
+          ", %terminal" + n +
+          ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
+    } else {
+      const auto &f = analysis.alternatives[i];
+      const std::vector<std::string_view> keys =
+          f.reasoning_message
+              ? std::vector<std::string_view>{"open", "close", "tool", "header",
+                                              "content_entry"}
+              : std::vector<std::string_view>{"open", "close", "tool",
+                                              "after_open", "after_close"};
+      for (const auto key : keys)
+        source += "    %" + std::string(key) + n +
+                  " = global.load @generated_output." + n + "." +
+                  std::string(key) + " : buffer\n";
+      source += "    %k, %b, %e, %s = func.call @text." +
+                std::string(f.reasoning_message ? "output_scan_message"
+                                                : "output_scan") +
+                "(%response, %previous, %state, %phase";
+      for (const auto key : keys)
+        source += ", %" + std::string(key) + n;
+      source +=
+          ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
+    }
     source += "    scf.yield %k, %b, %e, %s : i64, i64, i64, i64\n  } else {\n";
   }
   source +=
@@ -771,6 +799,28 @@ func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %ph
                       " : i64, i64, i64, i64\n"
                 : "  func.return %k0, %b0, %e0, %s0 : i64, i64, i64, i64\n}\n";
   }
+  source += R"(
+func.def public @text.output_initial(%format: i64, %startup: i64) -> (i64) {
+  %ordinary = func.call @generated_output.initial(%format, %startup) : (i64, i64) -> (i64)
+  %mask = scalar.constant -8 : i64
+  %six = scalar.constant 6 : i64
+  %upper = scalar.andi %ordinary, %mask : i64
+  %framed = scalar.ori %upper, %six : i64
+  %false = scalar.constant false : i1
+)";
+  std::string framed = "%false";
+  for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
+    if (!analysis.alternatives[i].messages)
+      continue;
+    const auto n = std::to_string(i);
+    source += "  %id" + n + " = scalar.constant " + n + " : i64\n";
+    source += "  %is" + n + " = scalar.cmpi eq, %format, %id" + n + " : i64\n";
+    source +=
+        "  %framed" + n + " = scalar.ori " + framed + ", %is" + n + " : i1\n";
+    framed = "%framed" + n;
+  }
+  source += "  %result = scf.select " + framed +
+            ", %framed, %ordinary : i64\n  func.return %result : i64\n}\n";
   if (dialect_pair) {
     source += TaggedEmitter(0, tagged_tools.tagged, false).Emit();
     AppendBufferLiteral("generated_output.parser.tagged_prefix", tagged_prefix,
@@ -850,10 +900,19 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i6
                               ? "true"
                               : "false") +
               " : i1\n";
-    source += R"(
+    if (!tools.name_boundary.empty()) {
+      source += R"(
+  %boundary = global.load @generated_output.parser.boundary : buffer
+  %calls = func.call @output_json.parse_named_json_calls(%schemas, %response, %open, %boundary, %close, %name, %arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  func.return %calls : buffer
+)";
+    } else {
+      source += R"(
   %calls = func.call @output_json.parse_json_calls(%schemas, %response, %open, %close, %name, %arguments, %json_arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
   func.return %calls : buffer
 )";
+    }
+
   } else if (tools.kind == TextToolKind::JsonLikeMapping) {
     for (const auto *key :
          {"prefix", "boundary", "suffix", "string_open", "string_close"})

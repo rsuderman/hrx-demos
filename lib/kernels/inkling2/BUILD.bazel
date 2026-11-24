@@ -1,0 +1,37 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "attention.loom",
+    "rows.loom",
+    "convolution.loom",
+    "depth_mix.loom",
+    "controller.loom",
+])
+
+filegroup(
+    name = "attention_sources",
+    srcs = [
+        "attention.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/experts:common.loom",
+    ],
+)
+
+filegroup(
+    name = "convolution_sources",
+    srcs = [
+        "convolution.loom",
+        "//lib/kernels/convolution:shortconv3.loom",
+    ],
+)
+
+filegroup(
+    name = "controller_sources",
+    srcs = [
+        "controller.loom",
+        "//lib/kernels/normalization:rmsnorm_row.loom",
+        "//lib/kernels/experts:common.loom",
+    ],
+)

@@ -2320,6 +2320,36 @@ TEST(TextFormatAnalysisTest, PairedPipeReasoningFramesAreSourceDerived) {
   }
 }
 
+TEST(TextFormatAnalysisTest, AdjacentDistinctPipeReasoningFramesAreLiteral) {
+  const std::string open = "<|arbitrary_thought|>", close = "<|arbitrary_end|>";
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(Frame("{% if m.reasoning_content %}{{ '" +
+                                      open + "'+m.reasoning_content+'" + close +
+                                      "' }}{% endif %}{{ m.content }}"),
+                                "adjacent-pipes.jinja", {}, &result,
+                                &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(result.alternatives.empty());
+  for (const auto &alternative : result.alternatives) {
+    EXPECT_EQ(alternative.reasoning_open, open);
+    EXPECT_EQ(alternative.reasoning_close, close);
+  }
+  for (const auto &body :
+       {"{% if m.reasoning_content %}{{ '" + open +
+            "gap'+m.reasoning_content+'" + close +
+            "' }}{% endif %}{{ m.content }}",
+        "{% if m.reasoning_content %}{{ '" + open +
+            "'+m.reasoning_content+'gap" + close +
+            "' }}{% endif %}{{ m.content }}",
+        "{% if m.reasoning_content %}{{ '" + open + "'+m.reasoning_content+'" +
+            open + "' }}{% endif %}{{ m.content }}"}) {
+    TextFormatAnalysis rejected;
+    EXPECT_FALSE(AnalyzeTextFormat(Frame(body), "bad-adjacent.jinja", {},
+                                   &rejected, &diagnostic));
+  }
+}
+
 TEST(TextFormatAnalysisTest, ContentMacroShortcutDoesNotCaptureSharedState) {
   const std::string macro =
       "{% macro clean(text) %}{% set state=namespace(value='') %}"
@@ -4738,81 +4768,88 @@ TEST(TextFormatAnalysisTest, ForwardSortKeepsUnsupportedOutputBoundaries) {
 }
 
 TEST(TextFormatAnalysisTest, ArgumentIterationRetainsOriginalRecipeOrder) {
-  for (const char *iteration :
-       {"args.items()", "args|items", "args|dictsort"}) {
-    SCOPED_TRACE(iteration);
-    auto calls = TaggedCalls(true, "{{ v }}");
-    const std::string original = "c.function.arguments.items()";
-    calls.replace(calls.find(original), original.size(), iteration);
-    // Resolve this alias to semantic arguments, rather than retaining a source
-    // variable that is unavailable in a generated call/turn recipe.
-    const std::string loop = "{% for k,v in ";
-    calls.insert(calls.find(loop), "{% set args=c.function.arguments %}");
-    const auto source = Frame("{{ m.content }}" + calls);
-    TextFormatAnalysis analysis;
-    Diagnostic diagnostic;
-    ASSERT_TRUE(AnalyzeTextFormat(source, "argument-iteration.jinja", {},
-                                  &analysis, &diagnostic))
-        << diagnostic.message;
-    const auto selected = std::find_if(
-        analysis.alternatives.begin(), analysis.alternatives.end(),
-        [](const auto &format) { return !format.tools.call_body.empty(); });
-    ASSERT_NE(selected, analysis.alternatives.end());
-    const auto &format = *selected;
-    GeneratedTemplate original_product;
-    ASSERT_TRUE(CompileTemplate(source, "original.jinja", &original_product,
-                                &diagnostic))
-        << diagnostic.message;
-    hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
-    Template recipe;
-    std::string error;
-    ASSERT_TRUE(builder.Build(format, &recipe, &error)) << error;
-    GeneratedTemplate recipe_product;
-    ASSERT_TRUE(CompileTemplateRenderer(source, "recipe.jinja", recipe,
-                                        &recipe_product, &diagnostic))
-        << diagnostic.message;
-    hrx::text::serve::internal::RecipeBuilder call_builder(analysis, source);
-    Template call_recipe;
-    ASSERT_TRUE(
-        call_builder.BuildCall(format.tools.call_body, &call_recipe, &error))
-        << error;
-    GeneratedTemplate call_product;
-    ASSERT_TRUE(CompileTemplateRenderer(
-        source, "call-recipe.jinja", call_recipe, &call_product, &diagnostic))
-        << diagnostic.message;
-    for (bool bytecode : {false, true}) {
-      SCOPED_TRACE(bytecode ? "bytecode" : "source");
-      auto reference = PrepareProduct(original_product, bytecode);
-      auto prepared = PrepareProduct(recipe_product, bytecode);
-      auto call = PrepareProduct(call_product, bytecode);
-      ASSERT_NE(reference, nullptr);
-      ASSERT_NE(prepared, nullptr);
-      ASSERT_NE(call, nullptr);
-      for (const char *arguments :
-           {R"({"b":1,"a":2,"A":3,"ä":4,"Ä":5,"Z":6})", "{}"}) {
-        SCOPED_TRACE(arguments);
-        const std::string record =
-            R"({"function":{"name":"lookup","arguments":)" +
-            std::string(arguments) + "}}";
-        const std::string assistant =
-            R"({"role":"assistant","content":"","tool_calls":[)" + record +
-            "]}";
-        const std::string fields =
-            R"("add_generation_prompt":false,"messages":[)" + assistant + "]";
-        std::string expected, actual, fragment;
-        ASSERT_TRUE(reference->Render("{" + fields + "}", &expected, &error))
-            << error;
-        ASSERT_TRUE(prepared->Render("{" + fields + "," +
-                                         Quote(builder.assistant_binding()) +
-                                         ":" + assistant + "}",
-                                     &actual, &error))
-            << error;
-        EXPECT_EQ(actual, expected);
-        ASSERT_TRUE(call->Render("{" + Quote(call_builder.assistant_binding()) +
-                                     ":" + record + "}",
-                                 &fragment, &error))
-            << error;
-        EXPECT_EQ(expected, "<turn>assistant:" + fragment + "</turn>");
+  for (const char *iteration : {"args.items()", "args|items", "args|dictsort",
+                                "args|dictsort(case_sensitive=true)"}) {
+    for (
+        const std::string initializer :
+        {"c.function.arguments",
+         "c.function.arguments if c.function.arguments is defined and c.function.arguments else {}"}) {
+      SCOPED_TRACE(initializer);
+      SCOPED_TRACE(iteration);
+      auto calls = TaggedCalls(true, "{{ v }}");
+      const std::string original = "c.function.arguments.items()";
+      calls.replace(calls.find(original), original.size(), iteration);
+      // Resolve this alias to semantic arguments, rather than retaining a
+      // source variable that is unavailable in a generated call/turn recipe.
+      const std::string loop = "{% for k,v in ";
+      calls.insert(calls.find(loop), "{% set args=" + initializer + " %}");
+      const auto source = Frame("{{ m.content }}" + calls);
+      TextFormatAnalysis analysis;
+      Diagnostic diagnostic;
+      ASSERT_TRUE(AnalyzeTextFormat(source, "argument-iteration.jinja", {},
+                                    &analysis, &diagnostic))
+          << diagnostic.message;
+      const auto selected = std::find_if(
+          analysis.alternatives.begin(), analysis.alternatives.end(),
+          [](const auto &format) { return !format.tools.call_body.empty(); });
+      ASSERT_NE(selected, analysis.alternatives.end());
+      const auto &format = *selected;
+      GeneratedTemplate original_product;
+      ASSERT_TRUE(CompileTemplate(source, "original.jinja", &original_product,
+                                  &diagnostic))
+          << diagnostic.message;
+      hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+      Template recipe;
+      std::string error;
+      ASSERT_TRUE(builder.Build(format, &recipe, &error)) << error;
+      GeneratedTemplate recipe_product;
+      ASSERT_TRUE(CompileTemplateRenderer(source, "recipe.jinja", recipe,
+                                          &recipe_product, &diagnostic))
+          << diagnostic.message;
+      hrx::text::serve::internal::RecipeBuilder call_builder(analysis, source);
+      Template call_recipe;
+      ASSERT_TRUE(
+          call_builder.BuildCall(format.tools.call_body, &call_recipe, &error))
+          << error;
+      GeneratedTemplate call_product;
+      ASSERT_TRUE(CompileTemplateRenderer(
+          source, "call-recipe.jinja", call_recipe, &call_product, &diagnostic))
+          << diagnostic.message;
+      for (bool bytecode : {false, true}) {
+        SCOPED_TRACE(bytecode ? "bytecode" : "source");
+        auto reference = PrepareProduct(original_product, bytecode);
+        auto prepared = PrepareProduct(recipe_product, bytecode);
+        auto call = PrepareProduct(call_product, bytecode);
+        ASSERT_NE(reference, nullptr);
+        ASSERT_NE(prepared, nullptr);
+        ASSERT_NE(call, nullptr);
+        for (const char *arguments :
+             {R"({"b":1,"a":2,"A":3,"ä":4,"Ä":5,"Z":6})", "{}"}) {
+          SCOPED_TRACE(arguments);
+          const std::string record =
+              R"({"function":{"name":"lookup","arguments":)" +
+              std::string(arguments) + "}}";
+          const std::string assistant =
+              R"({"role":"assistant","content":"","tool_calls":[)" + record +
+              "]}";
+          const std::string fields =
+              R"("add_generation_prompt":false,"messages":[)" + assistant + "]";
+          std::string expected, actual, fragment;
+          ASSERT_TRUE(reference->Render("{" + fields + "}", &expected, &error))
+              << error;
+          ASSERT_TRUE(prepared->Render("{" + fields + "," +
+                                           Quote(builder.assistant_binding()) +
+                                           ":" + assistant + "}",
+                                       &actual, &error))
+              << error;
+          EXPECT_EQ(actual, expected);
+          ASSERT_TRUE(call->Render("{" +
+                                       Quote(call_builder.assistant_binding()) +
+                                       ":" + record + "}",
+                                   &fragment, &error))
+              << error;
+          EXPECT_EQ(expected, "<turn>assistant:" + fragment + "</turn>");
+        }
       }
     }
   }
@@ -4989,6 +5026,108 @@ TEST(TextFormatAnalysisTest, PromptPrefixNeedsAnOriginalFirstEmissionProof) {
                         "conditional-prefix.jinja", {}, &conditional,
                         &diagnostic))
     EXPECT_TRUE(conditional.completion_prompt_prefixes.empty());
+}
+
+TEST(TextFormatAnalysisTest, PureMacroPrefixRequiresOriginalFlagAndFallback) {
+  const auto source = ReadSource("lib/text/inkling2/templates/53a9035f.jinja");
+  const auto count = [&](const std::string &text) {
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    if (!AnalyzeTextFormat(text, "macro-prefix.jinja", {}, &analysis,
+                           &diagnostic)) {
+      EXPECT_FALSE(diagnostic.message.empty());
+      return size_t(0);
+    }
+    return size_t(
+        std::count_if(analysis.completion_prompt_prefixes.begin(),
+                      analysis.completion_prompt_prefixes.end(),
+                      [](const auto &prefix) { return prefix.macro_call; }));
+  };
+  EXPECT_EQ(count(source), 1u);
+  const std::string final = "{{- emit_thinking_effort() -}}";
+  auto no_fallback = source;
+  no_fallback.replace(no_fallback.rfind(final), final.size(),
+                      "{{- 'different' -}}");
+  EXPECT_EQ(count(no_fallback), 0u);
+  for (
+      const auto &[from, to] : std::vector<std::pair<std::string, std::string>>{
+          {"{%- for message in messages -%}",
+           "{% set alias=state %}{%- for message in messages -%}"},
+          {"{%- for message in messages -%}",
+           "{% set reasoning_effort='high' %}{%- for message in messages -%}"},
+          {"{{- emit_thinking_effort() -}}\n        {%- set state.effort_emitted = true -%}",
+           "{%- set state.effort_emitted = true -%}{{- emit_thinking_effort() -}}"}}) {
+    auto changed = source;
+    const auto at = changed.find(from);
+    ASSERT_NE(at, std::string::npos);
+    changed.replace(at, from.size(), to);
+    EXPECT_EQ(count(changed), 0u) << from;
+  }
+}
+
+TEST(TextFormatAnalysisTest, NamespaceRoleLookupSnapshotsOriginalConstructor) {
+  for (const std::string rebind : {"", "{% set roles={'assistant':'wrong'} %}",
+                                   "{% set m={'role':'user'} %}"}) {
+    const auto source =
+        "{% set roles={'assistant':'<reply>'} %}{% for m in messages %}"
+        "{% set h=namespace(text=roles[m.role]) %}" +
+        rebind + "{{ h.text }}{{ m.content }}</reply>{% endfor %}";
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    if (rebind.find("set m=") != std::string::npos) {
+      // Rebinding the completed record must not fabricate its content.
+      EXPECT_FALSE(AnalyzeTextFormat(source, "shadow-role.jinja", {}, &analysis,
+                                     &diagnostic));
+    } else {
+      ASSERT_TRUE(AnalyzeTextFormat(source, "role-snapshot.jinja", {},
+                                    &analysis, &diagnostic))
+          << diagnostic.message;
+      ASSERT_FALSE(analysis.alternatives.empty());
+      EXPECT_EQ(analysis.alternatives.front().assistant_header, "<reply>");
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, CompositeRecordPathProvesMediaLoopUnreachable) {
+  for (
+      const std::string predicate :
+      {"m.content is string and (m.content or not (m.tool_calls or m.reasoning_content))",
+       "not (not (m.content is string) or not (m.content or not (m.reasoning_content or m.tool_calls)))"}) {
+    SCOPED_TRACE(predicate);
+    const auto source =
+        Frame("{% if " + predicate +
+              " %}{{ m.content }}{% elif m.content %}"
+              "{% for piece in m.content %}{{ piece.text }}{% endfor %}"
+              "{% endif %}");
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "composite-record.jinja", {},
+                                  &analysis, &diagnostic))
+        << diagnostic.message;
+    EXPECT_FALSE(analysis.alternatives.empty());
+  }
+}
+
+TEST(TextFormatAnalysisTest, RecordProofCannotHideReachableMediaLoops) {
+  const std::string loop =
+      "{% for piece in m.content %}{{ piece.text }}{% endfor %}";
+  for (const std::string body :
+       {"{% if m.content %}" + loop + "{% endif %}",
+        "{% if m.content is string and enabled %}{{ m.content }}"
+        "{% elif m.content %}" +
+            loop + "{% endif %}",
+        "{% if m.content %}{{ m.content }}{% else %}empty{% endif %}" + loop,
+        "{% set alias=m.content %}{% if alias is string and alias %}"
+        "{{ alias }}{% endif %}{% set alias=m.reasoning_content %}"
+        "{% if alias %}" +
+            loop + "{% endif %}"}) {
+    SCOPED_TRACE(body);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(Frame(body), "reachable-record.jinja", {},
+                                   &analysis, &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
 }
 
 TEST(TextFormatAnalysisTest, FutureNullLoopKeepsGuardedNativeFailure) {

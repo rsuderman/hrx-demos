@@ -1,0 +1,49 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "publication.loom",
+    "slots.loom",
+    "layer.loom",
+    "output.loom",
+])
+
+filegroup(
+    name = "implementation_sources",
+    srcs = [
+        "layer.loom",
+        "output.loom",
+        "slots.loom",
+        ":publication_sources",
+        "//lib/kernels/inkling2:attention_sources",
+        "//lib/kernels/inkling2:controller_sources",
+        "//lib/kernels/inkling2:convolution_sources",
+        "//lib/kernels/inkling2:depth_mix.loom",
+        "//lib/kernels/inkling2:rows.loom",
+        "//lib/kernels/routing:inkling2.loom",
+        "//lib/kernels/routing:project_f32.loom",
+        "//lib/kernels/routing:sigmoid_topk.loom",
+        "//lib/kernels/routing:selected_weights.loom",
+        "//lib/kernels/embedding:ordinary_f32_sources",
+        "//lib/kernels/selection:greedy_argmax.loom",
+        "//lib/programs/ffn:scaled_situ_experts_sources",
+        "//lib/programs/ffn:direct_situ_experts_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:q8_matrix_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:sources",
+        "//lib/platforms/amdgpu/gfx11/experts:decode_sources",
+        "//lib/platforms/amdgpu/gfx11/projection:q8_sources",
+    ],
+)
+
+filegroup(
+    name = "publication_sources",
+    srcs = [
+        "publication.loom",
+        "//lib/kernels/publication:epoch_two_stops.loom",
+        "//lib/kernels/publication:two_stops.loom",
+    ],
+)

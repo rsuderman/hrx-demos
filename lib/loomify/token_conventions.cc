@@ -205,6 +205,17 @@ const std::set<std::string> &VisiblePieces() {
       "<function",   "</function>", "<param",    "</param>"};
   return pieces;
 }
+// These intermediate message markers must reach source-owned byte parsers;
+// the native service always skips tokenizer-special tokens during decoding.
+const std::set<std::string> &MessageFramePieces() {
+  static const std::set<std::string> pieces{
+      "<|message_user|>",     "<|message_model|>",
+      "<|message_system|>",   "<|message_tool|>",
+      "<|content_text|>",     "<|content_xml|>",
+      "<|content_thinking|>", "<|content_invoke_tool_json|>",
+      "<|end_message|>"};
+  return pieces;
+}
 std::string RoleKey(const std::string &name) {
   return "tokenizer.ggml." + name + "_token_id";
 }
@@ -258,6 +269,7 @@ bool ResolveTokenConventions(FILE *file, const model::TextMetadata &text,
     return false;
   std::set<std::string> wanted = EogPieces();
   wanted.insert(VisiblePieces().begin(), VisiblePieces().end());
+  wanted.insert(MessageFramePieces().begin(), MessageFramePieces().end());
   wanted.insert({"<|user|>", "<|observation|>", "<|plamo:eos|>",
                  "<rfl:parameter name=\""});
   for (const auto &[name, aliases] : Aliases())
@@ -365,6 +377,15 @@ bool ResolveTokenConventions(FILE *file, const model::TextMetadata &text,
       add(token, why);
       if (!repairs.count(token.id))
         repairs[token.id] = {token, true, false, why};
+    }
+    if (MessageFramePieces().count(piece)) {
+      if (stops.count(token.id) ||
+          (repairs.count(token.id) && repairs.at(token.id).unused))
+        return Fail(error,
+                    "message frame conflicts with stop/unused semantics: " +
+                        piece);
+      repairs[token.id] = {token, false, false, "visible-message-frame"};
+      rule("visible-message-frame");
     }
     if (VisiblePieces().count(piece)) {
       repairs[token.id] = {token, false, false, "visible-protocol-marker"};

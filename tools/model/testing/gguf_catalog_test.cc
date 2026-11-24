@@ -329,7 +329,7 @@ TEST(GgufCatalog, FirstModelEncodingsRetainRankIdentityAndSparseStorageSpans) {
       {12, "q4_K", 288},   {13, "q5_K", 352},  {14, "q6_K", 420},
       {23, "iq4_XS", 272}, {11, "q3_K", 220},  {20, "iq4_NL", 288},
       {21, "iq3_S", 220},  {30, "bf16", 1024}, {41, "q1_0", 72},
-      {39, "mxfp4", 272}};
+      {39, "mxfp4", 272},  {40, "nvfp4", 288}};
   for (const auto &test : cases) {
     SCOPED_TRACE(test.name);
     const uint64_t relative = uint64_t{1} << 32;
@@ -378,6 +378,36 @@ TEST(GgufCatalog, Mxfp4ExpertStorageRetainsRankAndExactSpans) {
   EXPECT_EQ(catalog.name, "unchanged");
   EXPECT_FALSE(InspectSparse(TensorHeader(39, {2879, 2880, 32}),
                              data + 141004800, &catalog, &error));
+}
+
+TEST(GgufCatalog, Nvfp4ExpertStorageRequiresComplete64ValueBlocks) {
+  uint64_t bytes = 99;
+  ASSERT_TRUE(EncodedTensorByteSize(40, 64, 1, &bytes));
+  EXPECT_EQ(bytes, 36u);
+  ASSERT_TRUE(EncodedTensorByteSize(40, 128, 1, &bytes));
+  EXPECT_EQ(bytes, 72u);
+  for (uint64_t width : {0u, 63u, 65u}) {
+    EXPECT_FALSE(EncodedTensorByteSize(40, width, 1, &bytes));
+    EXPECT_EQ(bytes, 72u);
+  }
+  EXPECT_FALSE(EncodedTensorByteSize(40, 64, UINT64_MAX, &bytes));
+  EXPECT_EQ(bytes, 72u);
+  ASSERT_TRUE(EncodedTensorByteSize(40, 2304, 2304 * 128, &bytes));
+  EXPECT_EQ(bytes, 382205952u);
+  const auto header = TensorHeader(40, {2304, 2304, 128});
+  const auto data = (header.size() + 31) / 32 * 32;
+  GgufCatalog catalog;
+  std::string error;
+  ASSERT_TRUE(InspectSparse(header, data + bytes, &catalog, &error)) << error;
+  ASSERT_EQ(catalog.tensors.size(), 1u);
+  EXPECT_EQ(catalog.tensors[0].storage_name, "nvfp4");
+  EXPECT_EQ(catalog.tensors[0].rank, 3u);
+  EXPECT_EQ(catalog.tensors[0].byte_size, bytes);
+  catalog.name = "preserved";
+  EXPECT_FALSE(InspectSparse(header, data + bytes - 1, &catalog, &error));
+  EXPECT_EQ(catalog.name, "preserved");
+  EXPECT_FALSE(InspectSparse(TensorHeader(40, {2303, 2304, 128}), data + bytes,
+                             &catalog, &error));
 }
 
 TEST(GgufCatalog, RawBFloatStorageChecksExtentsWithoutHalfReinterpretation) {

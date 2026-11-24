@@ -8,12 +8,27 @@
 namespace hrx::jinja {
 namespace internal {
 
-bool ToJsonIndent(const Expr &expression, int64_t *indent) {
+bool DictSortCase(const Expr &expression, bool *case_sensitive) {
+  if (expression.kind != Expr::Kind::Filter || expression.text != "dictsort")
+    return false;
+  const bool option = expression.args.size() == 2 &&
+                      expression.keywords.size() == 2 &&
+                      expression.keywords[1] == "case_sensitive" &&
+                      expression.args[1].kind == Expr::Kind::Boolean;
+  if (expression.args.size() != 1 && !option)
+    return false;
+  if (case_sensitive)
+    *case_sensitive = option && expression.args[1].text == "true";
+  return true;
+}
+
+bool ToJsonIndent(const Expr &expression, int64_t *indent, bool *sort_keys) {
   if (!indent || expression.kind != Expr::Kind::Filter ||
       expression.text != "tojson" || expression.args.empty())
     return false;
   int64_t mode = -1;
   bool formatting = false, ensure_ascii = false;
+  bool saw_sort = false, sorted = false;
   for (size_t i = 1; i < expression.args.size(); ++i) {
     const auto &arg = expression.args[i];
     std::string_view keyword = i < expression.keywords.size()
@@ -38,6 +53,13 @@ bool ToJsonIndent(const Expr &expression, int64_t *indent) {
       ensure_ascii = true;
       continue;
     }
+    if (keyword == "sort_keys") {
+      if (saw_sort || arg.kind != Expr::Kind::Boolean)
+        return false;
+      saw_sort = true;
+      sorted = arg.text == "true";
+      continue;
+    }
     // The public helper has one formatting mode: indent and separators cannot
     // be combined, and a positional indent cannot be supplied twice.
     if (formatting)
@@ -57,6 +79,8 @@ bool ToJsonIndent(const Expr &expression, int64_t *indent) {
     formatting = true;
   }
   *indent = mode;
+  if (sort_keys)
+    *sort_keys = sorted;
   return true;
 }
 

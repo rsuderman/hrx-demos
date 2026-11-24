@@ -1,0 +1,624 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+template.decl @llm.projection.q8_matrix(%T: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix(%T: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+func.decl pure @llm.projection.matrix_output_rows(%T: index) -> (index)
+
+kernel.decl @llm.decoder.rmsnorm_active(%T$19: index, %E$20: index) launch(%T$21: index, %E$22: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.copy_rows(%T$28: index) launch(%T$29: index, %so: offset, %to: offset, %add: i1, %count: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.depth_mix(%T$36: index, %candidates$37: index, %queries$38: index) launch(%T$39: index, %candidates$40: index, %queries$41: index, %count: buffer, %bank: buffer, %query: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.controller_prepare(%T$46: index) launch(%T$47: index, %count: buffer, %input: buffer, %message: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.controller_project(%T$52: index, %K$53: index, %N$54: index) launch(%T$55: index, %K$56: index, %N$57: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.controller_finish(%T$62: index) launch(%T$63: index, %count: buffer, %input: buffer, %message: buffer, %gain: buffer, %forget: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.convolution(%T$70: index, %W$71: index) launch(%T$72: index, %W$73: index, %dynamic: i1, %history: offset, %origin: offset, %count: buffer, %epoch: buffer, %input: buffer, %weight: buffer, %taps: buffer, %state: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.convolution_commit(%T$84: index, %W$85: index) launch(%T$86: index, %W$87: index, %history: offset, %origin: offset, %count: buffer, %epoch: buffer, %input: buffer, %state: buffer)
+
+kernel.decl @llm.inkling2.prepare_heads(%T$94: index, %heads$95: index, %H$96: index) launch(%T$97: index, %heads$98: index, %H$99: index, %mode: index, %limit: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.publish_kv(%T$106: index) launch(%T$107: index, %capacity: index, %pool: index, %ko: offset, %vo: offset, %mo: offset, %co: offset, %count: buffer, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
+
+kernel.decl @llm.inkling2.attend(%T$120: index) launch(%T$121: index, %capacity: index, %pool: index, %window: index, %ko: offset, %vo: offset, %mo: offset, %co: offset, %count: buffer, %epoch: buffer, %map: buffer, %query: buffer, %relative: buffer, %table: buffer, %sink: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.gate_attention(%T$138: index) launch(%T$139: index, %count: buffer, %gate: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.routing.inkling2_top8_kernel(%T$144: index) launch(%T$145: index, %input: buffer, %router: buffer, %count: buffer, %bias: buffer, %ids: buffer, %weights: buffer)
+
+template.decl @llm.ffn.direct_situ_experts(%nv: i1, %G: index, %D: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate_up: view<[%G]xi8>, %down: view<[%D]xi8>, %gs: buffer, %ds: buffer, %output: buffer)
+
+template.decl @llm.ffn.scaled_situ_experts(%T: index, %nv: i1, %G: index, %D: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate_up: view<[%G]xi8>, %down: view<[%D]xi8>, %gs: buffer, %ds: buffer, %output: buffer)
+
+config.decl @inkling2.attention.cache_capacity : index
+
+config.decl @inkling2.attention.pool_capacity : index
+
+config.decl @inkling2.attention.cache_base : offset
+
+config.decl @inkling2.convolution.history_base : offset
+
+config.decl @inkling2.convolution.slot_bytes : offset
+
+func.decl pure @loomify.config.inkling2_query(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_query(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 3072 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_query(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_q.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_key(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_key(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 1024 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_key(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_k.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_value(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_value(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 1024 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_value(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_attention_output(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_attention_output(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 3072 : index
+  %N = index.constant 2304 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_attention_output(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_attention_gate(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_attention_gate(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 3072 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_attention_gate(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_relative_projection(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_relative_projection(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 384 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_relative_projection(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_rel.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_sink_projection(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_sink_projection(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 24 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_sink_projection(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_sink_proj.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_key_dynamic_convolution(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_key_dynamic_convolution(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 32 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_key_dynamic_convolution(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_k_conv_proj.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_value_dynamic_convolution(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.project_value_dynamic_convolution(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %K = index.constant 2304 : index
+  %N = index.constant 32 : index
+  %tag, %B = func.call pure @loomify.config.inkling2_value_dynamic_convolution(%p) : (index) -> (index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_v_conv_proj.weight"[%p] : view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+command.def @loomify.inkling2.control_q(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
+  %E = index.constant 2304 : index
+  %K = index.constant 4608 : index
+  %R = index.constant 64 : index
+  %word = index.constant 4 : offset
+  %w_joined = index.constant 4608 : index
+  %n_joined = index.mul %T, %w_joined : index
+  %b_joined = index.scale %n_joined, %word : index, offset -> offset
+  %joined = buffer.alloca<global> align(256) %b_joined : buffer
+  %w_rank = index.constant 64 : index
+  %n_rank = index.mul %T, %w_rank : index
+  %b_rank = index.scale %n_rank, %word : index, offset -> offset
+  %rank = buffer.alloca<global> align(256) %b_rank : buffer
+  %w_gain = index.constant 2304 : index
+  %n_gain = index.mul %T, %w_gain : index
+  %b_gain = index.scale %n_gain, %word : index, offset -> offset
+  %gain = buffer.alloca<global> align(256) %b_gain : buffer
+  %w_forget = index.constant 2304 : index
+  %n_forget = index.mul %T, %w_forget : index
+  %b_forget = index.scale %n_forget, %word : index, offset -> offset
+  %forget = buffer.alloca<global> align(256) %b_forget : buffer
+
+  %wd = command.parameter %parameters, "blk.{}.loop_q_ctrl_down.weight"[%p] : view<64x4608xf32>
+  %wg = command.parameter %parameters, "blk.{}.loop_q_ctrl_gain.weight"[%p] : view<2304x64xf32>
+  %wf = command.parameter %parameters, "blk.{}.loop_q_ctrl_forget.weight"[%p] : view<2304x64xf32>
+  kernel.launch @llm.inkling2.controller_prepare[%T](%T, %count, %input, %message, %joined) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %K, %R](%T, %K, %R, %count, %joined, %wd, %rank) : [index, index, index](index, index, index, buffer, buffer, view<64x4608xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wg, %gain) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wf, %forget) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_finish[%T](%T, %count, %input, %message, %gain, %forget, %output) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.inkling2.control_k(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
+  %E = index.constant 2304 : index
+  %K = index.constant 4608 : index
+  %R = index.constant 64 : index
+  %word = index.constant 4 : offset
+  %w_joined = index.constant 4608 : index
+  %n_joined = index.mul %T, %w_joined : index
+  %b_joined = index.scale %n_joined, %word : index, offset -> offset
+  %joined = buffer.alloca<global> align(256) %b_joined : buffer
+  %w_rank = index.constant 64 : index
+  %n_rank = index.mul %T, %w_rank : index
+  %b_rank = index.scale %n_rank, %word : index, offset -> offset
+  %rank = buffer.alloca<global> align(256) %b_rank : buffer
+  %w_gain = index.constant 2304 : index
+  %n_gain = index.mul %T, %w_gain : index
+  %b_gain = index.scale %n_gain, %word : index, offset -> offset
+  %gain = buffer.alloca<global> align(256) %b_gain : buffer
+  %w_forget = index.constant 2304 : index
+  %n_forget = index.mul %T, %w_forget : index
+  %b_forget = index.scale %n_forget, %word : index, offset -> offset
+  %forget = buffer.alloca<global> align(256) %b_forget : buffer
+
+  %wd = command.parameter %parameters, "blk.{}.loop_k_ctrl_down.weight"[%p] : view<64x4608xf32>
+  %wg = command.parameter %parameters, "blk.{}.loop_k_ctrl_gain.weight"[%p] : view<2304x64xf32>
+  %wf = command.parameter %parameters, "blk.{}.loop_k_ctrl_forget.weight"[%p] : view<2304x64xf32>
+  kernel.launch @llm.inkling2.controller_prepare[%T](%T, %count, %input, %message, %joined) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %K, %R](%T, %K, %R, %count, %joined, %wd, %rank) : [index, index, index](index, index, index, buffer, buffer, view<64x4608xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wg, %gain) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wf, %forget) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_finish[%T](%T, %count, %input, %message, %gain, %forget, %output) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.inkling2.control_v(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
+  %E = index.constant 2304 : index
+  %K = index.constant 4608 : index
+  %R = index.constant 64 : index
+  %word = index.constant 4 : offset
+  %w_joined = index.constant 4608 : index
+  %n_joined = index.mul %T, %w_joined : index
+  %b_joined = index.scale %n_joined, %word : index, offset -> offset
+  %joined = buffer.alloca<global> align(256) %b_joined : buffer
+  %w_rank = index.constant 64 : index
+  %n_rank = index.mul %T, %w_rank : index
+  %b_rank = index.scale %n_rank, %word : index, offset -> offset
+  %rank = buffer.alloca<global> align(256) %b_rank : buffer
+  %w_gain = index.constant 2304 : index
+  %n_gain = index.mul %T, %w_gain : index
+  %b_gain = index.scale %n_gain, %word : index, offset -> offset
+  %gain = buffer.alloca<global> align(256) %b_gain : buffer
+  %w_forget = index.constant 2304 : index
+  %n_forget = index.mul %T, %w_forget : index
+  %b_forget = index.scale %n_forget, %word : index, offset -> offset
+  %forget = buffer.alloca<global> align(256) %b_forget : buffer
+
+  %wd = command.parameter %parameters, "blk.{}.loop_v_ctrl_down.weight"[%p] : view<64x4608xf32>
+  %wg = command.parameter %parameters, "blk.{}.loop_v_ctrl_gain.weight"[%p] : view<2304x64xf32>
+  %wf = command.parameter %parameters, "blk.{}.loop_v_ctrl_forget.weight"[%p] : view<2304x64xf32>
+  kernel.launch @llm.inkling2.controller_prepare[%T](%T, %count, %input, %message, %joined) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %K, %R](%T, %K, %R, %count, %joined, %wd, %rank) : [index, index, index](index, index, index, buffer, buffer, view<64x4608xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wg, %gain) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wf, %forget) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_finish[%T](%T, %count, %input, %message, %gain, %forget, %output) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.inkling2.control_ffn(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
+  %E = index.constant 2304 : index
+  %K = index.constant 4608 : index
+  %R = index.constant 64 : index
+  %word = index.constant 4 : offset
+  %w_joined = index.constant 4608 : index
+  %n_joined = index.mul %T, %w_joined : index
+  %b_joined = index.scale %n_joined, %word : index, offset -> offset
+  %joined = buffer.alloca<global> align(256) %b_joined : buffer
+  %w_rank = index.constant 64 : index
+  %n_rank = index.mul %T, %w_rank : index
+  %b_rank = index.scale %n_rank, %word : index, offset -> offset
+  %rank = buffer.alloca<global> align(256) %b_rank : buffer
+  %w_gain = index.constant 2304 : index
+  %n_gain = index.mul %T, %w_gain : index
+  %b_gain = index.scale %n_gain, %word : index, offset -> offset
+  %gain = buffer.alloca<global> align(256) %b_gain : buffer
+  %w_forget = index.constant 2304 : index
+  %n_forget = index.mul %T, %w_forget : index
+  %b_forget = index.scale %n_forget, %word : index, offset -> offset
+  %forget = buffer.alloca<global> align(256) %b_forget : buffer
+
+  %wd = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_down.weight"[%p] : view<64x4608xf32>
+  %wg = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_gain.weight"[%p] : view<2304x64xf32>
+  %wf = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_forget.weight"[%p] : view<2304x64xf32>
+  kernel.launch @llm.inkling2.controller_prepare[%T](%T, %count, %input, %message, %joined) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %K, %R](%T, %K, %R, %count, %joined, %wd, %rank) : [index, index, index](index, index, index, buffer, buffer, view<64x4608xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wg, %gain) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_project[%T, %R, %E](%T, %R, %E, %count, %rank, %wf, %forget) : [index, index, index](index, index, index, buffer, buffer, view<2304x64xf32>, buffer)
+  kernel.launch @llm.inkling2.controller_finish[%T](%T, %count, %input, %message, %gain, %forget, %output) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.decl pure @loomify.config.inkling2_expert_gate_up(%p: index) -> (index, index)
+
+func.decl pure @loomify.config.inkling2_expert_down(%p: index) -> (index, index)
+
+command.def @loomify.inkling2.experts(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %word = index.constant 4 : offset
+  %w_ids = index.constant 8 : index
+  %n_ids = index.mul %T, %w_ids : index
+  %b_ids = index.scale %n_ids, %word : index, offset -> offset
+  %ids = buffer.alloca<global> align(256) %b_ids : buffer
+  %w_weights = index.constant 8 : index
+  %n_weights = index.mul %T, %w_weights : index
+  %b_weights = index.scale %n_weights, %word : index, offset -> offset
+  %weights = buffer.alloca<global> align(256) %b_weights : buffer
+
+  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%p] : view<128x2304xf32>
+  %bias = command.parameter %parameters, "blk.{}.exp_probs_b.bias"[%p] : view<128xf32>
+  kernel.launch @llm.routing.inkling2_top8_kernel[%T](%T, %input, %router, %count, %bias, %ids, %weights) : [index](index, buffer, view<128x2304xf32>, buffer, view<128xf32>, buffer, buffer)
+  %gt, %G = func.call pure @loomify.config.inkling2_expert_gate_up(%p) : (index) -> (index, index)
+  %dt, %D = func.call pure @loomify.config.inkling2_expert_down(%p) : (index) -> (index, index)
+  %nv_tag = index.constant 40 : index
+  %nv = index.cmp eq, %gt, %nv_tag : index
+  %gw = command.parameter %parameters, "blk.{}.ffn_gate_up_exps.weight"[%p] : view<[%G]xi8>
+  %dw = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%p] : view<[%D]xi8>
+  %one = index.constant 1 : index
+  %decode = index.cmp eq, %T, %one : index
+  scf.if %nv {
+    %gs = command.parameter %parameters, "blk.{}.ffn_gate_up_exps.scale"[%p] : view<128xf32>
+    %ds = command.parameter %parameters, "blk.{}.ffn_down_exps.scale"[%p] : view<128xf32>
+    %gs_base = command.parameter.base %gs : view<128xf32> -> buffer
+    %ds_base = command.parameter.base %ds : view<128xf32> -> buffer
+    scf.if %decode {
+      template.apply<@llm.ffn.direct_situ_experts>(%nv, %G, %D, %count, %input, %ids, %weights, %gw, %dw, %gs_base, %ds_base, %output) : (i1, index, index, buffer, buffer, buffer, buffer, view<[%G]xi8>, view<[%D]xi8>, buffer, buffer, buffer)
+    } else {
+      template.apply<@llm.ffn.scaled_situ_experts>(%T, %nv, %G, %D, %count, %input, %ids, %weights, %gw, %dw, %gs_base, %ds_base, %output) : (index, i1, index, index, buffer, buffer, buffer, buffer, view<[%G]xi8>, view<[%D]xi8>, buffer, buffer, buffer)
+    }
+  } else {
+    // Q8 has no outer scale parameters. The false-NV implementations do not
+    // access their scale arguments; pass existing input storage, never dummy weights.
+    scf.if %decode {
+      template.apply<@llm.ffn.direct_situ_experts>(%nv, %G, %D, %count, %input, %ids, %weights, %gw, %dw, %input, %input, %output) : (i1, index, index, buffer, buffer, buffer, buffer, view<[%G]xi8>, view<[%D]xi8>, buffer, buffer, buffer)
+    } else {
+      template.apply<@llm.ffn.scaled_situ_experts>(%T, %nv, %G, %D, %count, %input, %ids, %weights, %gw, %dw, %input, %input, %output) : (index, i1, index, index, buffer, buffer, buffer, buffer, view<[%G]xi8>, view<[%D]xi8>, buffer, buffer, buffer)
+    }
+  }
+  command.return
+}
+
+command.def @loomify.inkling2.layer(%p: index, %slot: index, %pass: index, %T: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer, %bank: buffer, %previous: buffer) {
+  %origin = index.constant 0 : offset
+  %control_origin = index.constant 12 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %five = index.constant 5 : index
+  %six = index.constant 6 : index
+  %E = index.constant 2304 : index
+  %QH = index.constant 24 : index
+  %KH = index.constant 8 : index
+  %H = index.constant 128 : index
+  %RH = index.constant 16 : index
+  %word = index.constant 4 : offset
+  %no = scalar.constant false : i1
+  %yes = scalar.constant true : i1
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %qk_limit = scalar.constant 22.627416610717773 : f32
+  %relative_limit = scalar.constant 8.0 : f32
+  %elements = index.mul %T, %E : index
+  %row_bytes = index.scale %elements, %word : index, offset -> offset
+  %physical = func.call pure @llm.projection.matrix_output_rows(%T) : (index) -> (index)
+  %block = index.div %p, %six : index
+  %prior_plus = index.add %p, %five : index
+  %prior = index.div %prior_plus, %six : index
+  %candidates = index.add %prior, %one : index
+  %current_offset = index.scale %prior, %row_bytes : index, offset -> offset
+  %within = index.rem %p, %six : index
+  %local = index.cmp ne, %within, %five : index
+  %later = index.cmp ne, %pass, %zero : index
+  %w_mixed = index.constant 6912 : index
+  %n_mixed = index.mul %T, %w_mixed : index
+  %b_mixed = index.scale %n_mixed, %word : index, offset -> offset
+  %mixed = buffer.alloca<global> align(256) %b_mixed : buffer
+  %w_messages = index.constant 9216 : index
+  %n_messages = index.mul %T, %w_messages : index
+  %b_messages = index.scale %n_messages, %word : index, offset -> offset
+  %messages = buffer.alloca<global> align(256) %b_messages : buffer
+  %w_qcontrolled = index.constant 2304 : index
+  %n_qcontrolled = index.mul %T, %w_qcontrolled : index
+  %b_qcontrolled = index.scale %n_qcontrolled, %word : index, offset -> offset
+  %qcontrolled = buffer.alloca<global> align(256) %b_qcontrolled : buffer
+  %w_kcontrolled = index.constant 2304 : index
+  %n_kcontrolled = index.mul %T, %w_kcontrolled : index
+  %b_kcontrolled = index.scale %n_kcontrolled, %word : index, offset -> offset
+  %kcontrolled = buffer.alloca<global> align(256) %b_kcontrolled : buffer
+  %w_vcontrolled = index.constant 2304 : index
+  %n_vcontrolled = index.mul %T, %w_vcontrolled : index
+  %b_vcontrolled = index.scale %n_vcontrolled, %word : index, offset -> offset
+  %vcontrolled = buffer.alloca<global> align(256) %b_vcontrolled : buffer
+  %w_qin = index.constant 2304 : index
+  %n_qin = index.mul %T, %w_qin : index
+  %b_qin = index.scale %n_qin, %word : index, offset -> offset
+  %qin = buffer.alloca<global> align(256) %b_qin : buffer
+  %w_kin = index.constant 2304 : index
+  %n_kin = index.mul %T, %w_kin : index
+  %b_kin = index.scale %n_kin, %word : index, offset -> offset
+  %kin = buffer.alloca<global> align(256) %b_kin : buffer
+  %w_vin = index.constant 2304 : index
+  %n_vin = index.mul %T, %w_vin : index
+  %b_vin = index.scale %n_vin, %word : index, offset -> offset
+  %vin = buffer.alloca<global> align(256) %b_vin : buffer
+  %w_qraw = index.constant 3072 : index
+  %n_qraw = index.mul %physical, %w_qraw : index
+  %b_qraw = index.scale %n_qraw, %word : index, offset -> offset
+  %qraw = buffer.alloca<global> align(256) %b_qraw : buffer
+  %w_kraw = index.constant 1024 : index
+  %n_kraw = index.mul %physical, %w_kraw : index
+  %b_kraw = index.scale %n_kraw, %word : index, offset -> offset
+  %kraw = buffer.alloca<global> align(256) %b_kraw : buffer
+  %w_vraw = index.constant 1024 : index
+  %n_vraw = index.mul %physical, %w_vraw : index
+  %b_vraw = index.scale %n_vraw, %word : index, offset -> offset
+  %vraw = buffer.alloca<global> align(256) %b_vraw : buffer
+  %w_rraw = index.constant 384 : index
+  %n_rraw = index.mul %physical, %w_rraw : index
+  %b_rraw = index.scale %n_rraw, %word : index, offset -> offset
+  %rraw = buffer.alloca<global> align(256) %b_rraw : buffer
+  %w_gate = index.constant 3072 : index
+  %n_gate = index.mul %physical, %w_gate : index
+  %b_gate = index.scale %n_gate, %word : index, offset -> offset
+  %gate = buffer.alloca<global> align(256) %b_gate : buffer
+  %w_sink = index.constant 24 : index
+  %n_sink = index.mul %physical, %w_sink : index
+  %b_sink = index.scale %n_sink, %word : index, offset -> offset
+  %sink = buffer.alloca<global> align(256) %b_sink : buffer
+  %w_ktaps = index.constant 32 : index
+  %n_ktaps = index.mul %physical, %w_ktaps : index
+  %b_ktaps = index.scale %n_ktaps, %word : index, offset -> offset
+  %ktaps = buffer.alloca<global> align(256) %b_ktaps : buffer
+  %w_vtaps = index.constant 32 : index
+  %n_vtaps = index.mul %physical, %w_vtaps : index
+  %b_vtaps = index.scale %n_vtaps, %word : index, offset -> offset
+  %vtaps = buffer.alloca<global> align(256) %b_vtaps : buffer
+  %w_kconv = index.constant 1024 : index
+  %n_kconv = index.mul %T, %w_kconv : index
+  %b_kconv = index.scale %n_kconv, %word : index, offset -> offset
+  %kconv = buffer.alloca<global> align(256) %b_kconv : buffer
+  %w_vconv = index.constant 1024 : index
+  %n_vconv = index.mul %T, %w_vconv : index
+  %b_vconv = index.scale %n_vconv, %word : index, offset -> offset
+  %vconv = buffer.alloca<global> align(256) %b_vconv : buffer
+  %w_q = index.constant 3072 : index
+  %n_q = index.mul %T, %w_q : index
+  %b_q = index.scale %n_q, %word : index, offset -> offset
+  %q = buffer.alloca<global> align(256) %b_q : buffer
+  %w_k = index.constant 1024 : index
+  %n_k = index.mul %T, %w_k : index
+  %b_k = index.scale %n_k, %word : index, offset -> offset
+  %k = buffer.alloca<global> align(256) %b_k : buffer
+  %w_v = index.constant 1024 : index
+  %n_v = index.mul %T, %w_v : index
+  %b_v = index.scale %n_v, %word : index, offset -> offset
+  %v = buffer.alloca<global> align(256) %b_v : buffer
+  %w_r = index.constant 384 : index
+  %n_r = index.mul %T, %w_r : index
+  %b_r = index.scale %n_r, %word : index, offset -> offset
+  %r = buffer.alloca<global> align(256) %b_r : buffer
+  %w_attended = index.constant 3072 : index
+  %n_attended = index.mul %T, %w_attended : index
+  %b_attended = index.scale %n_attended, %word : index, offset -> offset
+  %attended = buffer.alloca<global> align(256) %b_attended : buffer
+  %w_gated = index.constant 3072 : index
+  %n_gated = index.mul %T, %w_gated : index
+  %b_gated = index.scale %n_gated, %word : index, offset -> offset
+  %gated = buffer.alloca<global> align(256) %b_gated : buffer
+  %w_projected = index.constant 2304 : index
+  %n_projected = index.mul %physical, %w_projected : index
+  %b_projected = index.scale %n_projected, %word : index, offset -> offset
+  %projected = buffer.alloca<global> align(256) %b_projected : buffer
+  %w_post = index.constant 2304 : index
+  %n_post = index.mul %T, %w_post : index
+  %b_post = index.scale %n_post, %word : index, offset -> offset
+  %post = buffer.alloca<global> align(256) %b_post : buffer
+  %w_stream = index.constant 2304 : index
+  %n_stream = index.mul %T, %w_stream : index
+  %b_stream = index.scale %n_stream, %word : index, offset -> offset
+  %stream = buffer.alloca<global> align(256) %b_stream : buffer
+  %w_ffnmix = index.constant 2304 : index
+  %n_ffnmix = index.mul %T, %w_ffnmix : index
+  %b_ffnmix = index.scale %n_ffnmix, %word : index, offset -> offset
+  %ffnmix = buffer.alloca<global> align(256) %b_ffnmix : buffer
+  %w_ffncontrol = index.constant 2304 : index
+  %n_ffncontrol = index.mul %T, %w_ffncontrol : index
+  %b_ffncontrol = index.scale %n_ffncontrol, %word : index, offset -> offset
+  %ffncontrol = buffer.alloca<global> align(256) %b_ffncontrol : buffer
+  %w_ffnin = index.constant 2304 : index
+  %n_ffnin = index.mul %T, %w_ffnin : index
+  %b_ffnin = index.scale %n_ffnin, %word : index, offset -> offset
+  %ffnin = buffer.alloca<global> align(256) %b_ffnin : buffer
+  %w_ffnout = index.constant 2304 : index
+  %n_ffnout = index.mul %T, %w_ffnout : index
+  %b_ffnout = index.scale %n_ffnout, %word : index, offset -> offset
+  %ffnout = buffer.alloca<global> align(256) %b_ffnout : buffer
+  %w_ffnpost = index.constant 2304 : index
+  %n_ffnpost = index.mul %T, %w_ffnpost : index
+  %b_ffnpost = index.scale %n_ffnpost, %word : index, offset -> offset
+  %ffnpost = buffer.alloca<global> align(256) %b_ffnpost : buffer
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %current_offset, %no, %count, %residual, %bank) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+
+  %not_first = index.cmp ne, %p, %zero : index
+  scf.if %not_first {
+    %queries = scf.select %local, %one, %three : index
+    %query = command.parameter %parameters, "blk.{}.attn_res_query.weight"[%p] : view<[%queries]x2304xf32>
+    kernel.launch @llm.inkling2.depth_mix[%T, %candidates, %queries](%T, %candidates, %queries, %count, %bank, %query, %mixed) : [index, index, index](index, index, index, buffer, buffer, view<[%queries]x2304xf32>, buffer)
+  } else {
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %residual, %mixed) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  }
+  %koffset = scf.select %local, %origin, %row_bytes : offset
+  %two_rows = index.scale %two, %row_bytes : index, offset -> offset
+  %voffset = scf.select %local, %origin, %two_rows : offset
+  %qmixed = buffer.view %mixed[%origin] : buffer -> view<[%T]x2304xf32>
+  %kmixed = buffer.view %mixed[%koffset] : buffer -> view<[%T]x2304xf32>
+  %vmixed = buffer.view %mixed[%voffset] : buffer -> view<[%T]x2304xf32>
+
+  scf.if %later {
+    %mq = command.parameter %parameters, "blk.{}.loop_msg_query.weight"[%p] : view<4x2304xf32>
+    kernel.launch @llm.inkling2.depth_mix[%T, %two, %four](%T, %two, %four, %count, %previous, %mq, %messages) : [index, index, index](index, index, index, buffer, buffer, view<4x2304xf32>, buffer)
+    %qmessage = buffer.view %messages[%origin] : buffer -> view<[%T]x2304xf32>
+    command.launch @loomify.inkling2.control_q[%p, %T](%parameters, %count, %qmixed, %qmessage, %qcontrolled) : [index, index](buffer, buffer, view<[%T]x2304xf32>, view<[%T]x2304xf32>, buffer)
+    %kmessage = buffer.view %messages[%row_bytes] : buffer -> view<[%T]x2304xf32>
+    command.launch @loomify.inkling2.control_k[%p, %T](%parameters, %count, %kmixed, %kmessage, %kcontrolled) : [index, index](buffer, buffer, view<[%T]x2304xf32>, view<[%T]x2304xf32>, buffer)
+    %vmessage = buffer.view %messages[%two_rows] : buffer -> view<[%T]x2304xf32>
+    command.launch @loomify.inkling2.control_v[%p, %T](%parameters, %count, %vmixed, %vmessage, %vcontrolled) : [index, index](buffer, buffer, view<[%T]x2304xf32>, view<[%T]x2304xf32>, buffer)
+  } else {
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %qmixed, %qcontrolled) : [index](index, offset, offset, i1, buffer, view<[%T]x2304xf32>, buffer)
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %kmixed, %kcontrolled) : [index](index, offset, offset, i1, buffer, view<[%T]x2304xf32>, buffer)
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %vmixed, %vcontrolled) : [index](index, offset, offset, i1, buffer, view<[%T]x2304xf32>, buffer)
+  }
+  scf.if %local {
+    %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%p] : view<2304xf32>
+    kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %qcontrolled, %gamma, %qin) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+    kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %kcontrolled, %gamma, %kin) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+    kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %vcontrolled, %gamma, %vin) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+  } else {
+    %gq = command.parameter %parameters, "blk.{}.attn_q_inp_norm.weight"[%p] : view<2304xf32>
+    kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %qcontrolled, %gq, %qin) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+    %gk = command.parameter %parameters, "blk.{}.attn_k_inp_norm.weight"[%p] : view<2304xf32>
+    kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %kcontrolled, %gk, %kin) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+    %gv = command.parameter %parameters, "blk.{}.attn_v_inp_norm.weight"[%p] : view<2304xf32>
+    kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %vcontrolled, %gv, %vin) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+  }
+  command.launch @loomify.inkling2.project_query[%p, %T](%parameters, %count, %qin, %qraw) : [index, index](buffer, buffer, buffer, buffer)
+  command.launch @loomify.inkling2.project_key[%p, %T](%parameters, %count, %kin, %kraw) : [index, index](buffer, buffer, buffer, buffer)
+  command.launch @loomify.inkling2.project_value[%p, %T](%parameters, %count, %vin, %vraw) : [index, index](buffer, buffer, buffer, buffer)
+  command.launch @loomify.inkling2.project_relative_projection[%p, %T](%parameters, %count, %qin, %rraw) : [index, index](buffer, buffer, buffer, buffer)
+  command.launch @loomify.inkling2.project_attention_gate[%p, %T](%parameters, %count, %qin, %gate) : [index, index](buffer, buffer, buffer, buffer)
+  command.launch @loomify.inkling2.project_sink_projection[%p, %T](%parameters, %count, %qin, %sink) : [index, index](buffer, buffer, buffer, buffer)
+
+  %dynamic = scalar.xori %local, %yes : i1
+  scf.if %dynamic {
+    command.launch @loomify.inkling2.project_key_dynamic_convolution[%p, %T](%parameters, %count, %kin, %ktaps) : [index, index](buffer, buffer, buffer, buffer)
+    command.launch @loomify.inkling2.project_value_dynamic_convolution[%p, %T](%parameters, %count, %vin, %vtaps) : [index, index](buffer, buffer, buffer, buffer)
+  }
+  %history_base = config.get @inkling2.convolution.history_base : offset
+  %slot_bytes = config.get @inkling2.convolution.slot_bytes : offset
+  %slot_offset = index.scale %slot, %slot_bytes : index, offset -> offset
+  %history = index.add %history_base, %slot_offset : offset
+  %vhistory_add = index.constant 12288 : offset
+  %ahistory_add = index.constant 24576 : offset
+  %fhistory_add = index.constant 52224 : offset
+  %khistory = index.add %history, %origin : offset
+  %vhistory = index.add %history, %vhistory_add : offset
+  %ahistory = index.add %history, %ahistory_add : offset
+  %fhistory = index.add %history, %fhistory_add : offset
+  %KV = index.constant 1024 : index
+  %wk = command.parameter %parameters, "blk.{}.attn_k_conv.weight"[%p] : view<1024x4xf32>
+  kernel.launch @llm.inkling2.convolution[%T, %KV](%T, %KV, %dynamic, %khistory, %control_origin, %count, %epoch, %kraw, %wk, %ktaps, %cache, %kconv) : [index, index](index, index, i1, offset, offset, buffer, buffer, buffer, view<1024x4xf32>, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.convolution_commit[%T, %KV](%T, %KV, %khistory, %control_origin, %count, %epoch, %kraw, %cache) : [index, index](index, index, offset, offset, buffer, buffer, buffer, buffer)
+  %wv = command.parameter %parameters, "blk.{}.attn_v_conv.weight"[%p] : view<1024x4xf32>
+  kernel.launch @llm.inkling2.convolution[%T, %KV](%T, %KV, %dynamic, %vhistory, %control_origin, %count, %epoch, %vraw, %wv, %vtaps, %cache, %vconv) : [index, index](index, index, i1, offset, offset, buffer, buffer, buffer, view<1024x4xf32>, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.convolution_commit[%T, %KV](%T, %KV, %vhistory, %control_origin, %count, %epoch, %vraw, %cache) : [index, index](index, index, offset, offset, buffer, buffer, buffer, buffer)
+
+  %qgamma = command.parameter %parameters, "blk.{}.attn_q_clip.weight"[%p] : view<24x128xf32>
+  %rgamma = command.parameter %parameters, "blk.{}.attn_rel_clip.weight"[%p] : view<24x16xf32>
+  kernel.launch @llm.inkling2.prepare_heads[%T, %QH, %H](%T, %QH, %H, %one, %qk_limit, %count, %qraw, %qgamma, %q) : [index, index, index](index, index, index, index, f32, buffer, buffer, view<24x128xf32>, buffer)
+  kernel.launch @llm.inkling2.prepare_heads[%T, %KH, %H](%T, %KH, %H, %zero, %qk_limit, %count, %kconv, %kconv, %k) : [index, index, index](index, index, index, index, f32, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.prepare_heads[%T, %KH, %H](%T, %KH, %H, %two, %qk_limit, %count, %vconv, %vconv, %v) : [index, index, index](index, index, index, index, f32, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.prepare_heads[%T, %QH, %RH](%T, %QH, %RH, %one, %relative_limit, %count, %rraw, %rgamma, %r) : [index, index, index](index, index, index, index, f32, buffer, buffer, view<24x16xf32>, buffer)
+
+  %capacity = config.get @inkling2.attention.cache_capacity : index
+  %pool = config.get @inkling2.attention.pool_capacity : index
+  %cache_base = config.get @inkling2.attention.cache_base : offset
+  %plane_stride = index.constant 2048 : offset
+  %plane_bytes = index.scale %pool, %plane_stride : index, offset -> offset
+  %slot_planes = index.mul %slot, %two : index
+  %slot_cache = index.scale %slot_planes, %plane_bytes : index, offset -> offset
+  %ko = index.add %cache_base, %slot_cache : offset
+  %vo = index.add %ko, %plane_bytes : offset
+  %mo = index.constant 2048 : offset
+  %local_window = index.constant 1024 : index
+  %window = scf.select %local, %local_window, %zero : index
+  %table = command.parameter %parameters, "blk.{}.attn_rel_bias.weight"[%p] : view<1024x16xf32>
+  kernel.launch @llm.inkling2.publish_kv[%T](%T, %capacity, %pool, %ko, %vo, %mo, %control_origin, %count, %epoch, %map, %k, %v, %cache) : [index](index, index, index, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.attend[%T](%T, %capacity, %pool, %window, %ko, %vo, %mo, %control_origin, %count, %epoch, %map, %q, %r, %table, %sink, %cache, %attended) : [index](index, index, index, index, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, view<1024x16xf32>, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.gate_attention[%T](%T, %count, %gate, %attended, %gated) : [index](index, buffer, buffer, buffer, buffer)
+  command.launch @loomify.inkling2.project_attention_output[%p, %T](%parameters, %count, %gated, %projected) : [index, index](buffer, buffer, buffer, buffer)
+
+  %aw = command.parameter %parameters, "blk.{}.attn_post_conv.weight"[%p] : view<2304x4xf32>
+  kernel.launch @llm.inkling2.convolution[%T, %E](%T, %E, %no, %ahistory, %control_origin, %count, %epoch, %projected, %aw, %projected, %cache, %post) : [index, index](index, index, i1, offset, offset, buffer, buffer, buffer, view<2304x4xf32>, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.convolution_commit[%T, %E](%T, %E, %ahistory, %control_origin, %count, %epoch, %projected, %cache) : [index, index](index, index, offset, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %post, %stream) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+
+  %boundary = index.cmp eq, %within, %zero : index
+  %continuing = scalar.xori %boundary, %yes : i1
+  scf.if %continuing {
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %yes, %count, %residual, %stream) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  }
+  %blocks = index.add %block, %one : index
+  %ffn_offset = index.scale %blocks, %row_bytes : index, offset -> offset
+  %ffn_candidates = index.add %blocks, %one : index
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %ffn_offset, %no, %count, %stream, %bank) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+
+  %fq = command.parameter %parameters, "blk.{}.ffn_res_query.weight"[%p] : view<2304xf32>
+  kernel.launch @llm.inkling2.depth_mix[%T, %ffn_candidates, %one](%T, %ffn_candidates, %one, %count, %bank, %fq, %ffnmix) : [index, index, index](index, index, index, buffer, buffer, view<2304xf32>, buffer)
+  scf.if %later {
+    %fm_offset = index.scale %three, %row_bytes : index, offset -> offset
+    %ffnmessage = buffer.view %messages[%fm_offset] : buffer -> view<[%T]x2304xf32>
+    command.launch @loomify.inkling2.control_ffn[%p, %T](%parameters, %count, %ffnmix, %ffnmessage, %ffncontrol) : [index, index](buffer, buffer, buffer, view<[%T]x2304xf32>, buffer)
+  } else {
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %ffnmix, %ffncontrol) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  }
+  %fgamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%p] : view<2304xf32>
+  kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %ffncontrol, %fgamma, %ffnin) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+  command.launch @loomify.inkling2.experts[%p, %T](%parameters, %count, %ffnin, %ffnout) : [index, index](buffer, buffer, buffer, buffer)
+
+  %fw = command.parameter %parameters, "blk.{}.ffn_post_conv.weight"[%p] : view<2304x4xf32>
+  kernel.launch @llm.inkling2.convolution[%T, %E](%T, %E, %no, %fhistory, %control_origin, %count, %epoch, %ffnout, %fw, %ffnout, %cache, %ffnpost) : [index, index](index, index, i1, offset, offset, buffer, buffer, buffer, view<2304x4xf32>, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.convolution_commit[%T, %E](%T, %E, %fhistory, %control_origin, %count, %epoch, %ffnout, %cache) : [index, index](index, index, offset, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %stream, %residual) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %yes, %count, %ffnpost, %residual) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+
+  command.return
+}

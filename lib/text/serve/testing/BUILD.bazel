@@ -105,6 +105,7 @@ cc_test(
     srcs = ["input_environment_test.cc"],
     copts = ["-std=c++17"],
     data = [
+        "//lib/text/inkling2:templates/53a9035f.jinja",
         "//lib/text/common:jinja.loom",
         "//lib/text/common:unicode_case_data.loom",
         "//lib/text/common:unicode_case.loom",

@@ -11,6 +11,26 @@ _CXXOPTS = select({
 })
 
 iree_cc_library(
+    name = "inkling2_fixture",
+    testonly = True,
+    hdrs = ["inkling2_fixture.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//tools/model:gguf_catalog"],
+)
+
+cc_test(
+    name = "inkling2_descriptor_test",
+    size = "small",
+    srcs = ["inkling2_descriptor_test.cc"],
+    copts = _CXXOPTS,
+    deps = [
+        ":inkling2_fixture",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest_main",
+    ],
+)
+
+iree_cc_library(
     name = "d1_fixture",
     testonly = True,
     hdrs = ["d1_fixture.h"],

@@ -9,6 +9,7 @@ iree_cc_library(
     cxxopts = ["-std=c++17"],
     visibility = [
         "//lib/architectures/llama:__pkg__",
+        "//lib/architectures/inkling2_loop:__pkg__",
         "//lib/architectures/lfm3:__pkg__",
         "//lib/architectures/lfm2:__pkg__",
         "//lib/architectures/lfm2moe:__pkg__",

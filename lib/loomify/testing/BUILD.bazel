@@ -56,6 +56,7 @@ cc_binary(
 exports_files(
     [
         "emit_tensor_facts.cc",
+        "inkling2_configuration_test.cc",
         "reflect_parameters.cc",
         "gemma3_configuration_test.cc",
         "flint_configuration_test.cc",
@@ -386,6 +387,8 @@ cc_test(
     srcs = ["linked_config_test.cc"],
     copts = ["-std=c++17"],
     data = [
+        "//lib/architectures/inkling2_loop:implementation",
+        "//lib/architectures/inkling2_loop:implementation_text",
         "//lib/architectures/qwen3:layer_fixture",
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen35:implementation_text",
@@ -411,6 +414,8 @@ cc_test(
     ],
     linkstatic = True,
     deps = [
+        "//tools/model/testing:inkling2_fixture",
+        "//tools/model:model_descriptor",
         "//lib/loomify:configuration",
         "//lib/loomify:configuration_fixture",
         ":qwen3_fixture",

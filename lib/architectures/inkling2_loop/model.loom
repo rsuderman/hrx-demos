@@ -1,0 +1,114 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Physical weights are shared. KV and convolution state use chronological slots.
+config.decl @runner.inkling2.prefill_token_count : index
+
+config.decl @inkling2.model.embedding_weight_bytes : index
+
+config.decl @inkling2.attention.cache_capacity : index
+
+kernel.decl @llm.inkling2.validate_chunk(%T$3: index, %C$4: index) launch(%T$5: index, %C$6: index, %epoch: buffer, %ids: buffer, %count: buffer, %checked_epoch: buffer)
+
+kernel.decl @llm.inkling2.reset_selected() launch(%selected: buffer)
+
+kernel.decl @llm.inkling2.copy_rows(%T$12: index) launch(%T$13: index, %source: offset, %target: offset, %add: i1, %count: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%T$20: index, %E$21: index) launch(%T$22: index, %E$23: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.inkling2.depth_mix(%T$29: index, %C$30: index, %Q$31: index) launch(%T$32: index, %C$33: index, %Q$34: index, %count: buffer, %bank: buffer, %query: buffer, %output: buffer)
+
+template.decl @llm.embedding.ordinary_f32(%T: index, %E: index, %V: index, %tag: index, %B: index, %origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%B]xi8>, %output: view<[%T]x[%E]xf32>)
+
+command.decl @loomify.inkling2.layer(%p: index, %slot: index, %pass: index, %T: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer, %bank: buffer, %previous: buffer)
+
+command.decl @loomify.inkling2.head(%T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %selected: buffer)
+
+command.def @loomify.inkling2.execute(%T: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %five = index.constant 5 : index
+  %six = index.constant 6 : index
+  %twelve = index.constant 12 : index
+  %eighteen = index.constant 18 : index
+  %twentyfour = index.constant 24 : index
+  %fortytwo = index.constant 42 : index
+  %E = index.constant 2304 : index
+  %V = index.constant 201024 : index
+  %tag = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %descriptor = index.constant 12 : offset
+  %packet_bytes = index.constant 32 : offset
+  %count_bytes = index.constant 12 : offset
+  %word = index.constant 4 : offset
+  %no = scalar.constant false : i1
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %elements = index.mul %T, %E : index
+  %row_bytes = index.scale %elements, %word : index, offset -> offset
+  %bank_bytes = index.scale %five, %row_bytes : index, offset -> offset
+  %previous_bytes = index.scale %two, %row_bytes : index, offset -> offset
+  %count = buffer.alloca<global> align(256) %count_bytes : buffer
+  %checked = buffer.alloca<global> align(256) %packet_bytes : buffer
+  %embedded = buffer.alloca<global> align(256) %row_bytes : buffer
+  %bank = buffer.alloca<global> align(256) %bank_bytes : buffer
+  %prelude = buffer.alloca<global> align(256) %row_bytes : buffer
+  %middle = buffer.alloca<global> align(256) %row_bytes : buffer
+  %previous = buffer.alloca<global> align(256) %previous_bytes : buffer
+  %mixed = buffer.alloca<global> align(256) %row_bytes : buffer
+  kernel.launch @llm.inkling2.reset_selected(%selected) : (buffer)
+  %capacity = config.get @inkling2.attention.cache_capacity : index
+  kernel.launch @llm.inkling2.validate_chunk[%T, %capacity](%T, %capacity, %epoch, %input_ids, %count, %checked) : [index, index](index, index, buffer, buffer, buffer, buffer)
+  %B = config.get @inkling2.model.embedding_weight_bytes : index
+  %weight = command.parameter %parameters, "token_embd.weight" : view<[%B]xi8>
+  %gamma = command.parameter %parameters, "token_embd_norm.weight" : view<2304xf32>
+  %emb = buffer.view %embedded[%origin] : buffer -> view<[%T]x[%E]xf32>
+  template.apply<@llm.embedding.ordinary_f32>(%T, %E, %V, %tag, %B, %descriptor, %checked, %count, %input_ids, %weight, %emb) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%B]xi8>, view<[%T]x[%E]xf32>)
+  // Normalization defines inactive scratch rows as zero. Publish only active
+  // rows so rejected chunks and inactive residual storage remain untouched.
+  kernel.launch @llm.decoder.rmsnorm_active[%T, %E](%T, %E, %epsilon, %count, %embedded, %gamma, %mixed) : [index, index](index, index, f32, buffer, buffer, view<2304xf32>, buffer)
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %mixed, %residual) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  scf.for %p = [%zero to %six step %one] unroll {
+    command.launch @loomify.inkling2.layer[%p, %p, %zero, %T](%parameters, %residual, %checked, %map, %cache, %count, %bank, %previous) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %residual, %prelude) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  scf.for %pass = [%zero to %three step %one] unroll {
+    // Restore only the stream. Block0 remains immutable; later snapshots are
+    // overwritten at physical6/12, and the prior-pass bank is frozen until end.
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %prelude, %residual) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+    scf.for %p = [%six to %eighteen step %one] unroll {
+      %at_middle = index.cmp eq, %p, %twelve : index
+      scf.if %at_middle {
+        kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %residual, %middle) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+      }
+      %pass_slots = index.mul %pass, %twelve : index
+      %slot = index.add %p, %pass_slots : index
+      command.launch @loomify.inkling2.layer[%p, %slot, %pass, %T](%parameters, %residual, %checked, %map, %cache, %count, %bank, %previous) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    }
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %origin, %no, %count, %middle, %previous) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+    kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %row_bytes, %no, %count, %residual, %previous) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  }
+  scf.for %p = [%eighteen to %twentyfour step %one] unroll {
+    %slot = index.add %p, %twentyfour : index
+    command.launch @loomify.inkling2.layer[%p, %slot, %zero, %T](%parameters, %residual, %checked, %map, %cache, %count, %bank, %previous) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  %last = index.scale %four, %row_bytes : index, offset -> offset
+  kernel.launch @llm.inkling2.copy_rows[%T](%T, %origin, %last, %no, %count, %residual, %bank) : [index](index, offset, offset, i1, buffer, buffer, buffer)
+  %query = command.parameter %parameters, "output_res_query.weight" : view<2304xf32>
+  kernel.launch @llm.inkling2.depth_mix[%T, %five, %one](%T, %five, %one, %count, %bank, %query, %mixed) : [index, index, index](index, index, index, buffer, buffer, view<2304xf32>, buffer)
+  command.launch @loomify.inkling2.head[%T](%parameters, %count, %mixed, %selected) : [index](buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.inkling2_loop.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected: buffer) {
+  %T = config.get @runner.inkling2.prefill_token_count : index
+  command.launch @loomify.inkling2.execute[%T](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.inkling2_loop.decode_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected: buffer) {
+  %one = index.constant 1 : index
+  command.launch @loomify.inkling2.execute[%one](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

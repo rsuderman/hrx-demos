@@ -1,0 +1,513 @@
+[
+  {
+    "id": "default",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "effort-'none'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "none"
+    }
+  },
+  {
+    "id": "effort-'minimal'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "minimal"
+    }
+  },
+  {
+    "id": "effort-'low'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "low"
+    }
+  },
+  {
+    "id": "effort-'medium'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "medium"
+    }
+  },
+  {
+    "id": "effort-'high'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "high"
+    }
+  },
+  {
+    "id": "effort-'xhigh'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "xhigh"
+    }
+  },
+  {
+    "id": "effort-'max'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "max"
+    }
+  },
+  {
+    "id": "effort-' medium '",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": " medium "
+    }
+  },
+  {
+    "id": "effort-0",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": 0
+    }
+  },
+  {
+    "id": "effort-0.7",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": 0.7
+    }
+  },
+  {
+    "id": "effort-0.99",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": 0.99
+    }
+  },
+  {
+    "id": "effort-False",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": false
+    }
+  },
+  {
+    "id": "bad-effort-'unknown'",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": "unknown"
+    },
+    "error": true
+  },
+  {
+    "id": "bad-effort--0.1",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": -0.1
+    },
+    "error": true
+  },
+  {
+    "id": "bad-effort-1.0",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": 1.0
+    },
+    "error": true
+  },
+  {
+    "id": "bad-effort-True",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true,
+      "reasoning_effort": true
+    },
+    "error": true
+  },
+  {
+    "id": "system",
+    "environment": {
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "assistant",
+    "environment": {
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "Hello"
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "reasoning",
+    "environment": {
+      "messages": [
+        {
+          "role": "assistant",
+          "content": "Hello",
+          "reasoning_content": "Consider it."
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "tools",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup",
+            "description": "Unicode é",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "z": {
+                  "type": "integer"
+                },
+                "a": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "call-nested",
+    "environment": {
+      "messages": [
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "function": {
+                "name": "lookup",
+                "arguments": {
+                  "z": [
+                    {
+                      "b": 2,
+                      "a": 1
+                    }
+                  ],
+                  "aa": {},
+                  "a": {
+                    "é": 4,
+                    "Z": 3,
+                    "": 2,
+                    "a": 1
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup",
+            "description": "Unicode é",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "z": {
+                  "type": "integer"
+                },
+                "a": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "call-empty",
+    "environment": {
+      "messages": [
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "function": {
+                "name": "lookup",
+                "arguments": {}
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup",
+            "description": "Unicode é",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "z": {
+                  "type": "integer"
+                },
+                "a": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "call-empty-string",
+    "environment": {
+      "messages": [
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "function": {
+                "name": "lookup",
+                "arguments": ""
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup",
+            "description": "Unicode é",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "z": {
+                  "type": "integer"
+                },
+                "a": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "add_generation_prompt": true
+    }
+  },
+  {
+    "id": "call-string",
+    "environment": {
+      "messages": [
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"a\":1}"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup",
+            "description": "Unicode é",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "z": {
+                  "type": "integer"
+                },
+                "a": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "add_generation_prompt": true
+    },
+    "error": true
+  },
+  {
+    "id": "content-list",
+    "environment": {
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello"
+            },
+            "there"
+          ]
+        }
+      ],
+      "tools": [],
+      "add_generation_prompt": true
+    }
+  }
+]

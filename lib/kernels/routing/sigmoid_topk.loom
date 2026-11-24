@@ -15,7 +15,7 @@ func.def public inline @llm.routing.sigmoid_score(%logit: f32, %bias: f32) -> (f
   func.return %probability, %score : f32, f32
 }
 
-func.def public inline @llm.routing.sigmoid_select(%tokens: index, %token: index, %cE: index, %topk: index, %scale: f32, %biased: i1, %lg: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
+func.def public inline @llm.routing.sigmoid_select_mode(%tokens: index, %token: index, %cE: index, %topk: index, %scale: f32, %biased: i1, %normalization: index, %lg: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -75,10 +75,27 @@ func.def public inline @llm.routing.sigmoid_select(%tokens: index, %token: index
     %kb = scalar.assume %my_k [range(%my_k, 0, 7)] : i32
     %bk0 = index.cast %kb : i32 to index
     %bk = index.assume %bk0 [lt(%bk0, %topk)] : index
-    %wn = func.call @llm.routing.normalize_selected(%my_w, %total) : (f32, f32) -> (f32)
+    %mode = index.assume %normalization [range(%normalization, 0, 1)] : index
+    %epsilon_mode = index.cmp ne, %mode, %c0 : index
+    %wn = scf.if %epsilon_mode -> (f32) {
+      %epsilon = scalar.constant 9.9999999999999995e-21 : f32
+      %denominator = scalar.addf %total, %epsilon : f32
+      %normalized = scalar.divf %my_w, %denominator : f32
+      scf.yield %normalized : f32
+    } else {
+      %normalized = func.call @llm.routing.normalize_selected(%my_w, %total) : (f32, f32) -> (f32)
+      scf.yield %normalized : f32
+    }
     %scaled = scalar.mulf %wn, %scale : f32
     view.store %scaled, %wts_view[%token, %bk] : f32, view<[%tokens]x[%topk]xf32>
   }
+  func.return
+}
+
+// Preserve all existing callers' selected-probability floor.
+func.def public inline @llm.routing.sigmoid_select(%tokens: index, %token: index, %experts: index, %topk: index, %scale: f32, %biased: i1, %lg: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
+  %normalization = index.constant 0 : index
+  func.call @llm.routing.sigmoid_select_mode(%tokens, %token, %experts, %topk, %scale, %biased, %normalization, %lg, %bias, %ids, %wts) : (index, index, index, index, f32, i1, index, buffer, buffer, buffer, buffer)
   func.return
 }
 

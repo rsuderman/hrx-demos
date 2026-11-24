@@ -67,6 +67,39 @@ std::string OriginalSpark() {
   return std::string(std::istreambuf_iterator<char>(stream), {});
 }
 
+TEST(TemplateAnalysisTest,
+     NumericEffortMapKeepsNativeOptionsAndRawInputsDistinct) {
+  std::ifstream stream(Root() / "lib/text/inkling2/templates/53a9035f.jinja");
+  ASSERT_TRUE(stream);
+  const std::string source((std::istreambuf_iterator<char>(stream)), {});
+  for (const bool bytecode : {false, true}) {
+    AnalyzedTemplate result;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CompileAndAnalyze(source, "numeric-effort.jinja", {},
+                                  Options(bytecode), &result, &diagnostic))
+        << diagnostic.message;
+    EXPECT_TRUE(result.reasoning.enabled);
+    EXPECT_EQ(result.reasoning.effort_mask, 127);
+    EXPECT_EQ(result.reasoning.default_effort,
+              4); // Unique label for numeric0.9.
+  }
+  for (
+      const auto &[from, to] : std::vector<std::pair<std::string, std::string>>{
+          {"else 0.9 -%}", "else 0.99 -%}"},
+          {"{%- macro emit_thinking_effort() -%}",
+           "{% set effort_map=effort_map %}{%- macro emit_thinking_effort() -%}"}}) {
+    auto changed = source;
+    const auto at = changed.find(from);
+    ASSERT_NE(at, std::string::npos);
+    changed.replace(at, from.size(), to);
+    AnalyzedTemplate result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(CompileAndAnalyze(changed, "unsafe-effort.jinja", {},
+                                   Options(false), &result, &diagnostic));
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
+
 TEST(TemplateAnalysisTest, SharedSourceKeepsModesFreshAndProductsOwned) {
   AnalyzedTemplate owned;
   {

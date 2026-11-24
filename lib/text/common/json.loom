@@ -10,6 +10,214 @@ func.decl @text.range(%text: buffer, %begin: i64, %length: i64) -> (buffer)
 
 func.decl import("json") @compact(%text: buffer) -> (buffer)
 
+func.decl import("json") @members_range(%source: buffer, %begin: i64, %length: i64) -> (buffer, i32, i64)
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buffer)
+
+func.def @text_json.sorted_check(%valid: i1) {
+  %condition = scalar.extui %valid : i1 to i32
+  %diagnostic = buffer.constant utf8("invalid sorted JSON bounds") : buffer
+  func.call @require(%condition, %diagnostic) : (i32, buffer)
+  func.return
+}
+
+func.def @text_json.key_less(%a: buffer, %b: buffer) -> (i1) {
+  %al = buffer.length %a
+  %bl = buffer.length %b
+  %shorter = index.cmp ult, %al, %bl : offset
+  %size = scf.select %shorter, %al, %bl : offset
+  %zero = index.constant 0 : offset
+  %compared = buffer.compare %a[%zero], %b[%zero], %size
+  %zero32 = scalar.constant 0 : i32
+  %less = scalar.cmpi slt, %compared, %zero32 : i32
+  %equal = scalar.cmpi eq, %compared, %zero32 : i32
+  %prefix = scalar.andi %equal, %shorter : i1
+  %result = scalar.ori %less, %prefix : i1
+  func.return %result : i1
+}
+
+func.def @text_json.sort_key(%work: buffer, %records: buffer, %count: index, %i: index) -> (buffer) {
+  %zero = index.constant 0 : offset
+  %rows = buffer.view %records[%zero] : buffer -> view<[%count]x5xi64>
+  %begin = view.load %rows[%i, 0] : view<[%count]x5xi64> -> i64
+  %length = view.load %rows[%i, 1] : view<[%count]x5xi64> -> i64
+  %key = func.call @text.decode(%work, %begin, %length) : (buffer, i64, i64) -> (buffer)
+  func.return %key : buffer
+}
+
+// Reorder complete raw member spans. Child objects in work were already sorted,
+// so copying from the immutable scan source here would undo nested ordering.
+func.def @text_json.sort_object(%work: buffer, %scratch: buffer, %start: offset, %length: offset) {
+  %start64 = index.cast %start : offset to i64
+  %length64 = index.cast %length : offset to i64
+  %records, %kind, %count64 = func.call @members_range(%work, %start64, %length64) : (buffer, i64, i64) -> (buffer, i32, i64)
+  %max = scalar.constant 2147483647 : i64
+  %zero64 = scalar.constant 0 : i64
+  %nonnegative = scalar.cmpi sge, %count64, %zero64 : i64
+  %fits = scalar.cmpi sle, %count64, %max : i64
+  %bounded = scalar.andi %nonnegative, %fits : i1
+  func.call @text_json.sorted_check(%bounded) : (i1)
+  %count = index.cast %count64 : i64 to index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %z = index.constant 0 : offset
+  %byte = index.constant 1 : offset
+  %open = scalar.constant 123 : i32
+  %close = scalar.constant 125 : i32
+  %comma = scalar.constant 44 : i32
+  %rows = buffer.view %records[%z] : buffer -> view<[%count]x5xi64>
+  buffer.store.i8 %open, %scratch[%z]
+  %empty = buffer.constant utf8("") : buffer
+  %finish, %last_key = scf.for %ordinal = [%zero to %count step %one](%written = %byte : offset, %last = %empty : buffer) -> (offset, buffer) {
+    %first = index.cmp eq, %ordinal, %zero : index
+    %missing = scalar.constant -1 : i64
+    %best, %selected_key = scf.for %i = [%zero to %count step %one](%winner = %missing : i64, %winner_key = %empty : buffer) -> (i64, buffer) {
+      %key = func.call @text_json.sort_key(%work, %records, %count, %i) : (buffer, buffer, index, index) -> (buffer)
+      %after = func.call @text_json.key_less(%last, %key) : (buffer, buffer) -> (i1)
+      %eligible = scalar.ori %first, %after : i1
+      %unselected = scalar.cmpi slt, %winner, %zero64 : i64
+      %smaller = func.call @text_json.key_less(%key, %winner_key) : (buffer, buffer) -> (i1)
+      %better = scalar.ori %unselected, %smaller : i1
+      %choose = scalar.andi %eligible, %better : i1
+      %i64 = index.cast %i : index to i64
+      %next_id = scf.select %choose, %i64, %winner : i64
+      %next_key = scf.select %choose, %key, %winner_key : buffer
+      scf.yield %next_id, %next_key : i64, buffer
+    }
+    // Unique object keys are the existing JSON serialization contract.
+    %found = scalar.cmpi sge, %best, %zero64 : i64
+    func.call @text_json.sorted_check(%found) : (i1)
+    %bounded_best = scalar.assume %best [range(%best, 0, 2147483647)] : i64
+    %selected0 = index.cast %bounded_best : i64 to index
+    %selected = index.assume %selected0 [range(%selected0, 0, 2147483647), lt(%selected0, %count)] : index
+    %key_begin64 = view.load %rows[%selected, 0] : view<[%count]x5xi64> -> i64
+    %value_begin64 = view.load %rows[%selected, 2] : view<[%count]x5xi64> -> i64
+    %value_size64 = view.load %rows[%selected, 3] : view<[%count]x5xi64> -> i64
+    %value_kind = view.load %rows[%selected, 4] : view<[%count]x5xi64> -> i64
+    // members_range returned offsets into the validated <=INT32_MAX document.
+    %kb = scalar.assume %key_begin64 [range(%key_begin64, 1, 2147483647)] : i64
+    %vb = scalar.assume %value_begin64 [range(%value_begin64, 0, 2147483647)] : i64
+    %vs = scalar.assume %value_size64 [range(%value_size64, 0, 2147483647)] : i64
+    %key_begin = index.cast %kb : i64 to offset
+    %value_begin = index.cast %vb : i64 to offset
+    %value_size = index.cast %vs : i64 to offset
+    %member_start = index.sub %key_begin, %byte : offset
+    %value_end = index.add %value_begin, %value_size : offset
+    // Native STRING records exclude both quotes; include its closing quote
+    // when copying the complete raw key/colon/value member span.
+    %string_value = scalar.cmpi eq, %value_kind, %zero64 : i64
+    %closing_quote = scf.select %string_value, %byte, %z : offset
+    %member_end = index.add %value_end, %closing_quote : offset
+    %member_bytes = index.sub %member_end, %member_start : offset
+    %at = scf.if %first -> (offset) {
+      scf.yield %written : offset
+    } else {
+      %comma_fits = index.cmp ult, %written, %length : offset
+      func.call @text_json.sorted_check(%comma_fits) : (i1)
+      buffer.store.i8 %comma, %scratch[%written]
+      %next = index.add %written, %byte : offset
+      scf.yield %next : offset
+    }
+    %next_written = index.add %at, %member_bytes : offset
+    %object_end = index.add %start, %length : offset
+    %first_member = index.add %start, %byte : offset
+    %source_begin_fits = index.cmp uge, %member_start, %first_member : offset
+    %source_end_fits = index.cmp ult, %member_end, %object_end : offset
+    %ordered = index.cmp uge, %member_end, %member_start : offset
+    %target_fits = index.cmp ult, %next_written, %length : offset
+    %source_fits = scalar.andi %source_begin_fits, %source_end_fits : i1
+    %copy_fits = scalar.andi %ordered, %target_fits : i1
+    %all_fit = scalar.andi %source_fits, %copy_fits : i1
+    func.call @text_json.sorted_check(%all_fit) : (i1)
+    buffer.copy %work[%member_start], %scratch[%at], %member_bytes
+    scf.yield %next_written, %selected_key : offset, buffer
+  }
+  %close_fits = index.cmp ult, %finish, %length : offset
+  func.call @text_json.sorted_check(%close_fits) : (i1)
+  buffer.store.i8 %close, %scratch[%finish]
+  %total = index.add %finish, %byte : offset
+  %same = index.cmp eq, %total, %length : offset
+  func.call @text_json.sorted_check(%same) : (i1)
+  buffer.copy %scratch[%z], %work[%start], %length
+  func.return
+}
+
+// Iterative postorder sorting keeps array order and imposes no recursive VM
+// frame requirement. Source cursor locations stay stable because reordering
+// preserves raw byte lengths; ordinary dump/quote formatting happens afterward.
+func.def public @text.json_sorted(%document: buffer) -> (buffer) {
+  %source = func.call @compact(%document) : (buffer) -> (buffer)
+  %length = buffer.length %source
+  %maximum = index.constant 2147483647 : offset
+  %fits = index.cmp ule, %length, %maximum : offset
+  func.call @text_json.sorted_check(%fits) : (i1)
+  %work = buffer.alloca<private> align(1) %length : buffer
+  %scratch = buffer.alloca<private> align(1) %length : buffer
+  %entries = index.cast %length : offset to index
+  %z = index.constant 0 : offset
+  %word = index.constant 8 : offset
+  %stack_bytes = index.scale %entries, %word : index, offset -> offset
+  %stack_storage = buffer.alloca<private> align(8) %stack_bytes : buffer
+  %stack = buffer.view %stack_storage[%z] : buffer -> view<[%entries]xi64>
+  %one = index.constant 1 : offset
+  %zero_index = index.constant 0 : index
+  %one_index = index.constant 1 : index
+  %quote = scalar.constant 34 : i32
+  %open = scalar.constant 123 : i32
+  %close = scalar.constant 125 : i32
+  buffer.copy %source[%z], %work[%z], %length
+  %end, %depth = scf.while(%p = %z : offset, %d = %zero_index : index) -> (offset, index) {
+    %more = index.cmp ult, %p, %length : offset
+    scf.condition %more, %p, %d : i1, offset, index
+  } do(%p: offset, %d: index) {
+    %c = buffer.load.i8.u %source[%p]
+    %string = scalar.cmpi eq, %c, %quote : i32
+    %next, %next_depth = scf.if %string -> (offset, index) {
+      %inside = index.add %p, %one : offset
+      %closing = func.call @text_json.string_end(%source, %inside) : (buffer, offset) -> (offset)
+      %after = index.add %closing, %one : offset
+      scf.yield %after, %d : offset, index
+    } else {
+      %object = scalar.cmpi eq, %c, %open : i32
+      %closing = scalar.cmpi eq, %c, %close : i32
+      %new_depth = scf.if %object -> (index) {
+        %space = index.cmp ult, %d, %entries : index
+        func.call @text_json.sorted_check(%space) : (i1)
+        %position = index.cast %p : offset to i64
+        %slot = index.assume %d [range(%d, 0, 2147483647), lt(%d, %entries)] : index
+        view.store %position, %stack[%slot] : i64, view<[%entries]xi64>
+        %next = index.add %d, %one_index : index
+        scf.yield %next : index
+      } else {
+        %result = scf.if %closing -> (index) {
+          %nonempty = index.cmp ugt, %d, %zero_index : index
+          func.call @text_json.sorted_check(%nonempty) : (i1)
+          %prior0 = index.sub %d, %one_index : index
+          %prior = index.assume %prior0 [range(%prior0, 0, 2147483647), lt(%prior0, %entries)] : index
+          %start64 = view.load %stack[%prior] : view<[%entries]xi64> -> i64
+          %bounded_start = scalar.assume %start64 [range(%start64, 0, 2147483647)] : i64
+          %start = index.cast %bounded_start : i64 to offset
+          %through = index.add %p, %one : offset
+          %size = index.sub %through, %start : offset
+          func.call @text_json.sort_object(%work, %scratch, %start, %size) : (buffer, buffer, offset, offset)
+          scf.yield %prior : index
+        } else {
+          scf.yield %d : index
+        }
+        scf.yield %result : index
+      }
+      %after = index.add %p, %one : offset
+      scf.yield %after, %new_depth : offset, index
+    }
+    scf.yield %next, %next_depth : offset, index
+  }
+  %balanced = index.cmp eq, %depth, %zero_index : index
+  func.call @text_json.sorted_check(%balanced) : (i1)
+  func.return %work : buffer
+}
+
 func.decl import("json") @unescape(%source: buffer, %offset: i64, %length: i64, %target: buffer, %target_offset: i64) -> (i64)
 
 global.rodata.def @text_json.hex = bytes("30313233343536373839616263646566")

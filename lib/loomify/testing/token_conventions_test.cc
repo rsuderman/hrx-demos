@@ -85,6 +85,95 @@ const TokenRepair *Repair(const TokenConventions &c, int32_t id) {
       return &r;
   return nullptr;
 }
+TEST(TokenConventions, MessageFramesRemainVisibleAndTerminalStillStops) {
+  Fixture f({"a", "<|message_model|>", "<|content_thinking|>",
+             "<|content_text|>", "<|end_message|>",
+             "<|content_invoke_tool_json|>", "<|content_model_end_sampling|>",
+             "unused-control"},
+            "", {1, 3, 3, 3, 3, 3, 3, 5}, 6);
+  TokenConventions c;
+  ASSERT_TRUE(f.Resolve(&c)) << f.error;
+  for (int i = 1; i <= 5; ++i) {
+    ASSERT_NE(Repair(c, i), nullptr);
+    EXPECT_FALSE(Repair(c, i)->special);
+    EXPECT_FALSE(Has(c.stops, i));
+  }
+  EXPECT_TRUE(Has(c.stops, 6));
+  ASSERT_NE(Repair(c, 7), nullptr);
+  EXPECT_TRUE(Repair(c, 7)->special);
+  for (const bool unused : {false, true}) {
+    Fixture conflict(
+        {"a", "<|message_model|>", "<|content_model_end_sampling|>"}, "",
+        {1, unused ? 5 : 3, 3}, unused ? 2 : 1);
+    EXPECT_FALSE(conflict.Resolve(&c));
+  }
+}
+
+TEST(TokenMaterialization, MessageFrameRepairPreservesIdsAndSkipSpecialDecode) {
+  const std::vector<std::string> pieces{"a",
+                                        "<|message_model|>",
+                                        "<|content_thinking|>",
+                                        "<|content_text|>",
+                                        "<|end_message|>",
+                                        "<|content_model_end_sampling|>",
+                                        "unused-control"};
+  Fixture f(pieces, "", {1, 3, 3, 3, 3, 3, 5}, 5);
+  TokenConventions c;
+  ASSERT_TRUE(f.Resolve(&c)) << f.error;
+  std::string original = R"({"version":"1.0","model":{"type":"BPE","vocab":{)";
+  for (size_t i = 0; i < pieces.size(); ++i) {
+    if (i)
+      original += ',';
+    original += '"' + pieces[i] + "\":" + std::to_string(i);
+  }
+  original += R"(},"merges":[]},"added_tokens":[)";
+  for (size_t i = 1; i < pieces.size(); ++i) {
+    if (i > 1)
+      original += ',';
+    original +=
+        "{\"id\":" + std::to_string(i) + ",\"content\":\"" + pieces[i] +
+        R"(","special":true,"normalized":false,"lstrip":false,"rstrip":false,"single_word":false})";
+  }
+  original += "]}";
+  std::string derived;
+  ASSERT_TRUE(MaterializeTokenizer(original, c, &derived, &f.error)) << f.error;
+  ASSERT_FALSE(derived.empty());
+  std::vector<int32_t> expected;
+  for (const auto &json : {original, derived}) {
+    iree_tokenizer_t *raw = nullptr;
+    ASSERT_TRUE(iree_status_is_ok(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), iree_allocator_system(), &raw)));
+    std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> tokenizer(
+        raw, iree_tokenizer_free);
+    int32_t encoded[64];
+    iree_host_size_t count = 0;
+    const char *text =
+        "a<|message_model|><|content_thinking|>a<|end_message|><|message_model|><|content_text|>a<|end_message|>";
+    ASSERT_TRUE(iree_status_is_ok(iree_tokenizer_encode(
+        raw, iree_make_cstring_view(text), 0,
+        iree_tokenizer_make_token_output(encoded, nullptr, nullptr, 64),
+        iree_allocator_system(), &count)));
+    const std::vector<int32_t> ids(encoded, encoded + count);
+    if (expected.empty())
+      expected = ids;
+    else
+      EXPECT_EQ(ids, expected);
+    if (json == derived) {
+      for (int32_t frame = 1; frame <= 4; ++frame) {
+        const int32_t decode_ids[]{frame, 5, 6};
+        char bytes[256];
+        iree_host_size_t size = 0;
+        ASSERT_TRUE(iree_status_is_ok(iree_tokenizer_decode(
+            raw, iree_tokenizer_make_token_id_list(decode_ids, 3),
+            IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
+            iree_make_mutable_string_view(bytes, sizeof(bytes)),
+            iree_allocator_system(), &size)));
+        EXPECT_EQ(std::string(bytes, size), pieces[frame]);
+      }
+    }
+  }
+}
+
 TEST(TokenConventions, FlintUsesActualIdsAndDoesNotStopAtDeveloperOrThinking) {
   for (const auto &pre : {"flint", "qwen2"}) {
     Fixture f({"a", "<|developer|>", "<|observation|>", "<think>", "<|user|>",

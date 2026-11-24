@@ -252,10 +252,12 @@ public:
     ASSERT_EQ(observed.stages.size(), 2 + request.shapes.size());
     EXPECT_EQ(observed.stages[0].root, epoch);
     EXPECT_EQ(observed.stages[0].tag, t);
-    EXPECT_EQ(observed.stages[1].root, epoch);
+    const auto decode = t > 1 && case_.decode_root ? case_.decode_root : epoch;
+    EXPECT_EQ(observed.stages[1].root, decode);
     EXPECT_EQ(observed.stages[1].tag, 1);
     for (size_t i = 0; i < request.shapes.size(); ++i) {
-      EXPECT_EQ(observed.stages[2 + i].root, epoch);
+      EXPECT_EQ(observed.stages[2 + i].root,
+                request.shapes[i][0] == 1 ? decode : epoch);
       EXPECT_EQ(observed.stages[2 + i].tag, request.shapes[i][0]);
     }
     EXPECT_NE(observed.stages[0].id, observed.stages[1].id);
@@ -354,7 +356,8 @@ void CheckSingleRowStageOrdinals(const OrdinaryPreparationCase &test_case) {
                                         request, &observed, &error))
         << error;
     // Native packing prefers the span-1 sibling for the admitted one row.
-    // Every advertised slot still registers the same token-specialized root.
+    // Every ordinal remains registered; singleton capacities may opt into the
+    // independently expected single-row root.
     context.CheckRecords(request, observed);
   }
 }

@@ -1,0 +1,148 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+template.decl @llm.rmsnorm.unweighted_row(%width: index, %elements: f32, %rows: index, %row: index, %output_origin: offset, %half: i1, %epsilon: f32, %input: buffer, %output: buffer)
+
+target.decl @llm.platform.experts.wave32
+
+kernel.def @llm.inkling2.controller_prepare(%tokens: index) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %two, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %token0 = kernel.workgroup.id<x> : index
+  %token = index.assume %token0 [lt(%token0, %tokens)] : index
+  %part0 = kernel.workgroup.id<y> : index
+  %part = index.assume %part0 [range(%part0, 0, 1)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %width = index.constant 2304 : index
+  %origin = index.constant 0 : offset
+  %row_elements = index.constant 4608 : index
+  %four = index.constant 4 : offset
+  %row0 = index.madd %token, %two, %part : index
+  %row_bytes = index.constant 9216 : offset
+  %output_origin = index.scale %row0, %row_bytes : index, offset -> offset
+  %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %first = index.cmp eq, %part, %zero : index
+    %source = scf.select %first, %input, %message : buffer
+    %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+    %elements = scalar.constant 2304.0 : f32
+    %half = scalar.constant false : i1
+    template.apply<@llm.rmsnorm.unweighted_row>(%width, %elements, %tokens, %token, %output_origin, %half, %epsilon, %source, %output) : (index, f32, index, index, offset, i1, f32, buffer, buffer)
+  } else {
+    %thread = kernel.workitem.id<x> : index
+    %step = index.constant 256 : index
+    %destination = buffer.view %output[%output_origin] : buffer -> view<2304xf32>
+    %z = scalar.constant 0.0 : f32
+    scf.for %c = [%thread to %width step %step] {
+      %column = index.assume %c [range(%c, 0, 2303)] : index
+      view.store %z, %destination[%column] : f32, view<2304xf32>
+    }
+  }
+  kernel.return
+}
+
+// Four output rows per wave; eight lanes cooperate on each F32 dot. The two
+// exact controller shapes use coalesced vector4 weight/input reads.
+kernel.def target(@llm.platform.experts.wave32) @llm.inkling2.controller_project(%tokens: index, %width: index, %columns: index) {
+  %one = index.constant 1 : index
+  %sixteen = index.constant 16 : index
+  %threads = index.constant 128 : index
+  %groups = index.div %columns, %sixteen : index
+  kernel.launch.config workgroups(%groups, %tokens, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %width_arg: index, %columns_arg: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %width = index.assume %width_arg [range(%width_arg, 64, 4608), multiple_of(%width_arg, 32)] : index
+  %columns = index.assume %columns_arg [range(%columns_arg, 64, 2304), multiple_of(%columns_arg, 16)] : index
+  %token0 = kernel.workgroup.id<y> : index
+  %token = index.assume %token0 [lt(%token0, %tokens)] : index
+  %group = kernel.workgroup.id<x> : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 127)] : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %step = index.constant 32 : index
+  %local_row = index.div %thread, %eight : index
+  %lane = index.rem %thread, %eight : index
+  %column0 = index.madd %group, %sixteen, %local_row : index
+  %column = index.assume %column0 [range(%column0, 0, 2303), lt(%column0, %columns)] : index
+  %origin = index.constant 0 : offset
+  %destination = buffer.view %output[%origin] : buffer -> view<[%tokens]x[%columns]xf32>
+  %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  %zero = index.constant 0 : index
+  %writer = index.cmp eq, %lane, %zero : index
+  %value = scf.if %active -> (f32) {
+    %groups = index.div %width, %four : index
+    %source = buffer.view %input[%origin] : buffer -> view<[%tokens]x[%groups]x4xf32>
+    %matrix = buffer.view %weight[%origin] : buffer -> view<[%columns]x[%groups]x4xf32>
+    %z = vector.splatf 0.0 : vector<4xf32>
+    %sum = scf.for %k0 = [%lane to %groups step %eight](%acc = %z : vector<4xf32>) -> (vector<4xf32>) {
+      %k = index.assume %k0 [range(%k0, 0, 1151), lt(%k0, %groups)] : index
+      %x = vector.load %source[%token, %k, 0] : view<[%tokens]x[%groups]x4xf32> -> vector<4xf32>
+      %w = vector.load %matrix[%column, %k, 0] : view<[%columns]x[%groups]x4xf32> -> vector<4xf32>
+      %next = vector.fmaf %x, %w, %acc : vector<4xf32>
+      scf.yield %next : vector<4xf32>
+    }
+    %zero_f32 = scalar.constant 0.0 : f32
+    %partial = vector.reduce<addf> %sum, %zero_f32 : vector<4xf32>, f32
+    %dot = kernel.subgroup.reduce<addf> %partial {cluster_size = 8} : f32
+    scf.yield %dot : f32
+  } else {
+    %z = scalar.constant 0.0 : f32
+    scf.yield %z : f32
+  }
+  scf.if %writer {
+    view.store %value, %destination[%token, %column] : f32, view<[%tokens]x[%columns]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.inkling2.controller_finish(%tokens: index) {
+  %one = index.constant 1 : index
+  %tiles = index.constant 9 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %count: buffer, %input: buffer, %message: buffer, %gain: buffer, %forget: buffer, %output: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %token0 = kernel.workgroup.id<x> : index
+  %token = index.assume %token0 [lt(%token0, %tokens)] : index
+  %block = kernel.workgroup.id<y> : index
+  %thread = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %column0 = index.madd %block, %step, %thread : index
+  %column = index.assume %column0 [range(%column0, 0, 2303)] : index
+  %one = index.constant 1 : index
+  %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
+  %origin = index.constant 0 : offset
+  %destination = buffer.view %output[%origin] : buffer -> view<[%tokens]x2304xf32>
+  %value = scf.if %active -> (f32) {
+    %xv = buffer.view %input[%origin] : buffer -> view<[%tokens]x2304xf32>
+    %mv = buffer.view %message[%origin] : buffer -> view<[%tokens]x2304xf32>
+    %gv = buffer.view %gain[%origin] : buffer -> view<[%tokens]x2304xf32>
+    %fv = buffer.view %forget[%origin] : buffer -> view<[%tokens]x2304xf32>
+    %x = view.load %xv[%token, %column] : view<[%tokens]x2304xf32> -> f32
+    %m = view.load %mv[%token, %column] : view<[%tokens]x2304xf32> -> f32
+    %g0 = view.load %gv[%token, %column] : view<[%tokens]x2304xf32> -> f32
+    %f0 = view.load %fv[%token, %column] : view<[%tokens]x2304xf32> -> f32
+    %g = scalar.tanhf<afn> %g0 : f32
+    %f = scalar.tanhf<afn> %f0 : f32
+    %forgotten = scalar.mulf %f, %x : f32
+    %retained = scalar.subf %x, %forgotten : f32
+    %gained = scalar.mulf %g, %m : f32
+    %controlled = scalar.addf %retained, %gained : f32
+    scf.yield %controlled : f32
+  } else {
+    %z = scalar.constant 0.0 : f32
+    scf.yield %z : f32
+  }
+  view.store %value, %destination[%token, %column] : f32, view<[%tokens]x2304xf32>
+  kernel.return
+}

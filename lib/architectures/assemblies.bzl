@@ -6,6 +6,19 @@ load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly",
 
 ASSEMBLIES = [
     ordinary_assembly(
+        family = "inkling2_loop",
+        reader_symbol = "kInkling2LoopArchitecture",
+        emitter_symbol = "EmitInkling2Loop",
+        resource_stem = "Inkling2Loop",
+        specialized_decode = True,
+        publication = "eos",
+        context_limit = 4096,
+        required_operations = ["kScaledF16ProjectionV1"],
+        unsupported = "Inkling supports one ordinary greedy text span; no media, checkpoints or speculative stages",
+        architecture_srcs = ["//lib/architectures/inkling2_loop:model.loom"],
+        implementation_srcs = ["//lib/programs/inkling2:implementation_sources"],
+    ),
+    ordinary_assembly(
         family = "smollm3",
         resource_stem = "SmolLm3",
         reader_symbol = "kSmolLm3Architecture",

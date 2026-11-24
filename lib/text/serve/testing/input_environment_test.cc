@@ -9,6 +9,8 @@
 #include "gtest/gtest.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -541,6 +543,149 @@ TEST_P(InputEnvironmentTest, ConditionalFunctionAliasKeepsArgumentProjection) {
     EXPECT_FALSE(error.empty());
   }
   EXPECT_EQ(adapted_arguments(Render(request(R"("{\"x\":1}")"))), "{\"x\":1}");
+}
+
+TEST_P(InputEnvironmentTest, AdaptationCaptureRetainsEffectsAndLocalScope) {
+  const std::string source =
+      "{% set flag=true %}{% set ns=namespace(n=0) %}"
+      "{% macro keep(v) %}{% set ns.n=ns.n+1 %}{{ v }}{% endmacro %}"
+      "{% set unused %}{% set flag=false %}{% set ns.n=ns.n+1 %}"
+      "{% set ignored=keep('inside') %}buffered text{% endset %}"
+      "{% for item in items if keep(item) %}{% endfor %}"
+      "{% for m in messages %}{% if m.role=='assistant' %}<A>{{ m.content }}"
+      "{% for c in m.tool_calls %}<call>{\"name\":{{ c.function.name|tojson }},\"arguments\":"
+      "{% if ns.n==5 and flag %}"
+      "{% for k,v in c.function.arguments.items() %}{% endfor %}"
+      "{{ c.function.arguments|tojson }}"
+      "{% else %}{{ c.function.arguments }}{% endif %}}"
+      "</call>{% endfor %}</A>{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}<A>{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "capture-projection.jinja", {},
+                                &analysis, &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate selector;
+  ASSERT_TRUE(CompileTemplateSelector(
+      source, "capture-projection.jinja", analysis.adaptation_selector_template,
+      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+      << diagnostic.message;
+  PrepareAdapters(analysis, selector, {}, {});
+  const auto result = Render(
+      R"({"items":["a","","b"],"messages":[{"role":"assistant","content":"","tool_calls":[{"function":{"name":"f","arguments":"{\"x\":1}"}}]}]})");
+  const auto messages = Field(result, "messages");
+  ASSERT_TRUE(messages);
+  const auto rows = Elements(*messages);
+  ASSERT_EQ(rows.size(), 1u);
+  const auto calls = Field(rows[0], "tool_calls");
+  ASSERT_TRUE(calls);
+  const auto entries = Elements(*calls);
+  ASSERT_EQ(entries.size(), 1u);
+  EXPECT_EQ(Arguments(entries[0]), R"({"x":1})");
+}
+
+TEST_P(InputEnvironmentTest, AdaptationKeepsNeededCaptureAndItsErrors) {
+  const std::string source =
+      "{% set policy %}{% if fail %}{{ raise_exception('policy failure') }}"
+      "{% endif %}mapping{% endset %}"
+      "{% for m in messages %}{% if m.role=='assistant' %}<A>{{ m.content }}"
+      "{% for c in m.tool_calls %}<call>{\"name\":{{ c.function.name|tojson }},\"arguments\":"
+      "{% if policy=='mapping' %}"
+      "{% for k,v in c.function.arguments.items() %}{% endfor %}"
+      "{{ c.function.arguments|tojson }}"
+      "{% else %}{{ c.function.arguments }}{% endif %}}"
+      "</call>{% endfor %}</A>{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}<A>{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "captured-policy.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate selector;
+  ASSERT_TRUE(CompileTemplateSelector(
+      source, "captured-policy.jinja", analysis.adaptation_selector_template,
+      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+      << diagnostic.message;
+  PrepareAdapters(analysis, selector, {}, {});
+  const std::string request =
+      R"({"messages":[{"role":"assistant","content":"","tool_calls":[{"function":{"name":"f","arguments":"{\"x\":1}"}}]}],"fail":false})";
+  const auto valid = Render(request);
+  EXPECT_FALSE(valid.empty());
+  auto rejected = request;
+  rejected.replace(rejected.find("false"), 5, "true");
+  std::string output = "preserved", error;
+  EXPECT_FALSE(prepared_->Render(rejected, &output, &error));
+  EXPECT_EQ(output, "preserved");
+  EXPECT_NE(error.find("policy failure"), std::string::npos);
+  EXPECT_EQ(Render(request), valid);
+}
+
+TEST_P(InputEnvironmentTest, OriginalInklingArgumentsReplayThroughAdapter) {
+  const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
+                    Required("TEST_WORKSPACE");
+  std::ifstream file(root / "lib/text/inkling2/templates/53a9035f.jinja");
+  ASSERT_TRUE(file.is_open());
+  const std::string source((std::istreambuf_iterator<char>(file)), {});
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "inkling-original.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate selector;
+  ASSERT_TRUE(CompileTemplateSelector(
+      source, "inkling-original.jinja", analysis.adaptation_selector_template,
+      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+      << diagnostic.message;
+  PrepareAdapters(analysis, selector, {}, {});
+  const std::string request =
+      R"({"messages":[{"role":"user","content":"Multiply."},{"role":"assistant","content":null,"reasoning_content":"Call multiply.","tool_calls":[{"id":"call_2_0","type":"function","function":{"name":"multiply","arguments":"{\"a\":17,\"b\":19}"}}]},{"role":"tool","tool_call_id":"call_2_0","name":"multiply","content":"323"}],"tools":[],"model_options":{"reasoning_effort":"none"}})";
+  const auto result = Render(request);
+  const auto messages = Field(result, "messages");
+  ASSERT_TRUE(messages);
+  const auto rows = Elements(*messages);
+  ASSERT_EQ(rows.size(), 3u);
+  const auto calls = Field(rows[1], "tool_calls");
+  ASSERT_TRUE(calls);
+  const auto entries = Elements(*calls);
+  ASSERT_EQ(entries.size(), 1u);
+  EXPECT_EQ(Arguments(entries[0]), R"({"a":17,"b":19})");
+  EXPECT_EQ(Field(rows[1], "reasoning_content"), "Call multiply.");
+  EXPECT_EQ(Field(rows[2], "content"), "323");
+  GeneratedTemplate renderer;
+  ASSERT_TRUE(
+      CompileTemplate(source, "inkling-original.jinja", &renderer, &diagnostic))
+      << diagnostic.message;
+  std::unique_ptr<PreparedTemplate> original;
+  std::string output = "preserved", error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(renderer, root.string(),
+                                        Required("TEST_TMPDIR"), GetParam(),
+                                        &original, &error))
+      << error;
+  EXPECT_FALSE(original->Render(request, &output, &error));
+  EXPECT_EQ(output, "preserved");
+  EXPECT_NE(error.find("canonicalize upstream"), std::string::npos);
+  ASSERT_TRUE(original->Render(result, &output, &error)) << error;
+  EXPECT_EQ(
+      output,
+      "<|message_system|><|content_text|>Thinking effort level: 0<|end_message|>"
+      "<|message_user|><|content_text|>Multiply.<|end_message|>"
+      "<|message_model|><|content_thinking|>Call multiply.<|end_message|>"
+      "<|message_model|>multiply<|content_invoke_tool_json|>"
+      "{\"name\":\"multiply\",\"args\":{\"a\":17,\"b\":19}}<|end_message|>"
+      "<|content_model_end_sampling|>"
+      "<|message_tool|>multiply<|content_text|>323<|end_message|>");
+  for (const char *bad : {R"("not-json")", R"("[]")", R"("null")", "{}"}) {
+    const std::string invalid =
+        "{\"messages\":[{\"role\":\"assistant\",\"content\":null,"
+        "\"tool_calls\":[{\"function\":{\"name\":\"multiply\",\"arguments\":" +
+        std::string(bad) + "}}]}]}";
+    output = "preserved";
+    EXPECT_FALSE(prepared_->Render(invalid, &output, &error)) << bad;
+    EXPECT_EQ(output, "preserved");
+  }
+  EXPECT_EQ(Render(request), result);
+  EXPECT_FALSE(
+      Render(R"({"messages":[{"role":"user","content":"Hi"}]})").empty());
 }
 
 TEST_P(InputEnvironmentTest,

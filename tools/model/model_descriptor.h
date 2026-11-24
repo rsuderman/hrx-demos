@@ -136,6 +136,27 @@ struct Qwen4ExpDescriptor {
   uint64_t logical_vocabulary_size = 0;
 };
 
+// Physical layer facts. Repeated loop passes share these weights, not state.
+struct Inkling2Descriptor {
+  uint64_t padded_vocabulary_size = 0;
+  uint64_t relative_width = 0;
+  uint64_t relative_extent = 0;
+  uint64_t convolution_taps = 0;
+  uint64_t residual_block_layers = 0;
+  uint64_t loop_start = 0;
+  uint64_t loop_end = 0;
+  uint64_t loop_passes = 0;
+  uint64_t loop_gate_rank = 0;
+  uint64_t log_scale_floor = 0;
+  double qk_clip = 0;
+  double relative_clip = 0;
+  double log_scale_alpha = 0;
+  double expert_weights_scale = 0;
+  double situ_beta = 0;
+  double situ_linear_beta = 0;
+  double final_logit_softcap = 0;
+};
+
 struct ModelDescriptor {
   std::string family;
   // Source facts retained even when the selected assembly admits text only.
@@ -165,6 +186,7 @@ struct ModelDescriptor {
   std::optional<RoutedExpertsDescriptor> routed_experts;
   std::optional<DecisionDescriptor> decision;
   std::optional<Qwen4ExpDescriptor> qwen4exp;
+  std::optional<Inkling2Descriptor> inkling2;
   bool output_tied_to_embedding = false;
   std::vector<TensorBinding> globals;
   std::vector<LayerDescriptor> layers;

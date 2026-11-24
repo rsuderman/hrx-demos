@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -22,6 +23,7 @@ enum class KnownKind {
   Unknown,
   String,
   Integer,
+  Floating,
   Boolean,
   None,
   Undefined,
@@ -312,6 +314,32 @@ private:
     return {Literal(text), I64(1), known, false,
             known == KnownKind::Integer ? I64(scalar) : std::string{}};
   }
+  Value FloatingLiteral(std::string_view text) {
+    double value = 0;
+    const auto parsed =
+        std::from_chars(text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc{} || !std::isfinite(value)) {
+      Fail(0, "floating literal must be finite binary64");
+      return Undefined();
+    }
+    // Python repr uses fixed notation in [1e-4,1e16), and always retains
+    // floating identity for integral values, including signed zero.
+    const auto magnitude = std::abs(value);
+    const auto style = magnitude == 0 || (magnitude >= 1e-4 && magnitude < 1e16)
+                           ? std::chars_format::fixed
+                           : std::chars_format::scientific;
+    char bytes[512];
+    const auto formatted =
+        std::to_chars(bytes, bytes + sizeof(bytes), value, style);
+    if (formatted.ec != std::errc{}) {
+      Fail(0, "cannot format finite floating literal");
+      return Undefined();
+    }
+    std::string spelling(bytes, formatted.ptr);
+    if (spelling.find_first_of(".eE") == std::string::npos)
+      spelling += ".0";
+    return {Literal(spelling), I64(1), KnownKind::Floating};
+  }
   std::string Call(const std::string &name,
                    const std::vector<std::string> &arguments,
                    const std::vector<std::string> &types,
@@ -513,6 +541,7 @@ private:
     case Expr::Kind::Name:
     case Expr::Kind::String:
     case Expr::Kind::Integer:
+    case Expr::Kind::Floating:
     case Expr::Kind::Boolean:
     case Expr::Kind::None:
     case Expr::Kind::Undefined:
@@ -1104,6 +1133,8 @@ private:
       return String(expr.text);
     case Kind::Integer:
       return IntegerLiteral(expr.text);
+    case Kind::Floating:
+      return FloatingLiteral(expr.text);
     case Kind::Boolean:
       return Boolean(Bool(expr.text == "true" || expr.text == "True"));
     case Kind::None:
@@ -1111,6 +1142,10 @@ private:
     case Kind::Undefined:
       return Undefined();
     case Kind::Unary: {
+      if (expr.args[0].kind == Kind::Floating &&
+          (expr.text == "+" || expr.text == "-"))
+        return FloatingLiteral(expr.text == "-" ? "-" + expr.args[0].text
+                                                : expr.args[0].text);
       if (expr.args[0].kind == Kind::Integer &&
           (expr.text == "+" || expr.text == "-")) {
         const auto &integer = expr.args[0].text;
@@ -1120,6 +1155,14 @@ private:
       const auto value = Expression(expr.args[0], state);
       if (expr.text == "not")
         return Boolean(Not(Truth(value)));
+      if (value.known == KnownKind::Floating && expr.text == "+")
+        return value;
+      if (value.known == KnownKind::Floating && expr.text == "-") {
+        auto result = Pair("jinja.floating_negate", {Data(value), value.kind},
+                           {"buffer", "i64"});
+        result.known = KnownKind::Floating;
+        return result;
+      }
       if (expr.text == "+")
         return Integer(ToInteger(value));
       if (expr.text == "-") {
@@ -1198,6 +1241,16 @@ private:
       const std::map<std::string, std::string> predicates = {
           {"<", "slt"}, {"<=", "sle"}, {">", "sgt"}, {">=", "sge"}};
       const auto predicate = predicates.find(expr.text);
+      if (predicate != predicates.end() &&
+          (left.known == KnownKind::Floating ||
+           right.known == KnownKind::Floating)) {
+        const std::map<std::string, int64_t> modes{
+            {"<", 0}, {"<=", 1}, {">", 2}, {">=", 3}};
+        return Boolean(Call("jinja.floating_order",
+                            {Data(left), left.kind, Data(right), right.kind,
+                             I64(modes.at(expr.text))},
+                            {"buffer", "i64", "buffer", "i64", "i64"}, "i1"));
+      }
       if (predicate != predicates.end())
         return Boolean(
             Compare(predicate->second, ToInteger(left), ToInteger(right)));
@@ -1524,6 +1577,17 @@ private:
       return Undefined();
     }
     const auto value = Expression(expr.args[0], state);
+    if (expr.text == "float") {
+      if (expr.args.size() != 1) {
+        Fail(expr.offset,
+             "float supports no arguments and finite numeric/boolean inputs");
+        return Undefined();
+      }
+      auto result = Pair("jinja.floating_value", {Data(value), value.kind},
+                         {"buffer", "i64"});
+      result.known = KnownKind::Floating;
+      return result;
+    }
     if (expr.text == "lower" || expr.text == "upper") {
       if (expr.args.size() != 1 ||
           std::any_of(expr.keywords.begin(), expr.keywords.end(),
@@ -1554,15 +1618,18 @@ private:
       return result;
     }
     if (expr.text == "dictsort") {
-      if (expr.args.size() != 1 || items_expression_ != &expr) {
+      bool sensitive = false;
+      if (!internal::DictSortCase(expr, &sensitive) ||
+          items_expression_ != &expr) {
         Fail(
             expr.offset,
-            "dictsort supports no arguments and immediate loop consumption only");
+            "dictsort supports literal case_sensitive and immediate loop consumption only");
         return Undefined();
       }
       uses_collections_ = true;
       return TupleResult(
-          Pair("jinja.dictsort", {Data(value), value.kind}, {"buffer", "i64"}),
+          Pair(sensitive ? "jinja.dictsort_sensitive" : "jinja.dictsort",
+               {Data(value), value.kind}, {"buffer", "i64"}),
           value);
     }
     if (expr.text == "min") {
@@ -1685,13 +1752,15 @@ private:
       return {ToString(value), I64(0), KnownKind::String};
     if (expr.text == "tojson") {
       int64_t indent = -1;
-      if (!internal::ToJsonIndent(expr, &indent)) {
+      bool sort_keys = false;
+      if (!internal::ToJsonIndent(expr, &indent, &sort_keys)) {
         Fail(expr.offset,
              "tojson supports literal indent=2/4 or supported separators, "
              "optionally with ensure_ascii=False");
         return Undefined();
       }
-      return {Call("jinja.tojson", {Data(value), value.kind, I64(indent)},
+      return {Call(sort_keys ? "jinja.tojson_sorted" : "jinja.tojson",
+                   {Data(value), value.kind, I64(indent)},
                    {"buffer", "i64", "i64"}, "buffer"),
               I64(0), KnownKind::String};
     }

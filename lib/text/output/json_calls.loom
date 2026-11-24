@@ -754,3 +754,67 @@ func.def public @output_json.parse_call_notation(%schemas: buffer, %response: bu
   }
   func.return %result : buffer
 }
+
+// The source repeats a declared raw name in the JSON envelope. Keep that
+// identity check outside the ordinary JSON parser and reuse its admission,
+// argument-wire and schema rules for each complete call.
+func.def public @output_json.parse_named_json_calls(%schemas: buffer, %response: buffer, %open: buffer, %boundary: buffer, %close: buffer, %name_key: buffer, %arguments_key: buffer) -> (buffer) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : offset
+  %size = buffer.length %response
+  %open_size = buffer.length %open
+  %close_size = buffer.length %close
+  %false = scalar.constant false : i1
+  %empty = buffer.constant utf8("") : buffer
+  %list_open = global.load @output_json.list_open : buffer
+  %list_close = global.load @output_json.list_close : buffer
+  %comma = global.load @output_json.comma : buffer
+  %end, %records, %any = scf.while(%p = %zero : offset, %records = %list_open : buffer, %any = %false : i1) -> (offset, buffer, i1) {
+    %start = func.call @output_json.find(%response, %p, %open) : (buffer, offset, buffer) -> (offset)
+    %found = index.cmp ult, %start, %size : offset
+    scf.condition %found, %start, %records, %any : i1, offset, buffer, i1
+  } do(%start: offset, %records: buffer, %any: i1) {
+    %name_begin = index.add %start, %open_size : offset
+    %outer, %begin, %schema, %known = func.call @output_json.notation_name(%schemas, %false, %response, %name_begin, %boundary) : (buffer, i1, buffer, offset, buffer) -> (buffer, offset, buffer, i1)
+    %next, %new_records, %new_any = scf.if %known -> (offset, buffer, i1) {
+      %stop = func.call @output_json.find_close(%response, %begin, %close) : (buffer, offset, buffer) -> (offset)
+      %complete = index.cmp ult, %stop, %size : offset
+      %next, %joined, %has = scf.if %complete -> (offset, buffer, i1) {
+        %body = func.call @text.slice(%response, %begin, %stop) : (buffer, offset, offset) -> (buffer)
+        func.call @output_schema.admit_mapping(%body) : (buffer)
+        %inner, %present = func.call @text.string(%body, %name_key) : (buffer, buffer) -> (buffer, i1)
+        %same = func.call @text.equal(%outer, %inner) : (buffer, buffer) -> (i1)
+        %arguments, %argument_kind, %has_arguments = func.call @text.lookup(%body, %arguments_key) : (buffer, buffer) -> (buffer, i64, i1)
+        %object = scalar.constant 2 : i64
+        %is_object = scalar.cmpi eq, %argument_kind, %object : i64
+        %valid_arguments = scalar.andi %has_arguments, %is_object : i1
+        %valid_name = scalar.andi %present, %same : i1
+        %valid = scalar.andi %valid_name, %valid_arguments : i1
+        func.call @text.output_check(%valid) : (i1)
+        %normalized = func.call @text.join8(%open, %body, %close, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+        %parsed = func.call @output_json.parse_json_calls(%schemas, %normalized, %open, %close, %name_key, %arguments_key, %false) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
+        %length = buffer.length %parsed
+        %last = index.sub %length, %one : offset
+        %record = func.call @text.slice(%parsed, %one, %last) : (buffer, offset, offset) -> (buffer)
+        %separator = scf.select %any, %comma, %empty : buffer
+        %joined = func.call @text.join8(%records, %separator, %record, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+        %next = index.add %stop, %close_size : offset
+        %true = scalar.constant true : i1
+        scf.yield %next, %joined, %true : offset, buffer, i1
+      } else {
+        scf.yield %size, %records, %any : offset, buffer, i1
+      }
+      scf.yield %next, %joined, %has : offset, buffer, i1
+    } else {
+      // A complete unknown/ambiguous name is invalid. An incomplete final
+      // envelope is ignored by the same policy as ordinary JSON envelopes.
+      %stop = func.call @output_json.find(%response, %name_begin, %close) : (buffer, offset, buffer) -> (offset)
+      %incomplete = index.cmp eq, %stop, %size : offset
+      func.call @text.output_check(%incomplete) : (i1)
+      scf.yield %size, %records, %any : offset, buffer, i1
+    }
+    scf.yield %next, %new_records, %new_any : offset, buffer, i1
+  }
+  %result = func.call @text.join8(%records, %list_close, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  func.return %result : buffer
+}
