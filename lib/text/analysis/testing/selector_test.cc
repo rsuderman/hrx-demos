@@ -207,9 +207,10 @@ TEST(TemplateSelectorTest,
       << diagnostic.message;
   Template adaptation_ast;
   ASSERT_TRUE(ParseTemplate(adaptation_source, &adaptation_ast, &diagnostic));
-  ASSERT_TRUE(CompileTemplateSelector(adaptation_source, "adaptation.jinja",
-                                      adaptation_ast, &adaptation, &diagnostic,
-                                      TemplateSelectorKind::Adaptation))
+  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  ASSERT_TRUE(CompileTemplateSelector(
+      adaptation_source, "adaptation.jinja", adaptation_ast, &adaptation,
+      &diagnostic, TemplateSelectorKind::Adaptation, &workers))
       << diagnostic.message;
   Template recipe_ast;
   ASSERT_TRUE(ParseTemplate(recipe_source, &recipe_ast, &diagnostic));
@@ -238,7 +239,10 @@ func.def public @test.renderer_and_selector(%environment: buffer) -> (i64, i64) 
   %recipe_flag = scalar.extui %recipe_matches : i1 to i32
   func.call @require(%recipe_flag, %diagnostic) : (i32, buffer)
   %id, %mode = func.call @jinja.select_format(%environment) : (buffer) -> (i64, i64)
-  %adaptation, %unused = func.call @jinja.select_adaptation(%environment) : (buffer) -> (i64, i64)
+  %empty = buffer.constant utf8("{}") : buffer
+  %ordinal = scalar.constant 0 : i64
+  %absent = scalar.constant false : i1
+  %adaptation, %unused = func.call @jinja.select_adaptation(%environment, %empty, %ordinal, %empty, %ordinal, %absent) : (buffer, buffer, i64, buffer, i64, i1) -> (i64, i64)
   %total = scalar.addi %id, %adaptation : i64
   func.return %total, %mode : i64, i64
 }
@@ -332,9 +336,10 @@ TEST(TemplateSelectorTest, AdaptationCannotReturnParserStartupState) {
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
   GeneratedTemplate generated{"kept", "kept", {}};
-  EXPECT_FALSE(CompileTemplateSelector(source, "adaptation.jinja", ast,
-                                       &generated, &diagnostic,
-                                       TemplateSelectorKind::Adaptation));
+  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  EXPECT_FALSE(CompileTemplateSelector(
+      source, "adaptation.jinja", ast, &generated, &diagnostic,
+      TemplateSelectorKind::Adaptation, &workers));
   EXPECT_EQ(generated.source, "kept");
   EXPECT_NE(diagnostic.message.find("adaptation"), std::string::npos);
 }

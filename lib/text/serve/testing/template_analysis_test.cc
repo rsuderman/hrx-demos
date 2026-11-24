@@ -143,13 +143,12 @@ TEST(TemplateAnalysisTest, SharedSourceKeepsModesFreshAndProductsOwned) {
       GeneratedTemplate before, after, separate;
       auto compile = [&](const TextFormatAnalysis &analysis,
                          GeneratedTemplate *out) {
-        return CompileTemplateSelector(
-            source, "shared.jinja",
-            adaptation ? analysis.adaptation_selector_template
-                       : analysis.selector_template,
-            out, &diagnostic,
-            adaptation ? TemplateSelectorKind::Adaptation
-                       : TemplateSelectorKind::Format);
+        return adaptation
+                   ? CompileAdaptationSelector(source, "shared.jinja", analysis,
+                                               out, &diagnostic)
+                   : CompileTemplateSelector(source, "shared.jinja",
+                                             analysis.selector_template, out,
+                                             &diagnostic);
       };
       ASSERT_TRUE(compile(first, &before)) << diagnostic.message;
       ASSERT_TRUE(compile(repeated, &after)) << diagnostic.message;
@@ -225,7 +224,9 @@ TEST(TemplateAnalysisTest, SharedSourceKeepsModesFreshAndProductsOwned) {
     EXPECT_EQ(format.assistant_header, "<turn>assistant:");
     EXPECT_EQ(format.frame_suffix, "</turn>");
     EXPECT_EQ(mode, 0);
-    ASSERT_TRUE(adaptation->SelectFormat(environment, &id, &mode, &error))
+    ASSERT_TRUE(adaptation->SelectAdaptation(
+        environment, R"({"role":"user","content":"U"})", 0, "", 0, false, &id,
+        &mode, &error))
         << error;
     EXPECT_EQ(id, 0);
     EXPECT_EQ(mode, 0);

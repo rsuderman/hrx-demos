@@ -12,10 +12,68 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace hrx::jinja {
 namespace {
+
+constexpr std::string_view kMacroPrefix = "jinja.fragment.";
+
+// Substitute only explicitly owned symbol tokens, never bytes in string
+// literals or comments. This is private-name relocation, not Loom parsing.
+std::string RewriteSymbols(std::string_view source,
+                           const std::map<std::string, std::string> &renames) {
+  std::string result;
+  for (size_t i = 0; i < source.size();) {
+    const auto begin = i;
+    if (source[i] == '"' || source[i] == '\'') {
+      const auto quote = source[i++];
+      while (i < source.size()) {
+        const auto c = source[i++];
+        if (c == '\\' && i < source.size())
+          ++i;
+        else if (c == quote)
+          break;
+      }
+    } else if (source.substr(i, 2) == "//") {
+      while (i < source.size() && source[i] != '\n')
+        ++i;
+    } else if (source.substr(i, 2) == "/*") {
+      i += 2;
+      while (i < source.size() && source.substr(i, 2) != "*/")
+        ++i;
+      i = std::min(i + 2, source.size());
+    } else if (source[i] == '@') {
+      ++i;
+      while (i < source.size()) {
+        const auto c = static_cast<unsigned char>(source[i]);
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$' ||
+              c >= 128))
+          break;
+        ++i;
+      }
+      const auto found =
+          renames.find(std::string(source.substr(begin + 1, i - begin - 1)));
+      if (found != renames.end()) {
+        result += '@' + found->second;
+        continue;
+      }
+    } else {
+      ++i;
+    }
+    result.append(source.substr(begin, i - begin));
+  }
+  return result;
+}
+
+std::string FragmentSource(const GeneratedMacroFragment &fragment) {
+  std::map<std::string, std::string> names;
+  for (const auto &symbol : fragment.symbols)
+    names.emplace(std::string(kMacroPrefix) + symbol, fragment.prefix + symbol);
+  return RewriteSymbols(fragment.source, names);
+}
 
 // Values use native JSON kinds with decoded string data and an explicit
 // Undefined kind. The helper functions operate on values, never syntax nodes.
@@ -48,6 +106,8 @@ struct Value {
   // Exact immutable root storage only; fresh region/macro values drop facts.
   std::string parsed_members;
   std::string parsed_count;
+  // Optional direct call index: native scalar is usable only when present.
+  std::string native_integer_present;
 };
 KnownKind MergeKind(const Value &a, const Value &b) {
   return a.known == b.known ? a.known : KnownKind::Unknown;
@@ -95,14 +155,23 @@ public:
            LoweringProduct product = LoweringProduct::Renderer,
            std::string_view symbol_suffix = {},
            std::string_view entrypoint = {},
-           std::string_view symbol_prefix = {})
+           std::string_view symbol_prefix = {},
+           const AdaptationWorkerBindings *workers = nullptr)
       : source_(source), diagnostic_(diagnostic),
         selector_(product == LoweringProduct::IntegerPair), product_(product),
         symbol_suffix_(symbol_suffix), pair_entrypoint_(entrypoint),
-        pair_symbol_prefix_(symbol_prefix) {}
+        pair_symbol_prefix_(symbol_prefix), worker_bindings_(workers) {}
 
   bool Run(const Template &ast, GeneratedTemplate *out) {
     State state;
+    if (worker_bindings_) {
+      std::set<std::string> unique;
+      for (const auto &name : worker_bindings_->names)
+        if (name.empty() || !unique.insert(name).second) {
+          Fail(0, "adaptation worker bindings must be distinct nonempty names");
+          return false;
+        }
+    }
     GatherMacros(ast.body, true);
     for (const auto &[name, node] : macros_)
       for (const auto &parameter : node->parameters)
@@ -125,8 +194,12 @@ public:
     if (failed_)
       return false;
     const std::string entrypoint = EntryPoint();
-    Line("func.def public @" + entrypoint + "(%environment: buffer) -> (" +
-         (selector_ ? "i64, i64" : "buffer") + ") {");
+    Line(
+        "func.def public @" + entrypoint + "(%environment: buffer" +
+        (worker_bindings_
+             ? ", %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1"
+             : "") +
+        ") -> (" + (selector_ ? "i64, i64" : "buffer") + ") {");
     ++indent_;
     environment_ = {"%environment", I64(2), KnownKind::Mapping};
     // The explicit environment ABI is a JSON object, not an arbitrary JSON
@@ -143,6 +216,12 @@ public:
     Require(is_object, Literal("template environment must be a JSON object"));
     environment_.parsed_members = records;
     environment_.parsed_count = count;
+    if (worker_bindings_) {
+      BindWorker(0, "%message");
+      BindWorker(1, "%message_index");
+      BindWorker(2, "%call", "%has_call");
+      BindWorker(3, "%call_index", "%has_call");
+    }
     state.output = Literal("");
     GatherNamespaces(ast.body);
     for (const auto &[id, target] : namespace_targets_) {
@@ -170,17 +249,48 @@ public:
     }
     --indent_;
     Line("}");
-    for (const auto &[name, node] : macros_)
-      EmitMacro(*node);
+    GeneratedTemplate result;
+    if (!macros_.empty()) {
+      std::ostringstream entry_body;
+      body_.swap(entry_body);
+      auto entry_literals = std::move(literals_);
+      literals_.clear();
+      auto entry_external_values = std::move(external_values_);
+      external_values_.clear();
+      const auto entry_next = next_;
+      next_ = 0;
+      canonical_macros_ = true;
+      for (const auto &[name, node] : macros_)
+        EmitMacro(*node);
+      canonical_macros_ = false;
+      GeneratedMacroFragment fragment;
+      fragment.prefix = SymbolPrefix();
+      fragment.identity = MacroIdentity();
+      for (const auto &[name, node] : macros_)
+        fragment.symbols.push_back("macro." + name);
+      for (const auto &[bytes, name] : literals_) {
+        internal::AppendBufferLiteral(name, bytes, &fragment.source);
+        fragment.symbols.push_back(name.substr(kMacroPrefix.size()));
+      }
+      fragment.source += body_.str();
+      body_.swap(entry_body);
+      literals_ = std::move(entry_literals);
+      external_values_ = std::move(entry_external_values);
+      next_ = entry_next;
+      result.macro_fragments.push_back(std::move(fragment));
+    }
     if (failed_)
       return false;
-    GeneratedTemplate result;
     for (const auto &[bytes, name] : literals_)
       internal::AppendBufferLiteral(name, bytes, &result.source);
     for (const auto &[name, declaration] : declarations_)
       result.source += declaration + "\n";
     result.source += body_.str();
+    for (const auto &fragment : result.macro_fragments)
+      result.source += FragmentSource(fragment);
     result.entrypoint = entrypoint;
+    if (worker_bindings_)
+      result.adaptation_workers = worker_bindings_->names;
     result.helper_requirements = {"lib/text/common/strings.loom",
                                   "lib/text/common/json.loom",
                                   "lib/text/common/jinja.loom"};
@@ -227,17 +337,56 @@ private:
       protected_bindings_.insert(name);
   }
   void UseExternal(const Value &value) {
-    const auto found = external_values_.find(value.data);
+    const auto found = external_values_.find(
+        value.data.empty() ? value.native_integer : value.data);
     if (found != external_values_.end())
       RecordExternal(found->second);
   }
   Value External(const std::string &name, bool used) {
-    auto value = Get(environment_, Literal(name));
-    external_values_[value.data] = name;
+    if (WorkerIndex(name) != 4 && !worker_values_.count(name)) {
+      Fail(0, "missing adaptation worker capture: " + name);
+      return Undefined();
+    }
+    auto value = worker_values_.count(name) ? worker_values_.at(name)
+                                            : Get(environment_, Literal(name));
+    external_values_[value.data.empty() ? value.native_integer : value.data] =
+        name;
     if (used)
       RecordExternal(name);
     return value;
   }
+  size_t WorkerIndex(const std::string &name) const {
+    if (!worker_bindings_)
+      return 4;
+    const auto &names = worker_bindings_->names;
+    return std::find(names.begin(), names.end(), name) - names.begin();
+  }
+  void BindWorker(size_t role, const std::string &value,
+                  const std::string &present = {}) {
+    Value bound;
+    if (role == 0)
+      bound = {value, I64(2), KnownKind::Mapping};
+    else if (role == 1)
+      bound = Integer(value);
+    else {
+      const auto yes = I64(role == 2 ? 2 : 1), no = I64(7), kind = Fresh();
+      Line(kind + " = scf.select " + present + ", " + yes + ", " + no +
+           " : i64");
+      bound = {role == 2 ? value : std::string{}, kind};
+      if (role == 2) {
+        const auto data = Fresh(), empty = Literal("");
+        Line(data + " = scf.select " + present + ", " + value + ", " + empty +
+             " : buffer");
+        bound.data = data;
+      }
+      if (role == 3) {
+        bound.native_integer = value;
+        bound.native_integer_present = present;
+      }
+    }
+    worker_values_[worker_bindings_->names[role]] = std::move(bound);
+  }
+
   std::string EntryPoint() const {
     switch (product_) {
     case LoweringProduct::Renderer:
@@ -250,6 +399,8 @@ private:
     return "";
   }
   std::string SymbolPrefix() const {
+    if (canonical_macros_)
+      return std::string(kMacroPrefix);
     switch (product_) {
     case LoweringProduct::Renderer:
       return "jinja.";
@@ -296,7 +447,8 @@ private:
   std::string Literal(std::string_view bytes) {
     auto found = literals_.find(std::string(bytes));
     if (found == literals_.end()) {
-      const auto name = std::string(SymbolPrefix()) + "literal." +
+      const auto name = std::string(SymbolPrefix()) +
+                        (in_macro_ ? "macro_literal." : "literal.") +
                         std::to_string(literals_.size());
       found = literals_.emplace(std::string(bytes), name).first;
     }
@@ -417,13 +569,36 @@ private:
   std::string Data(const Value &value) {
     if (!value.data.empty())
       return value.data;
-    return Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
+    if (value.native_integer_present.empty())
+      return Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
+    const auto result = Fresh();
+    Line(result + " = scf.if " + value.native_integer_present +
+         " -> (buffer) {");
+    ++indent_;
+    const auto text =
+        Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
+    Line("scf.yield " + text + " : buffer");
+    --indent_;
+    Line("} else {");
+    ++indent_;
+    const auto empty = Literal("");
+    Line("scf.yield " + empty + " : buffer");
+    --indent_;
+    Line("}");
+    return result;
   }
   std::string Truth(Value value) {
     if (!value.native_predicate.empty())
       return value.native_predicate;
-    if (!value.native_integer.empty())
-      return Compare("ne", value.native_integer, I64(0));
+    if (!value.native_integer.empty()) {
+      const auto nonzero = Compare("ne", value.native_integer, I64(0));
+      if (value.native_integer_present.empty())
+        return nonzero;
+      const auto truth = Fresh();
+      Line(truth + " = scalar.andi " + value.native_integer_present + ", " +
+           nonzero + " : i1");
+      return truth;
+    }
     return Call("jinja.truth", {Data(value), value.kind}, {"buffer", "i64"},
                 "i1");
   }
@@ -434,8 +609,12 @@ private:
                 "buffer");
   }
   std::string ToInteger(Value value) {
-    if (!value.native_integer.empty())
+    if (!value.native_integer.empty()) {
+      if (!value.native_integer_present.empty())
+        Require(value.native_integer_present,
+                Literal("cannot convert Undefined to integer"));
       return value.native_integer;
+    }
     return Call("jinja.tointeger", {Data(value), value.kind}, {"buffer", "i64"},
                 "i64");
   }
@@ -877,6 +1056,8 @@ private:
     for (const auto &parameter : macro.parameters)
       names.erase(parameter);
     for (const auto &used : names) {
+      if (WorkerIndex(used) != 4)
+        capture.workers.insert(used);
       if (module_names_.count(used))
         capture.values.insert(used);
       if (module_bindings_.count(used))
@@ -893,10 +1074,11 @@ private:
       changed = false;
       for (auto &[name, capture] : macro_captures_) {
         const auto before = capture.values.size() + capture.namespaces.size() +
-                            capture.effects.size();
+                            capture.effects.size() + capture.workers.size();
         for (const auto &callee : macro_calls_[name]) {
           const auto &child = macro_captures_.at(callee);
           capture.values.insert(child.values.begin(), child.values.end());
+          capture.workers.insert(child.workers.begin(), child.workers.end());
           capture.namespaces.insert(child.namespaces.begin(),
                                     child.namespaces.end());
           capture.effects.insert(child.effects.begin(), child.effects.end());
@@ -908,7 +1090,8 @@ private:
           capture.effects.insert(capture.namespaces.begin(),
                                  capture.namespaces.end());
         changed |= before != capture.values.size() + capture.namespaces.size() +
-                                 capture.effects.size();
+                                 capture.effects.size() +
+                                 capture.workers.size();
       }
     } while (changed);
   }
@@ -1039,7 +1222,8 @@ private:
              a.native_integer == b.native_integer &&
              a.native_predicate == b.native_predicate &&
              a.parsed_members == b.parsed_members &&
-             a.parsed_count == b.parsed_count;
+             a.parsed_count == b.parsed_count &&
+             a.native_integer_present == b.native_integer_present;
     };
     const auto same = [&](const State::Namespace &a,
                           const State::Namespace &b) {
@@ -1264,8 +1448,10 @@ private:
                "tuple-derived addition is outside the supported list domain");
           return Undefined();
         }
-        if (left.known == KnownKind::Integer &&
-            right.known == KnownKind::Integer)
+        if ((left.known == KnownKind::Integer ||
+             !left.native_integer.empty()) &&
+            (right.known == KnownKind::Integer ||
+             !right.native_integer.empty()))
           return Integer(Call("jinja.add_integer",
                               {ToInteger(left), ToInteger(right)},
                               {"i64", "i64"}, "i64"));
@@ -1295,6 +1481,30 @@ private:
                             {ToInteger(left), ToInteger(right)}, {"i64", "i64"},
                             "i64"));
       if (expr.text == "==" || expr.text == "!=") {
+        // Direct ordinals retain native integers, including an explicit
+        // Undefined presence bit for an absent current call. No text is needed
+        // to compare two proven signed integers (or two absent values).
+        if (!left.native_integer.empty() && !right.native_integer.empty()) {
+          auto equal = Compare("eq", left.native_integer, right.native_integer);
+          if (!left.native_integer_present.empty() ||
+              !right.native_integer_present.empty()) {
+            const auto a = left.native_integer_present.empty()
+                               ? Bool(true)
+                               : left.native_integer_present;
+            const auto b = right.native_integer_present.empty()
+                               ? Bool(true)
+                               : right.native_integer_present;
+            const auto both = Fresh(), numeric = Fresh(), absent = Fresh(),
+                       result = Fresh();
+            Line(both + " = scalar.andi " + a + ", " + b + " : i1");
+            Line(numeric + " = scalar.andi " + both + ", " + equal + " : i1");
+            const auto na = Not(a), nb = Not(b);
+            Line(absent + " = scalar.andi " + na + ", " + nb + " : i1");
+            Line(result + " = scalar.ori " + numeric + ", " + absent + " : i1");
+            equal = result;
+          }
+          return Boolean(expr.text == "!=" ? Not(equal) : equal);
+        }
         auto equal = Call("jinja.equal",
                           {Data(left), left.kind, Data(right), right.kind},
                           {"buffer", "i64", "buffer", "i64"}, "i1");
@@ -1849,6 +2059,35 @@ private:
     return result;
   }
 
+  std::string MacroIdentity() const {
+    std::ostringstream identity;
+    identity << source_.size() << ':' << source_;
+    const auto names = [&](const char *label, const auto &values) {
+      identity << '\n' << label << ':';
+      for (const auto &value : values)
+        identity << value << ',';
+    };
+    for (const auto &[name, node] : macros_) {
+      identity << "\nmacro:" << name;
+      const auto &capture = macro_captures_.at(name);
+      names("values", capture.values);
+      names("workers", capture.workers);
+      names("namespaces", capture.namespaces);
+      names("effects", capture.effects);
+      names("locals", capture.local_namespaces);
+      names("closed", capture.closed_local_roots);
+      names("calls", macro_calls_.at(name));
+      auto ids = capture.namespaces;
+      ids.insert(capture.local_namespaces.begin(),
+                 capture.local_namespaces.end());
+      for (const auto id : ids) {
+        identity << "\nslot:" << id << ':' << namespace_targets_.at(id);
+        names("fields", namespace_fields_.at(id));
+      }
+    }
+    return identity.str();
+  }
+
   std::string MacroSymbol(const std::string &name) {
     return std::string(SymbolPrefix()) + "macro." + name;
   }
@@ -1929,6 +2168,17 @@ private:
       arguments.insert(arguments.end(), {Data(value), value.kind});
       types.insert(types.end(), {"buffer", "i64"});
     }
+    for (const auto &name : captures.workers) {
+      const auto role = WorkerIndex(name);
+      const auto &worker = worker_values_.at(name);
+      arguments.push_back(role % 2 == 0 ? worker.data : worker.native_integer);
+      types.push_back(role % 2 == 0 ? "buffer" : "i64");
+      if (role >= 2) {
+        arguments.push_back(role == 2 ? Compare("ne", worker.kind, I64(7))
+                                      : worker.native_integer_present);
+        types.push_back("i1");
+      }
+    }
     NamespaceValues(NamespaceSubset(state, captures.namespaces), &arguments,
                     &types);
     const auto output = Fresh();
@@ -1953,6 +2203,8 @@ private:
     state.module_frame = false;
     state.bindings = module_bindings_;
     auto saved_environment = environment_;
+    auto saved_workers = worker_values_;
+    worker_values_.clear();
     auto saved_loops = std::move(loops_);
     loops_.clear();
     in_macro_ = true;
@@ -1977,6 +2229,15 @@ private:
       if (!state.locals.count(capture))
         state.locals[capture] = value;
     }
+    std::vector<std::tuple<size_t, std::string, std::string>> worker_parameters;
+    for (const auto &name : captures.workers) {
+      const auto role = WorkerIndex(name);
+      const auto value = Fresh(), present = role >= 2 ? Fresh() : std::string{};
+      arguments.push_back(value + (role % 2 == 0 ? ": buffer" : ": i64"));
+      if (role >= 2)
+        arguments.push_back(present + ": i1");
+      worker_parameters.emplace_back(role, value, present);
+    }
     std::vector<std::string> result_types{"buffer"};
     for (const auto id : captures.namespaces) {
       auto &object = state.namespaces[id];
@@ -1998,6 +2259,8 @@ private:
          ") -> (" + Join(result_types) + ") {");
     ++indent_;
     environment_ = {"%environment", I64(2), KnownKind::Mapping};
+    for (const auto &[role, value, present] : worker_parameters)
+      BindWorker(role, value, present);
     state.output = Literal("");
     for (const auto id : captures.local_namespaces)
       if (!state.namespaces.count(id)) {
@@ -2031,6 +2294,7 @@ private:
     --indent_;
     Line("}");
     environment_ = saved_environment;
+    worker_values_ = std::move(saved_workers);
     loops_ = std::move(saved_loops);
     in_macro_ = false;
     current_macro_.clear();
@@ -2362,7 +2626,7 @@ private:
                                ? Call("jinja.range_integer",
                                       {Data(argument), argument.kind},
                                       {"buffer", "i64"}, "i64")
-                               : argument.native_integer);
+                               : ToInteger(argument));
       range_start = integers.size() == 1 ? I64(0) : integers[0];
       const auto stop = integers.size() == 1 ? integers[0] : integers[1];
       range_step = integers.size() == 3 ? integers[2] : I64(1);
@@ -2690,6 +2954,8 @@ private:
   std::string symbol_suffix_;
   std::string pair_entrypoint_;
   std::string pair_symbol_prefix_;
+  const AdaptationWorkerBindings *worker_bindings_ = nullptr;
+  std::map<std::string, Value> worker_values_;
   bool failed_ = false;
   bool uses_casing_ = false;
   bool uses_collections_ = false;
@@ -2704,7 +2970,7 @@ private:
   std::map<std::string, const Node *> macros_;
   std::map<std::string, std::set<std::string>> macro_calls_;
   struct MacroCaptures {
-    std::set<std::string> values, closed_local_roots;
+    std::set<std::string> values, closed_local_roots, workers;
     std::set<size_t> namespaces, effects, local_namespaces;
     bool may_write = false;
   };
@@ -2716,6 +2982,7 @@ private:
            std::pair<std::set<std::string>, std::set<std::string>>>
       closed_region_roots_;
   bool in_macro_ = false;
+  bool canonical_macros_ = false;
   std::string current_macro_;
   std::set<std::string> called_macros_, external_bindings_, protected_bindings_;
   std::map<std::string, std::set<std::string>> macro_external_bindings_,
@@ -2906,14 +3173,14 @@ bool CompileTemplateIntegerPair(std::string_view original_source,
                                 const Template &slice,
                                 std::string_view entrypoint,
                                 std::string_view symbol_prefix,
-                                GeneratedTemplate *out,
-                                Diagnostic *diagnostic) {
+                                GeneratedTemplate *out, Diagnostic *diagnostic,
+                                const AdaptationWorkerBindings *workers) {
   Diagnostic error;
   GeneratedTemplate result;
   if (!out) {
     error.message = "template integer-pair compilation needs an output slot";
   } else if (Lowering(original_source, &error, LoweringProduct::IntegerPair, {},
-                      entrypoint, symbol_prefix)
+                      entrypoint, symbol_prefix, workers)
                  .Run(slice, &result)) {
     *out = std::move(result);
     if (diagnostic)
@@ -2965,8 +3232,42 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
   } else {
     result.entrypoint = std::string(entrypoint);
     std::map<std::string, std::string> declarations;
+    std::map<std::pair<std::string, std::string>, size_t> fragments;
     for (const auto &part : parts) {
-      std::istringstream source(part.source);
+      if (part.entrypoint == entrypoint)
+        result.adaptation_workers = part.adaptation_workers;
+      auto part_source = part.source;
+      std::map<std::string, std::string> renames;
+      for (const auto &fragment : part.macro_fragments) {
+        const auto concrete = FragmentSource(fragment);
+        const auto at = part_source.find(concrete);
+        if (concrete.empty() || at == std::string::npos ||
+            part_source.find(concrete, at + concrete.size()) !=
+                std::string::npos) {
+          error.message = "invalid compiler-owned macro fragment source";
+          break;
+        }
+        const auto key = std::make_pair(fragment.identity, fragment.source);
+        const auto [found, inserted] =
+            fragments.emplace(key, result.macro_fragments.size());
+        if (inserted) {
+          result.macro_fragments.push_back(fragment);
+        } else {
+          const auto &retained = result.macro_fragments[found->second];
+          if (fragment.symbols != retained.symbols) {
+            error.message = "conflicting compiler-owned macro fragment symbols";
+            break;
+          }
+          part_source.erase(at, concrete.size());
+          for (const auto &symbol : fragment.symbols)
+            renames.emplace(fragment.prefix + symbol, retained.prefix + symbol);
+        }
+      }
+      if (!error.message.empty())
+        break;
+      part_source = RewriteSymbols(part_source, renames);
+      std::istringstream source(part_source);
+
       std::string line;
       while (std::getline(source, line)) {
         if (line.rfind("func.decl ", 0) == 0) {

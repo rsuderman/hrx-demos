@@ -3,6 +3,7 @@
 // Test-only native SDK consumer. Generated code, its real helper closure and
 // serialized SOURCE/bytecode all execute here; Jinja itself runs independently.
 #include "lib/jinja/compiler.h"
+#include "lib/jinja/parser.h"
 #include "lib/jinja/native/template_runner.h"
 #include "iree/base/internal/json.h"
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
@@ -936,6 +937,161 @@ TEST_P(JinjaExecutionTest, RegionYieldsMaterializeNativeValuesInsideTheirArms) {
   EXPECT_EQ(output, "9223372036854775807|3|5");
   ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"flag":false})", &output)));
   EXPECT_EQ(output, "9223372036854775807|4|6");
+}
+
+GeneratedTemplate MacroRecipe(std::string_view source, std::string_view suffix,
+                              const Template *slice = nullptr) {
+  Template ast;
+  Diagnostic diagnostic;
+  GeneratedTemplate generated;
+  if (!slice) {
+    EXPECT_TRUE(ParseTemplate(source, &ast, &diagnostic)) << diagnostic.message;
+    slice = &ast;
+  }
+  EXPECT_TRUE(CompileTemplateRenderer(source, "macro-fragment.jinja", *slice,
+                                      &generated, &diagnostic, suffix))
+      << diagnostic.message;
+  return generated;
+}
+
+GeneratedTemplate JoinMacroProducts(const std::vector<GeneratedTemplate> &parts,
+                                    const std::vector<std::string> &entries) {
+  GeneratedTemplate wrapper;
+  wrapper.entrypoint = "test.shared_macros";
+  wrapper.source =
+      "func.def public @test.shared_macros(%environment: buffer) -> (buffer) {\n";
+  for (size_t i = 0; i < entries.size(); ++i) {
+    wrapper.source += "  %part" + std::to_string(i) + " = func.call @" +
+                      entries[i] + "(%environment) : (buffer) -> (buffer)\n";
+    if (i)
+      wrapper.source +=
+          "  %joined" + std::to_string(i) + " = func.call @jinja.join(%" +
+          (i == 1 ? "part0" : "joined" + std::to_string(i - 1)) + ", %part" +
+          std::to_string(i) + ") : (buffer, buffer) -> (buffer)\n";
+  }
+  wrapper.source += "  func.return %joined" +
+                    std::to_string(entries.size() - 1) + " : buffer\n}\n";
+  auto products = parts;
+  products.push_back(wrapper);
+  GeneratedTemplate result;
+  Diagnostic diagnostic;
+  EXPECT_TRUE(CombineGeneratedTemplates(products, wrapper.entrypoint, &result,
+                                        &diagnostic))
+      << diagnostic.message;
+  return result;
+}
+
+TEST_P(JinjaExecutionTest,
+       EquivalentClosedMacroGroupsShareAcrossNestedProducts) {
+  const std::string source =
+      "{% set state=namespace(value=0) %}"
+      "{% macro bump(suffix='é') %}{% set state.value=state.value+1 %}"
+      "{{ suffix }}:{{ state.value }};{% endmacro %}"
+      "{% macro render(n=1) %}{% if n > 0 %}{{ bump() }}"
+      "{{ render(n-1) }}{% endif %}{% endmacro %}{{ render(2) }}";
+  auto first = MacroRecipe(source, "_a");
+  auto second = MacroRecipe(source, "_b");
+  auto third = MacroRecipe(source, "_c");
+  ASSERT_EQ(first.macro_fragments.size(), 1u);
+  ASSERT_EQ(second.macro_fragments.size(), 1u);
+  EXPECT_EQ(first.macro_fragments[0].source, second.macro_fragments[0].source);
+  second.source += R"(
+// @jinja.recipe_b.macro.render must not change in comments either.
+func.def @test.macro_symbol_text(%unused: buffer) -> (buffer) {
+  %text = buffer.constant utf8("@jinja.recipe_b.macro.render") : buffer
+  func.return %text : buffer
+}
+)";
+  GeneratedTemplate pair;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CombineGeneratedTemplates({first, second}, first.entrypoint,
+                                        &pair, &diagnostic))
+      << diagnostic.message;
+  ASSERT_EQ(pair.macro_fragments.size(), 1u);
+  auto combined = JoinMacroProducts(
+      {pair, third}, {first.entrypoint, second.entrypoint, third.entrypoint,
+                      "test.macro_symbol_text"});
+  ASSERT_EQ(combined.macro_fragments.size(), 1u);
+  EXPECT_NE(combined.source.find("func.def @jinja.recipe_a.macro.render("),
+            std::string::npos);
+  EXPECT_EQ(combined.source.find("func.def @jinja.recipe_b.macro.render("),
+            std::string::npos);
+  EXPECT_EQ(combined.source.find("func.def @jinja.recipe_c.macro.render("),
+            std::string::npos);
+  EXPECT_NE(combined.source.find(R"(utf8("@jinja.recipe_b.macro.render"))"),
+            std::string::npos);
+  EXPECT_NE(
+      combined.source.find("// @jinja.recipe_b.macro.render must not change"),
+      std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "é:1;é:2;é:1;é:2;é:1;é:2;@jinja.recipe_b.macro.render");
+}
+
+TEST_P(JinjaExecutionTest, MacroSharingKeepsDifferentCaptureContractsSeparate) {
+  auto first = MacroRecipe(
+      "{% set captured='A' %}{% macro show() %}{{ captured }}{% endmacro %}"
+      "{{ show() }}",
+      "_a");
+  auto second = MacroRecipe(
+      "{% set other='B' %}{% macro show() %}{{ other }}{% endmacro %}"
+      "{{ show() }}",
+      "_b");
+  ASSERT_EQ(first.macro_fragments.size(), 1u);
+  ASSERT_EQ(second.macro_fragments.size(), 1u);
+  // Generic lowered parameter use alone does not prove lexical equivalence.
+  EXPECT_EQ(first.macro_fragments[0].source, second.macro_fragments[0].source);
+  EXPECT_NE(first.macro_fragments[0].identity,
+            second.macro_fragments[0].identity);
+  auto combined =
+      JoinMacroProducts({first, second}, {first.entrypoint, second.entrypoint});
+  ASSERT_EQ(combined.macro_fragments.size(), 2u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "AB");
+}
+
+TEST_P(JinjaExecutionTest, MacroSharingComparesActualDerivedBodyAndLiterals) {
+  const std::string source = "{% macro show() %}A{% endmacro %}{{ show() }}";
+  auto first = MacroRecipe(source, "_a");
+  Template changed;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &changed, &diagnostic));
+  changed.body[0].body[0].text = "B";
+  auto second = MacroRecipe(source, "_b", &changed);
+  ASSERT_EQ(first.macro_fragments.size(), 1u);
+  ASSERT_EQ(second.macro_fragments.size(), 1u);
+  EXPECT_EQ(first.macro_fragments[0].identity,
+            second.macro_fragments[0].identity);
+  EXPECT_NE(first.macro_fragments[0].source, second.macro_fragments[0].source);
+  auto combined =
+      JoinMacroProducts({first, second}, {first.entrypoint, second.entrypoint});
+  ASSERT_EQ(combined.macro_fragments.size(), 2u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "AB");
+}
+
+TEST(JinjaCompilerTest, MacroSharingRejectsStaleMetadataWithoutPublishing) {
+  auto generated =
+      MacroRecipe("{% macro show() %}A{% endmacro %}{{ show() }}", "_a");
+  const auto at = generated.source.find("func.def @jinja.recipe_a.macro.show(");
+  ASSERT_NE(at, std::string::npos);
+  generated.source.erase(at, 1);
+  GeneratedTemplate output;
+  output.source = "preserved";
+  Diagnostic diagnostic;
+  EXPECT_FALSE(CombineGeneratedTemplates({generated}, generated.entrypoint,
+                                         &output, &diagnostic));
+  EXPECT_EQ(output.source, "preserved");
+  EXPECT_NE(diagnostic.message.find("macro fragment source"),
+            std::string::npos);
 }
 
 TEST(JinjaCompilerTest, CompilesUnicodeCaseFilters) {

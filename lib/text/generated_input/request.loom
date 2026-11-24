@@ -26,11 +26,7 @@ func.decl @text.input_set_member(%object: buffer, %key: buffer, %value: buffer) 
 
 func.decl @text.input_project_message(%message: buffer) -> (buffer)
 
-func.decl @jinja.integer(%value: i64) -> (buffer)
-
-func.decl @jinja.select_adaptation(%environment: buffer) -> (i64, i64)
-
-func.decl @text.request_worker_names() -> (buffer, buffer, buffer, buffer)
+func.decl @jinja.select_adaptation(%environment: buffer, %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1) -> (i64, i64)
 
 func.decl @text.template_globals() -> (buffer)
 
@@ -270,70 +266,8 @@ func.def @request_env.append(%body: buffer, %value: buffer, %first: i1) -> (buff
   func.return %result : buffer
 }
 
-// Drop all worker aliases first, then install only the actual current message
-// and call. A user kwarg can never impersonate an absent current-call binding.
-func.def @request_env.worker(%base: buffer, %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1) -> (buffer) {
-  %message_key, %message_index_key, %call_key, %call_index_key = func.call @text.request_worker_names() : () -> (buffer, buffer, buffer, buffer)
-  %records, %kind, %count_value = func.call @members(%base) : (buffer) -> (buffer, i32, i64)
-  %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
-  %count = index.cast %bounded : i64 to index
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %object = buffer.constant utf8("{}") : buffer
-  %clean = scf.for %i = [%zero to %count step %one](%prior = %object : buffer) -> (buffer) {
-    %ordinal = index.cast %i : index to i64
-    %key, %value, %type = func.call @text.input_member(%base, %records, %count_value, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
-    %a = func.call @text.equal(%key, %message_key) : (buffer, buffer) -> (i1)
-    %b = func.call @text.equal(%key, %message_index_key) : (buffer, buffer) -> (i1)
-    %c = func.call @text.equal(%key, %call_key) : (buffer, buffer) -> (i1)
-    %d = func.call @text.equal(%key, %call_index_key) : (buffer, buffer) -> (i1)
-    %ab = scalar.ori %a, %b : i1
-    %cd = scalar.ori %c, %d : i1
-    %worker_binding = scalar.ori %ab, %cd : i1
-    %next = scf.if %worker_binding -> (buffer) {
-      scf.yield %prior : buffer
-    } else {
-      %updated = func.call @text.input_set_member(%prior, %key, %value) : (buffer, buffer, buffer) -> (buffer)
-      scf.yield %updated : buffer
-    }
-    scf.yield %next : buffer
-  }
-  // The emitter guarantees distinct worker names. All four aliases were
-  // removed above, so append the current bindings without reparsing the object.
-  // Keep the clean loop's last-wins duplicate handling for ordinary base keys.
-  %empty = buffer.constant utf8("") : buffer
-  %comma = buffer.constant utf8(",") : buffer
-  %colon = buffer.constant utf8(":") : buffer
-  %close = buffer.constant utf8("}") : buffer
-  %size = buffer.length %clean
-  %one_offset = index.constant 1 : offset
-  %two_offset = index.constant 2 : offset
-  %body_size = index.sub %size, %one_offset : offset
-  %body_length = index.cast %body_size : offset to i64
-  %zero64 = scalar.constant 0 : i64
-  %body = func.call @text.range(%clean, %zero64, %body_length) : (buffer, i64, i64) -> (buffer)
-  %has_members = index.cmp ugt, %size, %two_offset : offset
-  %separator = scf.select %has_members, %comma, %empty : buffer
-  %message_name = func.call @text.json_quote(%message_key) : (buffer) -> (buffer)
-  %message_index_name = func.call @text.json_quote(%message_index_key) : (buffer) -> (buffer)
-  %message_ordinal = func.call @jinja.integer(%message_index) : (i64) -> (buffer)
-  %message_fields = func.call @text.join8(%message_name, %colon, %message, %comma, %message_index_name, %colon, %message_ordinal, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
-  %call_fields = scf.if %has_call -> (buffer) {
-    %call_name = func.call @text.json_quote(%call_key) : (buffer) -> (buffer)
-    %call_index_name = func.call @text.json_quote(%call_index_key) : (buffer) -> (buffer)
-    %call_ordinal = func.call @jinja.integer(%call_index) : (i64) -> (buffer)
-    %fields = func.call @text.join8(%comma, %call_name, %colon, %call, %comma, %call_index_name, %colon, %call_ordinal) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
-    scf.yield %fields : buffer
-  } else {
-    scf.yield %empty : buffer
-  }
-  %result = func.call @text.join8(%body, %separator, %message_fields, %call_fields, %close, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
-  func.return %result : buffer
-}
-
 func.def @request_env.projection(%base: buffer, %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1) -> (i1, i1) {
-  %worker = func.call @request_env.worker(%base, %message, %message_index, %call, %call_index, %has_call) : (buffer, buffer, i64, buffer, i64, i1) -> (buffer)
-  %mask, %mode = func.call @jinja.select_adaptation(%worker) : (buffer) -> (i64, i64)
+  %mask, %mode = func.call @jinja.select_adaptation(%base, %message, %message_index, %call, %call_index, %has_call) : (buffer, buffer, i64, buffer, i64, i1) -> (i64, i64)
   %zero = scalar.constant 0 : i64
   // Fixed compiler representation bits: MappingArguments=1, ArgumentStrings=2,
   // OriginalContent=4. These are not source/model-specific route identifiers.

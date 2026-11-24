@@ -10,6 +10,8 @@
 
 namespace hrx::text::analysis {
 
+struct TextFormatAnalysis;
+
 enum class TemplateSelectorKind { Format, Adaptation };
 
 // Lowers an analyzer-owned request-only AST slice using the language compiler's
@@ -18,13 +20,24 @@ enum class TemplateSelectorKind { Format, Adaptation };
 // startup_mode is CONTENT=0, REASONING_OPEN=1 or REASONING_MAY_OPEN=2. An
 // adaptation selector instead returns [adaptation_route, 0]. Loops may compute
 // dependencies but cannot emit a selection. Macro output remains ordinary
-// source computation. The generated entrypoint takes one environment buffer
-// and returns two i64 values. Failure preserves *out.
+// source computation. Format entrypoints take one environment buffer;
+// adaptation entrypoints require worker names and take
+// base/message/index/call/index/presence. Both return two i64 values. Failure
+// preserves *out.
 bool CompileTemplateSelector(
     std::string_view original_source, std::string_view source_name,
     const jinja::Template &selector_slice, jinja::GeneratedTemplate *out,
     jinja::Diagnostic *diagnostic,
-    TemplateSelectorKind kind = TemplateSelectorKind::Format);
+    TemplateSelectorKind kind = TemplateSelectorKind::Format,
+    const jinja::AdaptationWorkerBindings *workers = nullptr);
+
+// Adaptation uses the analyzer's four protected names and six direct operands.
+// Format selectors retain their one-environment entrypoint.
+bool CompileAdaptationSelector(std::string_view original_source,
+                               std::string_view source_name,
+                               const TextFormatAnalysis &analysis,
+                               jinja::GeneratedTemplate *out,
+                               jinja::Diagnostic *diagnostic);
 
 } // namespace hrx::text::analysis
 #endif // HRX_SOLUTIONS_LIB_TEXT_ANALYSIS_SELECTOR_H_

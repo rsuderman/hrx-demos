@@ -191,35 +191,21 @@ func.decl @text.adapt_tools(%base: buffer) -> (buffer, i1)
         << error;
   }
 
-  void PrepareWorker(bool has_call) {
-    auto program = Program(0, false, false, "{}", "[]");
-    program.helper_requirements.push_back("lib/text/common/jinja.loom");
-    program.source = R"(
-func.decl @request_env.worker(%base: buffer, %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1) -> (buffer)
-func.def public @text.request_worker_names() -> (buffer, buffer, buffer, buffer) {
-  %message = buffer.constant utf8("m\"é") : buffer
-  %message_index = buffer.constant utf8("mi") : buffer
-  %call = buffer.constant utf8("c") : buffer
-  %call_index = buffer.constant utf8("ci") : buffer
-  func.return %message, %message_index, %call, %call_index : buffer, buffer, buffer, buffer
-}
-func.def public @test.request_environment(%base: buffer) -> (buffer) {
-  %message = buffer.constant utf8("{\"content\":\"\\u00e9\"}") : buffer
-  %call = buffer.constant utf8("{\"arguments\":null}") : buffer
-  %message_index = scalar.constant 7 : i64
-  %call_index = scalar.constant 3 : i64
-  %has_call = scalar.constant )" +
-                     std::string(has_call ? "true" : "false") + R"( : i1
-  %result = func.call @request_env.worker(%base, %message, %message_index, %call, %call_index, %has_call) : (buffer, buffer, i64, buffer, i64, i1) -> (buffer)
-  func.return %result : buffer
-}
-)";
+  void PrepareDirect(std::string_view source, TextFormatAnalysis analysis) {
+    Diagnostic diagnostic;
+    ASSERT_TRUE(ParseTemplate(source, &analysis.adaptation_selector_template,
+                              &diagnostic));
+    GeneratedTemplate selector;
+    ASSERT_TRUE(CompileAdaptationSelector(source, "direct-worker.jinja",
+                                          analysis, &selector, &diagnostic))
+        << diagnostic.message;
     const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
                        Required("TEST_WORKSPACE"))
                           .string();
     std::string error;
-    ASSERT_TRUE(PreparedTemplate::Prepare(
-        program, root, Required("TEST_TMPDIR"), GetParam(), &prepared_, &error))
+    ASSERT_TRUE(PreparedTemplate::Prepare(selector, root,
+                                          Required("TEST_TMPDIR"), GetParam(),
+                                          &prepared_, &error))
         << error;
   }
 
@@ -390,9 +376,8 @@ TEST_P(InputEnvironmentTest, EmitsAdaptersFromActualAnalyzedSourceAndBindings) {
                                 &analysis, &diagnostic))
       << diagnostic.message;
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(
-      source, "plain-binding.jinja", analysis.adaptation_selector_template,
-      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+  ASSERT_TRUE(CompileAdaptationSelector(source, "plain-binding.jinja", analysis,
+                                        &selector, &diagnostic))
       << diagnostic.message;
   PrepareAdapters(analysis, selector, globals, {"eos_token"});
   const auto result = Render(
@@ -444,9 +429,10 @@ TEST_P(InputEnvironmentTest,
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(selector_source, &ast, &diagnostic));
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(selector_source, "adapter-consumer.jinja",
-                                      ast, &selector, &diagnostic,
-                                      TemplateSelectorKind::Adaptation))
+  analysis.adaptation_selector_template = ast;
+  ASSERT_TRUE(CompileAdaptationSelector(selector_source,
+                                        "adapter-consumer.jinja", analysis,
+                                        &selector, &diagnostic))
       << diagnostic.message;
   PrepareAdapters(analysis, selector, {}, {}, true);
   const std::string request =
@@ -504,9 +490,8 @@ TEST_P(InputEnvironmentTest, ConditionalFunctionAliasKeepsArgumentProjection) {
                                 &diagnostic))
       << diagnostic.message;
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(
-      source, "function-alias.jinja", analysis.adaptation_selector_template,
-      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+  ASSERT_TRUE(CompileAdaptationSelector(source, "function-alias.jinja",
+                                        analysis, &selector, &diagnostic))
       << diagnostic.message;
   PrepareAdapters(analysis, selector, {}, {});
   auto request = [](std::string_view arguments) {
@@ -566,9 +551,8 @@ TEST_P(InputEnvironmentTest, AdaptationCaptureRetainsEffectsAndLocalScope) {
                                 &analysis, &diagnostic))
       << diagnostic.message;
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(
-      source, "capture-projection.jinja", analysis.adaptation_selector_template,
-      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+  ASSERT_TRUE(CompileAdaptationSelector(source, "capture-projection.jinja",
+                                        analysis, &selector, &diagnostic))
       << diagnostic.message;
   PrepareAdapters(analysis, selector, {}, {});
   const auto result = Render(
@@ -602,9 +586,8 @@ TEST_P(InputEnvironmentTest, AdaptationKeepsNeededCaptureAndItsErrors) {
                                 &diagnostic))
       << diagnostic.message;
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(
-      source, "captured-policy.jinja", analysis.adaptation_selector_template,
-      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+  ASSERT_TRUE(CompileAdaptationSelector(source, "captured-policy.jinja",
+                                        analysis, &selector, &diagnostic))
       << diagnostic.message;
   PrepareAdapters(analysis, selector, {}, {});
   const std::string request =
@@ -632,9 +615,8 @@ TEST_P(InputEnvironmentTest, OriginalInklingArgumentsReplayThroughAdapter) {
                                 &diagnostic))
       << diagnostic.message;
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(
-      source, "inkling-original.jinja", analysis.adaptation_selector_template,
-      &selector, &diagnostic, TemplateSelectorKind::Adaptation))
+  ASSERT_TRUE(CompileAdaptationSelector(source, "inkling-original.jinja",
+                                        analysis, &selector, &diagnostic))
       << diagnostic.message;
   PrepareAdapters(analysis, selector, {}, {});
   const std::string request =
@@ -696,9 +678,9 @@ TEST_P(InputEnvironmentTest,
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(source, "mapping-contract.jinja", ast,
-                                      &selector, &diagnostic,
-                                      TemplateSelectorKind::Adaptation))
+  analysis.adaptation_selector_template = ast;
+  ASSERT_TRUE(CompileAdaptationSelector(source, "mapping-contract.jinja",
+                                        analysis, &selector, &diagnostic))
       << diagnostic.message;
   PrepareAdapters(analysis, selector, {}, {});
   for (
@@ -732,9 +714,9 @@ TEST_P(InputEnvironmentTest,
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
   GeneratedTemplate selector;
-  ASSERT_TRUE(CompileTemplateSelector(source, "invalid-mask.jinja", ast,
-                                      &selector, &diagnostic,
-                                      TemplateSelectorKind::Adaptation));
+  analysis.adaptation_selector_template = ast;
+  ASSERT_TRUE(CompileAdaptationSelector(source, "invalid-mask.jinja", analysis,
+                                        &selector, &diagnostic));
   PrepareAdapters(analysis, selector, {}, {});
   std::string output = "preserved", error;
   EXPECT_FALSE(prepared_->Render(
@@ -771,19 +753,197 @@ TEST_P(InputEnvironmentTest, ReusesStringMemberSpansAndRetainsNumberLexemes) {
   EXPECT_EQ(Field(result, "enable_thinking"), "-0.00e+09");
 }
 
+TEST(InputEnvironmentShapeTest,
+     DirectIndicesNeedNoWorkerJsonOrScalarTextRoundtrip) {
+  TextFormatAnalysis analysis;
+  constexpr std::string_view source =
+      "{% if __text_message_index == __text_call_index and __text_call_index+1 > 0 %}"
+      "{{ [1,0] }}{% else %}{{ [0,0] }}{% endif %}";
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &analysis.adaptation_selector_template,
+                            &diagnostic));
+  GeneratedTemplate selector, adapters;
+  ASSERT_TRUE(CompileAdaptationSelector(source, "native-workers.jinja",
+                                        analysis, &selector, &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(selector.source.find("%message_index: i64"), std::string::npos);
+  EXPECT_NE(selector.source.find("%call_index: i64"), std::string::npos);
+  for (const char *helper :
+       {"jinja.integer", "jinja.tointeger", "request_env.worker"})
+    EXPECT_EQ(selector.source.find("func.call @" + std::string(helper) + "("),
+              std::string::npos);
+  GeneratedTemplate composed;
+  ASSERT_TRUE(CombineGeneratedTemplates({selector}, selector.entrypoint,
+                                        &composed, &diagnostic));
+  EXPECT_EQ(composed.adaptation_workers, selector.adaptation_workers);
+  ASSERT_TRUE(EmitRequestAdapters("native-workers.jinja", analysis, composed,
+                                  {}, {}, &adapters, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(adapters.source.find("request_worker_names"), std::string::npos);
+  analysis.adaptation_call_binding += "_different";
+  EXPECT_FALSE(EmitRequestAdapters("native-workers.jinja", analysis, selector,
+                                   {}, {}, &adapters, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("do not match"), std::string::npos);
+}
+
 TEST_P(InputEnvironmentTest,
-       WorkerAppendsBindingsAfterFoldingOrdinaryDuplicates) {
-  for (bool has_call : {false, true}) {
-    PrepareWorker(has_call);
-    const std::string fields =
-        R"("m\"é":{"content":"\u00e9"},"mi":7)" +
-        std::string(has_call ? R"(,"c":{"arguments":null},"ci":3})" : "}");
-    EXPECT_EQ(Render("{}"), "{" + fields);
-    EXPECT_EQ(
-        Render(
-            R"({"c":{},"ci":99,"mi":99,"m\"é":{},"value":1e+09,"text":"\u00e9","value":-0.00})"),
-        R"({"value":-0.00,"text":"é",)" + fields);
+       SharedMacrosPreserveDirectWorkerContractsThroughComposition) {
+  const std::string source =
+      "{% macro selected() %}{{ __text_call_index|default(9) }}{% endmacro %}"
+      "{% if selected() == '9' %}{{ [4,0] }}"
+      "{% elif selected() == '0' %}{{ [1,0] }}"
+      "{% else %}{{ [0,0] }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &analysis.adaptation_selector_template,
+                            &diagnostic));
+  AdaptationWorkerBindings workers{{analysis.adaptation_message_binding,
+                                    analysis.adaptation_message_index_binding,
+                                    analysis.adaptation_call_binding,
+                                    analysis.adaptation_call_index_binding}};
+  GeneratedTemplate direct, duplicate, generic, combined, nested;
+  ASSERT_TRUE(CompileAdaptationSelector(source, "shared-workers.jinja",
+                                        analysis, &direct, &diagnostic));
+  ASSERT_TRUE(CompileTemplateIntegerPair(
+      source, "shared-workers.jinja", analysis.adaptation_selector_template,
+      "test.other_direct", "test.other_direct.", &duplicate, &diagnostic,
+      &workers));
+  ASSERT_TRUE(CompileTemplateIntegerPair(
+      source, "shared-workers.jinja", analysis.adaptation_selector_template,
+      "test.generic", "test.generic.", &generic, &diagnostic));
+  ASSERT_EQ(direct.macro_fragments.size(), 1u);
+  ASSERT_EQ(generic.macro_fragments.size(), 1u);
+  EXPECT_NE(direct.macro_fragments[0].identity,
+            generic.macro_fragments[0].identity);
+  ASSERT_TRUE(CombineGeneratedTemplates(
+      {direct, duplicate, generic}, direct.entrypoint, &combined, &diagnostic))
+      << diagnostic.message;
+  ASSERT_EQ(combined.macro_fragments.size(), 2u);
+  ASSERT_TRUE(CombineGeneratedTemplates({combined}, direct.entrypoint, &nested,
+                                        &diagnostic));
+  EXPECT_EQ(nested.adaptation_workers, direct.adaptation_workers);
+  EXPECT_EQ(nested.macro_fragments.size(), 2u);
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  std::string error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(nested, root, Required("TEST_TMPDIR"),
+                                        GetParam(), &prepared_, &error))
+      << error;
+  for (bool present : {false, true}) {
+    int64_t mask = -1, mode = -1;
+    ASSERT_TRUE(prepared_->SelectAdaptation(R"({"__text_call_index":88})", "{}",
+                                            0, "{}", 0, present, &mask, &mode,
+                                            &error))
+        << error;
+    EXPECT_EQ(mask, present ? 1 : 4);
+    EXPECT_EQ(mode, 0);
   }
+}
+
+TEST_P(InputEnvironmentTest,
+       DirectWorkersIgnoreSpoofedAliasesAndKeepMissingCalls) {
+  TextFormatAnalysis analysis;
+  analysis.adaptation_message_binding = "current_message";
+  analysis.adaptation_message_index_binding = "current_message_index";
+  analysis.adaptation_call_binding = "current_call";
+  analysis.adaptation_call_index_binding = "current_call_index";
+  PrepareDirect(
+      "{% if current_message.content == 'actual' and current_message_index == 7 "
+      "and ordinary == 2 and current_call is undefined and current_call_index is undefined %}"
+      "{{ [4,0] }}{% elif current_call.name == 'actual' and current_call_index == 0 %}"
+      "{{ [1,0] }}{% else %}{{ [0,0] }}{% endif %}",
+      analysis);
+  const std::string base =
+      R"({"ordinary":1,"ordinary":2,"current_message":{},"current_message_index":99,"current_call":{"name":"forged"},"current_call_index":99})";
+  int64_t mask = -1, mode = -1;
+  std::string error;
+  ASSERT_TRUE(prepared_->SelectAdaptation(base, R"({"content":"actual"})", 7,
+                                          R"({"name":"actual"})", 0, false,
+                                          &mask, &mode, &error))
+      << error;
+  EXPECT_EQ(mask, 4);
+  EXPECT_EQ(mode, 0);
+  ASSERT_TRUE(prepared_->SelectAdaptation(base, R"({"content":"actual"})", 7,
+                                          R"({"name":"actual"})", 0, true,
+                                          &mask, &mode, &error))
+      << error;
+  EXPECT_EQ(mask, 1);
+  EXPECT_EQ(mode, 0);
+}
+
+TEST_P(InputEnvironmentTest,
+       DirectWorkerMacrosKeepGlobalIdentityAndOptionalIndices) {
+  TextFormatAnalysis analysis;
+  const std::string source =
+      "{% macro leaf(value=__text_call_index|default(9)) %}{{ value }}:"
+      "{{ __text_raw_message.content }}:{{ __text_call_index is defined }}:"
+      "{{ __text_call_index|default('missing') }}:{{ not not __text_call_index }}{% endmacro %}"
+      "{% macro outer(__text_call_index) %}{% set __text_raw_message='local' %}"
+      "{{ leaf() }}{% endmacro %}"
+      "{% if outer(99) == '9:actual:False:missing:False' %}{{ [4,0] }}"
+      "{% elif outer(99) == '0:actual:True:0:False' and __text_call_index+1 == 1 %}"
+      "{{ [1,0] }}{% else %}{{ [0,0] }}{% endif %}";
+  PrepareDirect(source, analysis);
+  int64_t mask = -1, mode = -1;
+  std::string error;
+  for (bool present : {false, true}) {
+    ASSERT_TRUE(prepared_->SelectAdaptation(R"({"__text_call_index":88})",
+                                            R"({"content":"actual"})", 0, "{}",
+                                            0, present, &mask, &mode, &error))
+        << error;
+    EXPECT_EQ(mask, present ? 1 : 4);
+  }
+  PrepareDirect(
+      "{% if __text_call_index+1 == 1 %}{{ [1,0] }}{% else %}{{ [0,0] }}{% endif %}",
+      analysis);
+  mask = 123;
+  mode = 456;
+  EXPECT_FALSE(prepared_->SelectAdaptation("{}", "{}", 0, "{}", 0, false, &mask,
+                                           &mode, &error));
+  EXPECT_EQ(mask, 123);
+  EXPECT_EQ(mode, 456);
+  ASSERT_TRUE(prepared_->SelectAdaptation("{}", "{}", 0, "{}", 0, true, &mask,
+                                          &mode, &error))
+      << error;
+  EXPECT_EQ(mask, 1);
+}
+
+TEST_P(InputEnvironmentTest,
+       DirectOptionalIndexRangeRequiresPresenceAfterArguments) {
+  TextFormatAnalysis analysis;
+  for (
+      const std::string source :
+      {"{% for x in range(__text_call_index) %}{% endfor %}{{ [1,0] }}",
+       "{% macro run() %}{% for x in range(__text_call_index) %}{{ x }}{% endfor %}{% endmacro %}"
+       "{% set text=run() %}{{ [1,0] }}"}) {
+    SCOPED_TRACE(source);
+    PrepareDirect(source, analysis);
+    int64_t mask = 123, mode = 456;
+    std::string error;
+    EXPECT_FALSE(prepared_->SelectAdaptation("{}", "{}", 0, "{}", 0, false,
+                                             &mask, &mode, &error));
+    EXPECT_EQ(mask, 123);
+    EXPECT_EQ(mode, 456);
+    for (int64_t index : {0, 3}) {
+      ASSERT_TRUE(prepared_->SelectAdaptation("{}", "{}", 0, "{}", index, true,
+                                              &mask, &mode, &error))
+          << error;
+      EXPECT_EQ(mask, 1);
+      EXPECT_EQ(mode, 0);
+    }
+  }
+  PrepareDirect(
+      "{% for x in range(__text_call_index,raise_exception('later argument')) %}"
+      "{% endfor %}{{ [1,0] }}",
+      analysis);
+  int64_t mask = 123, mode = 456;
+  std::string error;
+  EXPECT_FALSE(prepared_->SelectAdaptation("{}", "{}", 0, "{}", 0, false, &mask,
+                                           &mode, &error));
+  EXPECT_NE(error.find("later argument"), std::string::npos);
+  EXPECT_EQ(mask, 123);
+  EXPECT_EQ(mode, 456);
 }
 
 INSTANTIATE_TEST_SUITE_P(SerializedForms, InputEnvironmentTest,

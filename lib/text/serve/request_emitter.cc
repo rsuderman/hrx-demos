@@ -41,6 +41,10 @@ bool EmitRequestAdapters(std::string_view source_name,
       analysis.adaptation_message_binding,
       analysis.adaptation_message_index_binding,
       analysis.adaptation_call_binding, analysis.adaptation_call_index_binding};
+  if (adaptation_selector.adaptation_workers != workers)
+    return Fail(source_name,
+                "adaptation selector worker bindings do not match analysis",
+                diagnostic);
   std::set<std::string> worker_names;
   for (const auto &name : workers)
     if (name.empty() || !worker_names.insert(name).second)
@@ -70,19 +74,6 @@ bool EmitRequestAdapters(std::string_view source_name,
   generated.protected_bindings.assign(protected_bindings.begin(),
                                       protected_bindings.end());
   auto &source = generated.source;
-  for (size_t i = 0; i < workers.size(); ++i)
-    hrx::jinja::internal::AppendBufferLiteral(
-        "request_adapters.worker." + std::to_string(i), workers[i], &source);
-  source += R"(
-func.def public @text.request_worker_names() -> (buffer, buffer, buffer, buffer) {
-  %message = global.load @request_adapters.worker.0 : buffer
-  %message_index = global.load @request_adapters.worker.1 : buffer
-  %call = global.load @request_adapters.worker.2 : buffer
-  %call_index = global.load @request_adapters.worker.3 : buffer
-  func.return %message, %message_index, %call, %call_index : buffer, buffer, buffer, buffer
-}
-)";
-
   std::string object = "{";
   for (const auto &[name, value] : globals.strings) {
     if (object.size() != 1)

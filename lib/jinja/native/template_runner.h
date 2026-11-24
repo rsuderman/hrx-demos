@@ -51,6 +51,15 @@ public:
   bool SelectFormat(std::string_view environment_json, int64_t *format_id,
                     int64_t *startup_mode, std::string *error);
 
+  // Internal adaptation entrypoint: original values and native ordinals, with
+  // Undefined call/call_index when has_call is false. Failure preserves
+  // outputs.
+  bool SelectAdaptation(std::string_view environment_json,
+                        std::string_view message_json, int64_t message_index,
+                        std::string_view call_json, int64_t call_index,
+                        bool has_call, int64_t *mask, int64_t *mode,
+                        std::string *error);
+
 private:
   struct Impl;
   PreparedTemplate();

@@ -36,10 +36,8 @@ bool internal::AnalyzeTemplate(const SourceTemplate &unit,
       !CompileTemplateSelector(source, source_name,
                                result.format.selector_template,
                                &result.selector, diagnostic) ||
-      !CompileTemplateSelector(source, source_name,
-                               result.format.adaptation_selector_template,
-                               &result.adaptation_selector, diagnostic,
-                               TemplateSelectorKind::Adaptation))
+      !CompileAdaptationSelector(source, source_name, result.format,
+                                 &result.adaptation_selector, diagnostic))
     return false;
   if (result.format.alternatives.empty())
     return Fail(source, source_name, 0,

@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/parser.h"
+#include "lib/jinja/emission.h"
 #include "lib/text/analysis/selector.h"
 #include "lib/text/analysis/format_analysis.h"
 #include "lib/jinja/native/template_runner.h"
@@ -117,16 +118,75 @@ PrepareProduct(const GeneratedTemplate &generated, bool bytecode) {
   return result;
 }
 
+// Existing source-analysis fixtures describe workers as JSON fields. This
+// test-only entry extracts them before invoking the real six-operand selector.
 std::unique_ptr<PreparedTemplate>
 PrepareSelection(std::string_view source, const Template &slice, bool bytecode,
-                 TemplateSelectorKind kind = TemplateSelectorKind::Format) {
+                 const TextFormatAnalysis *adaptation = nullptr) {
   GeneratedTemplate generated;
   Diagnostic diagnostic;
-  if (!CompileTemplateSelector(source, "analysis-regression.jinja", slice,
-                               &generated, &diagnostic, kind)) {
+  const bool compiled =
+      adaptation
+          ? CompileAdaptationSelector(source, "analysis-regression.jinja",
+                                      *adaptation, &generated, &diagnostic)
+          : CompileTemplateSelector(source, "analysis-regression.jinja", slice,
+                                    &generated, &diagnostic);
+  if (!compiled) {
     ADD_FAILURE() << diagnostic.line << ':' << diagnostic.column << ':'
                   << diagnostic.message;
     return nullptr;
+  }
+  if (adaptation) {
+    const std::array<std::string, 4> names{
+        adaptation->adaptation_message_binding,
+        adaptation->adaptation_message_index_binding,
+        adaptation->adaptation_call_binding,
+        adaptation->adaptation_call_index_binding};
+    for (size_t i = 0; i < names.size(); ++i)
+      hrx::jinja::internal::AppendBufferLiteral(
+          "fixture.worker." + std::to_string(i), names[i], &generated.source);
+    GeneratedTemplate fixture;
+    fixture.entrypoint = "test.adaptation_fixture";
+    fixture.source = R"(
+func.decl @jinja.get(%a0: buffer, %a1: i64, %a2: buffer) -> (buffer, i64)
+func.decl @jinja.tointeger(%a0: buffer, %a1: i64) -> (i64)
+func.def public @test.adaptation_fixture(%environment: buffer) -> (i64, i64) {
+  %mapping = scalar.constant 2 : i64
+  %undefined = scalar.constant 7 : i64
+  %zero = scalar.constant 0 : i64
+  %object = buffer.constant utf8("{}") : buffer
+  %mk = global.load @fixture.worker.0 : buffer
+  %mik = global.load @fixture.worker.1 : buffer
+  %ck = global.load @fixture.worker.2 : buffer
+  %cik = global.load @fixture.worker.3 : buffer
+  %m, %mt = func.call @jinja.get(%environment, %mapping, %mk) : (buffer, i64, buffer) -> (buffer, i64)
+  %mi, %mit = func.call @jinja.get(%environment, %mapping, %mik) : (buffer, i64, buffer) -> (buffer, i64)
+  %c, %ct = func.call @jinja.get(%environment, %mapping, %ck) : (buffer, i64, buffer) -> (buffer, i64)
+  %ci, %cit = func.call @jinja.get(%environment, %mapping, %cik) : (buffer, i64, buffer) -> (buffer, i64)
+  %has_message = scalar.cmpi ne, %mt, %undefined : i64
+  %message = scf.select %has_message, %m, %object : buffer
+  %has_mi = scalar.cmpi ne, %mit, %undefined : i64
+  %message_index = scf.if %has_mi -> (i64) {
+    %index = func.call @jinja.tointeger(%mi, %mit) : (buffer, i64) -> (i64)
+    scf.yield %index : i64
+  } else { scf.yield %zero : i64 }
+  %has_call = scalar.cmpi ne, %ct, %undefined : i64
+  %has_ci = scalar.cmpi ne, %cit, %undefined : i64
+  %call_index = scf.if %has_ci -> (i64) {
+    %index = func.call @jinja.tointeger(%ci, %cit) : (buffer, i64) -> (i64)
+    scf.yield %index : i64
+  } else { scf.yield %zero : i64 }
+  %mask, %mode = func.call @jinja.select_adaptation(%environment, %message, %message_index, %c, %call_index, %has_call) : (buffer, buffer, i64, buffer, i64, i1) -> (i64, i64)
+  func.return %mask, %mode : i64, i64
+}
+)";
+    GeneratedTemplate combined;
+    if (!CombineGeneratedTemplates({generated, fixture}, fixture.entrypoint,
+                                   &combined, &diagnostic)) {
+      ADD_FAILURE() << diagnostic.message;
+      return nullptr;
+    }
+    generated = std::move(combined);
   }
   return PrepareProduct(generated, bytecode);
 }
@@ -1209,9 +1269,8 @@ TEST(TextFormatAnalysisTest, UnusedSetupBranchesDoNotMultiplyFormats) {
   for (bool bytecode : {false, true}) {
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
-    auto projection =
-        PrepareSelection(source, result.adaptation_selector_template, bytecode,
-                         TemplateSelectorKind::Adaptation);
+    auto projection = PrepareSelection(
+        source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
     ASSERT_NE(projection, nullptr);
     for (const char *option :
@@ -2008,9 +2067,8 @@ TEST(TextFormatAnalysisTest,
   const std::string call =
       R"({"type":"function","function":{"name":"f","arguments":"{\"x\":1}"}})";
   for (bool bytecode : {false, true}) {
-    auto prepared =
-        PrepareSelection(source, result.adaptation_selector_template, bytecode,
-                         TemplateSelectorKind::Adaptation);
+    auto prepared = PrepareSelection(
+        source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
     for (bool aliases_match : {true, false, true}) {
       const std::string message =
@@ -2069,9 +2127,8 @@ TEST(TextFormatAnalysisTest, MissingHistoricalReasoningGetRemainsDefinedNone) {
       "]}";
   const auto base = "{\"messages\":[" + message + "]}";
   for (bool bytecode : {false, true}) {
-    auto prepared =
-        PrepareSelection(source, result.adaptation_selector_template, bytecode,
-                         TemplateSelectorKind::Adaptation);
+    auto prepared = PrepareSelection(
+        source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
     int64_t id = -1, mode = -1;
     ASSERT_TRUE(Select(*prepared,
@@ -2413,9 +2470,8 @@ TEST(TextFormatAnalysisTest, OptionalHistoryFieldsRetainTheirActualValues) {
   const std::string call =
       R"({"type":"function","function":{"name":"f","arguments":"{\"x\":1}"}})";
   for (bool bytecode : {false, true}) {
-    auto prepared =
-        PrepareSelection(source, result.adaptation_selector_template, bytecode,
-                         TemplateSelectorKind::Adaptation);
+    auto prepared = PrepareSelection(
+        source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
     for (bool present : {false, true}) {
       const auto message =
@@ -2615,9 +2671,8 @@ TEST(TextFormatAnalysisTest, AdaptationFollowsConditionalFunctionAlias) {
           "{\"role\":\"assistant\",\"content\":\"A\",\"tool_calls\":[" + call +
           "]}";
       for (bool bytecode : {false, true}) {
-        auto selector =
-            PrepareSelection(source, analysis.adaptation_selector_template,
-                             bytecode, TemplateSelectorKind::Adaptation);
+        auto selector = PrepareSelection(
+            source, analysis.adaptation_selector_template, bytecode, &analysis);
         ASSERT_NE(selector, nullptr);
         int64_t id = -1, mode = -1;
         ASSERT_TRUE(Select(*selector,
@@ -2651,9 +2706,8 @@ TEST(TextFormatAnalysisTest, AdaptationSelectionIsPerOriginalMessage) {
       ",{\"role\":\"user\",\"content\":\"second\"}," + message +
       "],\"add_generation_prompt\":true}";
   for (bool bytecode : {false, true}) {
-    auto prepared =
-        PrepareSelection(source, result.adaptation_selector_template, bytecode,
-                         TemplateSelectorKind::Adaptation);
+    auto prepared = PrepareSelection(
+        source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
     for (size_t index : {size_t{1}, size_t{3}, size_t{1}}) {
       SCOPED_TRACE(index);
@@ -2722,9 +2776,8 @@ TEST(TextFormatAnalysisTest, AdaptationSelectionIsPerOriginalToolCall) {
       "{\"messages\":[{\"role\":\"user\",\"content\":\"q\"}," + message +
       "],\"add_generation_prompt\":true}";
   for (bool bytecode : {false, true}) {
-    auto prepared =
-        PrepareSelection(source, result.adaptation_selector_template, bytecode,
-                         TemplateSelectorKind::Adaptation);
+    auto prepared = PrepareSelection(
+        source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
     for (size_t index : {size_t{0}, size_t{1}, size_t{0}}) {
       SCOPED_TRACE(index);
@@ -2794,9 +2847,8 @@ void ExpectMappingProjection(std::string_view argument_body,
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     TextAdaptation adaptation;
     if (!analysis_error) {
-      auto selector =
-          PrepareSelection(source, result.adaptation_selector_template,
-                           bytecode, TemplateSelectorKind::Adaptation);
+      auto selector = PrepareSelection(
+          source, result.adaptation_selector_template, bytecode, &result);
       ASSERT_NE(selector, nullptr);
       int64_t id = -1, mode = -1;
       ASSERT_TRUE(Select(*selector,
@@ -4128,9 +4180,8 @@ TEST(TextFormatAnalysisTest, DefaultPreservesForwardProjectionAndUserFacts) {
       << diagnostic.message;
   for (const bool bytecode : {false, true}) {
     auto renderer = PrepareProduct(product, bytecode);
-    auto adaptation =
-        PrepareSelection(source, analysis.adaptation_selector_template,
-                         bytecode, TemplateSelectorKind::Adaptation);
+    auto adaptation = PrepareSelection(
+        source, analysis.adaptation_selector_template, bytecode, &analysis);
     ASSERT_NE(renderer, nullptr);
     ASSERT_NE(adaptation, nullptr);
     for (const auto *text : {"", "kept"}) {
@@ -4295,9 +4346,8 @@ TEST(TextFormatAnalysisTest, ForwardLowerPreservesHistoryAndContinuedUser) {
     for (const bool bytecode : {false, true}) {
       auto renderer = PrepareProduct(full, bytecode);
       auto user = PrepareProduct(continued, bytecode);
-      auto adaptation =
-          PrepareSelection(source, analysis.adaptation_selector_template,
-                           bytecode, TemplateSelectorKind::Adaptation);
+      auto adaptation = PrepareSelection(
+          source, analysis.adaptation_selector_template, bytecode, &analysis);
       ASSERT_NE(renderer, nullptr);
       ASSERT_NE(user, nullptr);
       ASSERT_NE(adaptation, nullptr);
@@ -4451,9 +4501,8 @@ TEST(TextFormatAnalysisTest, HistoricalReplaceKeepsProjectionAndAssistantRaw) {
                               &diagnostic));
   const auto text = std::string("x<A>") + '\0' + u8"é";
   for (bool bytecode : {false, true}) {
-    auto adaptation =
-        PrepareSelection(source, analysis.adaptation_selector_template,
-                         bytecode, TemplateSelectorKind::Adaptation);
+    auto adaptation = PrepareSelection(
+        source, analysis.adaptation_selector_template, bytecode, &analysis);
     auto renderer = PrepareProduct(product, bytecode);
     ASSERT_NE(adaptation, nullptr);
     ASSERT_NE(renderer, nullptr);
@@ -4660,9 +4709,8 @@ TEST(TextFormatAnalysisTest, HistoricalSortKeepsProjectionAndAssistantRaw) {
   ASSERT_TRUE(
       CompileTemplate(source, "historical-sort.jinja", &product, &diagnostic));
   for (bool bytecode : {false, true}) {
-    auto adaptation =
-        PrepareSelection(source, analysis.adaptation_selector_template,
-                         bytecode, TemplateSelectorKind::Adaptation);
+    auto adaptation = PrepareSelection(
+        source, analysis.adaptation_selector_template, bytecode, &analysis);
     auto renderer = PrepareProduct(product, bytecode);
     ASSERT_NE(adaptation, nullptr);
     ASSERT_NE(renderer, nullptr);
@@ -5177,9 +5225,8 @@ TEST(TextFormatAnalysisTest, FutureNullLoopKeepsGuardedNativeFailure) {
   for (bool bytecode : {false, true}) {
     auto native = PrepareProduct(turn, bytecode);
     auto renderer = PrepareProduct(original, bytecode);
-    auto adaptation =
-        PrepareSelection(source, analysis.adaptation_selector_template,
-                         bytecode, TemplateSelectorKind::Adaptation);
+    auto adaptation = PrepareSelection(
+        source, analysis.adaptation_selector_template, bytecode, &analysis);
     ASSERT_NE(native, nullptr);
     ASSERT_NE(renderer, nullptr);
     ASSERT_NE(adaptation, nullptr);
@@ -5679,9 +5726,8 @@ TEST(TextFormatAnalysisTest, MessagePrefixKeepsHistoricalContentProjection) {
                                 &analysis, &diagnostic))
       << diagnostic.message;
   for (bool bytecode : {false, true}) {
-    auto selector =
-        PrepareSelection(source, analysis.adaptation_selector_template,
-                         bytecode, TemplateSelectorKind::Adaptation);
+    auto selector = PrepareSelection(
+        source, analysis.adaptation_selector_template, bytecode, &analysis);
     ASSERT_NE(selector, nullptr);
     for (bool rewrite : {false, true}) {
       const std::string message =

@@ -342,4 +342,49 @@ bool PreparedTemplate::SelectFormat(std::string_view environment_json,
   return true;
 }
 
+bool PreparedTemplate::SelectAdaptation(
+    std::string_view environment_json, std::string_view message_json,
+    int64_t message_index, std::string_view call_json, int64_t call_index,
+    bool has_call, int64_t *mask, int64_t *mode, std::string *error) {
+  if (error)
+    error->clear();
+  if (!mask || !mode)
+    return Fail("selector outputs must not be null", error);
+  iree_vm_variant_t arguments[6] = {}, results[2] = {};
+  const std::pair<size_t, std::string_view> buffers[] = {
+      {0, environment_json}, {1, message_json}, {3, call_json}};
+  for (const auto &[index, bytes] : buffers) {
+    iree_vm_buffer_t *input = nullptr;
+    auto status = iree_vm_buffer_clone(
+        IREE_VM_BUFFER_ACCESS_FLAG_READ,
+        iree_make_const_byte_span(bytes.data(), bytes.size()), 1,
+        iree_allocator_system(), &input);
+    if (!iree_status_is_ok(status)) {
+      iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+      return RuntimeOk(status, error);
+    }
+    arguments[index] =
+        iree_vm_buffer_variant_from_ptr_move(&impl_->types, &input);
+  }
+  arguments[2] = iree_vm_variant_from_i64(message_index);
+  arguments[4] = iree_vm_variant_from_i64(call_index);
+  arguments[5] = iree_vm_variant_from_i32(has_call ? 1 : 0);
+  auto status =
+      iree_vm_invoke(loom_runtime_program_invocation(impl_->program),
+                     impl_->entry, iree_vm_variant_span_from_array(arguments),
+                     iree_vm_variant_span_from_array(results));
+  int64_t selected_mask = 0, selected_mode = 0;
+  if (iree_status_is_ok(status))
+    status = iree_vm_i64_from_variant(results[0], &selected_mask);
+  if (iree_status_is_ok(status))
+    status = iree_vm_i64_from_variant(results[1], &selected_mode);
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  if (!RuntimeOk(status, error))
+    return false;
+  *mask = selected_mask;
+  *mode = selected_mode;
+  return true;
+}
+
 } // namespace hrx::jinja

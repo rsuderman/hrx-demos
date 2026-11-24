@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/analysis/selector.h"
+#include "lib/text/analysis/format_analysis.h"
 
 #include <algorithm>
 #include <charconv>
@@ -131,11 +132,16 @@ bool CompileTemplateSelector(std::string_view original_source,
                              std::string_view source_name,
                              const Template &selector_slice,
                              GeneratedTemplate *out, Diagnostic *diagnostic,
-                             TemplateSelectorKind kind) {
+                             TemplateSelectorKind kind,
+                             const jinja::AdaptationWorkerBindings *workers) {
   Diagnostic error;
   GeneratedTemplate result;
   if (!out) {
     error.message = "template selector compilation needs an output slot";
+  } else if (kind != TemplateSelectorKind::Adaptation && workers) {
+    error.message = "worker operands require an adaptation selector";
+  } else if (kind == TemplateSelectorKind::Adaptation && !workers) {
+    error.message = "adaptation selector requires analyzer worker bindings";
   } else if (SelectorShape(&error, kind).Check(selector_slice) &&
              jinja::CompileTemplateIntegerPair(
                  original_source, source_name, selector_slice,
@@ -144,7 +150,7 @@ bool CompileTemplateSelector(std::string_view original_source,
                      : "jinja.select_adaptation",
                  kind == TemplateSelectorKind::Format ? "jinja.selector."
                                                       : "jinja.adaptation.",
-                 &result, &error)) {
+                 &result, &error, workers)) {
     *out = std::move(result);
     if (diagnostic)
       *diagnostic = Diagnostic{};
@@ -154,6 +160,19 @@ bool CompileTemplateSelector(std::string_view original_source,
   if (diagnostic)
     *diagnostic = std::move(error);
   return false;
+}
+
+bool CompileAdaptationSelector(std::string_view source, std::string_view name,
+                               const TextFormatAnalysis &analysis,
+                               GeneratedTemplate *out, Diagnostic *diagnostic) {
+  const jinja::AdaptationWorkerBindings workers{
+      {analysis.adaptation_message_binding,
+       analysis.adaptation_message_index_binding,
+       analysis.adaptation_call_binding,
+       analysis.adaptation_call_index_binding}};
+  return CompileTemplateSelector(
+      source, name, analysis.adaptation_selector_template, out, diagnostic,
+      TemplateSelectorKind::Adaptation, &workers);
 }
 
 } // namespace hrx::text::analysis

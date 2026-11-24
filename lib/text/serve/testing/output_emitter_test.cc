@@ -360,10 +360,8 @@ bool OutputProgram(std::string_view source, std::string_view response,
       !CompileTemplateSelector(source, "output-consumer.jinja",
                                analysis.selector_template, &selector,
                                &diagnostic) ||
-      !CompileTemplateSelector(source, "output-consumer.jinja",
-                               analysis.adaptation_selector_template,
-                               &adaptation, &diagnostic,
-                               TemplateSelectorKind::Adaptation) ||
+      !CompileAdaptationSelector(source, "output-consumer.jinja", analysis,
+                                 &adaptation, &diagnostic) ||
       !EmitRequestAdapters("output-consumer.jinja", analysis, adaptation,
                            bindings, {}, &adapters, &diagnostic) ||
       !EmitOutputParser("output-consumer.jinja", analysis, &output,

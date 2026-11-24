@@ -23,5 +23,8 @@ iree_cc_library(
     srcs = ["selector.cc"],
     hdrs = ["selector.h"],
     cxxopts = ["-std=c++17"],
-    deps = ["//lib/jinja:compiler"],
+    deps = [
+        "//lib/jinja:compiler",
+        ":format_analysis",
+    ],
 )

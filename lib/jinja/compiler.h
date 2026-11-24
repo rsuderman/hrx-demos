@@ -3,6 +3,7 @@
 #ifndef HRX_SOLUTIONS_LIB_JINJA_COMPILER_H_
 #define HRX_SOLUTIONS_LIB_JINJA_COMPILER_H_
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -14,6 +15,23 @@ namespace hrx::jinja {
 
 struct Template;
 struct Expr;
+
+// Compiler-owned closed group of macros and their immutable literal
+// definitions. Metadata is retained through composition; source stays a
+// complete standalone product. Callers may append wrappers but must not edit a
+// fragment's source.
+struct GeneratedMacroFragment {
+  std::string prefix;
+  std::string identity;
+  std::string source;
+  std::vector<std::string> symbols;
+};
+
+// Analyzer-owned names for the four fixed direct adaptation operands:
+// message, message_index, optional call, optional call_index.
+struct AdaptationWorkerBindings {
+  std::array<std::string, 4> names;
+};
 
 // An owned, source-derived renderer. Helpers identify finite BUILD-owned
 // inputs, never paths or implementations supplied by template text.
@@ -27,6 +45,10 @@ struct GeneratedTemplate {
   // Compiler runtime capabilities read through the environment; ordinary
   // source identifiers are not a guessed reserved-name blacklist.
   std::vector<std::string> protected_bindings;
+  std::vector<GeneratedMacroFragment> macro_fragments;
+  // Fixed operand identity only for an adaptation root; composition preserves
+  // the selected root's record so its request consumer can check the contract.
+  std::array<std::string, 4> adaptation_workers;
 };
 
 // Compiles the supported template language to direct Loom control flow over an
@@ -51,17 +73,19 @@ bool CompileTemplateRenderer(std::string_view original_source,
 // the same expression/scope machinery as text compilation. The caller validates
 // one pair per returning path, no pair emission from loops, and domain-specific
 // literal ranges, and supplies the entrypoint/private symbol
-// identities. Failure preserves *out.
-bool CompileTemplateIntegerPair(std::string_view original_source,
-                                std::string_view source_name,
-                                const Template &slice,
-                                std::string_view entrypoint,
-                                std::string_view symbol_prefix,
-                                GeneratedTemplate *out, Diagnostic *diagnostic);
+// identities. An adaptation worker binding record selects the fixed six-operand
+// internal entrypoint; other integer pairs take one environment. Failure
+// preserves *out.
+bool CompileTemplateIntegerPair(
+    std::string_view original_source, std::string_view source_name,
+    const Template &slice, std::string_view entrypoint,
+    std::string_view symbol_prefix, GeneratedTemplate *out,
+    Diagnostic *diagnostic, const AdaptationWorkerBindings *workers = nullptr);
 
 // Composes owned compiler products before native LINK. Their one-line helper
 // declarations are deduplicated only when identical; conflicting declarations
-// fail. Definitions retain order and their compiler-assigned private names.
+// fail. Equivalent compiler-owned closed macro groups share their first
+// definition and private symbols; differing groups retain separate names.
 // The selected root is copied, and helper requirements retain first-use order.
 // Failure preserves *out. This accepts compiler output, not arbitrary Loom.
 bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,

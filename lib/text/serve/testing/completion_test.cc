@@ -126,9 +126,8 @@ protected:
                                           analysis.selector_template, &selector,
                                           &diagnostic))
           << diagnostic.message;
-      ASSERT_TRUE(CompileTemplateSelector(
-          source, "completion.jinja", analysis.adaptation_selector_template,
-          &adaptation, &diagnostic, TemplateSelectorKind::Adaptation))
+      ASSERT_TRUE(CompileAdaptationSelector(source, "completion.jinja",
+                                            analysis, &adaptation, &diagnostic))
           << diagnostic.message;
       ASSERT_TRUE(
           EmitOutputParser("completion.jinja", analysis, &output, &diagnostic))

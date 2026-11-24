@@ -558,22 +558,16 @@ bool Normalize(const Object &base, const std::vector<ProbeMessage> &original,
                std::vector<ProbeMessage> *normalized, std::string *error) {
   *normalized = original;
   for (size_t i = 0; i < original.size(); ++i) {
-    Object worker = base;
-    worker[analysis.adaptation_message_binding] = original[i].Serialize(true);
-    worker[analysis.adaptation_message_index_binding] = std::to_string(i);
     const size_t count = std::max<size_t>(1, original[i].calls.size());
     bool content_observed = false;
     for (size_t j = 0; j < count; ++j) {
-      if (!original[i].calls.empty()) {
-        worker[analysis.adaptation_call_binding] =
-            original[i].calls[j].Serialize(true);
-        worker[analysis.adaptation_call_index_binding] = std::to_string(j);
-      } else {
-        worker.erase(analysis.adaptation_call_binding);
-        worker.erase(analysis.adaptation_call_index_binding);
-      }
+      const bool has_call = !original[i].calls.empty();
+      const auto call =
+          has_call ? original[i].calls[j].Serialize(true) : std::string{};
       int64_t mask = -1, zero = -1;
-      if (!adaptation_selector.SelectFormat(Json(worker), &mask, &zero, error))
+      if (!adaptation_selector.SelectAdaptation(
+              Json(base), original[i].Serialize(true), i, call, j, has_call,
+              &mask, &zero, error))
         return false;
       TextAdaptation projection;
       if (zero != 0 || !DecodeTextAdaptation(mask, &projection)) {
