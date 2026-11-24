@@ -20,3 +20,43 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   template.apply<@llm.platform.projection.scaled_f16.body>(%tag, %depth, %factor, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
+
+template.decl @llm.platform.projection.scaled_f16.tiled_body(%tag: index, %depth: index, %factor: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+
+// Explicit large-tile provider; normal model routing retains the64tile.
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q6k_scaled_f16_store_m128") @llm.platform.q6k_scaled_f16_store_m128(%rows: index, %input_width: index, %n: index) {
+  %one = index.constant 1 : index
+  %M = index.constant 128 : index
+  %N = index.constant 128 : index
+  %threads = index.constant 256 : index
+  %row_tiles = index.div %rows, %M : index
+  %out_tiles = index.div %n, %N : index
+  kernel.launch.config workgroups(%out_tiles, %row_tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) {
+  %tag = index.constant 14 : index
+  %depth = index.constant 1 : index
+  %factor = index.constant 4 : index
+  %M = index.constant 128 : index
+  %N = index.constant 128 : index
+  template.apply<@llm.platform.projection.scaled_f16.tiled_body>(%tag, %depth, %factor, %M, %N, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// Explicit large-tile provider; normal model routing retains the64tile.
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q6k_scaled_f16_store_m256") @llm.platform.q6k_scaled_f16_store_m256(%rows: index, %input_width: index, %n: index) {
+  %one = index.constant 1 : index
+  %M = index.constant 256 : index
+  %N = index.constant 128 : index
+  %threads = index.constant 256 : index
+  %row_tiles = index.div %rows, %M : index
+  %out_tiles = index.div %n, %N : index
+  kernel.launch.config workgroups(%out_tiles, %row_tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) {
+  %tag = index.constant 14 : index
+  %depth = index.constant 2 : index
+  %factor = index.constant 1 : index
+  %M = index.constant 256 : index
+  %N = index.constant 128 : index
+  template.apply<@llm.platform.projection.scaled_f16.tiled_body>(%tag, %depth, %factor, %M, %N, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

@@ -50,6 +50,21 @@ component fixtures include that schedule separately. Its shared production
 numerical product retains the declaration and wrapper, with the implementation
 provided only by the selected platform product.
 
+Explicit Q4_K/Q6_K `_m128` and `_m256` providers share the
+[large-tile body](../platforms/amdgpu/gfx11/projection/scaled_f16_tiles.loom),
+the existing half-FMA codecs and the ordered F16 contraction motif. Their physical
+rows must be divisible by128/256, respectively, and output columns by128.
+The128x128 schedule retains depth1/unroll4;256x128 uses depth2/unroll1 to bound
+fragment unroll while retaining explicit LDS read-ahead. Both reuse retired
+activation LDS for inverse scales after the final K-loop barrier. The canonical
+64x64 provider and normal model selection remain unchanged.
+[Operation-owned tile fixtures](../programs/projection/testing/matrix/tile_fixtures.py)
+cover prepared/complete cuts, independent typed anchors, active prefixes, nonzero
+buffer origins, guards, exact inactive zeros and explicit64 fallback for logical129/
+physical192. SOURCE/bytecode modules and checks live in the adjacent BUILD file.
+Measured complete-operation improvement of the256 schedule over its original
+unrolled policy does not establish superiority over64/128 or model throughput.
+
 The experimental [paired Q4_K/Q8_1 schedule](../platforms/amdgpu/gfx11/projection/q4k_q8_pair.loom)
 is available through explicit source linking only; model routing does not select
 it. It shares a decoded Q4 fragment across two canonical Q8_1_x4 activation rows,

@@ -683,3 +683,35 @@ loom_provider_checks(
         "//lib/programs/projection:prepared_rows_sources",
     ],
 )
+
+genrule(
+    name = "tile_fixtures",
+    testonly = True,
+    srcs = [
+        "tile_fixtures.py",
+        "fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["tile_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location tile_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "tiles",
+    checks = [":tile_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+)
+
+[loom_merge(
+    name = "tile_module_" + format,
+    testonly = True,
+    srcs = [
+        ":tile_fixtures",
+        ":matrix_provider_" + format,
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
