@@ -1,0 +1,115 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Fixed authored cuts. All numerical work stays in maintained providers.
+kernel.decl @llm.decoder.prepare_qk_h128(%R: index, %H: index) launch(%C: index, %epsilon: f32, %step: f32, %origin: offset, %epoch: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.publish_kv_h128(%R: index, %H: index) launch(%layer: index, %layers: index, %C: index, %pool: index, %base: offset, %co: offset, %mo: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
+
+kernel.decl @llm.decoder.attention_rows_h128(%R: index, %Q: index, %K: index) launch(%K0: index, %layer: index, %layers: index, %C: index, %pool: index, %scale: f32, %base: offset, %co: offset, %mo: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %out: buffer)
+
+kernel.decl @qwen38_attention_prefill_f16_wmma(%R: index) launch(%epoch: buffer, %query: buffer, %gate: buffer, %key: buffer, %value: buffer, %out: buffer)
+
+kernel.decl @qwen38_attention_spans_f16_wmma(%R: index, %S: index) launch(%epoch: buffer, %rows: buffer, %layer: offset, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
+
+kernel.decl @qwen38_attention_clear_attended(%R: index) launch(%R0: index, %out: buffer)
+
+kernel.decl @qwen38_attention_query_prepare_prefill(%R: index) launch(%epoch: buffer, %epsilon: f32, %projection: buffer, %gamma: buffer, %query: buffer, %gate: buffer)
+
+kernel.decl @qwen38_attention_kv_prepare_prefill(%R: index) launch(%epoch: buffer, %epsilon: f32, %key: buffer, %value: buffer, %gamma: buffer, %cache_key: buffer, %cache_value: buffer)
+
+kernel.decl @qwen38_attention_query_prepare_spans(%R: index, %S: index) launch(%epoch: buffer, %epsilon: f32, %projection: buffer, %gamma: buffer, %query: buffer, %gate: buffer)
+
+kernel.decl @qwen38_attention_kv_prepare_spans(%R: index, %S: index) launch(%epoch: buffer, %rows: buffer, %layer: offset, %epsilon: f32, %key: buffer, %value: buffer, %gamma: buffer, %cache: buffer)
+
+command.def public @attention.f32.prepared() launch(%epoch: buffer, %map: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %key: buffer, %cache: buffer, %out: buffer) {
+  %R = index.constant 17 : index
+  %Q = index.constant 16 : index
+  %K = index.constant 8 : index
+  %layer = index.constant 1 : index
+  %layers = index.constant 2 : index
+  %C = index.constant 192 : index
+  %base = index.constant 16 : offset
+  %co = index.constant 12 : offset
+  %mo = index.constant 8 : offset
+  %scale = scalar.constant 0.088388346135616302 : f32
+  kernel.launch @llm.decoder.attention_rows_h128[%R, %Q, %K](%K, %layer, %layers, %C, %C, %scale, %base, %co, %mo, %epoch, %map, %query, %cache, %out) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.f32.complete() launch(%epoch: buffer, %map: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %key: buffer, %cache: buffer, %out: buffer) {
+  %R = index.constant 17 : index
+  %Q = index.constant 16 : index
+  %K = index.constant 8 : index
+  %layer = index.constant 1 : index
+  %layers = index.constant 2 : index
+  %C = index.constant 192 : index
+  %base = index.constant 16 : offset
+  %co = index.constant 12 : offset
+  %mo = index.constant 8 : offset
+  %scale = scalar.constant 0.088388346135616302 : f32
+  %epsilon = scalar.constant 1.0000000000000001e-05 : f32
+  %step = scalar.constant -0.14391157031059265 : f32
+  kernel.launch @llm.decoder.prepare_qk_h128[%R, %Q](%C, %epsilon, %step, %co, %epoch, %qraw, %gamma, %query) : [index, index](index, f32, f32, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_qk_h128[%R, %K](%C, %epsilon, %step, %co, %epoch, %kraw, %gamma, %key) : [index, index](index, f32, f32, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.publish_kv_h128[%R, %K](%layer, %layers, %C, %C, %base, %co, %mo, %epoch, %map, %key, %vraw, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.attention_rows_h128[%R, %Q, %K](%K, %layer, %layers, %C, %C, %scale, %base, %co, %mo, %epoch, %map, %query, %cache, %out) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.f32.complete_twice() launch(%epoch: buffer, %map: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %key: buffer, %cache: buffer, %out: buffer) {
+  command.launch @attention.f32.complete(%epoch, %map, %qraw, %kraw, %vraw, %gamma, %query, %key, %cache, %out) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @attention.f32.complete(%epoch, %map, %qraw, %kraw, %vraw, %gamma, %query, %key, %cache, %out) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.dense.prepared() launch(%epoch: buffer, %rows: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %gate: buffer, %cache: buffer, %values: buffer, %out: buffer) {
+  %R = index.constant 17 : index
+  %S = index.constant 3 : index
+  %layer = index.constant 128 : offset
+  kernel.launch @qwen38_attention_prefill_f16_wmma[%R](%epoch, %query, %gate, %cache, %values, %out) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.dense.complete() launch(%epoch: buffer, %rows: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %gate: buffer, %cache: buffer, %values: buffer, %out: buffer) {
+  %R = index.constant 17 : index
+  %S = index.constant 3 : index
+  %layer = index.constant 128 : offset
+  %epsilon = scalar.constant 1.0000000000000001e-05 : f32
+  kernel.launch @qwen38_attention_clear_attended[%R](%R, %out) : [index](index, buffer)
+  kernel.launch @qwen38_attention_query_prepare_prefill[%R](%epoch, %epsilon, %qraw, %gamma, %query, %gate) : [index](buffer, f32, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen38_attention_kv_prepare_prefill[%R](%epoch, %epsilon, %kraw, %vraw, %gamma, %cache, %values) : [index](buffer, f32, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen38_attention_prefill_f16_wmma[%R](%epoch, %query, %gate, %cache, %values, %out) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.dense.complete_twice() launch(%epoch: buffer, %rows: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %gate: buffer, %cache: buffer, %values: buffer, %out: buffer) {
+  command.launch @attention.dense.complete(%epoch, %rows, %qraw, %kraw, %vraw, %gamma, %query, %gate, %cache, %values, %out) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @attention.dense.complete(%epoch, %rows, %qraw, %kraw, %vraw, %gamma, %query, %gate, %cache, %values, %out) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.spans.prepared() launch(%epoch: buffer, %rows: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %gate: buffer, %cache: buffer, %values: buffer, %out: buffer) {
+  %R = index.constant 32 : index
+  %S = index.constant 3 : index
+  %layer = index.constant 128 : offset
+  kernel.launch @qwen38_attention_spans_f16_wmma[%R, %S](%epoch, %rows, %layer, %query, %gate, %cache, %out) : [index, index](buffer, buffer, offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.spans.complete() launch(%epoch: buffer, %rows: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %gate: buffer, %cache: buffer, %values: buffer, %out: buffer) {
+  %R = index.constant 32 : index
+  %S = index.constant 3 : index
+  %layer = index.constant 128 : offset
+  %epsilon = scalar.constant 1.0000000000000001e-05 : f32
+  kernel.launch @qwen38_attention_clear_attended[%R](%R, %out) : [index](index, buffer)
+  kernel.launch @qwen38_attention_query_prepare_spans[%R, %S](%epoch, %epsilon, %qraw, %gamma, %query, %gate) : [index, index](buffer, f32, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen38_attention_kv_prepare_spans[%R, %S](%epoch, %rows, %layer, %epsilon, %kraw, %vraw, %gamma, %cache) : [index, index](buffer, buffer, offset, f32, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen38_attention_spans_f16_wmma[%R, %S](%epoch, %rows, %layer, %query, %gate, %cache, %out) : [index, index](buffer, buffer, offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @attention.spans.complete_twice() launch(%epoch: buffer, %rows: buffer, %qraw: buffer, %kraw: buffer, %vraw: buffer, %gamma: buffer, %query: buffer, %gate: buffer, %cache: buffer, %values: buffer, %out: buffer) {
+  command.launch @attention.spans.complete(%epoch, %rows, %qraw, %kraw, %vraw, %gamma, %query, %gate, %cache, %values, %out) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @attention.spans.complete(%epoch, %rows, %qraw, %kraw, %vraw, %gamma, %query, %gate, %cache, %values, %out) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
