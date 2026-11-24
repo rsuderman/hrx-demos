@@ -1,0 +1,40 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @qwen4exp.model.logical_vocabulary_size : %v: index where [range(%v, 256, 248320)]
+
+kernel.decl @qwen4exp_select_head_row() launch(%epoch: buffer, %residual: buffer, %count: buffer, %selected: buffer)
+
+kernel.decl @qwen4exp_hc_normalize(%enabled: i1, %rows: index) launch(%capacity: index, %count: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer)
+
+kernel.decl @qwen4exp_hc_down(%rows: index) launch(%capacity: index, %count: buffer, %input: buffer, %weight: buffer, %lowrank: buffer)
+
+kernel.decl @qwen4exp_hc_up_mix(%enabled: i1, %rows: index) launch(%capacity: index, %count: buffer, %normalized: buffer, %lowrank: buffer, %weight: buffer, %mixed: buffer)
+
+kernel.decl @qwen4exp_vocabulary() launch(%count: buffer, %mixed: buffer, %weight: buffer, %logits: buffer)
+
+kernel.decl @qwen4exp_greedy() launch(%count: buffer, %logits: buffer, %ids: buffer)
+
+command.def public @qwen4exp_head() launch(%epoch: buffer, %residual: buffer, %gamma: view<4x2560xf32>, %down: view<320x320x34xi8>, %up: view<10240x10x34xi8>, %weight: buffer, %ids: buffer) {
+  %wide = index.constant 20480 : offset
+  %rank = index.constant 640 : offset
+  %narrow = index.constant 5120 : offset
+  %count_size = index.constant 12 : offset
+  %four = index.constant 4 : offset
+  %V = config.get @qwen4exp.model.logical_vocabulary_size : index
+  %logits_size = index.scale %V, %four : index, offset -> offset
+  %selected = buffer.alloca<global> align(256) %wide : buffer
+  %normalized = buffer.alloca<global> align(256) %wide : buffer
+  %lowrank = buffer.alloca<global> align(256) %rank : buffer
+  %mixed = buffer.alloca<global> align(256) %narrow : buffer
+  %count = buffer.alloca<global> align(256) %count_size : buffer
+  %logits = buffer.alloca<global> align(256) %logits_size : buffer
+  %one = index.constant 1 : index
+  %yes = scalar.constant true : i1
+  kernel.launch @qwen4exp_select_head_row(%epoch, %residual, %count, %selected) : (buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_hc_normalize[%yes, %one](%one, %count, %selected, %gamma, %normalized) : [i1, index](index, buffer, buffer, view<4x2560xf32>, buffer)
+  kernel.launch @qwen4exp_hc_down[%one](%one, %count, %normalized, %down, %lowrank) : [index](index, buffer, buffer, view<320x320x34xi8>, buffer)
+  kernel.launch @qwen4exp_hc_up_mix[%yes, %one](%one, %count, %normalized, %lowrank, %up, %mixed) : [i1, index](index, buffer, buffer, buffer, view<10240x10x34xi8>, buffer)
+  kernel.launch @qwen4exp_vocabulary(%count, %mixed, %weight, %logits) : (buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_greedy(%count, %logits, %ids) : (buffer, buffer, buffer)
+  command.return
+}

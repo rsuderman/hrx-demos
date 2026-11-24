@@ -32,3 +32,19 @@ filegroup(
         "//lib/kernels/projection:iq4_xs.loom",
     ],
 )
+
+exports_files(["model_io.loom"])
+
+filegroup(
+    name = "model_io_sources",
+    srcs = [
+        "model_io.loom",
+        "//lib/kernels/qwen:bf16_model_io.loom",
+        "//lib/kernels/qwen:bf16_coefficients.loom",
+        "//lib/kernels/qwen:hyperconnection.loom",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+        "//lib/kernels/projection:bf16_q8.loom",
+        "//lib/kernels/projection:q8_values.loom",
+        "//lib/kernels/selection:greedy_argmax.loom",
+    ],
+)

@@ -35,3 +35,14 @@ loom_provider_checks(
         "//lib/programs/qwen4exp:ple_sources",
     ],
 )
+
+loom_provider_checks(
+    name = "model_io",
+    checks = ["model_io_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "model_io_provider",
+    provider_srcs = [
+        "model_io_config.loom",
+        "//lib/programs/qwen4exp:model_io_sources",
+    ],
+)

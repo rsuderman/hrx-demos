@@ -74,3 +74,8 @@ exports_files([
     "ple_residual.loom",
     "bf16_projection.loom",
 ])
+
+exports_files([
+    "bf16_model_io.loom",
+    "bf16_coefficients.loom",
+])

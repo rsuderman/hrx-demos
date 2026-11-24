@@ -1,0 +1,174 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Ordinary Q8 model endpoints. Logical IDs are distinct from stored rows.
+config.decl @qwen4exp.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+
+config.decl @qwen4exp.model.logical_vocabulary_size : %v: index where [range(%v, 256, 248320)]
+
+amdgpu.target<gfx11-generic> @qwen4exp_io_wave32 {subgroup_size = 32}
+
+func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
+
+func.decl @ggml.q8_0.values32(%weight: buffer, %row_origin: offset, %block: index) -> (vector<32xf32>)
+
+func.decl @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
+
+template.decl @qwen38.greedy_argmax_f32.row(%rows: index, %row: index, %columns: index, %thread: index, %logits: buffer, %ids: buffer)
+
+// Producer must reject nonlogical IDs. Defensively publish zeros for such an
+// active row rather than consuming padding or reading outside the source table.
+kernel.def @qwen4exp_embedding() {
+  %T = config.get @qwen4exp.model.token_capacity : index
+  %threads = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%T, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %epoch, %ids, %weight, %output = buffer.assume.noalias %epoch_arg, %ids_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
+  %T = config.get @qwen4exp.model.token_capacity : index
+  %end = func.call @qwen4exp_token_count(%epoch, %T) : (buffer, index) -> (index)
+  %token = kernel.workgroup.id<x> : index
+  %block = kernel.workitem.id<x> : index
+  %blocks = index.constant 80 : index
+  %live_token = index.cmp ult, %token, %end : index
+  %live_block = index.cmp ult, %block, %blocks : index
+  %live = scalar.andi %live_token, %live_block : i1
+  scf.if %live {
+    %o = index.constant 0 : offset
+    %iv = buffer.view %ids[%o] : buffer -> view<[%T]xi32>
+    %raw = view.load %iv[%token] : view<[%T]xi32> -> i32
+    %value = index.cast %raw : i32 to index
+    %logical = config.get @qwen4exp.model.logical_vocabulary_size : index
+    %zero32 = scalar.constant 0 : i32
+    %positive = scalar.cmpi sge, %raw, %zero32 : i32
+    %inside = index.cmp ult, %value, %logical : index
+    %valid = scalar.andi %positive, %inside : i1
+    %packed = scf.if %valid -> (vector<32xbf16>) {
+      %id = index.assume %value [range(%value, 0, 248319), lt(%value, %logical)] : index
+      %bytes = index.constant 2720 : offset
+      %origin = index.scale %id, %bytes : index, offset -> offset
+      %decoded = func.call @ggml.q8_0.values32(%weight, %origin, %block) : (buffer, offset, index) -> (vector<32xf32>)
+      %bf = vector.fptrunc %decoded : vector<32xf32> to vector<32xbf16>
+      scf.yield %bf : vector<32xbf16>
+    } else {
+      %bf = vector.splatf 0.0 : vector<32xbf16>
+      scf.yield %bf : vector<32xbf16>
+    }
+    %out = buffer.view %output[%o] : buffer -> view<[%T]x4x2560xbf16>
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    %four = index.constant 4 : index
+    %K = index.constant 32 : index
+    %channel = index.mul %block, %K : index
+    scf.for %stream = [%zero to %four step %one] {
+      vector.store %packed, %out[%token, %stream, %channel] : vector<32xbf16>, view<[%T]x4x2560xbf16>
+    }
+  }
+  kernel.return
+}
+
+// A selected head consumes exactly one requested last row. Header0/2 control
+// work/publication; a nonselected prefix chunk leaves selected buffers private.
+kernel.def @qwen4exp_select_head_row() {
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch_arg: buffer, %residual_arg: buffer, %count_arg: buffer, %selected_arg: buffer) {
+  %epoch, %residual, %count, %selected = buffer.assume.noalias %epoch_arg, %residual_arg, %count_arg, %selected_arg : buffer, buffer, buffer, buffer
+  %T = config.get @qwen4exp.model.token_capacity : index
+  %n = func.call @qwen4exp_token_count(%epoch, %T) : (buffer, index) -> (index)
+  %o = index.constant 0 : offset
+  %e = buffer.view %epoch[%o] : buffer -> view<3xi32>
+  %request = view.load %e[2] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %requested = scalar.cmpi sgt, %request, %zero32 : i32
+  %zero = index.constant 0 : index
+  %nonempty = index.cmp ugt, %n, %zero : index
+  %active = scalar.andi %requested, %nonempty : i1
+  %thread = kernel.workitem.id<x> : index
+  %leader = index.cmp eq, %thread, %zero : index
+  scf.if %leader {
+    %cv = buffer.view %count[%o] : buffer -> view<3xi32>
+    %word = scf.select %active, %one32, %zero32 : i32
+    view.store %word, %cv[0] : i32, view<3xi32>
+    view.store %word, %cv[1] : i32, view<3xi32>
+    view.store %word, %cv[2] : i32, view<3xi32>
+  }
+  scf.if %active {
+    %one = index.constant 1 : index
+    %last_value = index.sub %n, %one : index
+    %last = index.assume %last_value [range(%last_value, 0, 32767), lt(%last_value, %T)] : index
+    %input = buffer.view %residual[%o] : buffer -> view<[%T]x1280x8xbf16>
+    %out = buffer.view %selected[%o] : buffer -> view<1280x8xbf16>
+    %chunks = index.constant 1280 : index
+    %stride = index.constant 128 : index
+    scf.for %chunk = [%thread to %chunks step %stride] {
+      %v = vector.load %input[%last, %chunk, 0] : view<[%T]x1280x8xbf16> -> vector<8xbf16>
+      vector.store %v, %out[%chunk, 0] : vector<8xbf16>, view<1280x8xbf16>
+    }
+  }
+  kernel.return
+}
+
+kernel.def target(@qwen4exp_io_wave32) @qwen4exp_vocabulary() {
+  %V = config.get @qwen4exp.model.logical_vocabulary_size : index
+  %four = index.constant 4 : index
+  %tail = index.constant 3 : index
+  %padded = index.add %V, %tail : index
+  %groups = index.div %padded, %four : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count_arg: buffer, %mixed_arg: buffer, %weight_arg: buffer, %logits_arg: buffer) {
+  %count, %mixed, %weight, %logits = buffer.assume.noalias %count_arg, %mixed_arg, %weight_arg, %logits_arg : buffer, buffer, buffer, buffer
+  %o = index.constant 0 : offset
+  %header = buffer.view %count[%o] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %active = scalar.cmpi sgt, %word, %zero32 : i32
+  %V = config.get @qwen4exp.model.logical_vocabulary_size : index
+  %group = kernel.workgroup.id<x> : index
+  %wave = kernel.subgroup.id : index
+  %four = index.constant 4 : index
+  %row = index.madd %group, %four, %wave : index
+  %inside = index.cmp ult, %row, %V : index
+  %live = scalar.andi %active, %inside : i1
+  scf.if %live {
+    %width = index.constant 2560 : index
+    %stride = index.constant 32 : index
+    %bytes = index.constant 2720 : offset
+    %origin = index.scale %row, %bytes : index, offset -> offset
+    %lane = kernel.subgroup.lane.id : index
+    %part = func.call @ggml.q8_0.bf16_partial(%width, %o, %origin, %lane, %stride, %mixed, %weight) : (index, offset, offset, index, index, buffer, buffer) -> (f32)
+    %sum = kernel.subgroup.reduce<addf> %part : f32
+    %zero = index.constant 0 : index
+    %leader = index.cmp eq, %lane, %zero : index
+    scf.if %leader {
+      %bf = scalar.fptrunc %sum : f32 to bf16
+      %published = scalar.extf %bf : bf16 to f32
+      %view = buffer.view %logits[%o] : buffer -> view<1x[%V]xf32>
+      view.store %published, %view[0, %row] : f32, view<1x[%V]xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.def target(@qwen4exp_io_wave32) @qwen4exp_greedy() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %logits: buffer, %ids: buffer) {
+  %o = index.constant 0 : offset
+  %header = buffer.view %count[%o] : buffer -> view<3xi32>
+  %word = view.load %header[0] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %active = scalar.cmpi sgt, %word, %zero32 : i32
+  scf.if %active {
+    %V = config.get @qwen4exp.model.logical_vocabulary_size : index
+    %one = index.constant 1 : index
+    %zero = index.constant 0 : index
+    %thread = kernel.workitem.id<x> : index
+    template.apply<@qwen38.greedy_argmax_f32.row>(%one, %zero, %V, %thread, %logits, %ids) : (index, index, index, index, buffer, buffer)
+  }
+  kernel.return
+}

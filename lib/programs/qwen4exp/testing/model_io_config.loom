@@ -1,0 +1,3 @@
+config.def @qwen4exp.model.token_capacity = 17 : index
+
+config.def @qwen4exp.model.logical_vocabulary_size = 257 : index
