@@ -47,9 +47,10 @@ bool CompileTemplateRenderer(std::string_view original_source,
                              GeneratedTemplate *out, Diagnostic *diagnostic,
                              std::string_view symbol_suffix = {});
 
-// Lowers an AST whose emitted result is an integer pair through the same
-// expression/scope machinery as text compilation. The caller validates its
-// domain-specific result shape and supplies the entrypoint/private symbol
+// Lowers an AST whose emitted result is a pair of i64 integer literals through
+// the same expression/scope machinery as text compilation. The caller validates
+// one pair per returning path, no pair emission from loops, and domain-specific
+// literal ranges, and supplies the entrypoint/private symbol
 // identities. Failure preserves *out.
 bool CompileTemplateIntegerPair(std::string_view original_source,
                                 std::string_view source_name,

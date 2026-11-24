@@ -189,6 +189,38 @@ func.decl @text.adapt_tools(%base: buffer) -> (buffer, i1)
         << error;
   }
 
+  void PrepareWorker(bool has_call) {
+    auto program = Program(0, false, false, "{}", "[]");
+    program.helper_requirements.push_back("lib/text/common/jinja.loom");
+    program.source = R"(
+func.decl @request_env.worker(%base: buffer, %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1) -> (buffer)
+func.def public @text.request_worker_names() -> (buffer, buffer, buffer, buffer) {
+  %message = buffer.constant utf8("m\"é") : buffer
+  %message_index = buffer.constant utf8("mi") : buffer
+  %call = buffer.constant utf8("c") : buffer
+  %call_index = buffer.constant utf8("ci") : buffer
+  func.return %message, %message_index, %call, %call_index : buffer, buffer, buffer, buffer
+}
+func.def public @test.request_environment(%base: buffer) -> (buffer) {
+  %message = buffer.constant utf8("{\"content\":\"\\u00e9\"}") : buffer
+  %call = buffer.constant utf8("{\"arguments\":null}") : buffer
+  %message_index = scalar.constant 7 : i64
+  %call_index = scalar.constant 3 : i64
+  %has_call = scalar.constant )" +
+                     std::string(has_call ? "true" : "false") + R"( : i1
+  %result = func.call @request_env.worker(%base, %message, %message_index, %call, %call_index, %has_call) : (buffer, buffer, i64, buffer, i64, i1) -> (buffer)
+  func.return %result : buffer
+}
+)";
+    const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                       Required("TEST_WORKSPACE"))
+                          .string();
+    std::string error;
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        program, root, Required("TEST_TMPDIR"), GetParam(), &prepared_, &error))
+        << error;
+  }
+
   std::unique_ptr<PreparedTemplate> prepared_;
 };
 
@@ -564,6 +596,49 @@ TEST_P(InputEnvironmentTest,
       R"({"messages":[{"role":"user","content":"input"}]})", &output, &error));
   EXPECT_EQ(output, "preserved");
   EXPECT_FALSE(error.empty());
+}
+
+TEST_P(InputEnvironmentTest, DecodesEscapedProtectedNamesAndChecksKinds) {
+  Prepare(0, false, false, "{}", R"(["caf\u00e9","quote\"slash\\line\n"])");
+  for (const char *request :
+       {R"({"messages":[],"caf\u00e9":true})",
+        R"({"messages":[],"model_options":{"quote\"slash\\line\n":0}})"}) {
+    std::string output = "preserved", error;
+    EXPECT_FALSE(prepared_->Render(request, &output, &error));
+    EXPECT_EQ(output, "preserved");
+    EXPECT_NE(error.find("request binding cannot override:"),
+              std::string::npos);
+  }
+  EXPECT_EQ(Field(Render(R"({"messages":[],"ordinary":1e+09})"), "ordinary"),
+            "1e+09");
+  Prepare(0, false, false, "{}", "[0]");
+  std::string output = "preserved", error;
+  EXPECT_FALSE(
+      prepared_->Render(R"({"messages":[],"ordinary":true})", &output, &error));
+  EXPECT_EQ(output, "preserved");
+}
+
+TEST_P(InputEnvironmentTest, ReusesStringMemberSpansAndRetainsNumberLexemes) {
+  Prepare(0, false, false, "{}", "[]");
+  const auto result = Render(
+      R"({"messages":[],"tools":"quote\"slash\\line\n\u00e9\u0000","enable_thinking":-0.00e+09})");
+  EXPECT_EQ(Field(result, "tools"), R"(quote\"slash\\line\né\u0000)");
+  EXPECT_EQ(Field(result, "enable_thinking"), "-0.00e+09");
+}
+
+TEST_P(InputEnvironmentTest,
+       WorkerAppendsBindingsAfterFoldingOrdinaryDuplicates) {
+  for (bool has_call : {false, true}) {
+    PrepareWorker(has_call);
+    const std::string fields =
+        R"("m\"é":{"content":"\u00e9"},"mi":7)" +
+        std::string(has_call ? R"(,"c":{"arguments":null},"ci":3})" : "}");
+    EXPECT_EQ(Render("{}"), "{" + fields);
+    EXPECT_EQ(
+        Render(
+            R"({"c":{},"ci":99,"mi":99,"m\"é":{},"value":1e+09,"text":"\u00e9","value":-0.00})"),
+        R"({"value":-0.00,"text":"é",)" + fields);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(SerializedForms, InputEnvironmentTest,

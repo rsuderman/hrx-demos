@@ -239,6 +239,108 @@ TextFormatBindings Globals() {
   return bindings;
 }
 
+TEST(TextFormatAnalysisTest, SelectorLiteralPairHasNoJsonRoundtrip) {
+  const std::string source = "{{ [9223372036854775807, 2] }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic)) << diagnostic.message;
+  GeneratedTemplate generated;
+  ASSERT_TRUE(CompileTemplateSelector(source, "scalar-pair.jinja", ast,
+                                      &generated, &diagnostic))
+      << diagnostic.message;
+  // These operations can be required by prelude expressions, but a literal
+  // result needs none of them solely to cross the two-scalar return ABI.
+  for (const char *helper :
+       {"@jinja.tojson(", "@jinja.index(", "@jinja.length(",
+        "@jinja.tointeger(", "@jinja.integer("})
+    EXPECT_EQ(generated.source.find(helper), std::string::npos) << helper;
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareProduct(generated, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    int64_t id = -1, mode = -1;
+    ASSERT_TRUE(Select(*prepared, "{}", &id, &mode));
+    EXPECT_EQ(id, INT64_MAX);
+    EXPECT_EQ(mode, 2);
+  }
+}
+
+TEST(TextFormatAnalysisTest, ScalarSelectorKeepsGenerationAndPreludeScopes) {
+  const std::string source =
+      "{% macro label() %}ok{% endmacro %}"
+      "{% set captured %}{{ label() }}{% endset %}"
+      "{% set ns = namespace(n=0) %}"
+      "{% for value in values if value %}{% if value %}"
+      "{% set ns.n = ns.n + 1 %}{% endif %}{% else %}"
+      "{% set ns.n = 7 %}{% endfor %}"
+      "{% generation %}{% if fail %}{{ raise_exception('selector failure') }}"
+      "{% elif captured == 'ok' %}{% if ns.n == 1 %}{{ [19, 2] }}"
+      "{% else %}{{ [23, 1] }}{% endif %}"
+      "{% else %}{{ [29, 0] }}{% endif %}{% endgeneration %}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic)) << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareSelection(source, ast, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    for (const auto &item : std::vector<std::pair<std::string, int64_t>>{
+             {R"({"values":[false,true],"fail":false})", 19},
+             {R"({"values":[],"fail":false})", 23}}) {
+      int64_t id = -1, mode = -1;
+      ASSERT_TRUE(Select(*prepared, item.first, &id, &mode));
+      EXPECT_EQ(id, item.second);
+      EXPECT_EQ(mode, id == 19 ? 2 : 1);
+    }
+    int64_t id = -41, mode = -42;
+    std::string error;
+    EXPECT_FALSE(prepared->SelectFormat(R"({"values":[true],"fail":true})", &id,
+                                        &mode, &error));
+    EXPECT_NE(error.find("selector failure"), std::string::npos);
+    EXPECT_EQ(id, -41);
+    EXPECT_EQ(mode, -42);
+  }
+}
+
+TEST(TextFormatAnalysisTest, IntegerPairLoweringChecksRuntimeEmissionCount) {
+  for (const char *source : {"", "{{ [1, 0] }}{{ [2, 0] }}"}) {
+    Template ast;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+    GeneratedTemplate generated;
+    ASSERT_TRUE(CompileTemplateIntegerPair(source, "pair-count.jinja", ast,
+                                           "test.select", "test.", &generated,
+                                           &diagnostic))
+        << diagnostic.message;
+    for (bool bytecode : {false, true}) {
+      auto prepared = PrepareProduct(generated, bytecode);
+      ASSERT_NE(prepared, nullptr);
+      int64_t id = -41, mode = -42;
+      std::string error;
+      EXPECT_FALSE(prepared->SelectFormat("{}", &id, &mode, &error));
+      EXPECT_NE(error.find("selector must emit exactly one integer pair"),
+                std::string::npos);
+      EXPECT_EQ(id, -41);
+      EXPECT_EQ(mode, -42);
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, IntegerPairLoweringRejectsMalformedLiteralAst) {
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate("{{ [1, 0] }}", &ast, &diagnostic));
+  for (const char *literal : {"9223372036854775808", "1bad", ""}) {
+    ast.body[0].expression.args[0].text = literal;
+    GeneratedTemplate generated;
+    generated.source = "preserved";
+    EXPECT_FALSE(CompileTemplateIntegerPair("", "invalid-pair.jinja", ast,
+                                            "test.select", "test.", &generated,
+                                            &diagnostic));
+    EXPECT_EQ(generated.source, "preserved");
+    EXPECT_NE(diagnostic.message.find("i64 integer literals"),
+              std::string::npos);
+  }
+}
+
 TEST(TextFormatAnalysisTest, ConditionalCdataCodecHasFiniteSourceProof) {
   for (
       const std::string condition :

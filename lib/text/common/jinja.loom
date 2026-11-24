@@ -198,7 +198,7 @@ func.def public @jinja.length(%value: buffer, %kind: i64) -> (i64) {
   func.return %result : i64
 }
 
-func.def @jinja.member(%source: buffer, %members: buffer, %count_value: i64, %ordinal: i64) -> (buffer, i64) {
+func.def public @jinja.member(%source: buffer, %members: buffer, %count_value: i64, %ordinal: i64) -> (buffer, i64) {
   %zero64 = scalar.constant 0 : i64
   %nonnegative = scalar.cmpi sge, %ordinal, %zero64 : i64
   %within = scalar.cmpi slt, %ordinal, %count_value : i64

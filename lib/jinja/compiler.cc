@@ -39,6 +39,10 @@ struct Value {
   // Tuple literals share JSON storage for existing finite operations, but list
   // addition must not silently acquire tuple semantics through a value merge.
   bool tuple_data = false;
+  // Present only when construction proved a native value. Fresh structured
+  // results and macro/loop parameters intentionally drop this SSA provenance.
+  std::string native_integer;
+  std::string native_predicate;
 };
 KnownKind MergeKind(const Value &a, const Value &b) {
   return a.known == b.known ? a.known : KnownKind::Unknown;
@@ -63,6 +67,8 @@ struct State {
   std::map<std::string, size_t> bindings;
   std::map<size_t, Namespace> namespaces;
   std::string output;
+  // Selector results travel as scalars; captured and macro output stays text.
+  std::string pair_first, pair_second, pair_count;
 };
 struct Loop {
   Value sequence;
@@ -72,6 +78,8 @@ struct Loop {
   // Present only for an immediate range iterable, never a JSON range value.
   std::string range_start;
   std::string range_step;
+  // Parsed once for a proven immutable list, scoped to this loop invocation.
+  std::string members;
 };
 
 enum class LoweringProduct { Renderer, IntegerPair, Recipe };
@@ -133,31 +141,23 @@ public:
     for (const auto &[id, target] : namespace_targets_) {
       auto &object = state.namespaces[id];
       object.present = Bool(false);
-      for (const auto &field : namespace_fields_)
+      for (const auto &field : namespace_fields_.at(id))
         object.fields[field] = Undefined();
     }
     if (!macros_.empty())
       for (const auto &name : module_names_)
         state.module_locals[name] = External(name, false);
+    if (selector_) {
+      state.pair_first = state.pair_second = state.pair_count = I64(0);
+    }
     EmitNodes(ast.body, state);
     if (failed_)
       return false;
     if (selector_) {
-      // The validated AST emits exactly one literal integer pair. Reuse the
-      // existing JSON-backed sequence helpers to extract its scalar results;
-      // no source-expression evaluator or second scope implementation is added.
-      const auto kind = I64(3);
-      const auto count =
-          Call("jinja.length", {state.output, kind}, {"buffer", "i64"}, "i64");
-      Require(Compare("eq", count, I64(2)),
+      Require(Compare("eq", state.pair_count, I64(1)),
               Literal("selector must emit exactly one integer pair"));
-      const auto format = Pair("jinja.index", {state.output, kind, I64(0)},
-                               {"buffer", "i64", "i64"});
-      const auto startup = Pair("jinja.index", {state.output, kind, I64(1)},
-                                {"buffer", "i64", "i64"});
-      const auto format_id = ToInteger(format),
-                 startup_mode = ToInteger(startup);
-      Line("func.return " + format_id + ", " + startup_mode + " : i64, i64");
+      Line("func.return " + state.pair_first + ", " + state.pair_second +
+           " : i64, i64");
     } else {
       Line("func.return " + state.output + " : buffer");
     }
@@ -293,11 +293,10 @@ private:
     const auto yes = I64(4), no = I64(5), kind = Fresh();
     Line(kind + " = scf.select " + condition + ", " + yes + ", " + no +
          " : i64");
-    return {Literal(""), kind, KnownKind::Boolean};
+    return {Literal(""), kind, KnownKind::Boolean, false, {}, condition};
   }
   Value Integer(const std::string &scalar) {
-    return {Call("jinja.integer", {scalar}, {"i64"}, "buffer"), I64(1),
-            KnownKind::Integer};
+    return {{}, I64(1), KnownKind::Integer, false, scalar};
   }
   Value IntegerLiteral(std::string_view text) {
     int64_t scalar = 0;
@@ -310,7 +309,8 @@ private:
         parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size()
             ? KnownKind::Integer
             : KnownKind::Unknown;
-    return {Literal(text), I64(1), known};
+    return {Literal(text), I64(1), known, false,
+            known == KnownKind::Integer ? I64(scalar) : std::string{}};
   }
   std::string Call(const std::string &name,
                    const std::vector<std::string> &arguments,
@@ -330,6 +330,26 @@ private:
          Join(arguments) + ") : (" + Join(types) + ") -> (buffer, i64)");
     return result;
   }
+  void SetKnownResultKind(Value &value, KnownKind known) {
+    value.known = known;
+    // Successful typed producers already establish these facts. Keep their
+    // calls and validation, but expose the result tag without another helper
+    // summary/branch propagation. Boolean has two tags; Unknown stays dynamic.
+    switch (known) {
+    case KnownKind::String:
+      value.kind = I64(0);
+      break;
+    case KnownKind::Integer:
+      value.kind = I64(1);
+      break;
+    case KnownKind::List:
+    case KnownKind::Tuple:
+      value.kind = I64(3);
+      break;
+    default:
+      break;
+    }
+  }
   static std::string Join(const std::vector<std::string> &values) {
     std::string result;
     for (const auto &value : values) {
@@ -347,18 +367,31 @@ private:
     declarations_[name] = "func.decl @" + name + "(" + Join(arguments) +
                           ") -> (" + Join(results) + ")";
   }
+  // Materialize at the consumer, never memoizing a region-local SSA name into
+  // a Value that may also be used by a sibling branch.
+  std::string Data(const Value &value) {
+    if (!value.data.empty())
+      return value.data;
+    return Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
+  }
   std::string Truth(Value value) {
-    return Call("jinja.truth", {value.data, value.kind}, {"buffer", "i64"},
+    if (!value.native_predicate.empty())
+      return value.native_predicate;
+    if (!value.native_integer.empty())
+      return Compare("ne", value.native_integer, I64(0));
+    return Call("jinja.truth", {Data(value), value.kind}, {"buffer", "i64"},
                 "i1");
   }
   std::string ToString(Value value) {
     if (value.known == KnownKind::String)
       return value.data;
-    return Call("jinja.string", {value.data, value.kind}, {"buffer", "i64"},
+    return Call("jinja.string", {Data(value), value.kind}, {"buffer", "i64"},
                 "buffer");
   }
   std::string ToInteger(Value value) {
-    return Call("jinja.tointeger", {value.data, value.kind}, {"buffer", "i64"},
+    if (!value.native_integer.empty())
+      return value.native_integer;
+    return Call("jinja.tointeger", {Data(value), value.kind}, {"buffer", "i64"},
                 "i64");
   }
   std::string Concat(const std::string &left, const std::string &right) {
@@ -379,7 +412,7 @@ private:
   Value Get(Value subject, const std::string &key, bool used = true) {
     if (used)
       UseExternal(subject);
-    return TupleResult(Pair("jinja.get", {subject.data, subject.kind, key},
+    return TupleResult(Pair("jinja.get", {Data(subject), subject.kind, key},
                             {"buffer", "i64", "buffer"}),
                        subject);
   }
@@ -842,20 +875,48 @@ private:
            node.expression.args[0].text == "namespace";
   }
   void GatherNamespaces(const std::vector<Node> &nodes) {
-    for (const auto &node : nodes) {
-      if (Constructor(node)) {
-        namespace_targets_[node.offset] = node.text;
-        for (size_t i = 1; i < node.expression.keywords.size(); ++i)
-          namespace_fields_.insert(node.expression.keywords[i]);
+    // Namespace values originate only at constructors or direct name aliases.
+    // Unite every alias edge, including shadowed names in different frames:
+    // this may retain extra fields, but every possible write reaches its
+    // constructor's group. Runtime bindings still use the original identities.
+    std::map<std::string, std::set<std::string>> fields;
+    std::vector<std::pair<std::string, std::string>> aliases;
+    const auto gather = [&](const auto &self,
+                            const std::vector<Node> &body) -> void {
+      for (const auto &node : body) {
+        if (Constructor(node)) {
+          namespace_targets_[node.offset] = node.text;
+          auto &target = fields[node.text];
+          for (size_t i = 1; i < node.expression.keywords.size(); ++i)
+            target.insert(node.expression.keywords[i]);
+        }
+        if (node.kind == Node::Kind::Set) {
+          const auto dot = node.text.find('.');
+          if (dot != std::string::npos)
+            fields[node.text.substr(0, dot)].insert(node.text.substr(dot + 1));
+          else if (node.expression.kind == Expr::Kind::Name)
+            aliases.emplace_back(node.text, node.expression.text);
+        }
+        self(self, node.body);
+        self(self, node.otherwise);
       }
-      if (node.kind == Node::Kind::Set) {
-        const auto dot = node.text.find('.');
-        if (dot != std::string::npos)
-          namespace_fields_.insert(node.text.substr(dot + 1));
+    };
+    gather(gather, nodes);
+    bool changed;
+    do {
+      changed = false;
+      for (const auto &[left, right] : aliases) {
+        auto &a = fields[left], &b = fields[right];
+        const auto before = a.size() + b.size();
+        a.insert(b.begin(), b.end());
+        b.insert(a.begin(), a.end());
+        changed |= before != a.size() + b.size();
       }
-      GatherNamespaces(node.body);
-      GatherNamespaces(node.otherwise);
-    }
+    } while (changed);
+    // Keep an entry even for fieldless constructors, so every use of an
+    // identity has the same ordered layout, including macro ABI transport.
+    for (const auto &[id, target] : namespace_targets_)
+      namespace_fields_[id] = fields[target];
   }
   void Prebind(const std::vector<Node> &nodes, State &state) {
     for (const auto &node : nodes) {
@@ -899,7 +960,7 @@ private:
       values->push_back(object.present);
       types->push_back("i1");
       for (const auto &[field, value] : object.fields) {
-        values->push_back(value.data);
+        values->push_back(Data(value));
         values->push_back(value.kind);
         types->push_back("buffer");
         types->push_back("i64");
@@ -946,14 +1007,14 @@ private:
          ") {");
     ++indent_;
     const auto a = yes_fn(yes);
-    std::vector<std::string> av{a.data, a.kind}, at{"buffer", "i64"};
+    std::vector<std::string> av{Data(a), a.kind}, at{"buffer", "i64"};
     NamespaceValues(yes, &av, &at);
     Line("scf.yield " + Join(av) + " : " + Join(at));
     --indent_;
     Line("} else {");
     ++indent_;
     const auto b = no_fn(no);
-    std::vector<std::string> bv{b.data, b.kind}, bt{"buffer", "i64"};
+    std::vector<std::string> bv{Data(b), b.kind}, bt{"buffer", "i64"};
     NamespaceValues(no, &bv, &bt);
     Line("scf.yield " + Join(bv) + " : " + Join(bt));
     --indent_;
@@ -1019,7 +1080,7 @@ private:
       const auto callable = I64(8), absent = I64(7), kind = Fresh();
       Line(kind + " = scf.select " + present + ", " + callable + ", " + absent +
            " : i64");
-      return {capability.data, kind};
+      return {Data(capability), kind};
     }
     return External(name, used);
   }
@@ -1044,9 +1105,7 @@ private:
     case Kind::Integer:
       return IntegerLiteral(expr.text);
     case Kind::Boolean:
-      return {Literal(""),
-              I64(expr.text == "true" || expr.text == "True" ? 4 : 5),
-              KnownKind::Boolean};
+      return Boolean(Bool(expr.text == "true" || expr.text == "True"));
     case Kind::None:
       return {Literal(""), I64(6), KnownKind::None};
     case Kind::Undefined:
@@ -1100,21 +1159,20 @@ private:
                               {ToInteger(left), ToInteger(right)},
                               {"i64", "i64"}, "i64"));
         if (left.known == KnownKind::String && right.known == KnownKind::String)
-          return {Concat(left.data, right.data), I64(0), KnownKind::String};
+          return {Concat(Data(left), Data(right)), I64(0), KnownKind::String};
         auto result =
-            Pair("jinja.add", {left.data, left.kind, right.data, right.kind},
+            Pair("jinja.add", {Data(left), left.kind, Data(right), right.kind},
                  {"buffer", "i64", "buffer", "i64"});
         const auto integral = [](KnownKind kind) {
           return kind == KnownKind::Integer || kind == KnownKind::Boolean;
         };
         if (integral(left.known) && integral(right.known))
-          result.known = KnownKind::Integer;
+          SetKnownResultKind(result, KnownKind::Integer);
         // The checked generic operation can succeed with a list operand only
         // as list+list. Keep its validation, but publish that successful result
         // tag directly rather than rediscover it across helper/namespace phis.
         if (left.known == KnownKind::List || right.known == KnownKind::List) {
-          result.known = KnownKind::List;
-          result.kind = I64(3);
+          SetKnownResultKind(result, KnownKind::List);
         }
         return result;
       }
@@ -1126,14 +1184,14 @@ private:
                             {ToInteger(left), ToInteger(right)}, {"i64", "i64"},
                             "i64"));
       if (expr.text == "==" || expr.text == "!=") {
-        auto equal =
-            Call("jinja.equal", {left.data, left.kind, right.data, right.kind},
-                 {"buffer", "i64", "buffer", "i64"}, "i1");
+        auto equal = Call("jinja.equal",
+                          {Data(left), left.kind, Data(right), right.kind},
+                          {"buffer", "i64", "buffer", "i64"}, "i1");
         return Boolean(expr.text == "!=" ? Not(equal) : equal);
       }
       if (expr.text == "in" || expr.text == "not in") {
         auto contains = Call("jinja.contains",
-                             {right.data, right.kind, left.data, left.kind},
+                             {Data(right), right.kind, Data(left), left.kind},
                              {"buffer", "i64", "buffer", "i64"}, "i1");
         return Boolean(expr.text == "not in" ? Not(contains) : contains);
       }
@@ -1177,10 +1235,10 @@ private:
       const auto value = Expression(expr.args[0], state);
       const auto key = Expression(expr.args[1], state);
       if (key.known == KnownKind::String)
-        return Get(value, key.data);
+        return Get(value, Data(key));
       if (key.known == KnownKind::Integer)
         return TupleResult(Pair("jinja.index",
-                                {value.data, value.kind, ToInteger(key)},
+                                {Data(value), value.kind, ToInteger(key)},
                                 {"buffer", "i64", "i64"}),
                            value);
       if (key.known == KnownKind::Boolean) {
@@ -1188,7 +1246,7 @@ private:
         Line(ordinal + " = scf.select " + Compare("eq", key.kind, I64(4)) +
              ", " + yes + ", " + no + " : i64");
         return TupleResult(Pair("jinja.index",
-                                {value.data, value.kind, ordinal},
+                                {Data(value), value.kind, ordinal},
                                 {"buffer", "i64", "i64"}),
                            value);
       }
@@ -1206,7 +1264,7 @@ private:
       // every nonstring key as an integer or assuming a branch's impossible
       // tag.
       return TupleResult(Pair("jinja.item",
-                              {value.data, value.kind, key.data, key.kind},
+                              {Data(value), value.kind, Data(key), key.kind},
                               {"buffer", "i64", "buffer", "i64"}),
                          value);
     }
@@ -1237,15 +1295,15 @@ private:
       }
       auto result =
           reverse ? Pair("jinja.reverse_slice",
-                         {value.data, value.kind, begin, end, I64(-1),
+                         {Data(value), value.kind, begin, end, I64(-1),
                           Bool(omitted_begin), Bool(omitted_end)},
                          {"buffer", "i64", "i64", "i64", "i64", "i1", "i1"})
-                  : Pair("jinja.slice", {value.data, value.kind, begin, end},
+                  : Pair("jinja.slice", {Data(value), value.kind, begin, end},
                          {"buffer", "i64", "i64", "i64"});
       // A slice can only return the same supported sequence family or error.
       if (value.known == KnownKind::String || value.known == KnownKind::List ||
           value.known == KnownKind::Tuple)
-        result.known = value.known;
+        SetKnownResultKind(result, value.known);
       result.tuple_data = value.tuple_data;
       return result;
     }
@@ -1269,8 +1327,14 @@ private:
       return Integer(Call("jinja.range_at",
                           {loop.range_start, loop.range_step, ordinal},
                           {"i64", "i64", "i64"}, "i64"));
+    if (!loop.members.empty())
+      return TupleResult(
+          Pair("jinja.member",
+               {loop.sequence.data, loop.members, loop.count, ordinal},
+               {"buffer", "buffer", "i64", "i64"}),
+          loop.sequence);
     return TupleResult(Pair("jinja.index",
-                            {loop.sequence.data, loop.sequence.kind, ordinal},
+                            {Data(loop.sequence), loop.sequence.kind, ordinal},
                             {"buffer", "i64", "i64"}),
                        loop.sequence);
   }
@@ -1319,12 +1383,12 @@ private:
            " -> (buffer, i64) {");
       ++indent_;
       const auto value = LoopRow(loop, position);
-      Line("scf.yield " + value.data + ", " + value.kind + " : buffer, i64");
+      Line("scf.yield " + Data(value) + ", " + value.kind + " : buffer, i64");
       --indent_;
       Line("} else {");
       ++indent_;
       const auto absent = Undefined();
-      Line("scf.yield " + absent.data + ", " + absent.kind + " : buffer, i64");
+      Line("scf.yield " + Data(absent) + ", " + absent.kind + " : buffer, i64");
       --indent_;
       Line("}");
       result.tuple_data = loop.sequence.tuple_data;
@@ -1411,9 +1475,9 @@ private:
       }
       const auto input = Expression(subject.args[0], state);
       uses_collections_ = true;
-      auto result = Pair("jinja.map_upper_list", {input.data, input.kind},
+      auto result = Pair("jinja.map_upper_list", {Data(input), input.kind},
                          {"buffer", "i64"});
-      result.known = KnownKind::List;
+      SetKnownResultKind(result, KnownKind::List);
       return result;
     }
     if (expr.text == "map") {
@@ -1445,11 +1509,12 @@ private:
             ToString(expr.args.size() == 2 ? Expression(expr.args[1], state)
                                            : String(""));
       auto result = Pair("jinja.reject_equalto",
-                         {input.data, input.kind, rejected.data, rejected.kind,
-                          Bool(expr.text == "join"),
+                         {Data(input), input.kind, Data(rejected),
+                          rejected.kind, Bool(expr.text == "join"),
                           expr.text == "join" ? delimiter : Literal("")},
                          {"buffer", "i64", "buffer", "i64", "i1", "buffer"});
-      result.known = expr.text == "join" ? KnownKind::String : KnownKind::List;
+      SetKnownResultKind(result, expr.text == "join" ? KnownKind::String
+                                                     : KnownKind::List);
       return result;
     }
     if (expr.text == "reject") {
@@ -1467,7 +1532,7 @@ private:
         return Undefined();
       }
       uses_casing_ = true;
-      return {Call("jinja." + expr.text, {value.data, value.kind},
+      return {Call("jinja." + expr.text, {Data(value), value.kind},
                    {"buffer", "i64"}, "buffer"),
               I64(0), KnownKind::String};
     }
@@ -1483,9 +1548,9 @@ private:
       }
       uses_collections_ = true;
       auto result = TupleResult(
-          Pair("jinja.sort_type", {value.data, value.kind}, {"buffer", "i64"}),
+          Pair("jinja.sort_type", {Data(value), value.kind}, {"buffer", "i64"}),
           value);
-      result.known = KnownKind::List;
+      SetKnownResultKind(result, KnownKind::List);
       return result;
     }
     if (expr.text == "dictsort") {
@@ -1497,7 +1562,7 @@ private:
       }
       uses_collections_ = true;
       return TupleResult(
-          Pair("jinja.dictsort", {value.data, value.kind}, {"buffer", "i64"}),
+          Pair("jinja.dictsort", {Data(value), value.kind}, {"buffer", "i64"}),
           value);
     }
     if (expr.text == "min") {
@@ -1511,7 +1576,7 @@ private:
       }
       // Tuple-backed sequences use the same array storage. Only a validated
       // scalar winner escapes, with its original numeric/boolean/Undefined tag.
-      return Pair("jinja.min", {value.data, value.kind}, {"buffer", "i64"});
+      return Pair("jinja.min", {Data(value), value.kind}, {"buffer", "i64"});
     }
     if (expr.text == "replace") {
       std::vector<Value> arguments(3);
@@ -1541,9 +1606,9 @@ private:
     }
     if (expr.text == "list" && expr.args.size() == 1) {
       auto result = TupleResult(
-          Pair("jinja.list", {value.data, value.kind}, {"buffer", "i64"}),
+          Pair("jinja.list", {Data(value), value.kind}, {"buffer", "i64"}),
           value);
-      result.known = KnownKind::List;
+      SetKnownResultKind(result, KnownKind::List);
       return result;
     }
     if (expr.text == "join" && expr.args.size() <= 2) {
@@ -1556,9 +1621,9 @@ private:
           expr.args.size() == 2 ? Expression(expr.args[1], state) : String("");
       auto result =
           Pair("jinja.join_values",
-               {value.data, value.kind, separator.data, separator.kind},
+               {Data(value), value.kind, Data(separator), separator.kind},
                {"buffer", "i64", "buffer", "i64"});
-      result.known = KnownKind::String;
+      SetKnownResultKind(result, KnownKind::String);
       return result;
     }
     if (expr.text == "items" && expr.args.size() == 1) {
@@ -1568,7 +1633,7 @@ private:
         return Undefined();
       }
       return TupleResult(Pair("jinja.items",
-                              {value.data, value.kind, Bool(true)},
+                              {Data(value), value.kind, Bool(true)},
                               {"buffer", "i64", "i1"}),
                          value);
     }
@@ -1592,25 +1657,25 @@ private:
       if (!arguments.boolean)
         boolean = Boolean(Bool(false));
       auto result = Pair("jinja.default",
-                         {value.data, value.kind, fallback.data, fallback.kind,
-                          boolean.data, boolean.kind},
+                         {Data(value), value.kind, Data(fallback),
+                          fallback.kind, Data(boolean), boolean.kind},
                          {"buffer", "i64", "buffer", "i64", "buffer", "i64"});
       result.tuple_data = value.tuple_data || fallback.tuple_data;
       return result;
     }
     if ((expr.text == "first" || expr.text == "last") && expr.args.size() == 1)
-      return TupleResult(Pair("jinja." + expr.text, {value.data, value.kind},
+      return TupleResult(Pair("jinja." + expr.text, {Data(value), value.kind},
                               {"buffer", "i64"}),
                          value);
     if (expr.text == "trim" && expr.args.size() == 1) {
       auto result =
-          Pair("jinja.trim", {value.data, value.kind}, {"buffer", "i64"});
-      result.known = KnownKind::String;
+          Pair("jinja.trim", {Data(value), value.kind}, {"buffer", "i64"});
+      SetKnownResultKind(result, KnownKind::String);
       return result;
     }
     if ((expr.text == "length" || expr.text == "count") &&
         expr.args.size() == 1) {
-      const auto length = Call("jinja.length", {value.data, value.kind},
+      const auto length = Call("jinja.length", {Data(value), value.kind},
                                {"buffer", "i64"}, "i64");
       return Integer(length);
     }
@@ -1626,7 +1691,7 @@ private:
              "optionally with ensure_ascii=False");
         return Undefined();
       }
-      return {Call("jinja.tojson", {value.data, value.kind, I64(indent)},
+      return {Call("jinja.tojson", {Data(value), value.kind, I64(indent)},
                    {"buffer", "i64", "i64"}, "buffer"),
               I64(0), KnownKind::String};
     }
@@ -1636,13 +1701,14 @@ private:
 
   Value Replace(const Value &subject, const std::vector<Value> &arguments,
                 bool method) {
-    auto result = Pair("jinja.replace",
-                       {subject.data, subject.kind, arguments[0].data,
-                        arguments[0].kind, arguments[1].data, arguments[1].kind,
-                        arguments[2].data, arguments[2].kind, Bool(method)},
-                       {"buffer", "i64", "buffer", "i64", "buffer", "i64",
-                        "buffer", "i64", "i1"});
-    result.known = KnownKind::String;
+    auto result =
+        Pair("jinja.replace",
+             {Data(subject), subject.kind, Data(arguments[0]),
+              arguments[0].kind, Data(arguments[1]), arguments[1].kind,
+              Data(arguments[2]), arguments[2].kind, Bool(method)},
+             {"buffer", "i64", "buffer", "i64", "buffer", "i64", "buffer",
+              "i64", "i1"});
+    SetKnownResultKind(result, KnownKind::String);
     return result;
   }
 
@@ -1698,12 +1764,13 @@ private:
       }
       supplied[parameter] = true;
     }
-    std::vector<std::string> arguments{environment_.data}, types{"buffer"};
+    std::vector<std::string> arguments{Data(environment_)}, types{"buffer"};
     for (size_t i = 0; i < parameters.size(); ++i) {
       if (!supplied[i])
         parameters[i] = Undefined();
-      arguments.insert(arguments.end(), {parameters[i].data, parameters[i].kind,
-                                         Bool(supplied[i])});
+      arguments.insert(
+          arguments.end(),
+          {Data(parameters[i]), parameters[i].kind, Bool(supplied[i])});
       types.insert(types.end(), {"buffer", "i64", "i1"});
     }
     for (const auto &capture : captures.values) {
@@ -1722,7 +1789,7 @@ private:
             "tuple-derived macro captures are outside the supported list domain");
         return Undefined();
       }
-      arguments.insert(arguments.end(), {value.data, value.kind});
+      arguments.insert(arguments.end(), {Data(value), value.kind});
       types.insert(types.end(), {"buffer", "i64"});
     }
     NamespaceValues(NamespaceSubset(state, captures.namespaces), &arguments,
@@ -1781,7 +1848,7 @@ private:
       arguments.push_back(object.present + ": i1");
       if (captures.effects.count(id))
         result_types.push_back("i1");
-      for (const auto &field : namespace_fields_) {
+      for (const auto &field : namespace_fields_.at(id)) {
         const Value value{Fresh(), Fresh()};
         object.fields[field] = value;
         arguments.insert(arguments.end(),
@@ -1799,7 +1866,7 @@ private:
       if (!state.namespaces.count(id)) {
         auto &object = state.namespaces[id];
         object.present = Bool(false);
-        for (const auto &field : namespace_fields_)
+        for (const auto &field : namespace_fields_.at(id))
           object.fields[field] = Undefined();
       }
     ResetLoopNamespaces(macro.body, state);
@@ -1864,7 +1931,7 @@ private:
           return Undefined();
         }
         return TupleResult(Pair("jinja.items",
-                                {subject.data, subject.kind, Bool(false)},
+                                {Data(subject), subject.kind, Bool(false)},
                                 {"buffer", "i64", "i1"}),
                            subject);
       }
@@ -1872,14 +1939,14 @@ private:
           args.size() == 1)
         return Boolean(
             Call("jinja." + method.text,
-                 {subject.data, subject.kind, args[0].data, args[0].kind},
+                 {Data(subject), subject.kind, Data(args[0]), args[0].kind},
                  {"buffer", "i64", "buffer", "i64"}, "i1"));
       if (method.text == "split" && args.size() == 1) {
         auto result =
             Pair("jinja.split",
-                 {subject.data, subject.kind, args[0].data, args[0].kind},
+                 {Data(subject), subject.kind, Data(args[0]), args[0].kind},
                  {"buffer", "i64", "buffer", "i64"});
-        result.known = KnownKind::List;
+        SetKnownResultKind(result, KnownKind::List);
         return result;
       }
       if ((method.text == "strip" || method.text == "lstrip" ||
@@ -1890,10 +1957,10 @@ private:
                                : args[0];
         auto result =
             Pair("jinja.strip",
-                 {subject.data, subject.kind, chars.data, chars.kind,
+                 {Data(subject), subject.kind, Data(chars), chars.kind,
                   Bool(method.text != "rstrip"), Bool(method.text != "lstrip")},
                  {"buffer", "i64", "buffer", "i64", "i1", "i1"});
-        result.known = KnownKind::String;
+        SetKnownResultKind(result, KnownKind::String);
         return result;
       }
       if (method.text == "get" && (args.size() == 1 || args.size() == 2)) {
@@ -1901,8 +1968,8 @@ private:
                                   ? args[1]
                                   : Value{Literal(""), I64(6), KnownKind::None};
         auto result = Pair("jinja.mapping_get",
-                           {subject.data, subject.kind, args[0].data,
-                            args[0].kind, fallback.data, fallback.kind},
+                           {Data(subject), subject.kind, Data(args[0]),
+                            args[0].kind, Data(fallback), fallback.kind},
                            {"buffer", "i64", "buffer", "i64", "buffer", "i64"});
         result.tuple_data = subject.tuple_data || fallback.tuple_data;
         return result;
@@ -1940,18 +2007,18 @@ private:
       const auto capability = Name(name, state);
       Require(Compare("eq", capability.kind, I64(8)),
               Literal("strftime_now is undefined"));
-      const Value object{capability.data, I64(2), KnownKind::Mapping};
+      const Value object{Data(capability), I64(2), KnownKind::Mapping};
       const auto format = Get(object, Literal("format"));
       const auto expected = String(expr.args[1].text);
       const auto valid =
           Call("jinja.equal",
-               {format.data, format.kind, expected.data, expected.kind},
+               {Data(format), format.kind, Data(expected), expected.kind},
                {"buffer", "i64", "buffer", "i64"}, "i1");
       Require(valid, Literal("unsupported supplied date format"));
       auto result = Get(object, Literal("result"));
       Require(Compare("eq", result.kind, I64(0)),
               Literal("supplied date result must be a string"));
-      result.known = KnownKind::String;
+      SetKnownResultKind(result, KnownKind::String);
       return result;
     }
     Fail(expr.offset, "unsupported call or arguments: " + name);
@@ -1972,7 +2039,7 @@ private:
       const auto value = Expression(expr.args[i], state);
       tuple_data = tuple_data || value.tuple_data;
       const auto serialized =
-          Call("jinja.tojson", {value.data, value.kind, I64(-1)},
+          Call("jinja.tojson", {Data(value), value.kind, I64(-1)},
                {"buffer", "i64", "i64"}, "buffer");
       json = Concat(json, serialized);
     }
@@ -2026,6 +2093,13 @@ private:
       types.push_back("i64");
       results[name] = result;
     }
+    const bool pair_output = PairOutput(state);
+    const auto pair_begin = outputs.size();
+    if (pair_output)
+      for (int i = 0; i != 3; ++i) {
+        outputs.push_back(Fresh());
+        types.push_back("i64");
+      }
     auto merged = NamespaceResults(state, &outputs, &types);
     Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
          ") {");
@@ -2040,6 +2114,11 @@ private:
     --indent_;
     Line("}");
     state.output = outputs[0];
+    if (pair_output) {
+      state.pair_first = outputs[pair_begin];
+      state.pair_second = outputs[pair_begin + 1];
+      state.pair_count = outputs[pair_begin + 2];
+    }
     if (const auto regions = closed_region_roots_.find(&node);
         regions != closed_region_roots_.end()) {
       const auto restore = [&](State &branch,
@@ -2081,8 +2160,13 @@ private:
     std::vector<std::string> values{state.output};
     for (const auto &name : names) {
       const auto &value = state.locals.at(name);
-      values.push_back(value.data);
+      values.push_back(Data(value));
       values.push_back(value.kind);
+    }
+    if (PairOutput(state)) {
+      values.push_back(state.pair_first);
+      values.push_back(state.pair_second);
+      values.push_back(state.pair_count);
     }
     std::vector<std::string> namespace_types;
     NamespaceValues(state, &values, &namespace_types);
@@ -2117,7 +2201,7 @@ private:
                        iterable.args[0].kind == Expr::Kind::Name &&
                        iterable.args[0].text == "range";
     Value sequence;
-    std::string count, range_start, range_step;
+    std::string count, range_start, range_step, members;
     if (range) {
       if (iterable.args.size() < 2 || iterable.args.size() > 4 ||
           std::any_of(iterable.keywords.begin(), iterable.keywords.end(),
@@ -2132,9 +2216,11 @@ private:
         arguments.push_back(Expression(iterable.args[i], state));
       std::vector<std::string> integers;
       for (const auto &argument : arguments)
-        integers.push_back(Call("jinja.range_integer",
-                                {argument.data, argument.kind},
-                                {"buffer", "i64"}, "i64"));
+        integers.push_back(argument.native_integer.empty()
+                               ? Call("jinja.range_integer",
+                                      {Data(argument), argument.kind},
+                                      {"buffer", "i64"}, "i64")
+                               : argument.native_integer);
       range_start = integers.size() == 1 ? I64(0) : integers[0];
       const auto stop = integers.size() == 1 ? integers[0] : integers[1];
       range_step = integers.size() == 3 ? integers[2] : I64(1);
@@ -2144,11 +2230,25 @@ private:
       items_expression_ = &node.expression;
       const auto input = Expression(node.expression, state);
       items_expression_ = previous_items;
-      sequence = TupleResult(
-          Pair("jinja.iteration", {input.data, input.kind}, {"buffer", "i64"}),
-          input);
-      count = Call("jinja.length", {sequence.data, sequence.kind},
-                   {"buffer", "i64"}, "i64");
+      if (input.known == KnownKind::List) {
+        // Typed producers already establish array storage. Reuse its member
+        // table for every row instead of generic indexing reparsing the array.
+        sequence = input;
+        members = Fresh();
+        const auto type = Fresh();
+        count = Fresh();
+        declarations_["members"] =
+            "func.decl import(\"json\") @members(%value: buffer) -> (buffer, i32, i64)";
+        Line(members + ", " + type + ", " + count + " = func.call @members(" +
+             Data(sequence) + ") : (buffer) -> (buffer, i32, i64)");
+      } else {
+        sequence =
+            TupleResult(Pair("jinja.iteration", {Data(input), input.kind},
+                             {"buffer", "i64"}),
+                        input);
+        count = Call("jinja.length", {Data(sequence), sequence.kind},
+                     {"buffer", "i64"}, "i64");
+      }
     }
     const auto nonnegative = Compare("sge", count, I64(0));
     const auto fits = Compare("sle", count, I64(2147483647)), valid = Fresh();
@@ -2175,6 +2275,7 @@ private:
     }
     State inner = state;
     inner.module_frame = false;
+    inner.selector_output = false;
     for (auto &[id, object] : inner.namespaces) {
       const auto &initial = state.namespaces.at(id);
       object.present = Fresh();
@@ -2185,7 +2286,7 @@ private:
       for (auto &[field, value] : object.fields) {
         const auto &start = initial.fields.at(field);
         value = {Fresh(), Fresh(), KnownKind::Unknown, start.tuple_data};
-        header.push_back(value.data + " = " + start.data + " : buffer");
+        header.push_back(value.data + " = " + Data(start) + " : buffer");
         header.push_back(value.kind + " = " + start.kind + " : i64");
       }
     }
@@ -2201,7 +2302,8 @@ private:
     // constructor must not retain the previous iteration's namespace presence.
     ResetLoopNamespaces(node.body, inner);
     inner.output = prior;
-    Loop iteration{sequence, ordinal, count, false, range_start, range_step};
+    Loop iteration{sequence,    ordinal,    count,  false,
+                   range_start, range_step, members};
     auto row = LoopRow(iteration, ordinal);
     if (targets.size() == 1) {
       row.tuple_data = row.tuple_data || items_rows;
@@ -2209,15 +2311,15 @@ private:
       inner.locals[targets[0]] = row;
     } else {
       const auto view =
-          Pair("jinja.iteration", {row.data, row.kind}, {"buffer", "i64"});
-      const auto length = Call("jinja.length", {view.data, view.kind},
+          Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
+      const auto length = Call("jinja.length", {Data(view), view.kind},
                                {"buffer", "i64"}, "i64");
       Require(Compare("eq", length, I64(2)),
               Literal("loop pair unpack requires exactly two values"));
       for (size_t i = 0; i < 2; ++i) {
         inner.bindings.erase(targets[i]);
         inner.locals[targets[i]] =
-            TupleResult(Pair("jinja.index", {view.data, view.kind, I64(i)},
+            TupleResult(Pair("jinja.index", {Data(view), view.kind, I64(i)},
                              {"buffer", "i64", "i64"}),
                         row);
       }
@@ -2262,6 +2364,7 @@ private:
               empty, state,
               [&](State &branch) {
                 branch.module_frame = false;
+                branch.selector_output = false;
                 EmitNodes(node.otherwise, branch);
                 return Value{branch.output, I64(0), KnownKind::String};
               },
@@ -2270,6 +2373,10 @@ private:
               })
               .data;
     }
+  }
+
+  bool PairOutput(const State &state) const {
+    return selector_ && !in_macro_ && state.selector_output;
   }
 
   void EmitNodes(const std::vector<Node> &nodes, State &state) {
@@ -2282,13 +2389,30 @@ private:
           state.output = Concat(state.output, Literal(node.text));
         break;
       case Node::Kind::Output:
-        // Selector results are a compiler-checked integer pair, not template
-        // text. The normal renderer deliberately rejects stringifying lists.
-        // Preserve its semantics and retain the pair's existing JSON storage.
-        if (selector_ && !in_macro_ && state.selector_output &&
-            node.expression.kind == Expr::Kind::List) {
-          state.output =
-              Concat(state.output, Collection(node.expression, state).data);
+        if (PairOutput(state) && node.expression.kind == Expr::Kind::List) {
+          if (node.expression.args.size() != 2) {
+            Fail(node.offset, "selector output must be an integer pair");
+            break;
+          }
+          std::string *results[] = {&state.pair_first, &state.pair_second};
+          for (size_t i = 0; i != 2; ++i) {
+            const auto &value = node.expression.args[i];
+            int64_t scalar = 0;
+            const auto parsed =
+                std::from_chars(value.text.data(),
+                                value.text.data() + value.text.size(), scalar);
+            if (value.kind != Expr::Kind::Integer || parsed.ec != std::errc{} ||
+                parsed.ptr != value.text.data() + value.text.size()) {
+              Fail(value.offset,
+                   "selector results require i64 integer literals");
+              break;
+            }
+            *results[i] = I64(scalar);
+          }
+          const auto count = Fresh();
+          Line(count + " = scalar.addi " + state.pair_count + ", " + I64(1) +
+               " : i64");
+          state.pair_count = count;
         } else {
           state.output = Concat(state.output,
                                 ToString(Expression(node.expression, state)));
@@ -2401,6 +2525,9 @@ private:
         inner.module_frame = false;
         EmitNodes(node.body, inner);
         state.output = inner.output;
+        state.pair_first = inner.pair_first;
+        state.pair_second = inner.pair_second;
+        state.pair_count = inner.pair_count;
         state.namespaces = std::move(inner.namespaces);
         break;
       }
@@ -2431,7 +2558,7 @@ private:
   std::map<std::string, std::string> literals_;
   std::map<std::string, std::string> declarations_;
   std::map<size_t, std::string> namespace_targets_;
-  std::set<std::string> namespace_fields_;
+  std::map<size_t, std::set<std::string>> namespace_fields_;
   std::map<std::string, const Node *> macros_;
   std::map<std::string, std::set<std::string>> macro_calls_;
   struct MacroCaptures {

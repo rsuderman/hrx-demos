@@ -10,6 +10,8 @@ func.decl @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1)
 
 func.decl @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
 
+func.decl @text.range(%source: buffer, %begin: i64, %length: i64) -> (buffer)
+
 func.decl @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buffer)
 
 func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
@@ -58,7 +60,9 @@ func.def @request_env.member_json(%object: buffer, %key: buffer) -> (buffer, i64
   %string = scalar.cmpi eq, %kind, %zero : i64
   %decode = scalar.andi %found, %string : i1
   %complete = scf.if %decode -> (buffer) {
-    %text, %present = func.call @text.string(%object, %key) : (buffer, buffer) -> (buffer, i1)
+    %size = buffer.length %raw
+    %length = index.cast %size : offset to i64
+    %text = func.call @text.decode(%raw, %zero, %length) : (buffer, i64, i64) -> (buffer)
     %quoted = func.call @text.json_quote(%text) : (buffer) -> (buffer)
     scf.yield %quoted : buffer
   } else {
@@ -74,18 +78,17 @@ func.def @request_env.protected(%name: buffer, %globals: buffer, %names: buffer)
   %count = index.cast %bounded : i64 to index
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %rows = buffer.view %records[%origin] : buffer -> view<[%count]x5xi64>
   %result = scf.for %i = [%zero to %count step %one](%prior = %global : i1) -> (i1) {
-    %ordinal = index.cast %i : index to i64
-    %unused, %quoted, %value_kind = func.call @text.input_member(%names, %records, %count_value, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
+    %value_kind = view.load %rows[%i, 4] : view<[%count]x5xi64> -> i64
     %zero64 = scalar.constant 0 : i64
     %string = scalar.cmpi eq, %value_kind, %zero64 : i64
     func.call @request_env.check(%string) : (i1)
-    %length = buffer.length %quoted
-    %two = index.constant 2 : offset
-    %inner = index.sub %length, %two : offset
-    %inner64 = index.cast %inner : offset to i64
-    %one64 = scalar.constant 1 : i64
-    %decoded = func.call @text.decode(%quoted, %one64, %inner64) : (buffer, i64, i64) -> (buffer)
+    // Native string spans already exclude quotes; decode the original once.
+    %begin = view.load %rows[%i, 2] : view<[%count]x5xi64> -> i64
+    %length = view.load %rows[%i, 3] : view<[%count]x5xi64> -> i64
+    %decoded = func.call @text.decode(%names, %begin, %length) : (buffer, i64, i64) -> (buffer)
     %equal = func.call @text.equal(%name, %decoded) : (buffer, buffer) -> (i1)
     %next = scalar.ori %prior, %equal : i1
     scf.yield %next : i1
@@ -295,17 +298,36 @@ func.def @request_env.worker(%base: buffer, %message: buffer, %message_index: i6
     }
     scf.yield %next : buffer
   }
-  %with_message = func.call @text.input_set_member(%clean, %message_key, %message) : (buffer, buffer, buffer) -> (buffer)
+  // The emitter guarantees distinct worker names. All four aliases were
+  // removed above, so append the current bindings without reparsing the object.
+  // Keep the clean loop's last-wins duplicate handling for ordinary base keys.
+  %empty = buffer.constant utf8("") : buffer
+  %comma = buffer.constant utf8(",") : buffer
+  %colon = buffer.constant utf8(":") : buffer
+  %close = buffer.constant utf8("}") : buffer
+  %size = buffer.length %clean
+  %one_offset = index.constant 1 : offset
+  %two_offset = index.constant 2 : offset
+  %body_size = index.sub %size, %one_offset : offset
+  %body_length = index.cast %body_size : offset to i64
+  %zero64 = scalar.constant 0 : i64
+  %body = func.call @text.range(%clean, %zero64, %body_length) : (buffer, i64, i64) -> (buffer)
+  %has_members = index.cmp ugt, %size, %two_offset : offset
+  %separator = scf.select %has_members, %comma, %empty : buffer
+  %message_name = func.call @text.json_quote(%message_key) : (buffer) -> (buffer)
+  %message_index_name = func.call @text.json_quote(%message_index_key) : (buffer) -> (buffer)
   %message_ordinal = func.call @jinja.integer(%message_index) : (i64) -> (buffer)
-  %with_index = func.call @text.input_set_member(%with_message, %message_index_key, %message_ordinal) : (buffer, buffer, buffer) -> (buffer)
-  %result = scf.if %has_call -> (buffer) {
-    %with_call = func.call @text.input_set_member(%with_index, %call_key, %call) : (buffer, buffer, buffer) -> (buffer)
+  %message_fields = func.call @text.join8(%message_name, %colon, %message, %comma, %message_index_name, %colon, %message_ordinal, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %call_fields = scf.if %has_call -> (buffer) {
+    %call_name = func.call @text.json_quote(%call_key) : (buffer) -> (buffer)
+    %call_index_name = func.call @text.json_quote(%call_index_key) : (buffer) -> (buffer)
     %call_ordinal = func.call @jinja.integer(%call_index) : (i64) -> (buffer)
-    %updated = func.call @text.input_set_member(%with_call, %call_index_key, %call_ordinal) : (buffer, buffer, buffer) -> (buffer)
-    scf.yield %updated : buffer
+    %fields = func.call @text.join8(%comma, %call_name, %colon, %call, %comma, %call_index_name, %colon, %call_ordinal) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+    scf.yield %fields : buffer
   } else {
-    scf.yield %with_index : buffer
+    scf.yield %empty : buffer
   }
+  %result = func.call @text.join8(%body, %separator, %message_fields, %call_fields, %close, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
   func.return %result : buffer
 }
 

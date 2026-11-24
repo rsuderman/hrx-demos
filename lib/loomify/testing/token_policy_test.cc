@@ -139,6 +139,7 @@ PreparedEncodedInputProduct(const PreparedTextControl &prepared) {
   // bytes. The production encode capability and all input preparation logic
   // come from their actual modules and source-derived package products.
   product.source = prepared.source + R"(
+func.decl @jinja.tointeger(%value: buffer, %kind: i64) -> (i64)
 func.decl @prepare_input(%text: buffer, %media: buffer, %media_count: i64, %format: i32, %boundary: i32, %capacity: i64) -> (buffer, i64, buffer)
 func.decl @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1)
 func.decl @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
