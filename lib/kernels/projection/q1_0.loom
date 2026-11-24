@@ -1,11 +1,64 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Owned Q1_0 decoder under the existing canonical subgroup-per-output schedule.
-// Activation packet traversal, dot contraction permissions and reduction match
-// IQ4_NL; Q1_0 has one 18-byte weight block per128 values, not per32 values.
-func.decl @ggml_q1_0_values32(%weight: buffer, %origin: offset, %quarter: index) -> (vector<32xf32>)
+// Q1_0 contracts integer sign codes with canonical Q8 codes before applying
+// their common group scales. Keep subgroup ownership and group traversal.
+template.decl @ggml.q8_1_x4.word(%input: buffer, %row: offset, %block: index, %word: index) -> (vector<4xi8>, f32)
 
-func.decl @ggml_iq4_q8_values32(%input: buffer, %row: offset, %block: index) -> (vector<32xf32>)
+func.def inline @ggml_q1_0_q8_dot32(%weight: buffer, %origin: offset, %quarter0: index, %input: buffer, %row: offset, %group: index) -> (f32) {
+  %quarter = index.assume %quarter0 [range(%quarter0, 0, 3)] : index
+  %two = index.constant 2 : offset
+  %four = index.constant 4 : offset
+  %add = index.scale %quarter, %four : index, offset -> offset
+  %payload = index.add %origin, %two : offset
+  %payload_origin = index.add %payload, %add : offset
+  %scale_view = buffer.view %weight[%origin] : buffer -> view<1xf16>
+  %payload_view = buffer.view %weight[%payload_origin] : buffer -> view<4xi8>
+  %half = view.load %scale_view[0] : view<1xf16> -> f16
+  %weight_scale = scalar.extf %half : f16 to f32
+  %bytes = vector.load %payload_view[0] : view<4xi8> -> vector<4xi8>
+  %word_vector = vector.bitcast %bytes : vector<4xi8> to vector<1xi32>
+  %word = vector.extract %word_vector[0] : vector<1xi32> -> i32
+  %words = vector.splat %word : vector<32xi32>
+  %zero = scalar.constant 0 : i32
+  %step = scalar.constant 1 : i32
+  %indices = vector.iota %zero step %step : vector<32xi32>
+  %shifted = vector.shrui %words, %indices : vector<32xi32>
+  %ones = vector.splati 1 : vector<32xi32>
+  %bits = vector.andi %shifted, %ones : vector<32xi32>
+  %doubled = vector.shli %bits, %ones : vector<32xi32>
+  %signed = vector.subi %doubled, %ones : vector<32xi32>
+  %signs = vector.trunci %signed : vector<32xi32> to vector<32xi8>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
+  %c7 = index.constant 7 : index
+  %x0, %scale = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c0) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x1, %s1 = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c1) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x2, %s2 = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c2) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x3, %s3 = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c3) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x4, %s4 = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c4) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x5, %s5 = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c5) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x6, %s6 = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c6) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x7, %s7 = template.apply<@ggml.q8_1_x4.word>(%input, %row, %group, %c7) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+  %x01 = vector.concat<0> %x0, %x1 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %x23 = vector.concat<0> %x2, %x3 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %x45 = vector.concat<0> %x4, %x5 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %x67 = vector.concat<0> %x6, %x7 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %lo = vector.concat<0> %x01, %x23 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+  %hi = vector.concat<0> %x45, %x67 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+  %codes = vector.concat<0> %lo, %hi : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  %initial = vector.splati 0 : vector<8xi32>
+  %dots = vector.dot4i<s8s8> %signs, %codes, %initial : vector<32xi8>, vector<32xi8>, vector<8xi32>
+  %sum = vector.reduce<addi> %dots, %zero : vector<8xi32>, i32
+  %sum_f32 = scalar.sitofp %sum : i32 to f32
+  %combined_scale = scalar.mulf %weight_scale, %scale : f32
+  %result = scalar.mulf %sum_f32, %combined_scale : f32
+  func.return %result : f32
+}
 
 config.decl @ggml.linear_q1_0_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
 
@@ -68,9 +121,7 @@ kernel.def target(@llm.platform.projection.q1_0.wave32) export("ggml_linear_q1_0
         %quarter = index.rem %group, %four : index
         %block_add = index.scale %block, %block_bytes : index, offset -> offset
         %origin = index.add %weight_row, %block_add : offset
-        %w = func.call @ggml_q1_0_values32(%weight_noalias, %origin, %quarter) : (buffer, offset, index) -> (vector<32xf32>)
-        %x = func.call @ggml_iq4_q8_values32(%input_noalias, %input_row, %group) : (buffer, offset, index) -> (vector<32xf32>)
-        %dot = vector.dotf<reassoc|contract> %w, %x, %zero_f32 : vector<32xf32>, vector<32xf32>, f32
+        %dot = func.call @ggml_q1_0_q8_dot32(%weight_noalias, %origin, %quarter, %input_noalias, %input_row, %group) : (buffer, offset, index, buffer, offset, index) -> (f32)
         scf.yield %dot : f32
       } else {
         scf.yield %zero_f32 : f32
