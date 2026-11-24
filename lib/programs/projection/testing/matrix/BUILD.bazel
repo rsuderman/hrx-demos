@@ -506,6 +506,11 @@ exports_files([
     "iq3_s_fixtures.py",
 ])
 
+exports_files(
+    ["preparation_subjects_fixtures.py"],
+    visibility = ["//lib/kernels/projection/testing/q1:__pkg__"],
+)
+
 genrule(
     name = "q6_byte_alignment_fixtures",
     testonly = True,

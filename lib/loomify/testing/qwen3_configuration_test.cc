@@ -550,10 +550,54 @@ TEST(Qwen3ConfigurationRealAssets, ReadsActualCheckpointAndAllNamedRanges) {
     EXPECT_EQ(m.layers.front().query_heads * m.key_head_width, 2048u);
   }
   ConfigurationFacts out;
-  for (const uint64_t tokens : {8u, 128u}) {
+  const bool q1_role_subject =
+      bonsai && (std::string(bonsai) == "1.7b" || std::string(bonsai) == "4b");
+  // These two role subjects use the actual K/V width, independently of the
+  // query width (4096 for the second checkpoint) and of the FFN dimensions.
+  if (q1_role_subject) {
+    const uint64_t input_width = std::string(bonsai) == "1.7b" ? 2048 : 2560;
+    for (const auto *role : {"key", "value"}) {
+      const auto &bindings = m.layers.front().tensors;
+      const auto found =
+          std::find_if(bindings.begin(), bindings.end(),
+                       [&](const auto &b) { return b.role == role; });
+      ASSERT_NE(found, bindings.end());
+      const auto &tensor = found->tensor;
+      EXPECT_EQ(tensor.rank, 2u);
+      EXPECT_EQ(tensor.storage_type, 41u);
+      EXPECT_EQ(tensor.normalized_extents[0], input_width);
+      EXPECT_EQ(tensor.normalized_extents[1], 1024);
+      EXPECT_EQ(tensor.byte_size, (input_width / 128) * 18 * 1024);
+      EXPECT_EQ(tensor.name, std::string("blk.0.attn_") +
+                                 (std::string(role) == "key" ? "k" : "v") +
+                                 ".weight");
+    }
+  }
+  const std::vector<uint64_t> capacities =
+      q1_role_subject ? std::vector<uint64_t>{1, 8, 128}
+                      : std::vector<uint64_t>{8, 128};
+  for (const uint64_t tokens : capacities) {
     ASSERT_TRUE(DeriveConfiguration(m, path, {tokens, 512}, &out, &error))
         << error;
     EXPECT_EQ(out.parameters.size(), 3 + 11 * m.layers.size());
+    if (q1_role_subject) {
+      EXPECT_NE(out.source.find("@qwen3.model.kv_size = 1024 : index"),
+                std::string::npos);
+      EXPECT_NE(out.source.find("@qwen3.model.hidden_size = " +
+                                std::to_string(m.embedding_width) + " : index"),
+                std::string::npos);
+      for (const auto *name : {"blk.0.attn_k.weight", "blk.0.attn_v.weight"}) {
+        const auto found =
+            std::find_if(out.parameters.begin(), out.parameters.end(),
+                         [&](const auto &p) { return p.tensor.name == name; });
+        ASSERT_NE(found, out.parameters.end());
+        EXPECT_EQ(found->tensor.storage_type, 41u);
+        EXPECT_EQ(found->tensor.normalized_extents[0], m.embedding_width);
+        EXPECT_EQ(found->tensor.normalized_extents[1], 1024);
+        EXPECT_EQ(found->tensor.byte_size,
+                  (m.embedding_width / 128) * 18 * 1024);
+      }
+    }
   }
   for (const auto &binding : out.parameters) {
     const auto *tensor = model::FindTensor(catalog, binding.tensor.name);

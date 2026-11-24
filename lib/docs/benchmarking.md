@@ -296,6 +296,45 @@ retain bitwise checks. Report actual dispatch counts and separate setup inventor
 these cuts require no reset and use no overhead subtraction. Timing noise remains
 inconclusive, and none of these declarations changes production selection.
 
+## Q1 canonical K/V role subjects
+
+`//lib/kernels/projection/testing/q1:role_subjects_{text,bc}_test`
+checks the current canonical Q1 provider at two real K/V role geometries:
+K2048/N1024 and K2560/N1024, each at C1 and C8 with empty, partial and full
+valid prefixes. These are synthetic logical inputs and independently encoded
+weights at actual consumer shapes; they are not real-weight/model throughput.
+The existing actual-asset configuration test separately checks both selected
+consumers' K/V tag41, dimensions and encoded extents at C1/C8/C128. The third
+previously inventoried K4096 consumer is outside this subject increment.
+
+Q1 uses 18 bytes per128 signed weight signs and their F16 scale. The current
+kernel contracts integer sign codes with the canonical Q8 codes, then applies
+combined F32 group scales and its existing outer reduction. It is not the
+historical decoded-F32 vector-dot implementation or a scaled-F16 matrix route.
+The numerical oracle retains independently authored logical values and the
+existing absolute error bound. An isolated final-group witness additionally
+checks integer/code/scale policy bitwise and discriminates sign-bit order,
+scaled-sum-versus-scale metadata and half-rounded combined-scale mutations.
+
+The four declared C1 benchmarks are
+`bench_q1_role_c1_a1_k{2048,2560}_n1024_{prepared,complete}`. Prepared calls
+`project_packed(policy1,tag41)` with an independently prepared canonical packet;
+it reads/writes all launched rows, without an invented active-count guard.
+Complete calls the public `policy_rows(profile1)` operation, including F32
+prefix definition, packing and projection. Separate untimed packet witnesses
+observe every code and scale/scaled-sum byte through the same maintained
+`prepare_canonical_prefix` producer. C8 cases are correctness/selection controls.
+
+Setup and materialization are outside dispatch replay. Inputs, weights and
+prepared packets stay immutable; output is fully overwritten, with exact
+inactive/guard checks where specified. No per-repeat reset or overhead
+subtraction is needed. Follow the existing checked batch64/ring1 policy for
+one bounded run plus fresh replay, retaining noise/setup/native-artifact limits.
+Native command/kernel listings establish the actual integer-dot provider,
+128 channel workgroups and C1/C8 row geometry on wave32. Synthetic native
+execution and real-asset descriptor association remain separate evidence;
+neither proves actual selected full-model execution, fidelity or speedup.
+
 ## Gfx11 F16 reduction motif
 
 `//lib/platforms/amdgpu/gfx11/matrix/testing:motif_{text,bc}_test` retains the

@@ -3,6 +3,35 @@
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
 genrule(
+    name = "role_subject_checks",
+    testonly = True,
+    srcs = [
+        "role_subjects_fixtures.py",
+        "contraction_fixtures.py",
+        "//lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["role_subject_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location role_subjects_fixtures.py) $(location //lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "role_subjects",
+    checks = [
+        ":role_subject_checks",
+        "//lib/programs/projection/testing:fixture_config",
+    ],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "role_subjects_provider",
+    provider_srcs = [
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+)
+
+genrule(
     name = "codec_checks",
     testonly = True,
     srcs = ["fixtures.py"],

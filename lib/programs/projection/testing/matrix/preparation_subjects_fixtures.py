@@ -40,11 +40,13 @@ def scenario(
     approximate=(),
     inactive=0,
     inactive_numeric_zero=False,
+    tolerances=None,
 ):
     """Build checks with disjoint nonzero-origin views and whole-owner assertions.
 
     buffers: (name, element type, size, initial fill). Input and expected output
     banks are authored on the host, never captured from the subject.
+    tolerances optionally maps approximate output roles to (atol, rtol).
     """
     text = []
     init, expected = "", ""
@@ -95,8 +97,9 @@ def scenario(
     for role, kind, size, _ in buffers:
         guard = 16 // {"i8": 1, "i32": 4, "f32": 4, "f16": 2}[kind]
         if role in approximate:
+            atol, rtol = (tolerances or {}).get(role, (0.0001, 0.0005))
             text.append(
-                f"      check.expect.approximate actual(%{role}) expected(%{role}) atol(0.0001) rtol(0.0005) nan(same) : tensor<{size}x{kind}>,tensor<{size}x{kind}>\n"
+                f"      check.expect.approximate actual(%{role}) expected(%{role}) atol({atol}) rtol({rtol}) nan(same) : tensor<{size}x{kind}>,tensor<{size}x{kind}>\n"
             )
             text.append(
                 f"      check.expect.bitwise actual(%{role}_head) expected(%{role}_head) : tensor<{guard}x{kind}>\n"
