@@ -810,6 +810,85 @@ TEST(TemplateAnalysisTest, ColdReasoningUnprovedRewritesKillOnlyTheirBinding) {
   }
 }
 
+TEST(TemplateAnalysisTest, EquivalentTurnRecipesKeepEveryFormatRoute) {
+  const std::string source =
+      "{% for m in messages %}{{ '<' + m.role + '>' + m.content + '</turn>' }}"
+      "{% endfor %}{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      AnalyzeTextFormat(source, "sharing.jinja", {}, &analysis, &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(analysis.alternatives.empty());
+  const auto original = analysis.alternatives.front();
+  analysis.alternatives.assign(3, original);
+  analysis.alternatives[1].generation_prefix = "<different-start>";
+  analysis.alternatives[1].startup_mode = TextStartupMode::ReasoningOpen;
+  analysis.alternatives[2].startup_mode = TextStartupMode::ReasoningMayOpen;
+  TextTurnControls controls;
+  ASSERT_TRUE(EmitTextTurnControls(source, "sharing.jinja", analysis, {},
+                                   &controls, &diagnostic))
+      << diagnostic.message;
+  const auto &code = controls.renderer.source;
+  const std::string call = "func.call @jinja.render_format_recipe_turn_0(";
+  size_t calls = 0;
+  for (size_t at = 0; (at = code.find(call, at)) != std::string::npos;
+       at += call.size())
+    ++calls;
+  EXPECT_EQ(calls, 3u);
+  EXPECT_EQ(code.find("@jinja.render_format_recipe_turn_1("),
+            std::string::npos);
+  EXPECT_EQ(code.find("@jinja.render_format_recipe_turn_2("),
+            std::string::npos);
+  for (int id = 0; id < 3; ++id)
+    EXPECT_NE(code.find("@turn.generation." + std::to_string(id)),
+              std::string::npos);
+
+  // Differing literals, free captures, defaults, keywords and source
+  // locations must all keep a distinct implementation. Expressions are parsed
+  // to retain the actual compiler fields rather than approximating Loom text.
+  for (const auto &[first, second] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"{{ 'one' }}", "{{ 'two' }}"},
+           {"{{ first | default('x') }}", "{{ second | default('x') }}"},
+           {"{{ first | default('x') }}", "{{ first | default('y') }}"},
+           {"{{ first | default(default_value='x') }}",
+            "{{ first | default('x') }}"},
+           {"{{ 'same' }}", " {{ 'same' }}"}}) {
+    SCOPED_TRACE(first + " / " + second);
+    analysis.alternatives.assign(2, original);
+    for (size_t id = 0; id < 2; ++id) {
+      Template parsed;
+      ASSERT_TRUE(ParseTemplate(id ? second : first, &parsed, &diagnostic))
+          << diagnostic.message;
+      TextFormatPart extra;
+      extra.capture = TextCapture::Expression;
+      extra.value_expression = parsed.body.back().expression;
+      analysis.alternatives[id].assistant_pattern.push_back(std::move(extra));
+    }
+    TextFormatBindings bindings;
+    bindings.strings["first"] = "a";
+    bindings.strings["second"] = "b";
+    ASSERT_TRUE(EmitTextTurnControls(source, "sharing.jinja", analysis,
+                                     bindings, &controls, &diagnostic))
+        << diagnostic.message;
+    EXPECT_NE(controls.renderer.source.find(
+                  "func.call @jinja.render_format_recipe_turn_1("),
+              std::string::npos);
+  }
+
+  // A later format still runs construction validation rather than taking an
+  // early hit on its unchanged prefix.
+  analysis.alternatives.assign(2, original);
+  TextFormatPart invalid;
+  invalid.capture = TextCapture::Expression;
+  analysis.alternatives.back().assistant_pattern.push_back(invalid);
+  EXPECT_FALSE(EmitTextTurnControls(source, "sharing.jinja", analysis, {},
+                                    &controls, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("no resolved source transform"),
+            std::string::npos);
+}
+
 TEST(TemplateAnalysisTest, PlainCurrentSourceUsesExactNativeRecipe) {
   const char *path = "lib/text/plain_chatml/templates/58c1a1f0.jinja";
   std::ifstream stream(Root() / path);

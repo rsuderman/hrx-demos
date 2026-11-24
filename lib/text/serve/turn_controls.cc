@@ -41,6 +41,37 @@ bool TurnSame(const Expr &a, const Expr &b) {
       return false;
   return true;
 }
+// Recipe equality deliberately retains source locations: namespace constructors
+// and closed regions use their original identity even when emitted text
+// matches.
+bool SameRecipeExpression(const Expr &a, const Expr &b) {
+  return a.kind == b.kind && a.text == b.text && a.offset == b.offset &&
+         a.end == b.end && a.keywords == b.keywords &&
+         a.args.size() == b.args.size() &&
+         std::equal(a.args.begin(), a.args.end(), b.args.begin(),
+                    SameRecipeExpression);
+}
+bool SameRecipeNode(const Node &a, const Node &b) {
+  return a.kind == b.kind && a.text == b.text && a.offset == b.offset &&
+         a.end == b.end && SameRecipeExpression(a.expression, b.expression) &&
+         a.predicate.has_value() == b.predicate.has_value() &&
+         (!a.predicate || SameRecipeExpression(*a.predicate, *b.predicate)) &&
+         a.parameters == b.parameters &&
+         a.defaults.size() == b.defaults.size() &&
+         std::equal(a.defaults.begin(), a.defaults.end(), b.defaults.begin(),
+                    SameRecipeExpression) &&
+         a.body.size() == b.body.size() &&
+         std::equal(a.body.begin(), a.body.end(), b.body.begin(),
+                    SameRecipeNode) &&
+         a.otherwise.size() == b.otherwise.size() &&
+         std::equal(a.otherwise.begin(), a.otherwise.end(), b.otherwise.begin(),
+                    SameRecipeNode);
+}
+bool SameRecipe(const Template &a, const Template &b) {
+  return a.body.size() == b.body.size() &&
+         std::equal(a.body.begin(), a.body.end(), b.body.begin(),
+                    SameRecipeNode);
+}
 std::optional<bool> TurnTruth(const Expr &e) {
   if (e.kind == Expr::Kind::Boolean)
     return e.text == "true";
@@ -1012,6 +1043,14 @@ bool internal::EmitTextTurnControls(
     bool factored_singleton = false;
   };
   std::vector<FormatterCandidate> candidates;
+  // All records belong to this one immutable SourceTemplate. Exact AST and
+  // generated input identities also fix captures, helpers and validation paths.
+  struct TurnRecipe {
+    Template ast;
+    std::string assistant, formatted_tools;
+    GeneratedTemplate product;
+  };
+  std::vector<TurnRecipe> turn_recipes;
   std::vector<std::string> turns;
   std::vector<std::string> append_checks, append_errors;
   GeneratedTemplate formatter;
@@ -1189,18 +1228,30 @@ bool internal::EmitTextTurnControls(
     if (!turn_builder.BuildTurn(pattern, first_prefix, &turn_ast, &error,
                                 message_calls.final_suffix))
       return Fail(source, name, Offset(format), error, diagnostic);
-    GeneratedTemplate turn;
-    if (!CompileTemplateRenderer(source, name, turn_ast, &turn, diagnostic,
-                                 "_turn_" + std::to_string(id)))
-      return false;
     assistant_binding = turn_builder.assistant_binding();
     formatted_tools_binding = turn_builder.formatted_tools_binding();
-    if (!TurnAvailable(
-            turn, bindings, {assistant_binding, formatted_tools_binding},
-            request_inputs, &omitted, source, name, Offset(format), diagnostic))
+    auto recipe = std::find_if(
+        turn_recipes.begin(), turn_recipes.end(), [&](const auto &previous) {
+          return previous.assistant == assistant_binding &&
+                 previous.formatted_tools == formatted_tools_binding &&
+                 SameRecipe(previous.ast, turn_ast);
+        });
+    if (recipe == turn_recipes.end()) {
+      GeneratedTemplate turn;
+      if (!CompileTemplateRenderer(source, name, turn_ast, &turn, diagnostic,
+                                   "_turn_" + std::to_string(id)))
+        return false;
+      turn_recipes.push_back({std::move(turn_ast), assistant_binding,
+                              formatted_tools_binding, std::move(turn)});
+      recipe = std::prev(turn_recipes.end());
+    }
+    // Construction and availability are per-format, including on a reuse hit.
+    if (!TurnAvailable(recipe->product, bindings,
+                       {assistant_binding, formatted_tools_binding},
+                       request_inputs, &omitted, source, name, Offset(format),
+                       diagnostic))
       return false;
-    turns.push_back(turn.entrypoint);
-    products.push_back(std::move(turn));
+    turns.push_back(recipe->product.entrypoint);
     AppendBufferLiteral("turn.generation." + std::to_string(id),
                         format.generation_prefix, &code);
     if (format.tools.kind != TextToolKind::None ||
@@ -1721,6 +1772,8 @@ func.def @text.turn_format_tools(%fragments: buffer, %format: i64) -> (buffer) {
 }
 )";
   }
+  for (auto &recipe : turn_recipes)
+    products.push_back(std::move(recipe.product));
   products.push_back(std::move(wrapper));
   GeneratedTemplate result;
   if (!CombineGeneratedTemplates(products, "complete_text", &result,
