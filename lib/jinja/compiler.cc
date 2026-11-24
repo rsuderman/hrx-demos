@@ -20,59 +20,11 @@ namespace {
 
 constexpr std::string_view kMacroPrefix = "jinja.fragment.";
 
-// Substitute only explicitly owned symbol tokens, never bytes in string
-// literals or comments. This is private-name relocation, not Loom parsing.
-std::string RewriteSymbols(std::string_view source,
-                           const std::map<std::string, std::string> &renames) {
-  std::string result;
-  for (size_t i = 0; i < source.size();) {
-    const auto begin = i;
-    if (source[i] == '"' || source[i] == '\'') {
-      const auto quote = source[i++];
-      while (i < source.size()) {
-        const auto c = source[i++];
-        if (c == '\\' && i < source.size())
-          ++i;
-        else if (c == quote)
-          break;
-      }
-    } else if (source.substr(i, 2) == "//") {
-      while (i < source.size() && source[i] != '\n')
-        ++i;
-    } else if (source.substr(i, 2) == "/*") {
-      i += 2;
-      while (i < source.size() && source.substr(i, 2) != "*/")
-        ++i;
-      i = std::min(i + 2, source.size());
-    } else if (source[i] == '@') {
-      ++i;
-      while (i < source.size()) {
-        const auto c = static_cast<unsigned char>(source[i]);
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$' ||
-              c >= 128))
-          break;
-        ++i;
-      }
-      const auto found =
-          renames.find(std::string(source.substr(begin + 1, i - begin - 1)));
-      if (found != renames.end()) {
-        result += '@' + found->second;
-        continue;
-      }
-    } else {
-      ++i;
-    }
-    result.append(source.substr(begin, i - begin));
-  }
-  return result;
-}
-
 std::string FragmentSource(const GeneratedMacroFragment &fragment) {
   std::map<std::string, std::string> names;
   for (const auto &symbol : fragment.symbols)
     names.emplace(std::string(kMacroPrefix) + symbol, fragment.prefix + symbol);
-  return RewriteSymbols(fragment.source, names);
+  return internal::RewriteSymbols(fragment.source, names, '@');
 }
 
 // Values use native JSON kinds with decoded string data and an explicit
@@ -2669,15 +2621,14 @@ private:
     Line(one + " = index.constant 1 : index");
     const auto position = Fresh(), prior = Fresh(), output = Fresh();
     std::vector<std::string> outputs{output}, types{"buffer"};
-    auto merged = NamespaceResults(state, &outputs, &types);
     std::vector<std::string> header{prior + " = " + state.output + " : buffer"};
+    std::map<size_t, std::vector<std::string>> namespace_headers;
+    std::map<size_t, std::vector<std::pair<std::string, std::string>>> operands;
     const bool track_accepted = node.predicate && !node.otherwise.empty();
     std::string accepted, prior_accepted;
     if (track_accepted) {
       accepted = Fresh();
       prior_accepted = Fresh();
-      outputs.push_back(accepted);
-      types.push_back("i1");
     }
     State inner = state;
     inner.module_frame = false;
@@ -2688,77 +2639,109 @@ private:
       // Constructors may run in any iteration; fields are conservatively typed
       // at the loop header rather than assuming the initial value's category.
       object.known_present = -1;
-      header.push_back(object.present + " = " + initial.present + " : i1");
+      auto &entries = namespace_headers[id];
+      auto &aliases = operands[id];
+      entries.push_back(object.present + " = " + initial.present + " : i1");
+      aliases.emplace_back(object.present, initial.present);
       for (auto &[field, value] : object.fields) {
         const auto &start = initial.fields.at(field);
         value = {Fresh(), Fresh(), KnownKind::Unknown, start.tuple_data};
-        header.push_back(value.data + " = " + Data(start) + " : buffer");
-        header.push_back(value.kind + " = " + start.kind + " : i64");
+        // Materialize once, in the original outer header order, before capture.
+        const auto data = Data(start);
+        entries.push_back(value.data + " = " + data + " : buffer");
+        entries.push_back(value.kind + " = " + start.kind + " : i64");
+        aliases.emplace_back(value.data, data);
+        aliases.emplace_back(value.kind, start.kind);
       }
     }
-    if (track_accepted)
-      header.push_back(prior_accepted + " = " + Bool(false) + " : i1");
+    const auto accepted_initial = track_accepted ? Bool(false) : "";
+    // Compare against the complete provisional header, before iteration-local
+    // constructor resets. Capturing once preserves lowering and side effects.
+    const State incoming = inner;
+    std::set<size_t> changed;
+    const auto body = CaptureBranch([&] {
+      const auto ordinal = Fresh();
+      Line(ordinal + " = index.cast " + position + " : index to i64");
+      // A loop has a fresh local frame each iteration. A conditionally untaken
+      // constructor must not retain the previous iteration's namespace
+      // presence.
+      ResetLoopNamespaces(node.body, inner);
+      inner.output = prior;
+      Loop iteration{sequence,    ordinal,    count,  false,
+                     range_start, range_step, members};
+      auto row = LoopRow(iteration, ordinal);
+      if (targets.size() == 1) {
+        row.tuple_data = row.tuple_data || items_rows;
+        inner.bindings.erase(targets[0]);
+        inner.locals[targets[0]] = row;
+      } else {
+        const auto view =
+            Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
+        const auto length = Call("jinja.length", {Data(view), view.kind},
+                                 {"buffer", "i64"}, "i64");
+        Require(Compare("eq", length, I64(2)),
+                Literal("loop pair unpack requires exactly two values"));
+        for (size_t i = 0; i < 2; ++i) {
+          inner.bindings.erase(targets[i]);
+          inner.locals[targets[i]] =
+              TupleResult(Pair("jinja.index", {Data(view), view.kind, I64(i)},
+                               {"buffer", "i64", "i64"}),
+                          row);
+        }
+      }
+      iteration.sequence.tuple_data =
+          iteration.sequence.tuple_data || items_rows;
+      std::string any_accepted;
+      if (node.predicate) {
+        const auto condition = Truth(Expression(*node.predicate, inner));
+        iteration.filtered = true;
+        loops_.push_back(iteration);
+        Node branch;
+        branch.kind = Node::Kind::If;
+        branch.offset = node.offset;
+        branch.body = node.body;
+        EmitIf(branch, condition, inner);
+        if (track_accepted) {
+          any_accepted = Fresh();
+          Line(any_accepted + " = scalar.ori " + prior_accepted + ", " +
+               condition + " : i1");
+        }
+      } else {
+        loops_.push_back(iteration);
+        EmitNodes(node.body, inner);
+      }
+      loops_.pop_back();
+      std::vector<std::string> yields{inner.output}, yield_types{"buffer"};
+      changed = ChangedNamespaces(incoming, inner, inner);
+      NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
+      if (track_accepted) {
+        yields.push_back(any_accepted);
+        yield_types.push_back("i1");
+      }
+      Line("scf.yield " + Join(yields) + " : " + Join(yield_types));
+    });
+    auto merged =
+        NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
+    std::map<std::string, std::string> aliases;
+    for (const auto &[id, entries] : namespace_headers) {
+      if (changed.count(id)) {
+        header.insert(header.end(), entries.begin(), entries.end());
+      } else {
+        for (const auto &[provisional, outer] : operands.at(id))
+          aliases.emplace(provisional.substr(1), outer.substr(1));
+      }
+    }
+    if (track_accepted) {
+      outputs.push_back(accepted);
+      types.push_back("i1");
+      header.push_back(prior_accepted + " = " + accepted_initial + " : i1");
+    }
     Line(Join(outputs) + " = scf.for " + position + " = [" + zero + " to " +
          extent + " step " + one + "](" + Join(header) + ") -> (" +
          Join(types) + ") {");
-    ++indent_;
-    const auto ordinal = Fresh();
-    Line(ordinal + " = index.cast " + position + " : index to i64");
-    // A loop has a fresh local frame each iteration. A conditionally untaken
-    // constructor must not retain the previous iteration's namespace presence.
-    ResetLoopNamespaces(node.body, inner);
-    inner.output = prior;
-    Loop iteration{sequence,    ordinal,    count,  false,
-                   range_start, range_step, members};
-    auto row = LoopRow(iteration, ordinal);
-    if (targets.size() == 1) {
-      row.tuple_data = row.tuple_data || items_rows;
-      inner.bindings.erase(targets[0]);
-      inner.locals[targets[0]] = row;
-    } else {
-      const auto view =
-          Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
-      const auto length = Call("jinja.length", {Data(view), view.kind},
-                               {"buffer", "i64"}, "i64");
-      Require(Compare("eq", length, I64(2)),
-              Literal("loop pair unpack requires exactly two values"));
-      for (size_t i = 0; i < 2; ++i) {
-        inner.bindings.erase(targets[i]);
-        inner.locals[targets[i]] =
-            TupleResult(Pair("jinja.index", {Data(view), view.kind, I64(i)},
-                             {"buffer", "i64", "i64"}),
-                        row);
-      }
-    }
-    iteration.sequence.tuple_data = iteration.sequence.tuple_data || items_rows;
-    std::string any_accepted;
-    if (node.predicate) {
-      const auto condition = Truth(Expression(*node.predicate, inner));
-      iteration.filtered = true;
-      loops_.push_back(iteration);
-      Node branch;
-      branch.kind = Node::Kind::If;
-      branch.offset = node.offset;
-      branch.body = node.body;
-      EmitIf(branch, condition, inner);
-      if (track_accepted) {
-        any_accepted = Fresh();
-        Line(any_accepted + " = scalar.ori " + prior_accepted + ", " +
-             condition + " : i1");
-      }
-    } else {
-      loops_.push_back(iteration);
-      EmitNodes(node.body, inner);
-    }
-    loops_.pop_back();
-    std::vector<std::string> yields{inner.output}, yield_types{"buffer"};
-    NamespaceValues(inner, &yields, &yield_types);
-    if (track_accepted) {
-      yields.push_back(any_accepted);
-      yield_types.push_back("i1");
-    }
-    Line("scf.yield " + Join(yields) + " : " + Join(yield_types));
-    --indent_;
+    // Nested captures have already rebound their own omitted arguments; this
+    // outer rewrite composes those aliases, including shape/assume operands.
+    body_ << internal::RewriteSymbols(body, aliases, '%');
     Line("}");
     state.output = output;
     MergeNamespaces(state, std::move(merged), state, inner);
@@ -3265,7 +3248,7 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
       }
       if (!error.message.empty())
         break;
-      part_source = RewriteSymbols(part_source, renames);
+      part_source = internal::RewriteSymbols(part_source, renames, '@');
       std::istringstream source(part_source);
 
       std::string line;

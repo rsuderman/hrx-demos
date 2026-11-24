@@ -3,10 +3,61 @@
 #ifndef HRX_SOLUTIONS_LIB_JINJA_EMISSION_H_
 #define HRX_SOLUTIONS_LIB_JINJA_EMISSION_H_
 
+#include <algorithm>
+#include <map>
 #include <string>
 #include <string_view>
 
 namespace hrx::jinja::internal {
+
+// Substitute only explicitly owned symbol tokens, never bytes in string
+// literals or comments. This is private-name relocation, not Loom parsing.
+inline std::string
+RewriteSymbols(std::string_view source,
+               const std::map<std::string, std::string> &renames, char sigil) {
+  std::string result;
+  for (size_t i = 0; i < source.size();) {
+    const auto begin = i;
+    if (source[i] == '"' || source[i] == '\'') {
+      const auto quote = source[i++];
+      while (i < source.size()) {
+        const auto c = source[i++];
+        if (c == '\\' && i < source.size())
+          ++i;
+        else if (c == quote)
+          break;
+      }
+    } else if (source.substr(i, 2) == "//") {
+      while (i < source.size() && source[i] != '\n')
+        ++i;
+    } else if (source.substr(i, 2) == "/*") {
+      i += 2;
+      while (i < source.size() && source.substr(i, 2) != "*/")
+        ++i;
+      i = std::min(i + 2, source.size());
+    } else if (source[i] == sigil) {
+      ++i;
+      while (i < source.size()) {
+        const auto c = static_cast<unsigned char>(source[i]);
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$' ||
+              c >= 128))
+          break;
+        ++i;
+      }
+      const auto found =
+          renames.find(std::string(source.substr(begin + 1, i - begin - 1)));
+      if (found != renames.end()) {
+        result += sigil + found->second;
+        continue;
+      }
+    } else {
+      ++i;
+    }
+    result.append(source.substr(begin, i - begin));
+  }
+  return result;
+}
 
 inline std::string HexBytes(std::string_view bytes) {
   constexpr char digits[] = "0123456789abcdef";

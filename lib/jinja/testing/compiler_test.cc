@@ -3,6 +3,7 @@
 // Test-only native SDK consumer. Generated code, its real helper closure and
 // serialized SOURCE/bytecode all execute here; Jinja itself runs independently.
 #include "lib/jinja/compiler.h"
+#include "lib/jinja/emission.h"
 #include "lib/jinja/parser.h"
 #include "lib/jinja/native/template_runner.h"
 #include "iree/base/internal/json.h"
@@ -842,6 +843,106 @@ TEST_P(JinjaExecutionTest, NamespaceFieldsKeepConditionalPresenceFallback) {
       R"({"values":[false,true],"state":{"own":"external","extra":"E"}})",
       &output)));
   EXPECT_EQ(output, "external:E;new:missing;");
+}
+
+TEST(JinjaCompilerTest, OwnedTokenRelocationPreservesLiteralsAndComments) {
+  const std::map<std::string, std::string> names{{"j1", "outer"},
+                                                 {"j10", "other"}};
+  const std::string source =
+      "%j1 %j10 %j100 %j1.x %j1$tail @j1\n"
+      "\"%j1 \\\" %j10\" '%j1 \\' %j10' // %j1\n"
+      "/* %j10 */ %j1 = scalar.assume %j10 [range(%j10, 0, 7)] : i64\n"
+      "%shape = shape.make %j1, %j10 : index\n";
+  EXPECT_EQ(internal::RewriteSymbols(source, names, '%'),
+            "%outer %other %j100 %j1.x %j1$tail @j1\n"
+            "\"%j1 \\\" %j10\" '%j1 \\' %j10' // %j1\n"
+            "/* %j10 */ %outer = scalar.assume %other "
+            "[range(%other, 0, 7)] : i64\n"
+            "%shape = shape.make %outer, %other : index\n");
+  EXPECT_EQ(internal::RewriteSymbols("@j1 @j10 @j100 %j1 // @j1\n", names, '@'),
+            "@outer @other @j100 %j1 // @j1\n");
+}
+
+TEST_P(JinjaExecutionTest, ReadOnlyLoopOmitsAllNamespaceTransport) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{% set state=namespace(value=7) %}{% for i in range(count) %}"
+      "{{ state.value }}{% endfor %}|{{ state.value }}",
+      "read-loop.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  std::smatch match;
+  ASSERT_TRUE(
+      std::regex_search(generated.source, match,
+                        std::regex(R"(= scf.for [^\n]* -> \(([^)]*)\))")));
+  EXPECT_EQ(match[1].str(), "buffer");
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"count":2})", &output)));
+  EXPECT_EQ(output, "77|7");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"count":0})", &output)));
+  EXPECT_EQ(output, "|7");
+}
+
+TEST_P(JinjaExecutionTest, LoopCarriesTransitiveAliasDefaultMacroWrites) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{% set state=namespace(value=1) %}{% set alias=state %}"
+      "{% set idle=namespace(value='I') %}"
+      "{% macro bump() %}{% set alias.value=alias.value+1 %}{% endmacro %}"
+      "{% macro wrapper(seed=bump()) %}{{ seed }}{% endmacro %}"
+      "{% for i in range(count) %}{{ wrapper() }}{% endfor %}"
+      "{{ state.value }}|{{ idle.value }}",
+      "write-loop.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  std::smatch match;
+  ASSERT_TRUE(
+      std::regex_search(generated.source, match,
+                        std::regex(R"(= scf.for [^\n]* -> \(([^)]*)\))")));
+  EXPECT_EQ(match[1].str(), "buffer, i1, buffer, i64");
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"count":3})", &output)));
+  EXPECT_EQ(output, "4|I");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"count":0})", &output)));
+  EXPECT_EQ(output, "1|I");
+}
+
+TEST_P(JinjaExecutionTest, NestedLoopsRebindReadOnlyStateAndKeepFilterElse) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% set state=namespace(value=7) %}"
+      "{% for row in rows if row %}"
+      "{% for value in row if value %}{{ state.value }}:{{ value }};"
+      "{% else %}inner={{ state.value }};{% endfor %}"
+      "{% else %}outer={{ state.value }};{% endfor %}"
+      "{{ state.value }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"rows":[[],[0],[1,2]]})", &output)));
+  EXPECT_EQ(output, "inner=7;7:1;7:2;7");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"rows":[[]]})", &output)));
+  EXPECT_EQ(output, "outer=7;7");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"rows":[]})", &output)));
+  EXPECT_EQ(output, "outer=7;7");
+}
+
+TEST_P(JinjaExecutionTest, PrunedLoopStillValidatesAndRecoversAfterFailure) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init("{% set idle=namespace(n=9223372036854775807) %}"
+                             "{% for a,b in pairs %}{{ idle.n }};{% endfor %}"
+                             "{{ idle.n }}",
+                             GetParam(), 0));
+  std::string output = "preserved sentinel";
+  auto status = evaluator.Evaluate(R"({"pairs":[[1]]})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved sentinel");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"pairs":[[1,2]]})", &output)));
+  EXPECT_EQ(output, "9223372036854775807;9223372036854775807");
 }
 
 TEST_P(JinjaExecutionTest, PureLazyRegionOmitsUnchangedNamespaceTransport) {
