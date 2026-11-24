@@ -79,7 +79,26 @@ def golden(tag, k_width, row, channel, dyadic, fill):
     )
 
 
-def emit():
+def controlled_provider(name, tag, depth, factor):
+    """A thin fixture entry invokes the maintained complete projection body."""
+    return f"""kernel.def target(@llm.platform.projection.scaled_f16.wave32) @{name}(%rows:index,%k:index,%n:index) {{
+  %one=index.constant 1:index
+  %tile=index.constant 64:index
+  %threads=index.constant 256:index
+  %row_tiles=index.div %rows,%tile:index
+  %col_tiles=index.div %n,%tile:index
+  kernel.launch.config workgroups(%col_tiles,%row_tiles,%one) workgroup_size(%threads,%one,%one):index
+}} launch(%rows:index,%k:index,%n:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer) {{
+  %tag=index.constant {tag}:index
+  %depth=index.constant {depth}:index
+  %factor=index.constant {factor}:index
+  template.apply<@llm.platform.projection.scaled_f16.body>(%tag,%depth,%factor,%rows,%k,%n,%count,%input,%scales,%weight,%output) : (index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer)
+  kernel.return
+}}
+"""
+
+
+def emit(negative_controls=False):
     out = [
         "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n// Generated independent anchors from fixtures.py; no production math called.\n"
     ]
@@ -90,6 +109,13 @@ def emit():
         "template.decl @llm.projection.gated_matrix(%T: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)\n"
     )
     out.append(fixture_config(tokens=512))
+    out.append(
+        "target.decl @llm.platform.projection.scaled_f16.wave32\n"
+        "kernel.decl @llm.projection.prepare_scaled_f16(%capacity:index,%padded:index,%width:index) launch(%capacity:index,%padded:index,%width:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n"
+        "template.decl @llm.platform.projection.scaled_f16.body(%tag:index,%depth:index,%factor:index,%rows:index,%k:index,%n:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)\n"
+    )
+    for tag in (12, 14):
+        out.append(controlled_provider(f"matrix_alternate_{tag}", tag, 2, 1))
     cases = [
         ("q4_dyadic", 12, 256, 64, 17, True, False),
         ("q6_dyadic", 14, 256, 64, 17, True, False),
@@ -135,6 +161,21 @@ def emit():
             ("overflow_q6_t512_a65", 14, 256, 64, 512, True, False, 65),
         ]
     )
+    # Same-module defaults above and alternate per-invocation motif controls
+    # below share the full maintained body and the independent scalar oracle.
+    for tag in (12, 14):
+        cases.append((f"alternate_{tag}_dyadic", tag, 256, 64, 17, True, False, 2))
+        for active in (0, 1, 63, 64, 65, 128):
+            cases.append(
+                (f"alternate_{tag}_a{active}", tag, 256, 128, 128, True, False, active)
+            )
+    if negative_controls:
+        cases = [
+            ("reject_depth", 12, 256, 64, 17, True, False, 2),
+            ("reject_factor", 14, 256, 64, 17, True, False, 2),
+        ]
+        out.append(controlled_provider("matrix_reject_depth", 12, 0, 4))
+        out.append(controlled_provider("matrix_reject_factor", 14, 1, 0))
     for name, tag, k, n, t, dyadic, gated, active in cases:
         zero_input = name.startswith("zero_")
         nan_input = name.startswith("nan_")
@@ -260,7 +301,21 @@ def emit():
   %u = buffer.view %up[%origin] : buffer -> view<[%bytes]xi8>
 """
         )
-        if gated:
+        if name.startswith("alternate_") or name.startswith("reject_"):
+            kernel = (
+                f"matrix_alternate_{tag}"
+                if name.startswith("alternate_")
+                else f"matrix_{name}"
+            )
+            out.append(f"""  %P = index.constant {tp} : index
+  %half_bytes = index.constant {tp*k*2} : offset
+  %scale_bytes = index.constant {tp*8} : offset
+  %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  kernel.launch @llm.projection.prepare_scaled_f16[%T,%P,%K](%T,%P,%K,%origin,%count,%input,%scales,%prepared) : [index,index,index](index,index,index,offset,buffer,buffer,buffer,buffer)
+  kernel.launch @{kernel}[%P,%K,%N](%P,%K,%N,%count,%prepared,%scales,%weight,%output) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)
+""")
+        elif gated:
             out.append(
                 f"  template.apply<@llm.projection.gated_matrix>(%T,%K,%N,%tag,%tag,%bytes,%bytes,%count,%input,%w,%u,%output) : (index,index,index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,view<[%bytes]xi8>,buffer)\n"
             )
@@ -371,4 +426,4 @@ check.scenario @{name} {{
 
 
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_text(emit())
+    Path(sys.argv[1]).write_text(emit("--negative-controls" in sys.argv))

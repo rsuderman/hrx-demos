@@ -137,10 +137,13 @@ def main():
             "lib/platforms/amdgpu/gfx11/targets.loom",
             "lib/platforms/amdgpu/gfx11/projection/q4k.loom",
             "lib/platforms/amdgpu/gfx11/projection/q6k.loom",
+            "lib/platforms/amdgpu/gfx11/projection/scaled_f16.loom",
+            "lib/platforms/amdgpu/gfx11/matrix/mma_f16.loom",
             "lib/platforms/amdgpu/gfx11/projection/gated_q4k.loom",
             "lib/kernels/projection/f16_staging.loom",
             "lib/kernels/projection/qk_common.loom",
             "lib/kernels/projection/scaled_f16.loom",
+            "lib/kernels/projection/scaled_f16_policy.loom",
         ]
     ]
     source_hashes = {str(p): sha(p) for p in sources}

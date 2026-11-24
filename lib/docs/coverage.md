@@ -99,6 +99,15 @@ projection remain single physical inputs. Their native loader still receives one
 architecture implementation plus selected platform products. Do not combine a
 serialized component with its raw members or a complete architecture product.
 
+The gfx11 Q4_K and Q6_K scaled-F16 wrappers share one complete
+[projection body](../platforms/amdgpu/gfx11/projection/scaled_f16.loom), including
+the full K loop, staging, barriers, inverse restoration and inactive stores.
+Its per-invocation static controls select the existing
+[F16 contraction motif](../platforms/amdgpu/gfx11/matrix/mma_f16.loom): production
+wrappers retain depth1/unroll4; matrix fixtures also exercise depth2/unroll1.
+Codec half-rounding and Q6 byte alignment remain encoding-owned. These component
+witnesses do not qualify every motif setting or model throughput/adoption.
+
 | Piece / entrypoint | Source and build owner | Current contract and operand effects | Existing proof entrypoint |
 |---|---|---|---|
 | Quantized projection: `llm.projection.pack_input`, `llm.projection.project_packed` | [Composition/interface](../programs/projection/projection.loom), [BUILD](../programs/projection/BUILD.bazel) | Q4_0, Q4_1, Q4_K, Q5_0, Q5_1, Q5_K, Q6_K, Q8_0, IQ4_XS, IQ4_NL, IQ3_S, IQ2_S, Q1_0 and Q3_K selected by actual weight tag. R input/weight/count; W packed activations/output. Canonical and compatible policies have different active-row/packing semantics. See format bounds below. | [Native materialization](../programs/projection/testing/materialization_test.cc), [build-generated independent operation checks](../programs/projection/testing/fixtures.py), [BUILD](../programs/projection/testing/BUILD.bazel). |

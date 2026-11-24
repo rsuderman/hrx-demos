@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "config.loom",
     "q4k.loom",
+    "scaled_f16.loom",
     "q4k_q8_pair.loom",
     "q8.loom",
     "q6k.loom",
@@ -18,8 +19,10 @@ filegroup(
     srcs = [
         "config.loom",
         "q4k.loom",
+        "scaled_f16.loom",
         "q6k.loom",
         "gated_q4k.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:sources",
     ],
 )
 

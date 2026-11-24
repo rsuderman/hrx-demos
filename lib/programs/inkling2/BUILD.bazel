@@ -33,9 +33,11 @@ filegroup(
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:q8_matrix_sources",
         "//lib/programs/projection:prepared_rows_sources",
-        "//lib/platforms/amdgpu/gfx11/experts:sources",
+        # The platform operation supplies the shared MMA template definitions.
+        # Embed only these bodies so architecture/provider linking owns them once.
+        "//lib/platforms/amdgpu/gfx11/experts:compressed_mma.loom",
         "//lib/platforms/amdgpu/gfx11/experts:decode_sources",
-        "//lib/platforms/amdgpu/gfx11/projection:q8_sources",
+        "//lib/platforms/amdgpu/gfx11/projection:q8.loom",
     ],
 )
 

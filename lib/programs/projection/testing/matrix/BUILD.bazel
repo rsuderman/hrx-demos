@@ -153,8 +153,8 @@ genrule(
     ],
 )
 
-loom_library(
-    name = "provider",
+filegroup(
+    name = "fixture_provider_sources",
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
@@ -164,6 +164,11 @@ loom_library(
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
     ],
+)
+
+loom_library(
+    name = "provider",
+    srcs = [":fixture_provider_sources"],
 )
 
 loom_test(
@@ -179,14 +184,54 @@ loom_merge(
     testonly = True,
     srcs = [
         ":fixtures",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/platforms/amdgpu/gfx11/projection:sources",
-        "//lib/programs/ffn:gate_up_sources",
-        "//lib/programs/ffn:matrix_gate_up_sources",
-        "//lib/programs/projection:matrix_sources",
-        "//lib/programs/projection:packed_sources",
-        "//lib/programs/projection:prepared_rows_sources",
+        ":fixture_provider_sources",
     ],
+)
+
+# Both representations exercise the complete shared Q4/Q6 body, including
+# independent default/alternate-control fixtures in the same module.
+[loom_merge(
+    name = "shared_compute_module_" + format,
+    testonly = True,
+    srcs = [
+        ":fixtures",
+        ":fixture_provider_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "shared_compute_" + format + "_test",
+    srcs = [":shared_compute_module_" + format],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for format in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "negative_controls_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["negative_controls_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --negative-controls",
+)
+
+loom_merge(
+    name = "negative_controls_module",
+    testonly = True,
+    srcs = [
+        ":negative_controls_fixtures",
+        ":fixture_provider_sources",
+    ],
+    output_format = "text",
 )
 
 genrule(

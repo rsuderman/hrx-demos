@@ -138,3 +138,28 @@ template.def<@ggml.q6k.f16_fma16> device @ggml_q6k_f16_fma16(%weight: buffer, %r
   %deq0 = vector.fmaf %deq0_codes, %deq0_scales, %deq0_offsets : vector<16xf16>
   template.return %deq0 : vector<16xf16>
 }
+
+// Existing GGUF tags select the fragment policy and encoded block stride.
+template.decl @ggml.qk.f16_block_bytes(%tag: index) -> (offset)
+
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@ggml.qk.f16_block_bytes> device @ggml_q4k_f16_block_bytes(%tag: index) -> (offset) where [eq(%tag, 12)] {
+  %bytes = index.constant 144 : offset
+  template.return %bytes : offset
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_q4k_f16_fragment(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 12)] {
+  %fragment = template.apply<@ggml.q4k.f16_fma16>(%weight, %row_origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+  template.return %fragment : vector<16xf16>
+}
+
+template.def<@ggml.qk.f16_block_bytes> device @ggml_q6k_f16_block_bytes(%tag: index) -> (offset) where [eq(%tag, 14)] {
+  %bytes = index.constant 210 : offset
+  template.return %bytes : offset
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_q6k_f16_fragment(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 14)] {
+  %fragment = template.apply<@ggml.q6k.f16_fma16>(%weight, %row_origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+  template.return %fragment : vector<16xf16>
+}
