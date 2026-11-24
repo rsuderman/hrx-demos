@@ -134,6 +134,8 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 
 func.decl @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1)
 
+func.decl @text.lookup_members(%json: buffer, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64, i1)
+
 func.decl @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buffer)
 
 func.decl @text.range(%source: buffer, %begin: i64, %length: i64) -> (buffer)
@@ -240,6 +242,26 @@ func.def public @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> (buffer
     %empty = global.load @jinja.empty : buffer
     scf.yield %empty, %undefined : buffer, i64
   }
+  func.return %value, %result_kind : buffer, i64
+}
+
+// The generated entrypoint already validated this immutable mapping and owns
+// its exact native member table. Keep lookup/decode/Undefined behavior identical.
+func.def public @jinja.get_members(%source: buffer, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64) {
+  %raw, %type, %present = func.call @text.lookup_members(%source, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (buffer, i64, i1)
+  %zero = scalar.constant 0 : i64
+  %undefined = scalar.constant 7 : i64
+  %string = scalar.cmpi eq, %type, %zero : i64
+  %decode = scalar.andi %present, %string : i1
+  %value = scf.if %decode -> (buffer) {
+    %bytes = buffer.length %raw
+    %length = index.cast %bytes : offset to i64
+    %decoded = func.call @text.decode(%raw, %zero, %length) : (buffer, i64, i64) -> (buffer)
+    scf.yield %decoded : buffer
+  } else {
+    scf.yield %raw : buffer
+  }
+  %result_kind = scf.select %present, %type, %undefined : i64
   func.return %value, %result_kind : buffer, i64
 }
 

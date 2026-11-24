@@ -843,6 +843,101 @@ TEST_P(JinjaExecutionTest, NamespaceFieldsKeepConditionalPresenceFallback) {
   EXPECT_EQ(output, "external:E;new:missing;");
 }
 
+TEST_P(JinjaExecutionTest, PureLazyRegionOmitsUnchangedNamespaceTransport) {
+  const std::string source = "{% set state=namespace(value=7) %}"
+                             "{{ 'yes' if flag else 'no' }}|{{ state.value }}";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "pure-region.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  const std::regex region(R"(= scf.if [^\n]* -> \(([^)]*)\))");
+  auto it = std::sregex_iterator(generated.source.begin(),
+                                 generated.source.end(), region);
+  ASSERT_NE(it, std::sregex_iterator());
+  EXPECT_EQ((*it)[1].str(), "buffer, i64");
+  EXPECT_EQ(++it, std::sregex_iterator());
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"flag":true})", &output)));
+  EXPECT_EQ(output, "yes|7");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"flag":false})", &output)));
+  EXPECT_EQ(output, "no|7");
+}
+
+TEST_P(JinjaExecutionTest, StatementRegionCarriesOnlyChangedNamespaceIdentity) {
+  const std::string source = "{% set left=namespace(value='L') %}"
+                             "{% set right=namespace(value='R') %}"
+                             "{% if flag %}{% set left.value='T' %}{% endif %}"
+                             "{{ left.value }}|{{ right.value }}";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "changed-region.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  std::smatch match;
+  ASSERT_TRUE(
+      std::regex_search(generated.source, match,
+                        std::regex(R"(= scf.if [^\n]* -> \(([^)]*)\))")));
+  // Text output plus only left's presence/data/kind; right stays incoming SSA.
+  EXPECT_EQ(match[1].str(), "buffer, i1, buffer, i64");
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"flag":true})", &output)));
+  EXPECT_EQ(output, "T|R");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"flag":false})", &output)));
+  EXPECT_EQ(output, "L|R");
+}
+
+TEST_P(JinjaExecutionTest, LazyRegionPreservesTransitiveDefaultMacroEffects) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% set state=namespace(value=1) %}{% set alias=state %}"
+      "{% set idle=namespace(other='I') %}"
+      "{% macro bump() %}{% set alias.value=alias.value+1 %}E{% endmacro %}"
+      "{% macro wrapper(seed=bump()) %}{{ seed }}{% endmacro %}"
+      "{% set chosen=run and wrapper() or 'skip' %}"
+      "{{ chosen }}|{{ state.value }}|{{ idle.other }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"run":true})", &output)));
+  EXPECT_EQ(output, "E|2|I");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"run":false})", &output)));
+  EXPECT_EQ(output, "skip|1|I");
+  Evaluator failure;
+  ASSERT_TRUE(
+      failure.Init("{% set state=namespace(value=1) %}{% set alias=state %}"
+                   "{% macro boom() %}{% set alias.value=2 %}"
+                   "{{ raise_exception('lazy failure') }}{% endmacro %}"
+                   "{{ boom() if run else state.value }}",
+                   GetParam(), 0));
+  output = "preserved sentinel";
+  auto status = failure.Evaluate(R"({"run":true})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  EXPECT_NE(StatusText(iree_status_clone(status)).find("lazy failure"),
+            std::string::npos);
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved sentinel");
+  ASSERT_TRUE(Ok(failure.Evaluate(R"({"run":false})", &output)));
+  EXPECT_EQ(output, "1");
+}
+
+TEST_P(JinjaExecutionTest, RegionYieldsMaterializeNativeValuesInsideTheirArms) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init("{% set idle=namespace(n=9223372036854775807) %}"
+                             "{% if flag %}{% set local=1+2 %}"
+                             "{% else %}{% set local=4 %}{% endif %}"
+                             "{{ idle.n }}|{{ local }}|{{ 5 if flag else 6 }}",
+                             GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"flag":true})", &output)));
+  EXPECT_EQ(output, "9223372036854775807|3|5");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"flag":false})", &output)));
+  EXPECT_EQ(output, "9223372036854775807|4|6");
+}
+
 TEST(JinjaCompilerTest, CompilesUnicodeCaseFilters) {
   for (const char *filter : {"lower", "upper"}) {
     SCOPED_TRACE(filter);
@@ -1426,6 +1521,88 @@ TEST_P(JinjaExecutionTest, ProvenListProducerErrorsPreserveOutputAndRecover) {
       EXPECT_EQ(result, expected);
     }
   }
+}
+
+TEST(JinjaCompilerTest, ReusesOnlyTheValidatedRootMemberTable) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{{ value }}{{ value }}{{ nested.value }}"
+      "{% macro read(arg=outside) %}{{ arg.value }}{{ external }}{% endmacro %}"
+      "{{ read(nested) }}",
+      "parsed-root.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  const auto root = generated.source.find("func.def public @jinja.evaluate(");
+  ASSERT_NE(root, std::string::npos);
+  const auto end = generated.source.find("\n}", root);
+  ASSERT_NE(end, std::string::npos);
+  const auto entry = generated.source.substr(root, end - root);
+  const auto parse = entry.find("func.call @members(");
+  ASSERT_NE(parse, std::string::npos);
+  EXPECT_EQ(entry.find("func.call @members(", parse + 1), std::string::npos);
+  EXPECT_NE(entry.find("func.call @jinja.get_members(%environment,"),
+            std::string::npos);
+  EXPECT_EQ(entry.find("func.call @jinja.get(%environment,"),
+            std::string::npos);
+  EXPECT_NE(entry.find("func.call @jinja.get("), std::string::npos);
+  const auto macros = generated.source.substr(end + 2);
+  EXPECT_EQ(macros.find("func.call @jinja.get_members("), std::string::npos);
+  EXPECT_NE(macros.find("func.call @jinja.get(%environment,"),
+            std::string::npos);
+}
+
+TEST_P(JinjaExecutionTest, ParsedRootMatchesGenericLookupBytesAndMissingKinds) {
+  const std::string fields =
+      R"("item":1,"\u0069tem":"é\n\"\\\u0000","number":-0.00e+09,"null_value":null,"false_value":false)";
+  const std::string environment =
+      "{" + fields + ",\"nested\":{" + fields + "}}";
+  const std::string generic_source =
+      "{{ nested.item|tojson }};{{ nested.item|tojson }};"
+      "{{ nested.number|tojson }};{{ nested.null_value is none }};"
+      "{{ nested.false_value }};{{ nested.absent is undefined }}";
+  const std::string root_source =
+      "{{ item|tojson }};{{ item|tojson }};{{ number|tojson }};"
+      "{{ null_value is none }};{{ false_value }};{{ absent is undefined }}";
+  Evaluator root, generic;
+  ASSERT_TRUE(root.Init(root_source, GetParam(), 0));
+  ASSERT_TRUE(generic.Init(generic_source, GetParam(), 0));
+  std::string actual, expected;
+  ASSERT_TRUE(Ok(root.Evaluate(environment, &actual)));
+  ASSERT_TRUE(Ok(generic.Evaluate(environment, &expected)));
+  EXPECT_EQ(actual, expected);
+  EXPECT_EQ(actual,
+            R"("é\n\"\\\u0000";"é\n\"\\\u0000";-0.00e+09;True;False;True)");
+  for (const char *bad : {"[]", "null", "{", "42"}) {
+    std::string preserved = "preserved";
+    auto status = root.Evaluate(bad, &preserved);
+    EXPECT_FALSE(iree_status_is_ok(status));
+    iree_status_ignore(status);
+    EXPECT_EQ(preserved, "preserved");
+  }
+  ASSERT_TRUE(Ok(root.Evaluate(environment, &actual)));
+  EXPECT_EQ(actual, expected);
+}
+
+TEST_P(JinjaExecutionTest, ParsedRootKeepsMacroFallbackRebindingAndLazyErrors) {
+  constexpr std::string_view source =
+      "{% macro read(arg=outside) %}{{ arg.value }}{{ external }}{% endmacro %}"
+      "{{ read(nested) }};{{ read() }};{% set nested={'value':'local'} %}"
+      "{{ read(nested) }};{% if fail %}{{ missing.value }}{% else %}"
+      "{{ external }}{{ external }}{% endif %}";
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(source, GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"outside":{"value":"default"},"nested":{"value":"root"},"external":"!","fail":false})",
+      &output)));
+  EXPECT_EQ(output, "root!;default!;local!;!!");
+  output = "preserved";
+  auto status = evaluator.Evaluate(
+      R"({"outside":{"value":"default"},"nested":{"value":"root"},"external":"!","fail":true})",
+      &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved");
 }
 
 TEST(JinjaCompilerTest, SourceLocationUsesOriginalTemplateBytes) {

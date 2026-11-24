@@ -89,7 +89,8 @@ func.def public @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buf
   func.return %result : buffer
 }
 
-func.def public @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1) {
+// The caller retains the exact immutable source and its native member table.
+func.def public @text.lookup_members(%json: buffer, %members: buffer, %count_value: i64, %key: buffer) -> (buffer, i64, i1) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
@@ -97,7 +98,6 @@ func.def public @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1) {
   %false = scalar.constant false : i1
   %true = scalar.constant true : i1
   %empty = global.load @text.empty : buffer
-  %members, %type, %count_value = func.call @members(%json) : (buffer) -> (buffer, i32, i64)
   %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
   %count = index.cast %bounded : i64 to index
   %records = buffer.view %members[%origin] : buffer -> view<[%count]x5xi64>
@@ -118,6 +118,12 @@ func.def public @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1) {
     scf.yield %value, %value_kind, %value_found : buffer, i64, i1
   }
   func.return %result, %kind, %found : buffer, i64, i1
+}
+
+func.def public @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1) {
+  %members, %type, %count = func.call @members(%json) : (buffer) -> (buffer, i32, i64)
+  %value, %kind, %found = func.call @text.lookup_members(%json, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (buffer, i64, i1)
+  func.return %value, %kind, %found : buffer, i64, i1
 }
 
 func.def public @text.string(%json: buffer, %key: buffer) -> (buffer, i1) {

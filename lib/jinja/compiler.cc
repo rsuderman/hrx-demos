@@ -45,6 +45,9 @@ struct Value {
   // results and macro/loop parameters intentionally drop this SSA provenance.
   std::string native_integer;
   std::string native_predicate;
+  // Exact immutable root storage only; fresh region/macro values drop facts.
+  std::string parsed_members;
+  std::string parsed_count;
 };
 KnownKind MergeKind(const Value &a, const Value &b) {
   return a.known == b.known ? a.known : KnownKind::Unknown;
@@ -138,6 +141,8 @@ public:
     Line(object + " = scalar.constant 2 : i32");
     Line(is_object + " = scalar.cmpi eq, " + type + ", " + object + " : i32");
     Require(is_object, Literal("template environment must be a JSON object"));
+    environment_.parsed_members = records;
+    environment_.parsed_count = count;
     state.output = Literal("");
     GatherNamespaces(ast.body);
     for (const auto &[id, target] : namespace_targets_) {
@@ -258,6 +263,18 @@ private:
   std::string Fresh() { return "%j" + std::to_string(next_++); }
   void Line(const std::string &line) {
     body_ << std::string(indent_ * 2, ' ') << line << '\n';
+  }
+  // Lower each arm once before choosing its namespace result signature.
+  // Buffered instructions remain inside that arm in the generated program.
+  template <typename Emit> std::string CaptureBranch(Emit emit) {
+    std::ostringstream outer;
+    body_.swap(outer);
+    ++indent_;
+    emit();
+    --indent_;
+    auto result = body_.str();
+    body_.swap(outer);
+    return result;
   }
   void Fail(size_t offset, const std::string &message) {
     if (!failed_ && diagnostic_) {
@@ -440,6 +457,12 @@ private:
   Value Get(Value subject, const std::string &key, bool used = true) {
     if (used)
       UseExternal(subject);
+    if (!subject.parsed_members.empty())
+      return TupleResult(Pair("jinja.get_members",
+                              {Data(subject), subject.parsed_members,
+                               subject.parsed_count, key},
+                              {"buffer", "buffer", "i64", "buffer"}),
+                         subject);
     return TupleResult(Pair("jinja.get", {Data(subject), subject.kind, key},
                             {"buffer", "i64", "buffer"}),
                        subject);
@@ -1008,6 +1031,39 @@ private:
     NamespaceValues(result, values, types);
     return result;
   }
+  static std::set<size_t> ChangedNamespaces(const State &incoming,
+                                            const State &yes, const State &no) {
+    const auto same_value = [](const Value &a, const Value &b) {
+      return a.data == b.data && a.kind == b.kind && a.known == b.known &&
+             a.tuple_data == b.tuple_data &&
+             a.native_integer == b.native_integer &&
+             a.native_predicate == b.native_predicate &&
+             a.parsed_members == b.parsed_members &&
+             a.parsed_count == b.parsed_count;
+    };
+    const auto same = [&](const State::Namespace &a,
+                          const State::Namespace &b) {
+      if (a.present != b.present || a.known_present != b.known_present ||
+          a.may_read_external_fallback != b.may_read_external_fallback ||
+          a.fields.size() != b.fields.size())
+        return false;
+      for (const auto &[field, value] : a.fields) {
+        const auto found = b.fields.find(field);
+        if (found == b.fields.end() || !same_value(value, found->second))
+          return false;
+      }
+      return true;
+    };
+    std::set<size_t> changed;
+    // Constructors and macro activation slots have already been allocated.
+    // Compare complete descriptors, not inferred value equality: any changed
+    // SSA/provenance/presence fact conservatively carries the entire identity.
+    for (const auto &[id, object] : incoming.namespaces)
+      if (!same(object, yes.namespaces.at(id)) ||
+          !same(object, no.namespaces.at(id)))
+        changed.insert(id);
+    return changed;
+  }
   void MergeNamespaces(State &state, State result, const State &yes,
                        const State &no) {
     for (auto &[id, object] : result.namespaces) {
@@ -1021,8 +1077,8 @@ private:
         value.tuple_data =
             a.fields.at(field).tuple_data || b.fields.at(field).tuple_data;
       }
+      state.namespaces[id] = std::move(object);
     }
-    state.namespaces = std::move(result.namespaces);
   }
   template <typename Yes, typename No>
   Value SelectValue(const std::string &condition, State &state, Yes yes_fn,
@@ -1030,21 +1086,33 @@ private:
     Value result{Fresh(), Fresh()};
     std::vector<std::string> outputs{result.data, result.kind},
         types{"buffer", "i64"};
-    auto merged = NamespaceResults(state, &outputs, &types);
     State yes = state, no = state;
+    Value a, b;
+    std::string a_data, b_data;
+    const auto yes_body = CaptureBranch([&] {
+      a = yes_fn(yes);
+      a_data = Data(a);
+    });
+    const auto no_body = CaptureBranch([&] {
+      b = no_fn(no);
+      b_data = Data(b);
+    });
+    const auto changed = ChangedNamespaces(state, yes, no);
+    auto merged =
+        NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
     Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
          ") {");
     ++indent_;
-    const auto a = yes_fn(yes);
-    std::vector<std::string> av{Data(a), a.kind}, at{"buffer", "i64"};
-    NamespaceValues(yes, &av, &at);
+    body_ << yes_body;
+    std::vector<std::string> av{a_data, a.kind}, at{"buffer", "i64"};
+    NamespaceValues(NamespaceSubset(yes, changed), &av, &at);
     Line("scf.yield " + Join(av) + " : " + Join(at));
     --indent_;
     Line("} else {");
     ++indent_;
-    const auto b = no_fn(no);
-    std::vector<std::string> bv{Data(b), b.kind}, bt{"buffer", "i64"};
-    NamespaceValues(no, &bv, &bt);
+    body_ << no_body;
+    std::vector<std::string> bv{b_data, b.kind}, bt{"buffer", "i64"};
+    NamespaceValues(NamespaceSubset(no, changed), &bv, &bt);
     Line("scf.yield " + Join(bv) + " : " + Join(bt));
     --indent_;
     Line("}");
@@ -2169,17 +2237,21 @@ private:
         outputs.push_back(Fresh());
         types.push_back("i64");
       }
-    auto merged = NamespaceResults(state, &outputs, &types);
+    const auto yes_body = CaptureBranch([&] { EmitNodes(node.body, yes); });
+    const auto no_body = CaptureBranch([&] { EmitNodes(node.otherwise, no); });
+    const auto changed = ChangedNamespaces(state, yes, no);
+    auto merged =
+        NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
     Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
          ") {");
     ++indent_;
-    EmitNodes(node.body, yes);
-    Yield(yes, names, types);
+    body_ << yes_body;
+    Yield(yes, names, types, changed);
     --indent_;
     Line("} else {");
     ++indent_;
-    EmitNodes(node.otherwise, no);
-    Yield(no, names, types);
+    body_ << no_body;
+    Yield(no, names, types, changed);
     --indent_;
     Line("}");
     state.output = outputs[0];
@@ -2225,7 +2297,8 @@ private:
   }
 
   void Yield(const State &state, const std::set<std::string> &names,
-             const std::vector<std::string> &types) {
+             const std::vector<std::string> &types,
+             const std::set<size_t> &changed) {
     std::vector<std::string> values{state.output};
     for (const auto &name : names) {
       const auto &value = state.locals.at(name);
@@ -2238,7 +2311,7 @@ private:
       values.push_back(state.pair_count);
     }
     std::vector<std::string> namespace_types;
-    NamespaceValues(state, &values, &namespace_types);
+    NamespaceValues(NamespaceSubset(state, changed), &values, &namespace_types);
     Line("scf.yield " + Join(values) + " : " + Join(types));
   }
 
