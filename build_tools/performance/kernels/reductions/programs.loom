@@ -1,0 +1,65 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Thin authored wrappers: all reduction arithmetic stays with its provider.
+func.decl @llm.active_row(%row: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer) -> (i1)
+
+template.decl @llm.rmsnorm.row(%width: index, %divisor: f32, %rows: index, %row: index, %origin: offset, %half: i1, %epsilon: f32, %input: buffer, %gamma: buffer, %output: buffer)
+
+template.decl @llm.rmsnorm.unweighted_row(%width: index, %divisor: f32, %rows: index, %row: index, %origin: offset, %half: i1, %epsilon: f32, %input: buffer, %output: buffer)
+
+kernel.def @reductions.rms(%rows0: index, %width0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %divisor: f32, %epsilon: f32, %weighted: i1, %half: i1, %count_origin: offset, %output_origin: offset, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %width = index.assume %width0 [range(%width0, 1, 32768)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %zero = index.constant 0 : index
+  %dynamic = scalar.constant -1 : i32
+  %active = func.call @llm.active_row(%row, %zero, %dynamic, %count_origin, %count) : (index, index, i32, offset, buffer) -> (i1)
+  scf.if %active {
+    %half_bytes = index.constant 2 : offset
+    %word_bytes = index.constant 4 : offset
+    %bytes = scf.select %half, %half_bytes, %word_bytes : offset
+    %stride = index.scale %width, %bytes : index, offset -> offset
+    %relative = index.scale %row, %stride : index, offset -> offset
+    %origin = index.add %output_origin, %relative : offset
+    scf.if %weighted {
+      template.apply<@llm.rmsnorm.row>(%width, %divisor, %rows, %row, %origin, %half, %epsilon, %input, %gamma, %output) : (index, f32, index, index, offset, i1, f32, buffer, buffer, buffer)
+    } else {
+      template.apply<@llm.rmsnorm.unweighted_row>(%width, %divisor, %rows, %row, %origin, %half, %epsilon, %input, %output) : (index, f32, index, index, offset, i1, f32, buffer, buffer)
+    }
+  }
+  kernel.return
+}
+
+// Optional setup-inclusive cuts restore whole 32-bit words, including F16 pairs.
+// These copies are explicitly outside the prepared-only reduction cut.
+kernel.def @reductions.restore_words(%words0: index) {
+  %words = index.assume %words0 [range(%words0, 1, 262144)] : index
+  %round = index.constant 255 : index
+  %threads = index.constant 256 : index
+  %padded = index.add %words, %round : index
+  %groups = index.div %padded, %threads : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%words0: index, %seed: buffer, %output: buffer) {
+  %words = index.assume %words0 [range(%words0, 1, 262144)] : index
+  %threads = index.constant 256 : index
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %base = index.mul %group, %threads : index
+  %i = index.add %base, %lane : index
+  %inside = index.cmp ult, %i, %words : index
+  scf.if %inside {
+    %origin = index.constant 0 : offset
+    %s = buffer.view %seed[%origin] : buffer -> view<[%words]xi32>
+    %d = buffer.view %output[%origin] : buffer -> view<[%words]xi32>
+    %v = view.load %s[%i] : view<[%words]xi32> -> i32
+    view.store %v, %d[%i] : i32, view<[%words]xi32>
+  }
+  kernel.return
+}
