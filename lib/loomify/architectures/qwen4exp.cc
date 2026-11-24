@@ -14,6 +14,25 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       !m.qwen4exp || !m.ssm || !m.routed_experts || m.layers.empty())
     return Fail(error, "Qwen4Exp requires admitted source facts");
   const auto &f = *m.qwen4exp;
+  const auto &s = *m.ssm;
+  const auto &e = *m.routed_experts;
+  if (m.embedding_width != 2560 || m.stored_layer_count != 48 ||
+      f.residual_streams != 4 || f.hyperconnection_rank != 320 ||
+      m.key_head_width != 256 || m.value_head_width != 256 ||
+      m.rope.width != 64 || m.rope.base != 10000000 ||
+      m.rope.sections != std::array<uint64_t, 4>{11, 11, 10, 0} ||
+      float(m.rms_epsilon) != 1e-6f || f.indexer_heads != 4 ||
+      f.indexer_key_width != 128 || f.indexer_top_k != 2048 ||
+      s.key_heads != 16 || s.value_heads != 48 || s.state_width != 128 ||
+      s.inner_width != 6144 || s.convolution_kernel != 4 ||
+      e.expert_count != 512 || e.experts_per_token != 10 ||
+      e.feed_forward_width != 640 || e.shared_feed_forward_width != 640 ||
+      f.ple_layers != std::vector<uint64_t>{1} || f.ple_ngram != 3 ||
+      f.ple_heads_per_ngram != 8 || f.ple_width != 160 ||
+      f.ple_convolution != 4 || f.logical_vocabulary_size < 256 ||
+      f.logical_vocabulary_size > 248320 || settings.context_capacity < 64 ||
+      settings.context_capacity > 262144 || settings.context_capacity % 64)
+    return Fail(error, "unsupported ordinary Qwen4Exp numerical geometry");
   if (!f.logical_vocabulary_size ||
       f.logical_vocabulary_size > m.vocabulary_size ||
       !settings.token_capacity || settings.token_capacity > 512 ||
@@ -81,8 +100,11 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
     const bool sparse = f.compression_ratios[i] != 0;
-    if (l.index != i || l.kind != (sparse ? model::LayerKind::kAttention
-                                          : model::LayerKind::kGatedDeltaNet))
+    if (sparse != (i % 4 == 3) ||
+        f.compression_ratios[i] != (sparse ? 4u : 0u) ||
+        (sparse && (l.query_heads != 24 || l.kv_heads != 2)) || l.index != i ||
+        l.kind != (sparse ? model::LayerKind::kAttention
+                          : model::LayerKind::kGatedDeltaNet))
       return Fail(error, "invalid Qwen4Exp layer order");
     expected += 16 + (sparse ? 10 : 9);
     if (std::binary_search(f.ple_layers.begin(), f.ple_layers.end(), i))
@@ -95,6 +117,45 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
        members != settings.weight_members.size()))
     return Fail(error, "incomplete parameter or split binding list");
   const auto prefix = std::string("qwen4exp.model.");
+  // Keep component histories separate; QSA owns its index tail inside its
+  // section, whereas GDN and PLE share the recurrent root. Byte quantities use
+  // i64 configuration, since the admitted maximum cache exceeds index range.
+  const uint64_t gdn_layer_bytes =
+      s.value_heads * s.state_width * s.state_width * 4 +
+      (s.convolution_kernel - 1) * (2 * s.key_heads + s.value_heads) *
+          s.state_width * 2;
+  const uint64_t ple_token_origin = 36 * gdn_layer_bytes;
+  const uint64_t ple_conv_origin = ple_token_origin + 256;
+  const uint64_t recurrent_bytes =
+      ple_conv_origin + 9 * f.residual_streams * m.embedding_width * 2;
+  uint64_t qsa_layer_bytes = 0, qsa_bytes = 0, qsa_origin = 0,
+           tokens_origin = 0, progress_origin = 0, row_stride = 0;
+  const uint64_t qsa_token_bytes =
+      2 * 2 * m.key_head_width * 2 + f.indexer_key_width * 2 / 4;
+  if (!Product(settings.context_capacity, qsa_token_bytes, &qsa_layer_bytes) ||
+      !Sum(qsa_layer_bytes, 3 * f.indexer_key_width * 2, &qsa_layer_bytes) ||
+      !Product(12, qsa_layer_bytes, &qsa_bytes) ||
+      !Sum(256, recurrent_bytes, &qsa_origin) ||
+      !Sum(qsa_origin, qsa_bytes, &tokens_origin) ||
+      !Sum(tokens_origin, 2048, &progress_origin) ||
+      !Sum(progress_origin, 256, &row_stride))
+    return Fail(error, "Qwen4Exp state byte extent overflow");
+  for (const auto &[key, value] : std::vector<std::pair<std::string, uint64_t>>{
+           {"gdn_layer_state_bytes", gdn_layer_bytes},
+           {"ple_token_origin", ple_token_origin},
+           {"ple_conv_origin", ple_conv_origin},
+           {"recurrent_state_bytes", recurrent_bytes},
+           {"qsa_layer_state_bytes", qsa_layer_bytes},
+           {"qsa_state_bytes", qsa_bytes},
+           {"recurrent_origin", 256},
+           {"qsa_origin", qsa_origin},
+           {"token_history_origin", tokens_origin},
+           {"progress_origin", progress_origin},
+           {"private_row_stride", row_stride},
+           {"hidden_capacity_bytes", settings.token_capacity *
+                                         f.residual_streams *
+                                         m.embedding_width * 2}})
+    p.Index(prefix + key, value, "i64");
   for (const auto &[key, value] : std::vector<std::pair<std::string, uint64_t>>{
            {"hidden_size", m.embedding_width},
            {"physical_vocabulary_size", m.vocabulary_size},

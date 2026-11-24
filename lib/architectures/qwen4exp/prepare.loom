@@ -1,0 +1,239 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Current ordinary native ABI; numerical state geometry is emitted from GGUF.
+func.decl @loomify.tokens.terminal_marker() -> (buffer)
+
+config.decl @qwen4exp.model.token_capacity : index
+
+config.decl @qwen4exp.model.context_capacity : index
+
+config.decl @qwen4exp.model.hidden_capacity_bytes : i64
+
+config.decl @qwen4exp.model.private_row_stride : i64
+
+config.decl @qwen4exp.model.recurrent_origin : i64
+
+config.decl @qwen4exp.model.recurrent_state_bytes : i64
+
+config.decl @qwen4exp.model.qsa_origin : i64
+
+config.decl @qwen4exp.model.qsa_state_bytes : i64
+
+config.decl @qwen4exp.model.token_history_origin : i64
+
+config.decl @qwen4exp.model.progress_origin : i64
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl @loomify.config.weight_source(%primary: buffer) -> (i32)
+
+func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+global.rodata.def @epoch_root = bytes("67656e6572617465642e7177656e346578705f65706f6368")
+
+global.rodata.def @policy = bytes("776569676874732e6c6f6f6d")
+
+global.rodata.def @empty = bytes("")
+
+global.rodata.def @unsupported_options = bytes("4f7264696e61727920466c6173682d4e6578742072657175697265732067656e65726174656420636170616369746965732c206f6e6520726f772c206e6f20706f6f6c2c2070696e732c206472616674206f72206f7074696f6e73")
+
+func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer) -> (i32) {
+  %entry = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+  %zero = scalar.constant 0 : i32
+  %empty = global.load @empty : buffer
+  %policy = global.load @policy : buffer
+  %registered_source_1 = func.call @loomify.config.weight_source(%weights) : (buffer) -> (i32)
+  func.call @parameter(%entry, %zero, %zero, %registered_source_1, %policy) : (i32, i32, i32, i32, buffer)
+  func.return %entry : i32
+}
+
+func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
+  %origin = index.constant 0 : offset
+  %bounded_slot = index.assume %slot [range(%slot, 0, 10)] : index
+  %view = buffer.view %records[%origin] : buffer -> view<11x3xi64>
+  %alignment = scalar.constant 256 : i64
+  view.store %bytes, %view[%bounded_slot, 0] : i64, view<11x3xi64>
+  view.store %alignment, %view[%bounded_slot, 1] : i64, view<11x3xi64>
+  view.store %clear, %view[%bounded_slot, 2] : i64, view<11x3xi64>
+  func.return
+}
+
+// Private arena views are {byte_offset, byte_length}, in control/attention/
+// input/progress order. Recurrent slots have an independent geometry record.
+func.def @row_view(%records: buffer, %row_count: index, %row: index, %slot: index, %offset: i64, %length: i64) {
+  %origin = index.constant 0 : offset
+  %bounded_row = index.assume %row [range(%row, 0, 15), lt(%row, %row_count)] : index
+  %bounded_slot = index.assume %slot [range(%slot, 0, 3)] : index
+  %view = buffer.view %records[%origin] : buffer -> view<[%row_count]x4x2xi64>
+  view.store %offset, %view[%bounded_row, %bounded_slot, 0] : i64, view<[%row_count]x4x2xi64>
+  view.store %length, %view[%bounded_row, %bounded_slot, 1] : i64, view<[%row_count]x4x2xi64>
+  func.return
+}
+
+func.def @storage() -> (buffer, buffer, buffer, buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %slot0 = index.constant 0 : index
+  %slot1 = index.constant 1 : index
+  %slot2 = index.constant 2 : index
+  %slot3 = index.constant 3 : index
+  %slot4 = index.constant 4 : index
+  %slot5 = index.constant 5 : index
+  %slot6 = index.constant 6 : index
+  %slot7 = index.constant 7 : index
+  %slot8 = index.constant 8 : index
+  %slot9 = index.constant 9 : index
+  %slot10 = index.constant 10 : index
+  %hidden_capacity_bytes = config.get @qwen4exp.model.hidden_capacity_bytes : i64
+  %private_row_stride = config.get @qwen4exp.model.private_row_stride : i64
+  %recurrent_origin = config.get @qwen4exp.model.recurrent_origin : i64
+  %recurrent_state_bytes = config.get @qwen4exp.model.recurrent_state_bytes : i64
+  %qsa_origin = config.get @qwen4exp.model.qsa_origin : i64
+  %qsa_state_bytes = config.get @qwen4exp.model.qsa_state_bytes : i64
+  %token_history_origin = config.get @qwen4exp.model.token_history_origin : i64
+  %progress_origin = config.get @qwen4exp.model.progress_origin : i64
+  %allocation_bytes = index.constant 264 : offset
+  %allocations = buffer.alloca<private> align(8) %allocation_bytes : buffer
+  func.call @allocation(%allocations, %slot0, %hidden_capacity_bytes, %hidden_capacity_bytes) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %slot1, %private_row_stride, %private_row_stride) : (buffer, index, i64, i64)
+  %metadata = scalar.constant 4192 : i64
+  func.call @allocation(%allocations, %slot2, %metadata, %zero64) : (buffer, index, i64, i64)
+  %table = scalar.constant 512 : i64
+  func.call @allocation(%allocations, %slot3, %table, %zero64) : (buffer, index, i64, i64)
+  %tokens = scalar.constant 4096 : i64
+  func.call @allocation(%allocations, %slot4, %tokens, %zero64) : (buffer, index, i64, i64)
+  %outputs = scalar.constant 64 : i64
+  func.call @allocation(%allocations, %slot5, %outputs, %zero64) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %slot6, %zero64, %zero64) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %slot7, %zero64, %zero64) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %slot8, %zero64, %zero64) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %slot9, %zero64, %zero64) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %slot10, %zero64, %zero64) : (buffer, index, i64, i64)
+  %view_bytes = index.constant 64 : offset
+  %views = buffer.alloca<private> align(8) %view_bytes : buffer
+  %one = index.constant 1 : index
+  %control_bytes = scalar.constant 12 : i64
+  %history_bytes = scalar.constant 2048 : i64
+  %progress_bytes = scalar.constant 32 : i64
+  func.call @row_view(%views, %one, %slot0, %slot0, %zero64, %control_bytes) : (buffer, index, index, index, i64, i64)
+  func.call @row_view(%views, %one, %slot0, %slot1, %qsa_origin, %qsa_state_bytes) : (buffer, index, index, index, i64, i64)
+  func.call @row_view(%views, %one, %slot0, %slot2, %token_history_origin, %history_bytes) : (buffer, index, index, index, i64, i64)
+  func.call @row_view(%views, %one, %slot0, %slot3, %progress_origin, %progress_bytes) : (buffer, index, index, index, i64, i64)
+  %table_bytes = index.constant 512 : offset
+  %target_origins = buffer.alloca<private> align(8) %table_bytes : buffer
+  %draft_origins = buffer.alloca<private> align(8) %table_bytes : buffer
+  %target = buffer.view %target_origins[%origin] : buffer -> view<16x4xi64>
+  %draft = buffer.view %draft_origins[%origin] : buffer -> view<16x4xi64>
+  %sixteen = index.constant 16 : index
+  scf.for %i = [%slot0 to %sixteen step %one] {
+    view.store %zero64, %target[%i, 0] : i64, view<16x4xi64>
+    view.store %zero64, %target[%i, 1] : i64, view<16x4xi64>
+    view.store %zero64, %target[%i, 2] : i64, view<16x4xi64>
+    view.store %zero64, %target[%i, 3] : i64, view<16x4xi64>
+    view.store %zero64, %draft[%i, 0] : i64, view<16x4xi64>
+    view.store %zero64, %draft[%i, 1] : i64, view<16x4xi64>
+    view.store %zero64, %draft[%i, 2] : i64, view<16x4xi64>
+    view.store %zero64, %draft[%i, 3] : i64, view<16x4xi64>
+  }
+  view.store %recurrent_origin, %target[0, 0] : i64, view<16x4xi64>
+  view.store %recurrent_origin, %target[0, 1] : i64, view<16x4xi64>
+  view.store %qsa_origin, %target[0, 2] : i64, view<16x4xi64>
+  %geometry_bytes = index.constant 64 : offset
+  %geometry = buffer.alloca<private> align(8) %geometry_bytes : buffer
+  %geometry_view = buffer.view %geometry[%origin] : buffer -> view<8xi64>
+  %block_tokens = scalar.constant 64 : i64
+  %map_origin = scalar.constant 512 : i64
+  %feedback_split = scalar.constant 384 : i64
+  view.store %block_tokens, %geometry_view[0] : i64, view<8xi64>
+  view.store %map_origin, %geometry_view[1] : i64, view<8xi64>
+  view.store %zero64, %geometry_view[2] : i64, view<8xi64>
+  view.store %feedback_split, %geometry_view[3] : i64, view<8xi64>
+  view.store %recurrent_origin, %geometry_view[4] : i64, view<8xi64>
+  view.store %private_row_stride, %geometry_view[5] : i64, view<8xi64>
+  view.store %recurrent_state_bytes, %geometry_view[6] : i64, view<8xi64>
+  view.store %one64, %geometry_view[7] : i64, view<8xi64>
+  func.return %allocations, %views, %target_origins, %draft_origins, %geometry : buffer, buffer, buffer, buffer, buffer
+}
+
+func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %shapes: buffer, %shape_count: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %capacity_index = config.get @qwen4exp.model.token_capacity : index
+  %capacity = index.cast %capacity_index : index to i64
+  %fields, %options_type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %object_type = scalar.constant 2 : i32
+  %object = scalar.cmpi eq, %options_type, %object_type : i32
+  %empty_options = scalar.cmpi eq, %field_count, %zero64 : i64
+  %valid_options = scalar.andi %object, %empty_options : i1
+  %valid_depth = scalar.cmpi eq, %draft_depth, %zero32 : i32
+  %supported = scalar.andi %valid_options, %valid_depth : i1
+  %supported32 = scalar.extui %supported : i1 to i32
+  %diagnostic = global.load @unsupported_options : buffer
+  func.call @require(%supported32, %diagnostic) : (i32, buffer)
+  %expected_context_index = config.get @qwen4exp.model.context_capacity : index
+  %expected_context = index.cast %expected_context_index : index to i64
+  %context_matches = scalar.cmpi eq, %context, %expected_context : i64
+  %prefill_matches = scalar.cmpi eq, %prefill, %capacity : i64
+  %pool_matches = scalar.cmpi eq, %pool, %zero64 : i64
+  %single_row = scalar.cmpi eq, %rows, %one64 : i64
+  %no_pins = scalar.cmpi eq, %pins, %zero64 : i64
+  %has_shapes = scalar.cmpi sgt, %shape_count, %zero64 : i64
+  %c0 = scalar.andi %context_matches, %prefill_matches : i1
+  %c1 = scalar.andi %pool_matches, %single_row : i1
+  %max_shapes = scalar.constant 2147483645 : i64
+  %fit_shapes = scalar.cmpi ule, %shape_count, %max_shapes : i64
+  %shape_range = scalar.andi %has_shapes, %fit_shapes : i1
+  %c2 = scalar.andi %no_pins, %shape_range : i1
+  %c3 = scalar.andi %c0, %c1 : i1
+  %valid_profile = scalar.andi %c3, %c2 : i1
+  %profile32 = scalar.extui %valid_profile : i1 to i32
+  func.call @require(%profile32, %diagnostic) : (i32, buffer)
+  %bounded = scalar.assume %shape_count [range(%shape_count, 1, 2147483645)] : i64
+  %count = index.cast %bounded : i64 to index
+  %view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
+  %epoch_root = global.load @epoch_root : buffer
+  %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
+  %decode_stage = func.call @declare_stage(%epoch_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
+  scf.for %i = [%zero to %count step %one] {
+    %tokens = view.load %view[%i, 0] : view<[%count]x2xi64> -> i64
+    %spans = view.load %view[%i, 1] : view<[%count]x2xi64> -> i64
+    %positive_tokens = scalar.cmpi uge, %tokens, %one64 : i64
+    %fit_tokens = scalar.cmpi ule, %tokens, %capacity : i64
+    // Default native shape capacities include unreachable multi-span siblings;
+    // packing the admitted one row selects the same-token span-1 sibling.
+    %positive_spans = scalar.cmpi uge, %spans, %one64 : i64
+    %fit_spans = scalar.cmpi ule, %spans, %tokens : i64
+    %span_range = scalar.andi %positive_spans, %fit_spans : i1
+    %token_range = scalar.andi %positive_tokens, %fit_tokens : i1
+    %shape_ok = scalar.andi %token_range, %span_range : i1
+    %shape32 = scalar.extui %shape_ok : i1 to i32
+    func.call @require(%shape32, %diagnostic) : (i32, buffer)
+    %target = func.call @declare_stage(%epoch_root, %tokens, %weights) : (buffer, i64, buffer) -> (i32)
+  }
+  // No proposal, warm, verifier or continuation stages exist for this checkpoint.
+  %proposal_stage = scalar.constant 0 : i32
+  %two64 = scalar.constant 2 : i64
+  %shared64 = scalar.addi %shape_count, %two64 : i64
+  %shared = scalar.trunci %shared64 : i64 to i32
+  %state_bytes = index.constant 16 : offset
+  %state = buffer.alloca<private> align(4) %state_bytes : buffer
+  %state_view = buffer.view %state[%origin] : buffer -> view<4xi32>
+  %count32 = scalar.trunci %shape_count : i64 to i32
+  view.store %prefill_stage, %state_view[0] : i32, view<4xi32>
+  view.store %decode_stage, %state_view[1] : i32, view<4xi32>
+  view.store %count32, %state_view[2] : i32, view<4xi32>
+  view.store %proposal_stage, %state_view[3] : i32, view<4xi32>
+  %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
+  %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage() : () -> (buffer, buffer, buffer, buffer, buffer)
+  func.return %capacity, %shared, %state, %terminal, %allocations, %views, %target_origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+}

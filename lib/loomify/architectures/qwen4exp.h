@@ -4,7 +4,8 @@
 #define HRX_SOLUTIONS_LIB_LOOMIFY_ARCHITECTURES_QWEN4EXP_H_
 #include "lib/loomify/configuration.h"
 namespace hrx::loomify_gguf {
-// Facts-only, unregistered checkpoint. Does not emit prepare/state/model order.
+// Unregistered ordinary numerical configuration, including native state layout.
+// Does not register a model or emit its operation order.
 // Requires semantic admission and explicit primary-header vocabulary
 // resolution. Failure preserves output. No file I/O, native module or kernel
 // invocation.

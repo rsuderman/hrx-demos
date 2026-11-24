@@ -1,8 +1,19 @@
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["recurrent_packet.loom"])
+
+exports_files(["prepare.loom"])
+
+loom_merge(
+    name = "prepare_library",
+    srcs = ["prepare.loom"],
+)
 
 filegroup(
     name = "recurrent_sources",
@@ -11,4 +22,45 @@ filegroup(
         "//lib/kernels/decoder:gated_delta.loom",
         "//lib/kernels/qwen/gdn:bf16.loom",
     ],
+)
+
+_PREPARE_DEPS = [
+    "//lib/loomify:configuration",
+    "//lib/loomify:qwen4exp_configuration",
+    "//lib/loomify:token_policy",
+    "//lib/loomify:native_linking",
+    "//lib/loomify/testing:prepare_vm",
+    "//tools/model:model_descriptor",
+    "@googletest//:gtest",
+    "@googletest//:gtest_main",
+    "@hrx_system//loom/binding/c:loomc",
+    "@hrx_system//loom/binding/c/target/vm",
+]
+
+cc_test(
+    name = "prepare_test",
+    size = "small",
+    srcs = ["//lib/architectures/qwen4exp/testing:prepare_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "prepare.loom",
+        ":prepare_library",
+    ],
+    linkstatic = True,
+    deps = _PREPARE_DEPS,
+)
+
+cc_test(
+    name = "prepare_real_assets_test",
+    size = "small",
+    srcs = ["//lib/architectures/qwen4exp/testing:prepare_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        "prepare.loom",
+        ":prepare_library",
+    ],
+    defines = ["LOOMIFY_FLASH_REAL_ASSETS=1"],
+    linkstatic = True,
+    tags = ["manual"],
+    deps = _PREPARE_DEPS,
 )

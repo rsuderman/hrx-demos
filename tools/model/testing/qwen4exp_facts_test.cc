@@ -269,8 +269,8 @@ TEST(Qwen4ExpFacts, ConfigurationRetainsAliasesFormatsAndLogicalRange) {
   ASSERT_TRUE(ResolveQwen4ExpVocabulary(in.files.front().get(),
                                         in.catalog.merged, &m, &error))
       << error;
-  for (const auto [t, c] :
-       std::vector<std::pair<uint64_t, uint64_t>>{{8, 64}, {17, 128}}) {
+  for (const auto [t, c] : std::vector<std::pair<uint64_t, uint64_t>>{
+           {8, 64}, {17, 128}, {512, 262144}}) {
     hrx::loomify_gguf::ConfigurationSettings s;
     s.token_capacity = t;
     s.context_capacity = c;
@@ -289,6 +289,19 @@ TEST(Qwen4ExpFacts, ConfigurationRetainsAliasesFormatsAndLogicalRange) {
     EXPECT_NE(result.source.find("ple_multiplier_0 = 23703573157769 : i64"),
               std::string::npos);
     EXPECT_EQ(result.source.find("command.def"), std::string::npos);
+    EXPECT_NE(result.source.find("recurrent_state_bytes = 115642624 : i64"),
+              std::string::npos);
+    EXPECT_NE(result.source.find("ple_token_origin = 115458048 : i64"),
+              std::string::npos);
+    EXPECT_NE(result.source.find("ple_conv_origin = 115458304 : i64"),
+              std::string::npos);
+    EXPECT_NE(result.source.find("qsa_layer_state_bytes = " +
+                                 std::to_string(2112 * c + 768) + " : i64"),
+              std::string::npos);
+    EXPECT_NE(result.source.find(
+                  "qsa_state_bytes = " + std::to_string(12 * (2112 * c + 768)) +
+                  " : i64"),
+              std::string::npos);
     const char *dump = std::getenv("HRX_FLASH_NEXT_CONFIG_OUTPUT");
     if (dump && t == 17) {
       File f(std::fopen(dump, "wb"));
@@ -297,7 +310,7 @@ TEST(Qwen4ExpFacts, ConfigurationRetainsAliasesFormatsAndLogicalRange) {
           std::fwrite(result.source.data(), 1, result.source.size(), f.get()),
           result.source.size());
     }
-    for (unsigned bad = 0; bad < 8; ++bad) {
+    for (unsigned bad = 0; bad < 23; ++bad) {
       auto settings = s;
       auto descriptor = m;
       if (bad == 0)
@@ -317,6 +330,36 @@ TEST(Qwen4ExpFacts, ConfigurationRetainsAliasesFormatsAndLogicalRange) {
         descriptor.layers[0].tensors[0].role = "bad;name";
       if (bad == 7)
         descriptor.layers[0].tensors[0].tensor.source_member = 99;
+      if (bad == 8)
+        descriptor.qwen4exp->indexer_heads = 8;
+      if (bad == 9)
+        descriptor.qwen4exp->indexer_key_width = 256;
+      if (bad == 10)
+        descriptor.qwen4exp->indexer_top_k = 512;
+      if (bad == 11)
+        descriptor.rms_epsilon = 1e-5;
+      if (bad == 12)
+        descriptor.qwen4exp->residual_streams = 2;
+      if (bad == 13)
+        descriptor.qwen4exp->compression_ratios[3] = 0;
+      if (bad == 14)
+        descriptor.qwen4exp->ple_layers = {2};
+      if (bad == 15)
+        settings.context_capacity = 65;
+      if (bad == 16)
+        descriptor.ssm->convolution_kernel = 3;
+      if (bad == 17)
+        descriptor.rope.base = 10000;
+      if (bad == 18)
+        descriptor.routed_experts->experts_per_token = 8;
+      if (bad == 19)
+        descriptor.layers[3].query_heads = 12;
+      if (bad == 20)
+        descriptor.qwen4exp->logical_vocabulary_size = 255;
+      if (bad == 21)
+        settings.context_capacity = 262208;
+      if (bad == 22)
+        descriptor.qwen4exp->ple_convolution = 3;
       result.source = "preserved";
       result.parameters.clear();
       EXPECT_FALSE(hrx::loomify_gguf::EmitQwen4ExpConfiguration(
