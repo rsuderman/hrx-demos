@@ -295,3 +295,32 @@ than a particular zero sign. Explicit zero stores, guards and sentinel storage
 retain bitwise checks. Report actual dispatch counts and separate setup inventory;
 these cuts require no reset and use no overhead subtraction. Timing noise remains
 inconclusive, and none of these declarations changes production selection.
+
+## Gfx11 F16 reduction motif
+
+`//lib/platforms/amdgpu/gfx11/matrix/testing:motif_{text,bc}_test` retains the
+stride/policy correctness anchors and adds checked standalone subjects for the
+maintained `mma_f16_16x32x64` motif. Build the corresponding `_test_module` and
+select `bench_motif_d1_u4_repeat8` or `bench_motif_d2_u1_repeat8` with the native
+checked dispatch-complete options above. Matching `_repeat2` declarations are
+bounded-repetition correctness/native controls, not another implementation.
+
+Each wrapper stages already-F16 operands into disjoint padded LDS tiles once,
+executes the required workgroup barrier, seeds live accumulators with `0.25`,
+then chains two or eight motif calls. Both the first and final `32x32` outputs
+are observed and checked against independent exact dyadic dot products. Two
+wave32 subgroups each compute a `16x32` result. Inputs remain immutable and
+output allocations have separate guards; padded input elements are NaN.
+
+The score covers the whole motif-prepared wrapper: global-to-LDS copies,
+barriers, all dependent motif invocations and result stores. It excludes scenario
+setup/allocation/materialization, activation preparation, weight decoding and
+full-provider/model work. No reset is needed because each wrapper initializes
+its accumulators and overwrites both outputs. Do not subtract wrapper overhead
+or report this as pure WMMA latency. Record actual selected native instructions,
+resources, motif/source/tool identities and any configuration deduplication;
+different depth/unroll settings need not produce different machine code.
+
+Use the existing complete Q4/Q6 and preparation/dense subjects for their own
+cuts and original qualified source identities. Shared source association does
+not imply model selection or translate motif latency into a model speedup.

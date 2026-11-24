@@ -39,9 +39,34 @@ def main():
         (80, 88, 1, 0, 2, 2),
     ]
     negative = "--negative" in sys.argv
-    profiles = profiles[4:] if negative else profiles[:4]
-    for ordinal, (left_stride, right_stride, d0, u0, d1, u1) in enumerate(profiles):
-        name = f"reject_{ordinal}" if negative else f"motif_{ordinal}"
+    if negative:
+        profiles = profiles[4:]
+    else:
+        profiles = profiles[:4]
+        # Every literal policy must resolve, including the non-default cells.
+        profiles += [
+            (80, 88, depth, factor, depth, factor + 1)
+            for depth in range(1, 5)
+            for factor in (1, 3)
+        ]
+    cases = [
+        (f"reject_{i}" if negative else f"motif_{i}", profile, 2, False)
+        for i, profile in enumerate(profiles)
+    ]
+    if not negative:
+        # Same maintained arithmetic, staged operands and observable first result.
+        # Two calls control bounded repetition; eight calls form a live chain.
+        cases += [
+            (
+                f"motif_d{depth}_u{factor}_repeat{repeat}",
+                (80, 88, depth, factor, depth, factor),
+                repeat,
+                True,
+            )
+            for depth, factor in ((1, 4), (2, 1))
+            for repeat in (2, 8)
+        ]
+    for name, (left_stride, right_stride, d0, u0, d1, u1), repeat, benchmark in cases:
         left = [
             ((r * 3 + k) % 11 - 5) / 8 if k < 64 else math.nan
             for r in range(32)
@@ -65,7 +90,7 @@ def main():
                     )
                 )
                 first.append(h.F(0.25 + dot))
-                second.append(h.F(0.25 + 2 * dot))
+                second.append(h.F(0.25 + repeat * dot))
         for key, values, fmt in [
             ("left", left, "e"),
             ("right", right, "e"),
@@ -73,6 +98,12 @@ def main():
             ("second", second, "f"),
         ]:
             raw.blob_initializer(out, name + "." + key, [(0, packed(values, fmt))])
+        chain = ""
+        final0, final1 = "%s0", "%s1"
+        for invocation in range(2, repeat):
+            next0, next1 = f"%chain{invocation}_0", f"%chain{invocation}_1"
+            chain += f"  {next0},{next1}=template.apply<@llm.platform.gfx11.mma_f16_16x32x64>(%L,%R,%d1,%u1,%lhs,%rhs,{final0},{final1}):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)\n"
+            final0, final1 = next0, next1
         out.add(
             f"""kernel.def target(@llm.platform.projection.scaled_f16.wave32) @{name}.kernel() {{
   %one=index.constant 1:index
@@ -130,8 +161,8 @@ def main():
   vector.fragment.store<result> %f0,%f[%z,%z] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   vector.fragment.store<result> %f1,%f[%z,%c16] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   %s0,%s1=template.apply<@llm.platform.gfx11.mma_f16_16x32x64>(%L,%R,%d1,%u1,%lhs,%rhs,%f0,%f1):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)
-  vector.fragment.store<result> %s0,%s[%z,%z] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
-  vector.fragment.store<result> %s1,%s[%z,%c16] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
+{chain}  vector.fragment.store<result> {final0},%s[%z,%z] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
+  vector.fragment.store<result> {final1},%s[%z,%c16] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   kernel.return
 }}"""
         )
@@ -160,6 +191,8 @@ def main():
             ["first", "second"],
             approx={"first": (1e-5, 1e-5), "second": (1e-5, 1e-5)},
         )
+        if benchmark:
+            out.add(f"check.benchmark<@{name}> @bench_{name}")
     Path(sys.argv[-1]).write_text("".join(out.lines))
 
 

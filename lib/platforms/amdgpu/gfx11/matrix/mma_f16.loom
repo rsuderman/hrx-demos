@@ -26,12 +26,14 @@ template.def<@llm.platform.gfx11.mma_f16_16x32_step> device @llm_gfx11_mma_f16_1
   template.return %next0, %next1 : vector<8xf32>, vector<8xf32>
 }
 
-// Serial fragment policy is selected independently by each caller.
-template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_serial(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 1), range(%factor, 1, 4)] {
+// Native model import validates loop directives before template binding.
+// Bind the finite policy domain to literals while sharing the fragment step.
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d1_u1(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 1), eq(%factor, 1)] {
+  %policy_factor = index.constant 1 : index
   %zero = index.constant 0 : index
   %sixteen = index.constant 16 : index
   %sixty_four = index.constant 64 : index
-  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll(%factor) {
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
     %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
     %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
     scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
@@ -39,12 +41,206 @@ template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x
   template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
 }
 
-// Pipelined fragment policy is selected independently by each caller.
-template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_pipelined(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), range(%depth, 2, 4), range(%factor, 1, 4)] {
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d1_u2(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 1), eq(%factor, 2)] {
+  %policy_factor = index.constant 2 : index
   %zero = index.constant 0 : index
   %sixteen = index.constant 16 : index
   %sixty_four = index.constant 64 : index
-  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%depth) unroll(%factor) schedule(recurrence) {
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d1_u3(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 1), eq(%factor, 3)] {
+  %policy_factor = index.constant 3 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d1_u4(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 1), eq(%factor, 4)] {
+  %policy_factor = index.constant 4 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d2_u1(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 2), eq(%factor, 1)] {
+  %policy_factor = index.constant 1 : index
+  %policy_depth = index.constant 2 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d2_u2(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 2), eq(%factor, 2)] {
+  %policy_factor = index.constant 2 : index
+  %policy_depth = index.constant 2 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d2_u3(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 2), eq(%factor, 3)] {
+  %policy_factor = index.constant 3 : index
+  %policy_depth = index.constant 2 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d2_u4(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 2), eq(%factor, 4)] {
+  %policy_factor = index.constant 4 : index
+  %policy_depth = index.constant 2 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d3_u1(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 3), eq(%factor, 1)] {
+  %policy_factor = index.constant 1 : index
+  %policy_depth = index.constant 3 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d3_u2(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 3), eq(%factor, 2)] {
+  %policy_factor = index.constant 2 : index
+  %policy_depth = index.constant 3 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d3_u3(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 3), eq(%factor, 3)] {
+  %policy_factor = index.constant 3 : index
+  %policy_depth = index.constant 3 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d3_u4(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 3), eq(%factor, 4)] {
+  %policy_factor = index.constant 4 : index
+  %policy_depth = index.constant 3 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d4_u1(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 4), eq(%factor, 1)] {
+  %policy_factor = index.constant 1 : index
+  %policy_depth = index.constant 4 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d4_u2(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 4), eq(%factor, 2)] {
+  %policy_factor = index.constant 2 : index
+  %policy_depth = index.constant 4 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d4_u3(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 4), eq(%factor, 3)] {
+  %policy_factor = index.constant 3 : index
+  %policy_depth = index.constant 4 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+    scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x32x64_d4_u4(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), eq(%depth, 4), eq(%factor, 4)] {
+  %policy_factor = index.constant 4 : index
+  %policy_depth = index.constant 4 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %result0, %result1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %initial0 : vector<8xf32>, %acc1 = %initial1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%policy_depth) unroll(%policy_factor) schedule(recurrence) {
     %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
     %next0, %next1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_step>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs, %acc0, %acc1) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
     scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
