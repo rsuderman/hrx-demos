@@ -94,7 +94,7 @@ func.def @request_env.protected(%name: buffer, %globals: buffer, %names: buffer)
 
 // The option layer cannot replace history or its own raw envelope. Top-level
 // history fields are legitimate inputs and are installed authoritatively later.
-func.def @request_env.kwargs(%source: buffer, %initial: buffer, %globals: buffer, %protected_names: buffer, %options: i1) -> (buffer) {
+func.def inline @request_env.kwargs(%source: buffer, %initial: buffer, %globals: buffer, %protected_names: buffer, %options: i1) -> (buffer) {
   %records, %type, %count_value = func.call @members(%source) : (buffer) -> (buffer, i32, i64)
   %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
   %count = index.cast %bounded : i64 to index

@@ -27,7 +27,7 @@ func.def public @text.equal(%a: buffer, %b: buffer) -> (i1) {
   func.return %same : i1
 }
 
-func.def public @text.range(%text: buffer, %begin: i64, %length: i64) -> (buffer) {
+func.def public inline @text.range(%text: buffer, %begin: i64, %length: i64) -> (buffer) {
   %bounded_begin = scalar.assume %begin [range(%begin, 0, 9223372036854775807)] : i64
   %bounded_length = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
   %start = index.cast %bounded_begin : i64 to offset
@@ -38,7 +38,7 @@ func.def public @text.range(%text: buffer, %begin: i64, %length: i64) -> (buffer
   func.return %result : buffer
 }
 
-func.def public @text.join8(%a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer) {
+func.def public inline @text.join8(%a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer) {
   %a_size = buffer.length %a
   %b_size = buffer.length %b
   %c_size = buffer.length %c
@@ -90,7 +90,7 @@ func.def public @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buf
 }
 
 // The caller retains the exact immutable source and its native member table.
-func.def public @text.lookup_members(%json: buffer, %members: buffer, %count_value: i64, %key: buffer) -> (buffer, i64, i1) {
+func.def public inline @text.lookup_members(%json: buffer, %members: buffer, %count_value: i64, %key: buffer) -> (buffer, i64, i1) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
@@ -120,7 +120,7 @@ func.def public @text.lookup_members(%json: buffer, %members: buffer, %count_val
   func.return %result, %kind, %found : buffer, i64, i1
 }
 
-func.def public @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1) {
+func.def public inline @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1) {
   %members, %type, %count = func.call @members(%json) : (buffer) -> (buffer, i32, i64)
   %value, %kind, %found = func.call @text.lookup_members(%json, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (buffer, i64, i1)
   func.return %value, %kind, %found : buffer, i64, i1

@@ -415,7 +415,7 @@ func.def public @jinja.min(%value: buffer, %kind: i64) -> (buffer, i64) {
   func.return %result, %result_kind : buffer, i64
 }
 
-func.def @jinja.index_sequence(%value: buffer, %kind: i64, %ordinal: i64) -> (buffer, i64) {
+func.def inline @jinja.index_sequence(%value: buffer, %kind: i64, %ordinal: i64) -> (buffer, i64) {
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
   %three64 = scalar.constant 3 : i64
@@ -1756,7 +1756,7 @@ func.def public @jinja.mapping_get(%value: buffer, %kind: i64, %key: buffer, %ke
 }
 
 // Loop materialization only: mapping iteration yields keys in insertion order.
-func.def public @jinja.iteration(%value: buffer, %kind: i64) -> (buffer, i64) {
+func.def public inline @jinja.iteration(%value: buffer, %kind: i64) -> (buffer, i64) {
   %zero = scalar.constant 0 : i64
   %two = scalar.constant 2 : i64
   %three = scalar.constant 3 : i64
