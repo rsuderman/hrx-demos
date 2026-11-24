@@ -1,0 +1,467 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Positive constant K normalizes to BF16 one; independent scalar V pattern
+// and offline per-position rotary anchors prove interleaved publication.
+global.rodata.def @qa.rotary = align(16) bytes("803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9abe843e143f423f5c3f6a3f743f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb03fb23fa53f993f903f8a3f863f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803faabf14bfa03df33e343f543f663f713f773f7a3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803ffd3ea53fb53faa3f9d3f933f8c3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f91bf9bbfdebe343e083f3c3f583f683f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f59bf3c3fac3fb43fa83f9b3f913f8b3f873f843f823f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fd83db5bf62bf0cbeb43e223f4a3f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb4bfb0bd8d3fb43faf3fa23f963f8e3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9f3f8ebf9cbfe3be2c3e063f3a3f583f683f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f2cbf5fbf383fac3fb43fa83f9b3f913f8b3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9f3fd8beb2bf3abfc0bcd83e2c3f4f3f643f6e3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f2e3fadbf6c3e9b3fb53fad3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fc83dd93eb1bf79bf58be9e3e1c3f473f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb43fadbf90be833fb33fb03fa33f983f8f3f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f91bf8f3f99bf96bfc9be4c3e0c3f3d3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f583f5fbf42bf4a3fae3fb43fa73f9a3f913f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fa9bfb43f58bfa9bf12bfb03df73e343f543f663f713f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fffbea8bd91bf023fa63fb53faa3f9d3f933f8c3f873f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f98be9b3fc4beb3bf3dbf00bdd43e2a3f4f3f643f6e3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb1bf3c3faebf583e9b3fb53fad3fa03f953f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f813f143f043eb4bf64bf10beb23e223f493f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f7fbfa53fb4bfc8bd8d3fb43fb03fa23f963f8e3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb03f84be1f3fadbf84bf84be923e183f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9e3eb23fa2bfcfbe783fb23fb23fa43f983f903f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803ff93e80bf843f9ebf93bfbcbe5c3e0e3f3e3f5a3f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803faa3f803f77bf32bf543faf3fb23fa63f9a3f913f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f5bbfb2bfa83f87bfa0bff3be183e043f393f573f683f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f903f803e08bf73bf2a3faa3fb43fa93f9c3f923f8b3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb4bfa5bfb53f51bfaabf14bfa03df33e343f543f663f713f773f7a3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803fe0bd16bf00bd94bffd3ea53fb53faa3f9d3f933f8c3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f2cbf3abfaa3f0cbfb1bf2fbf003ce03e2e3f503f643f6f3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9fbf9bbff63ea7bfa03e9e3fb53fac3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f303fb83d893f7cbeb4bf48bf80bdcc3e283f4e3f623f6e3f763f7a3f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f9ebfb4bf6c3fb2bf003e973fb53fae3fa03f953f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb43f603f2c3f803db5bf5fbf04beb83e223f4a3f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803fb8bd8ebf9f3fb5bf80bd8e3fb43faf3fa23f963f8e3f893f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f573fad3f3c3ebe3eb2bf76bf48bea23e1d3f473f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f923fd5beb43faebf80be853fb33fb03fa43f983f8f3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f02bfad3fa8be2a3facbf85bf88be8e3e173f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803fa93fd93eb03fa0bfdebe763fb23fb23fa43f983f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb1bf5e3f4dbf6b3fa3bf8ebfaabe743e103f413f5b3f6a3f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f943e8f3f963f8abf1cbf5f3fb03fb23fa63f9a3f903f8a3f863f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f7ebfa83d95bf913f97bf97bfcdbe483e0c3f3d3f583f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f81bfb43f4e3f59bf45bf483fae3fb33fa73f9a3f913f8b3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803fa23e3cbfb0bfa53f89bf9fbfedbe203e053f393f573f683f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803fb0bf9b3fac3e14bf6cbf2e3fab3fb43fa83f9b3f923f8b3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803faa3fa5bfb4bfb23f71bfa5bf08bfe83dfe3e363f553f673f713f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803ff7be143f34be92be88bf143fa83fb43faa3f9d3f923f8c3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f903fb2bfa0bfb53f4abfaabf18bf903df23e333f543f663f713f773f7a3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f5c3f84be2abfc03c96bff23ea43fb53faa3f9e3f933f8c3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803fe8bd7fbf6dbfb03f21bfafbf27bf003de63e303f513f653f703f763f7a3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803fb43f80bf88bfac3ea2bfbc3ea03fb53fac3f9e3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803fa0bf80bef8bea23fe9beb2bf37bf80bcda3e2c3f4f3f643f6f3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f2a3fb2bfaabf223facbf823e9c3fb53fac3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9ebf163fc03c8d3f8abeb4bf46bf60bdcd3e283f4e3f623f6e3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f30bfa5bfb5bf643fb2bf103e983fb53fae3fa03f953f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb0bd9b3f063f603fb0bdb5bf54bfc8bdc23e263f4b3f613f6d3f753f7a3f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fb5bf3abfa8bf8e3fb5bfc03c933fb43fae3fa13f963f8e3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f923fb43f763f1e3fd83db5bf62bf0cbeb43e223f4a3f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f56bfb83d85bfa33fb4bfb0bd8d3fb43faf3fa23f963f8e3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803fa93f8e3fa23fa43e943eb4bf70bf34bea83e1e3f483f5f3f6c3f753f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f023f603f22bfb03fb1bf4cbe883fb43fb03fa33f973f8f3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f923ed43eb43f003cf23eb1bf7dbf60be9c3e1a3f453f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fb23fad3f08beb53faabfa0be823fb33fb13fa43f973f8f3f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f82bfdabeae3f98be263fadbf85bf86be8e3e173f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f7d3fac3fc23eb13fa1bfd9be773fb23fb23fa43f983f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb0bf8fbf923f18bf4e3fa8bf8abf9abe823e143f423f5c3f6a3f743f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fa4be5e3f573fa43f95bf08bf693fb03fb23fa53f993f903f8a3f863f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803ff3beb5bf443f5dbf743fa2bf90bfaebe6c3e103f3f3f5b3f6a3f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803faabfa03d983f903f86bf22bf5c3fb03fb23fa63f993f903f8a3f863f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f5d3f9abf943e8bbf8b3f9bbf95bfc3be503e0c3f3e3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f8fbf3dbfb13f683f68bf3cbf4e3fae3fb33fa73f9a3f903f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb43f13bf64bea1bf993f93bf9abfd9be383e093f3c3f583f693f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803ff83da6bfb23f263f42bf54bf3e3fad3fb43fa83f9b3f913f8b3f873f843f823f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f283f863e35bfb0bfa43f8abf9ebfecbe203e063f3a3f573f683f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fa03fb2bf9c3fb63e17bf6bbf303fab3fb43fa83f9b3f923f8b3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f32bf813f8dbfb5bfad3f80bfa2bf00bf043e023f383f563f673f723f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f9e3f7fbf643f403dd4be80bf203fa93fb43fa93f9c3f923f8b3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb5bfb23facbfb2bfb23f6abfa6bf0abfd83dfd3e353f553f673f713f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fa03d7cbee03e88be6cbe8abf103fa73fb43faa3f9c3f923f8c3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f54bfa53fb5bfa6bfb43f54bfa9bf14bfa03df63e343f543f663f713f773f7a3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f93bf163f90bd10bf30bd93bfff3ea53fb53faa3f9d3f933f8c3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f043f393fa6bf92bfb43f3abfacbf1ebf603ded3e323f533f663f713f773f7a3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fa9bf9b3f12bf55bf183e9bbfde3ea33fb53fab3f9e3f943f8c3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb23fc0bd81bf6fbfb03f22bfafbf27bf003de63e303f513f653f703f763f7a3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f8ebeb53f7fbf88bfa83ea2bfbc3ea03fb53fac3f9e3f943f8c3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f7b3f61bf16bf2ebfa93f06bfb1bf30bf003cdf3e2e3f503f643f6f3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f823f8e3fa5bf9fbf023fa8bf983e9e3fb53fac3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fa8beadbfb0bdc8be9f3fd7beb2bf3abfc0bcd83e2c3f4f3f643f6e3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fb03fd33eb5bfaebf2e3fadbf6c3e9b3fb53fad3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fabbfacbfd93ea8bd923f9ebeb4bf43bf40bdcf3e2a3f4e3f623f6e3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803ff13edbbeadbfb4bf573fb0bf283e993fb53fad3fa03f953f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f8fbf5ebf603f683e823f48beb4bf4cbf90bdc83e273f4d3f623f6e3f763f7a3f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f5ebf8fbf8ebfb3bf7c3fb3bfc83d963fb53fae3fa03f963f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f043e98bd9c3f063f603fa8bdb5bf55bfc8bdc13e263f4b3f613f6d3f753f7a3f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fb4bfb4bf39bfa8bf8e3fb4bfc03c933fb43faf3fa13f963f8e3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fa03f3e3fb23f4e3f383f003db5bf5dbff8bdb83e233f4a3f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f27bf9abf74be95bf9c3fb5bf20bd903fb43faf3fa23f963f8e3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f9d3fa63fb23f853f0d3f143eb4bf66bf18beb23e223f493f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f343f12bf8c3e76bfa63fb4bfe8bd8c3fb43fb03fa23f963f8e3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f903db23f9a3f9c3fbf3e843eb4bf6dbf30beac3e1f3f483f5f3f6c3f753f793f7c3f7e3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fb53f883e413f36bfae3fb2bf38be883fb43fb03fa23f973f8e3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f93bf7e3f5a3fac3f443ebd3eb2bf76bf48bea23e1d3f473f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f533f813f913fdabeb43fafbf7cbe853fb33fb03fa43f983f8f3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fa8bf7c3ec83eb43f0000f33eb0bf7dbf64be9c3e1a3f453f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f06bfb23fae3ff8bdb53faabfa2be813fb23fb13fa43f973f8f3f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f8abe17bff8bdb43f3cbe163faebf82bf7cbe943e183f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fb2bfa43fb43f443eb43fa5bfc3be7b3fb23fb13fa43f983f8f3f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f833f9cbf1ebfaa3fbebe2f3facbf86bf8abe8c3e163f433f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f7abf393fa33ffd3eae3f9ebfe5be743fb23fb23fa53f983f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb03fb4bf84bf983f0cbf483fa8bf89bf98be843e143f423f5c3f6a3f743f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fa83ec8bd783f453fa73f97bf03bf6b3fb13fb23fa53f993f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fed3e8dbfa7bf7d3f38bf603fa5bf8dbfa4be783e123f413f5c3f6a3f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fab3f61bf0a3f823f9c3f8ebf14bf643fb03fb23fa63f993f903f8a3f863f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f60bfd2beb5bf3e3f60bf763fa2bf90bfb2be6c3e103f3f3f5b3f6a3f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f8e3faebf203d9a3f8e3f85bf23bf5b3fb03fb23fa63f993f903f8a3f863f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803fb4bfde3eabbfec3e82bf853f9ebf94bfbdbe583e0e3f3e3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f08beacbff1beab3f7c3f75bf33bf533faf3fb33fa63f9a3f903f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f26bf903f8abf203e91bf8f3f99bf96bfc9be4c3e0c3f3d3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fa1bf5dbf6abfb43f583f5fbf42bf4a3fae3fb43fa73f9a3f913f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f353fb43f2ebf20be9ebf973f94bf9abfd5be3c3e093f3c3f583f693f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f9cbf98bd9fbfb43f2f3f47bf50bf413fad3fb43fa83f9b3f913f8b3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803fb43f9a3f44beebbea8bf9f3f8fbf9cbfe1be2c3e083f3a3f583f683f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f88bd3e3fb4bfab3f033f2ebf5fbf383fac3fb43fa83f9b3f913f8b3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f513f123fa43e3ebfb0bfa53f89bf9fbfedbe203e053f393f573f683f723f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f933fa63fb0bf9a3fac3e14bf6cbf2e3fab3fb43fa83f9b3f923f8b3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f")
+
+kernel.decl @qwen4exp_qsa_append_kv(%enabled: i1) launch(%ko: offset, %vo: offset, %epoch: buffer, %mapping: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer)
+
+func.def @qa.seed(%first: index, %n: index, %epoch: buffer, %rows: buffer, %values: buffer) {
+  %o = index.constant 0 : offset
+  %e = buffer.view %epoch[%o] : buffer -> view<9xi32>
+  %r = buffer.view %rows[%o] : buffer -> view<5xi64>
+  %v = buffer.view %values[%o] : buffer -> view<17x2x256xbf16>
+  %n32 = index.cast %n : index to i32
+  %p32 = index.cast %first : index to i32
+  %zero = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %z = index.constant 0 : index
+  %active = index.cmp ne, %n, %z : index
+  %spans = scf.select %active, %one32, %zero : i32
+  view.store %n32, %e[0] : i32, view<9xi32>
+  view.store %spans, %e[1] : i32, view<9xi32>
+  view.store %zero, %e[2] : i32, view<9xi32>
+  view.store %n32, %e[3] : i32, view<9xi32>
+  view.store %p32, %e[4] : i32, view<9xi32>
+  view.store %zero, %e[5] : i32, view<9xi32>
+  view.store %zero, %e[6] : i32, view<9xi32>
+  view.store %p32, %e[7] : i32, view<9xi32>
+  view.store %zero, %e[8] : i32, view<9xi32>
+  %anchor = scalar.constant 128 : i64
+  %writer = scalar.constant 256 : i64
+  %cache = scalar.constant 512 : i64
+  view.store %anchor, %r[0] : i64, view<5xi64>
+  view.store %writer, %r[1] : i64, view<5xi64>
+  view.store %cache, %r[2] : i64, view<5xi64>
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %width = index.constant 256 : index
+  %five = index.constant 5 : index
+  %ten = index.constant 10 : index
+  scf.for %t = [%z to %n step %one] {
+    %p = index.add %first, %t : index
+    %p1 = index.add %p, %one : index
+    scf.for %h = [%z to %two step %one] {
+      %hv = index.madd %h, %ten, %p1 : index
+      scf.for %d = [%z to %width step %one] {
+        %component = index.rem %d, %five : index
+        %value = index.add %hv, %component : index
+        %word = index.cast %value : index to i32
+        %vf = scalar.uitofp %word : i32 to f32
+        %packed = scalar.fptrunc %vf : f32 to bf16
+        view.store %packed, %v[%t, %h, %d] : bf16, view<17x2x256xbf16>
+      }
+    }
+  }
+  func.return
+}
+
+kernel.def @qa.seed_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%first: index, %n: index, %epoch: buffer, %rows: buffer, %values: buffer) {
+  func.call @qa.seed(%first, %n, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def @qa.reference(%first: index, %n: index, %state: buffer) {
+  %o = index.constant 0 : offset
+  %cache = buffer.view %state[%o] : buffer -> view<68224xbf16>
+  %table = global.load @qa.rotary : buffer
+  %rope = buffer.view %table[%o] : buffer -> view<64x64xbf16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %five = index.constant 5 : index
+  %ten = index.constant 10 : index
+  %sixteen = index.constant 16 : index
+  %sixtyfour = index.constant 64 : index
+  %width = index.constant 256 : index
+  %base = index.constant 384 : index
+  %headstride = index.constant 2048 : index
+  %blockstride = index.constant 4096 : index
+  %valueplane = index.constant 1024 : index
+  %unit = scalar.constant 1.0 : bf16
+  scf.for %t = [%z to %n step %one] {
+    %pos = index.add %first, %t : index
+    %p1 = index.add %pos, %one : index
+    %block = index.div %pos, %four : index
+    %member = index.rem %pos, %four : index
+    %bo = index.madd %block, %blockstride, %base : index
+    scf.for %h = [%z to %two step %one] {
+      %ho = index.madd %h, %headstride, %bo : index
+      %vo = index.add %ho, %valueplane : index
+      %hv = index.madd %h, %ten, %p1 : index
+      scf.for %d = [%z to %width step %one] {
+        %g = index.div %d, %sixteen : index
+        %c = index.rem %d, %sixteen : index
+        %go = index.madd %g, %sixtyfour, %ho : index
+        %mo = index.madd %member, %sixteen, %go : index
+        %ki = index.add %mo, %c : index
+        %rotates = index.cmp ult, %d, %sixtyfour : index
+        %key = scf.if %rotates -> (bf16) {
+          %value = view.load %rope[%pos, %d] : view<64x64xbf16> -> bf16
+          scf.yield %value : bf16
+        } else {
+          scf.yield %unit : bf16
+        }
+        view.store %key, %cache[%ki] : bf16, view<68224xbf16>
+        %component = index.rem %d, %five : index
+        %value = index.add %hv, %component : index
+        %word = index.cast %value : index to i32
+        %vf = scalar.uitofp %word : i32 to f32
+        %packed = scalar.fptrunc %vf : f32 to bf16
+        %vc = index.madd %d, %four, %vo : index
+        %vi = index.add %vc, %member : index
+        view.store %packed, %cache[%vi] : bf16, view<68224xbf16>
+      }
+    }
+  }
+  func.return
+}
+
+command.def public @qa.c0.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 0 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c0.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 0 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c0.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c0.actual, @qa.c0.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qa.c1.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c1.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c1.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c1.actual, @qa.c1.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qa.c2.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 4 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c2.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 4 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c2.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c2.actual, @qa.c2.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qa.c3.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 5 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c3.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 5 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c3.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c3.actual, @qa.c3.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qa.c4.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 2 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c4.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 2 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c4.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c4.actual, @qa.c4.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qa.c5.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 5 : index
+  %n0 = index.constant 17 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c5.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 5 : index
+  %n0 = index.constant 17 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c5.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c5.actual, @qa.c5.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qa.c6.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %p1 = index.constant 3 : index
+  %n1 = index.constant 2 : index
+  kernel.launch @qa.seed_kernel(%p1, %n1, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes1 = scalar.constant true : i1
+  %ko1 = index.constant 256 : offset
+  %vo1 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes1](%ko1, %vo1, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c6.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  %p1 = index.constant 3 : index
+  %n1 = index.constant 2 : index
+  func.call @qa.seed(%p1, %n1, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p1, %n1, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c6.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c6.actual, @qa.c6.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qa.c7.actual() launch(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 1 : index
+  kernel.launch @qa.seed_kernel(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %ko0 = index.constant 256 : offset
+  %vo0 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes0](%ko0, %vo0, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %p1 = index.constant 1 : index
+  %n1 = index.constant 2 : index
+  kernel.launch @qa.seed_kernel(%p1, %n1, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes1 = scalar.constant true : i1
+  %ko1 = index.constant 256 : offset
+  %vo1 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes1](%ko1, %vo1, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %p2 = index.constant 3 : index
+  %n2 = index.constant 2 : index
+  kernel.launch @qa.seed_kernel(%p2, %n2, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  %yes2 = scalar.constant true : i1
+  %ko2 = index.constant 256 : offset
+  %vo2 = index.constant 2304 : offset
+  kernel.launch @qwen4exp_qsa_append_kv[%yes2](%ko2, %vo2, %epoch, %epoch, %rows, %keys, %values, %gamma, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qa.c7.expected(%epoch: buffer, %rows: buffer, %keys: buffer, %values: buffer, %gamma: buffer, %state: buffer) {
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 1 : index
+  func.call @qa.seed(%p0, %n0, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p0, %n0, %state) : (index, index, buffer)
+  %p1 = index.constant 1 : index
+  %n1 = index.constant 2 : index
+  func.call @qa.seed(%p1, %n1, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p1, %n1, %state) : (index, index, buffer)
+  %p2 = index.constant 3 : index
+  %n2 = index.constant 2 : index
+  func.call @qa.seed(%p2, %n2, %epoch, %rows, %values) : (index, index, buffer, buffer, buffer)
+  func.call @qa.reference(%p2, %n2, %state) : (index, index, buffer)
+  func.return
+}
+
+check.scenario @qa.c7.interleaved_append_and_chunk {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %keys = check.generate.fill value(16256) : tensor<17x2x256xi16>
+    %values = check.generate.fill value(32704) : tensor<17x2x256xi16>
+    %gamma = check.generate.fill value(1.0) : tensor<256xf32>
+    %state = check.generate.fill value(12345) : tensor<68224xi16>
+    check.compare<@qa.c7.actual, @qa.c7.expected>(%epoch, %rows, %keys, %values, %gamma, %state) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2x256xi16>, tensor<17x2x256xi16>, tensor<256xf32>, tensor<68224xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<5xi64>
+      check.expect.bitwise actual(%keys) expected(%keys) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%values) expected(%values) : tensor<17x2x256xi16>
+      check.expect.bitwise actual(%gamma) expected(%gamma) : tensor<256xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<68224xi16>
+    }
+  }
+  check.return
+}

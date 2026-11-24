@@ -1,5 +1,6 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
 loom_provider_checks(
@@ -44,5 +45,78 @@ loom_provider_checks(
     provider_srcs = [
         "model_io_config.loom",
         "//lib/programs/qwen4exp:model_io_sources",
+    ],
+)
+
+loom_provider_checks(
+    name = "sparse",
+    checks = ["sparse_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sparse_provider",
+    provider_srcs = [
+        "sparse_config.loom",
+        "//lib/programs/qwen4exp:sparse_attention_sources",
+    ],
+)
+
+loom_provider_checks(
+    name = "sparse_numeric",
+    checks = ["sparse_numeric_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sparse_numeric_provider",
+    provider_srcs = [
+        "sparse_numeric_config.loom",
+        "//lib/programs/qwen4exp:sparse_attention_sources",
+    ],
+)
+
+loom_provider_checks(
+    name = "sparse_state",
+    checks = ["sparse_state_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sparse_state_provider",
+    provider_srcs = [
+        "sparse_config.loom",
+        "//lib/programs/qwen4exp:sparse_attention_sources",
+    ],
+)
+
+cc_test(
+    name = "sparse_materialization_test",
+    size = "small",
+    srcs = ["sparse_materialization_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":sparse_provider_text",
+        ":sparse_provider_bc",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loomify:native_linking",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
+loom_provider_checks(
+    name = "sparse_index",
+    checks = ["sparse_index_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sparse_index_provider",
+    provider_srcs = [
+        "sparse_numeric_config.loom",
+        "//lib/programs/qwen4exp:sparse_attention_sources",
+    ],
+)
+
+loom_provider_checks(
+    name = "sparse_append",
+    checks = ["sparse_append_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sparse_append_provider",
+    provider_srcs = [
+        "sparse_config.loom",
+        "//lib/programs/qwen4exp:sparse_attention_sources",
     ],
 )

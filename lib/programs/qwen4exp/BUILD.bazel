@@ -48,3 +48,17 @@ filegroup(
         "//lib/kernels/selection:greedy_argmax.loom",
     ],
 )
+
+exports_files(["sparse_attention.loom"])
+
+filegroup(
+    name = "sparse_attention_sources",
+    srcs = [
+        "sparse_attention.loom",
+        "//lib/kernels/attention/qsa:sources",
+        "//lib/kernels/qwen:bf16_projection.loom",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+        "//lib/kernels/projection:bf16_q8.loom",
+        "//lib/kernels/projection:q8_values.loom",
+    ],
+)

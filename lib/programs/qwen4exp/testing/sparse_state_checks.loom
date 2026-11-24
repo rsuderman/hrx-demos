@@ -1,0 +1,718 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Scalar independent pool/tail oracle and offline BF16 rotary anchors.
+// Constant-channel positive keys normalize to BF16 one. Coefficients below
+// derive from sin/cos(4*block * 1e7**(-pair/32)), with separate BF16 rounds.
+global.rodata.def @qsstate.rotary = align(16) bytes("803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fd83db5bf62bf0cbeb43e223f4a3f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb4bfb0bd8d3fb43faf3fa23f963f8e3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f91bf8f3f99bf96bfc9be4c3e0c3f3d3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f583f5fbf42bf4a3fae3fb43fa73f9a3f913f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb03f84be1f3fadbf84bf84be923e183f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9e3eb23fa2bfcfbe783fb23fb23fa43f983f903f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f2cbf3abfaa3f0cbfb1bf2fbf003ce03e2e3f503f643f6f3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9fbf9bbff63ea7bfa03e9e3fb53fac3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f02bfad3fa8be2a3facbf85bf88be8e3e173f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803fa93fd93eb03fa0bfdebe763fb23fb23fa43f983f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803faa3fa5bfb4bfb23f71bfa5bf08bfe83dfe3e363f553f673f713f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803ff7be143f34be92be88bf143fa83fb43faa3f9d3f923f8c3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9ebf163fc03c8d3f8abeb4bf46bf60bdcd3e283f4e3f623f6e3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f30bfa5bfb5bf643fb2bf103e983fb53fae3fa03f953f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f923ed43eb43f003cf23eb1bf7dbf60be9c3e1a3f453f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fb23fad3f08beb53faabfa0be823fb33fb13fa43f973f8f3f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f5d3f9abf943e8bbf8b3f9bbf95bfc3be503e0c3f3e3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f8fbf3dbfb13f683f68bf3cbf4e3fae3fb33fa73f9a3f903f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb5bfb23facbfb2bfb23f6abfa6bf0abfd83dfd3e353f553f673f713f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fa03d7cbee03e88be6cbe8abf103fa73fb43faa3f9c3f923f8c3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f7b3f61bf16bf2ebfa93f06bfb1bf30bf003cdf3e2e3f503f643f6f3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f823f8e3fa5bf9fbf023fa8bf983e9e3fb53fac3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f043e98bd9c3f063f603fa8bdb5bf55bfc8bdc13e263f4b3f613f6d3f753f7a3f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fb4bfb4bf39bfa8bf8e3fb4bfc03c933fb43faf3fa13f963f8e3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f93bf7e3f5a3fac3f443ebd3eb2bf76bf48bea23e1d3f473f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f533f813f913fdabeb43fafbf7cbe853fb33fb03fa43f983f8f3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb03fb4bf84bf983f0cbf483fa8bf89bf98be843e143f423f5c3f6a3f743f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fa83ec8bd783f453fa73f97bf03bf6b3fb13fb23fa53f993f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f26bf903f8abf203e91bf8f3f99bf96bfc9be4c3e0c3f3d3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fa1bf5dbf6abfb43f583f5fbf42bf4a3fae3fb43fa73f9a3f913f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f")
+
+kernel.decl @qwen4exp_qsa_pool_blocks(%enabled: i1) launch(%tail_origin: offset, %epoch: buffer, %mapping: buffer, %rows: buffer, %raw: buffer, %state: buffer, %pooled: buffer)
+
+kernel.decl @qwen4exp_qsa_prepare_blocks(%enabled: i1) launch(%coordinate: offset, %index_origin: offset, %epoch: buffer, %mapping: buffer, %rows: buffer, %pooled: buffer, %weight: buffer, %state: buffer, %working: buffer)
+
+kernel.decl @qwen4exp_qsa_publish_tail(%enabled: i1) launch(%tail_origin: offset, %epoch: buffer, %rows: buffer, %raw: buffer, %state: buffer)
+
+func.def @qsstate.payload(%first: index, %n: index, %epoch: buffer, %raw: buffer) {
+  %o = index.constant 0 : offset
+  %e = buffer.view %epoch[%o] : buffer -> view<9xi32>
+  %a = buffer.view %raw[%o] : buffer -> view<17x128xbf16>
+  %n32 = index.cast %n : index to i32
+  %p32 = index.cast %first : index to i32
+  %zero = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %z = index.constant 0 : index
+  %active = index.cmp ne, %n, %z : index
+  %spans = scf.select %active, %one32, %zero : i32
+  view.store %n32, %e[0] : i32, view<9xi32>
+  view.store %spans, %e[1] : i32, view<9xi32>
+  view.store %zero, %e[2] : i32, view<9xi32>
+  view.store %n32, %e[3] : i32, view<9xi32>
+  view.store %p32, %e[4] : i32, view<9xi32>
+  view.store %zero, %e[5] : i32, view<9xi32>
+  view.store %one32, %e[6] : i32, view<9xi32>
+  view.store %p32, %e[7] : i32, view<9xi32>
+  view.store %zero, %e[8] : i32, view<9xi32>
+  %one = index.constant 1 : index
+  %width = index.constant 128 : index
+  scf.for %t = [%z to %n step %one] {
+    %p = index.add %first, %t : index
+    %v = index.add %p, %one : index
+    %v32 = index.cast %v : index to i32
+    %vf = scalar.uitofp %v32 : i32 to f32
+    %packed = scalar.fptrunc %vf : f32 to bf16
+    scf.for %d = [%z to %width step %one] {
+      view.store %packed, %a[%t, %d] : bf16, view<17x128xbf16>
+    }
+  }
+  func.return
+}
+
+func.def @qsstate.initialize(%first: index, %frontier: index, %rows: buffer, %state: buffer) {
+  %o = index.constant 0 : offset
+  %r = buffer.view %rows[%o] : buffer -> view<2x5xi64>
+  %v = buffer.view %state[%o] : buffer -> view<268096xbf16>
+  %anchor = scalar.constant 0 : i64
+  %writer = scalar.constant 200000 : i64
+  %cache = scalar.constant 400000 : i64
+  %front = index.cast %frontier : index to i64
+  view.store %anchor, %r[1, 0] : i64, view<2x5xi64>
+  view.store %writer, %r[1, 1] : i64, view<2x5xi64>
+  view.store %cache, %r[1, 2] : i64, view<2x5xi64>
+  view.store %front, %r[1, 3] : i64, view<2x5xi64>
+  %at_frontier = index.cmp eq, %first, %frontier : index
+  %anchor_tail = index.constant 67712 : index
+  %writer_tail = index.constant 167712 : index
+  %base = scf.select %at_frontier, %anchor_tail, %writer_tail : index
+  %four = index.constant 4 : index
+  %old = index.rem %first, %four : index
+  %begin = index.sub %first, %old : index
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = index.constant 128 : index
+  scf.for %j = [%z to %old step %one] {
+    %p = index.add %begin, %j : index
+    %x = index.add %p, %one : index
+    %x32 = index.cast %x : index to i32
+    %xf = scalar.uitofp %x32 : i32 to f32
+    %packed = scalar.fptrunc %xf : f32 to bf16
+    %row = index.madd %j, %width, %base : index
+    scf.for %d = [%z to %width step %one] {
+      %i = index.add %row, %d : index
+      view.store %packed, %v[%i] : bf16, view<268096xbf16>
+    }
+  }
+  func.return
+}
+
+kernel.def @qsstate.initialize_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%first: index, %frontier: index, %rows: buffer, %state: buffer) {
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @qsstate.payload_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%first: index, %n: index, %epoch: buffer, %raw: buffer) {
+  func.call @qsstate.payload(%first, %n, %epoch, %raw) : (index, index, buffer, buffer)
+  kernel.return
+}
+
+func.def @qsstate.reference(%first: index, %n: index, %raw: buffer, %pool: buffer, %state: buffer) {
+  %o = index.constant 0 : offset
+  %v = buffer.view %state[%o] : buffer -> view<268096xbf16>
+  %out = buffer.view %pool[%o] : buffer -> view<17x128xbf16>
+  %table = global.load @qsstate.rotary : buffer
+  %coeff = buffer.view %table[%o] : buffer -> view<16x64xbf16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %three = index.constant 3 : index
+  %width = index.constant 128 : index
+  %rotary_width = index.constant 64 : index
+  %cache_index = index.constant 265664 : index
+  %tail = index.constant 167712 : index
+  %unit = scalar.constant 1.0 : bf16
+  scf.for %t = [%z to %n step %one] {
+    %p = index.add %first, %t : index
+    %m = index.rem %p, %four : index
+    %complete = index.cmp eq, %m, %three : index
+    scf.if %complete {
+      %p32 = index.cast %p : index to i32
+      %pf = scalar.uitofp %p32 : i32 to f32
+      %half = scalar.constant 0.5 : f32
+      %mean = scalar.subf %pf, %half : f32
+      %packed = scalar.fptrunc %mean : f32 to bf16
+      %b = index.div %p, %four : index
+      %cache_row = index.madd %b, %width, %cache_index : index
+      scf.for %d = [%z to %width step %one] {
+        view.store %packed, %out[%t, %d] : bf16, view<17x128xbf16>
+        %rotates = index.cmp ult, %d, %rotary_width : index
+        %value = scf.if %rotates -> (bf16) {
+          %c = view.load %coeff[%b, %d] : view<16x64xbf16> -> bf16
+          scf.yield %c : bf16
+        } else {
+          scf.yield %unit : bf16
+        }
+        %i = index.add %cache_row, %d : index
+        view.store %value, %v[%i] : bf16, view<268096xbf16>
+      }
+    }
+  }
+  %end = index.add %first, %n : index
+  %left = index.rem %end, %four : index
+  %begin = index.sub %end, %left : index
+  %active = index.cmp ne, %n, %z : index
+  scf.if %active {
+    scf.for %j = [%z to %left step %one] {
+      %p = index.add %begin, %j : index
+      %x = index.add %p, %one : index
+      %x32 = index.cast %x : index to i32
+      %xf = scalar.uitofp %x32 : i32 to f32
+      %packed = scalar.fptrunc %xf : f32 to bf16
+      %row = index.madd %j, %width, %tail : index
+      scf.for %d = [%z to %width step %one] {
+        %i = index.add %row, %d : index
+        view.store %packed, %v[%i] : bf16, view<268096xbf16>
+      }
+    }
+  }
+  func.return
+}
+
+command.def public @qsstate.c0.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 0 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c0.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 0 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c0.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c0.actual, @qsstate.c0.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c1.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c1.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c1.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c1.actual, @qsstate.c1.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c2.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 4 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c2.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 4 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c2.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c2.actual, @qsstate.c2.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c3.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 5 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c3.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 5 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c3.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c3.actual, @qsstate.c3.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c4.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 3 : index
+  %frontier = index.constant 3 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 1 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c4.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 3 : index
+  %frontier = index.constant 3 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 1 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c4.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c4.actual, @qsstate.c4.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c5.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 3 : index
+  %frontier = index.constant 3 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 2 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c5.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 3 : index
+  %frontier = index.constant 3 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 2 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c5.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c5.actual, @qsstate.c5.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c6.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 5 : index
+  %frontier = index.constant 3 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 5 : index
+  %n0 = index.constant 2 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c6.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 5 : index
+  %frontier = index.constant 3 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 5 : index
+  %n0 = index.constant 2 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c6.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c6.actual, @qsstate.c6.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c7.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 5 : index
+  %frontier = index.constant 3 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 5 : index
+  %n0 = index.constant 3 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c7.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 5 : index
+  %frontier = index.constant 3 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 5 : index
+  %n0 = index.constant 3 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c7.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c7.actual, @qsstate.c7.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c8.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 3 : index
+  %frontier = index.constant 3 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 17 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c8.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 3 : index
+  %frontier = index.constant 3 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 3 : index
+  %n0 = index.constant 17 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c8.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c8.actual, @qsstate.c8.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c9.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  %p1 = index.constant 3 : index
+  %n1 = index.constant 2 : index
+  kernel.launch @qsstate.payload_kernel(%p1, %n1, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes1 = scalar.constant true : i1
+  %tail1 = index.constant 135424 : offset
+  %index1 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes1](%tail1, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes1](%tail1, %index1, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes1](%tail1, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c9.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 3 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  %p1 = index.constant 3 : index
+  %n1 = index.constant 2 : index
+  func.call @qsstate.payload(%p1, %n1, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p1, %n1, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c9.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c9.actual, @qsstate.c9.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qsstate.c10.actual() launch(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  kernel.launch @qsstate.initialize_kernel(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 1 : index
+  kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes0 = scalar.constant true : i1
+  %tail0 = index.constant 135424 : offset
+  %index0 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  %p1 = index.constant 1 : index
+  %n1 = index.constant 2 : index
+  kernel.launch @qsstate.payload_kernel(%p1, %n1, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes1 = scalar.constant true : i1
+  %tail1 = index.constant 135424 : offset
+  %index1 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes1](%tail1, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes1](%tail1, %index1, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes1](%tail1, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  %p2 = index.constant 3 : index
+  %n2 = index.constant 2 : index
+  kernel.launch @qsstate.payload_kernel(%p2, %n2, %epoch, %raw) : (index, index, buffer, buffer)
+  %yes2 = scalar.constant true : i1
+  %tail2 = index.constant 135424 : offset
+  %index2 = index.constant 131328 : offset
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes2](%tail2, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_prepare_blocks[%yes2](%tail2, %index2, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes2](%tail2, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qsstate.c10.expected(%epoch: buffer, %rows: buffer, %raw: buffer, %pool: buffer, %norm: buffer, %state: buffer) {
+  %first = index.constant 0 : index
+  %frontier = index.constant 0 : index
+  func.call @qsstate.initialize(%first, %frontier, %rows, %state) : (index, index, buffer, buffer)
+  %p0 = index.constant 0 : index
+  %n0 = index.constant 1 : index
+  func.call @qsstate.payload(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p0, %n0, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  %p1 = index.constant 1 : index
+  %n1 = index.constant 2 : index
+  func.call @qsstate.payload(%p1, %n1, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p1, %n1, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  %p2 = index.constant 3 : index
+  %n2 = index.constant 2 : index
+  func.call @qsstate.payload(%p2, %n2, %epoch, %raw) : (index, index, buffer, buffer)
+  func.call @qsstate.reference(%p2, %n2, %raw, %pool, %state) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qsstate.c10.boundary_chunk_origins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-99) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<2x5xi64>
+    %raw = check.generate.fill value(32704) : tensor<17x128xi16>
+    %pool = check.generate.fill value(12345) : tensor<17x128xi16>
+    %norm = check.generate.fill value(1.0) : tensor<128xf32>
+    %state = check.generate.fill value(12345) : tensor<268096xi16>
+    check.compare<@qsstate.c10.actual, @qsstate.c10.expected>(%epoch, %rows, %raw, %pool, %norm, %state) : (tensor<9xi32>, tensor<2x5xi64>, tensor<17x128xi16>, tensor<17x128xi16>, tensor<128xf32>, tensor<268096xi16>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%rows) expected(%rows) : tensor<2x5xi64>
+      check.expect.bitwise actual(%raw) expected(%raw) : tensor<17x128xi16>
+      check.expect.bitwise actual(%pool) expected(%pool) : tensor<17x128xi16>
+      check.expect.bitwise actual(%norm) expected(%norm) : tensor<128xf32>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<268096xi16>
+    }
+  }
+  check.return
+}

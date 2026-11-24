@@ -1,0 +1,393 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Full numerical closure smoke; nonzero projected/state fixtures are separate.
+command.decl @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: view<128x2560xbf16>, %ikn: view<128xf32>, %iq: view<512x2560xbf16>, %iqn: view<128xf32>, %kw: view<512x80x34xi8>, %kn: view<256xf32>, %vw: view<512x80x34xi8>, %qw: view<12288x80x34xi8>, %qn: view<256xf32>, %ow: view<2560x192x34xi8>, %state: buffer, %output: buffer)
+
+func.def @qs.seed(%active: index, %epoch: buffer) {
+  %o = index.constant 0 : offset
+  %e = buffer.view %epoch[%o] : buffer -> view<9xi32>
+  %n = index.cast %active : index to i32
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %z = index.constant 0 : index
+  %live = index.cmp ne, %active, %z : index
+  %spans = scf.select %live, %one, %zero : i32
+  view.store %n, %e[0] : i32, view<9xi32>
+  view.store %spans, %e[1] : i32, view<9xi32>
+  view.store %zero, %e[2] : i32, view<9xi32>
+  view.store %n, %e[3] : i32, view<9xi32>
+  view.store %zero, %e[4] : i32, view<9xi32>
+  view.store %zero, %e[5] : i32, view<9xi32>
+  view.store %zero, %e[6] : i32, view<9xi32>
+  view.store %zero, %e[7] : i32, view<9xi32>
+  view.store %zero, %e[8] : i32, view<9xi32>
+  func.return
+}
+
+kernel.def @qs.seed_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%active: index, %epoch: buffer) {
+  func.call @qs.seed(%active, %epoch) : (index, buffer)
+  kernel.return
+}
+
+command.def public @qs.n0.actual() launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  %o = index.constant 0 : offset
+  %layer = index.constant 256 : offset
+  kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
+  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
+  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
+  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
+  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
+  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
+  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
+  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
+  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
+  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
+  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.return
+}
+
+func.def @qs.n0.expected(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  func.call @qs.seed(%n, %epoch) : (index, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x2560xi16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 2560 : index
+  %value = scalar.constant 0 : i16
+  scf.for %t = [%z to %n step %one] {
+    scf.for %d = [%z to %end step %one] {
+      view.store %value, %out[%t, %d] : i16, view<17x2560xi16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qs.n0.full_closure {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %ik = check.generate.fill value(0) : tensor<128x2560xi16>
+    %ikn = check.generate.fill value(0.0) : tensor<128xf32>
+    %iq = check.generate.fill value(0) : tensor<512x2560xi16>
+    %iqn = check.generate.fill value(0.0) : tensor<128xf32>
+    %kw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %kn = check.generate.fill value(0.0) : tensor<256xf32>
+    %vw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %qw = check.generate.fill value(0) : tensor<12288x80x34xi8>
+    %qn = check.generate.fill value(0.0) : tensor<256xf32>
+    %ow = check.generate.fill value(0) : tensor<2560x192x34xi8>
+    %state = check.generate.fill value(0) : tensor<68096xi16>
+    %output = check.generate.fill value(12345) : tensor<17x2560xi16>
+    check.compare<@qs.n0.actual, @qs.n0.expected>(%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2560xi16>, tensor<128x2560xi16>, tensor<128xf32>, tensor<512x2560xi16>, tensor<128xf32>, tensor<512x80x34xi8>, tensor<256xf32>, tensor<512x80x34xi8>, tensor<12288x80x34xi8>, tensor<256xf32>, tensor<2560x192x34xi8>, tensor<68096xi16>, tensor<17x2560xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x2560xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qs.n1.actual() launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  %o = index.constant 0 : offset
+  %layer = index.constant 256 : offset
+  kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
+  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
+  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
+  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
+  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
+  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
+  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
+  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
+  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
+  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
+  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.return
+}
+
+func.def @qs.n1.expected(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  func.call @qs.seed(%n, %epoch) : (index, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x2560xi16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 2560 : index
+  %value = scalar.constant 0 : i16
+  scf.for %t = [%z to %n step %one] {
+    scf.for %d = [%z to %end step %one] {
+      view.store %value, %out[%t, %d] : i16, view<17x2560xi16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qs.n1.full_closure {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %ik = check.generate.fill value(0) : tensor<128x2560xi16>
+    %ikn = check.generate.fill value(0.0) : tensor<128xf32>
+    %iq = check.generate.fill value(0) : tensor<512x2560xi16>
+    %iqn = check.generate.fill value(0.0) : tensor<128xf32>
+    %kw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %kn = check.generate.fill value(0.0) : tensor<256xf32>
+    %vw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %qw = check.generate.fill value(0) : tensor<12288x80x34xi8>
+    %qn = check.generate.fill value(0.0) : tensor<256xf32>
+    %ow = check.generate.fill value(0) : tensor<2560x192x34xi8>
+    %state = check.generate.fill value(0) : tensor<68096xi16>
+    %output = check.generate.fill value(12345) : tensor<17x2560xi16>
+    check.compare<@qs.n1.actual, @qs.n1.expected>(%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2560xi16>, tensor<128x2560xi16>, tensor<128xf32>, tensor<512x2560xi16>, tensor<128xf32>, tensor<512x80x34xi8>, tensor<256xf32>, tensor<512x80x34xi8>, tensor<12288x80x34xi8>, tensor<256xf32>, tensor<2560x192x34xi8>, tensor<68096xi16>, tensor<17x2560xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x2560xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qs.n3.actual() launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 3 : index
+  %o = index.constant 0 : offset
+  %layer = index.constant 256 : offset
+  kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
+  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
+  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
+  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
+  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
+  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
+  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
+  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
+  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
+  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
+  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.return
+}
+
+func.def @qs.n3.expected(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 3 : index
+  func.call @qs.seed(%n, %epoch) : (index, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x2560xi16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 2560 : index
+  %value = scalar.constant 0 : i16
+  scf.for %t = [%z to %n step %one] {
+    scf.for %d = [%z to %end step %one] {
+      view.store %value, %out[%t, %d] : i16, view<17x2560xi16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qs.n3.full_closure {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %ik = check.generate.fill value(0) : tensor<128x2560xi16>
+    %ikn = check.generate.fill value(0.0) : tensor<128xf32>
+    %iq = check.generate.fill value(0) : tensor<512x2560xi16>
+    %iqn = check.generate.fill value(0.0) : tensor<128xf32>
+    %kw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %kn = check.generate.fill value(0.0) : tensor<256xf32>
+    %vw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %qw = check.generate.fill value(0) : tensor<12288x80x34xi8>
+    %qn = check.generate.fill value(0.0) : tensor<256xf32>
+    %ow = check.generate.fill value(0) : tensor<2560x192x34xi8>
+    %state = check.generate.fill value(0) : tensor<68096xi16>
+    %output = check.generate.fill value(12345) : tensor<17x2560xi16>
+    check.compare<@qs.n3.actual, @qs.n3.expected>(%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2560xi16>, tensor<128x2560xi16>, tensor<128xf32>, tensor<512x2560xi16>, tensor<128xf32>, tensor<512x80x34xi8>, tensor<256xf32>, tensor<512x80x34xi8>, tensor<12288x80x34xi8>, tensor<256xf32>, tensor<2560x192x34xi8>, tensor<68096xi16>, tensor<17x2560xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x2560xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qs.n4.actual() launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 4 : index
+  %o = index.constant 0 : offset
+  %layer = index.constant 256 : offset
+  kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
+  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
+  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
+  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
+  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
+  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
+  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
+  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
+  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
+  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
+  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.return
+}
+
+func.def @qs.n4.expected(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 4 : index
+  func.call @qs.seed(%n, %epoch) : (index, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x2560xi16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 2560 : index
+  %value = scalar.constant 0 : i16
+  scf.for %t = [%z to %n step %one] {
+    scf.for %d = [%z to %end step %one] {
+      view.store %value, %out[%t, %d] : i16, view<17x2560xi16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qs.n4.full_closure {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %ik = check.generate.fill value(0) : tensor<128x2560xi16>
+    %ikn = check.generate.fill value(0.0) : tensor<128xf32>
+    %iq = check.generate.fill value(0) : tensor<512x2560xi16>
+    %iqn = check.generate.fill value(0.0) : tensor<128xf32>
+    %kw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %kn = check.generate.fill value(0.0) : tensor<256xf32>
+    %vw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %qw = check.generate.fill value(0) : tensor<12288x80x34xi8>
+    %qn = check.generate.fill value(0.0) : tensor<256xf32>
+    %ow = check.generate.fill value(0) : tensor<2560x192x34xi8>
+    %state = check.generate.fill value(0) : tensor<68096xi16>
+    %output = check.generate.fill value(12345) : tensor<17x2560xi16>
+    check.compare<@qs.n4.actual, @qs.n4.expected>(%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2560xi16>, tensor<128x2560xi16>, tensor<128xf32>, tensor<512x2560xi16>, tensor<128xf32>, tensor<512x80x34xi8>, tensor<256xf32>, tensor<512x80x34xi8>, tensor<12288x80x34xi8>, tensor<256xf32>, tensor<2560x192x34xi8>, tensor<68096xi16>, tensor<17x2560xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x2560xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qs.n5.actual() launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 5 : index
+  %o = index.constant 0 : offset
+  %layer = index.constant 256 : offset
+  kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
+  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
+  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
+  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
+  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
+  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
+  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
+  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
+  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
+  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
+  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.return
+}
+
+func.def @qs.n5.expected(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 5 : index
+  func.call @qs.seed(%n, %epoch) : (index, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x2560xi16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 2560 : index
+  %value = scalar.constant 0 : i16
+  scf.for %t = [%z to %n step %one] {
+    scf.for %d = [%z to %end step %one] {
+      view.store %value, %out[%t, %d] : i16, view<17x2560xi16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qs.n5.full_closure {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %ik = check.generate.fill value(0) : tensor<128x2560xi16>
+    %ikn = check.generate.fill value(0.0) : tensor<128xf32>
+    %iq = check.generate.fill value(0) : tensor<512x2560xi16>
+    %iqn = check.generate.fill value(0.0) : tensor<128xf32>
+    %kw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %kn = check.generate.fill value(0.0) : tensor<256xf32>
+    %vw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %qw = check.generate.fill value(0) : tensor<12288x80x34xi8>
+    %qn = check.generate.fill value(0.0) : tensor<256xf32>
+    %ow = check.generate.fill value(0) : tensor<2560x192x34xi8>
+    %state = check.generate.fill value(0) : tensor<68096xi16>
+    %output = check.generate.fill value(12345) : tensor<17x2560xi16>
+    check.compare<@qs.n5.actual, @qs.n5.expected>(%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2560xi16>, tensor<128x2560xi16>, tensor<128xf32>, tensor<512x2560xi16>, tensor<128xf32>, tensor<512x80x34xi8>, tensor<256xf32>, tensor<512x80x34xi8>, tensor<12288x80x34xi8>, tensor<256xf32>, tensor<2560x192x34xi8>, tensor<68096xi16>, tensor<17x2560xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x2560xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qs.n17.actual() launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  %o = index.constant 0 : offset
+  %layer = index.constant 256 : offset
+  kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
+  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
+  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
+  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
+  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
+  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
+  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
+  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
+  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
+  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
+  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.return
+}
+
+func.def @qs.n17.expected(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  func.call @qs.seed(%n, %epoch) : (index, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x2560xi16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 2560 : index
+  %value = scalar.constant 0 : i16
+  scf.for %t = [%z to %n step %one] {
+    scf.for %d = [%z to %end step %one] {
+      view.store %value, %out[%t, %d] : i16, view<17x2560xi16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qs.n17.full_closure {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %ik = check.generate.fill value(0) : tensor<128x2560xi16>
+    %ikn = check.generate.fill value(0.0) : tensor<128xf32>
+    %iq = check.generate.fill value(0) : tensor<512x2560xi16>
+    %iqn = check.generate.fill value(0.0) : tensor<128xf32>
+    %kw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %kn = check.generate.fill value(0.0) : tensor<256xf32>
+    %vw = check.generate.fill value(0) : tensor<512x80x34xi8>
+    %qw = check.generate.fill value(0) : tensor<12288x80x34xi8>
+    %qn = check.generate.fill value(0.0) : tensor<256xf32>
+    %ow = check.generate.fill value(0) : tensor<2560x192x34xi8>
+    %state = check.generate.fill value(0) : tensor<68096xi16>
+    %output = check.generate.fill value(12345) : tensor<17x2560xi16>
+    check.compare<@qs.n17.actual, @qs.n17.expected>(%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : (tensor<9xi32>, tensor<5xi64>, tensor<17x2560xi16>, tensor<128x2560xi16>, tensor<128xf32>, tensor<512x2560xi16>, tensor<128xf32>, tensor<512x80x34xi8>, tensor<256xf32>, tensor<512x80x34xi8>, tensor<12288x80x34xi8>, tensor<256xf32>, tensor<2560x192x34xi8>, tensor<68096xi16>, tensor<17x2560xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x2560xi16>
+    }
+  }
+  check.return
+}

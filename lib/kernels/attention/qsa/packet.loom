@@ -1,0 +1,109 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Ordinary one-request adapter: same numerical packet as the GDN component.
+// Producer admits active==length, begin0, one span (or none when empty),
+// position+length<=context. Cachebase is independent of retained tail roots.
+config.decl @qwen4exp.model.context_capacity : %v: index where [range(%v, 64, 262144), multiple_of(%v, 64)]
+
+func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
+
+func.decl @qwen4exp_span_count(%epoch: buffer) -> (index)
+
+func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units: index) -> (index)
+
+func.def public inline @qwen4exp_qsa_token_count(%epoch: buffer, %capacity: index) -> (index) {
+  %n = func.call @qwen4exp_token_count(%epoch, %capacity) : (buffer, index) -> (index)
+  func.return %n : index
+}
+
+func.def public inline @qwen4exp_qsa_span_count(%epoch: buffer) -> (index) {
+  %n = func.call @qwen4exp_span_count(%epoch) : (buffer) -> (index)
+  func.return %n : index
+}
+
+func.def public pure inline @qwen4exp_qsa_span_workers(%capacity: index) -> (index) {
+  %one = index.constant 1 : index
+  func.return %one : index
+}
+
+func.def public pure inline @qwen4exp_qsa_token_workers(%capacity: index, %groups: index, %units: index) -> (index) {
+  %n = func.call pure @qwen4exp_token_workers(%capacity, %groups, %units) : (index, index, index) -> (index)
+  func.return %n : index
+}
+
+func.def public readonly inline @qwen4exp_qsa_span_publishes(%verification: index, %epoch: buffer, %span: index) -> (i1) {
+  %yes = scalar.constant true : i1
+  func.return %yes : i1
+}
+
+func.def public readonly inline @qwen4exp_qsa_token_binding(%epoch: buffer, %token: index) -> (index, index, index, index) {
+  %o = index.constant 12 : offset
+  %span = buffer.view %epoch[%o] : buffer -> view<6xi32>
+  %p = view.load %span[1] : view<6xi32> -> i32
+  %b = view.load %span[2] : view<6xi32> -> i32
+  %r = view.load %span[3] : view<6xi32> -> i32
+  %pv = index.cast %p : i32 to index
+  %first = index.assume %pv [range(%pv, 0, 262143)] : index
+  %begin_value = index.cast %b : i32 to index
+  %begin = index.assume %begin_value [range(%begin_value, 0, 0)] : index
+  %row = index.cast %r : i32 to index
+  %relative = index.sub %token, %begin : index
+  %position_value = index.add %first, %relative : index
+  %C = config.get @qwen4exp.model.context_capacity : index
+  %one = index.constant 1 : index
+  %last = index.sub %C, %one : index
+  %position = index.assume %position_value [range(%position_value, 0, %last)] : index
+  func.return %position, %row, %begin, %first : index, index, index, index
+}
+
+func.def public inline @qwen4exp_qsa_token_rotary(%epoch: buffer, %token: index) -> (index) {
+  %position, %row, %begin, %first = func.call @qwen4exp_qsa_token_binding(%epoch, %token) : (buffer, index) -> (index, index, index, index)
+  func.return %position : index
+}
+
+func.def public inline @qwen4exp_qsa_token_coordinate(%mixed: index, %remapped: i1, %source_capacity: index, %origin_capacity: index, %epoch: buffer, %inputs: buffer, %origins: buffer, %token: index, %lane: index) -> (index) {
+  %position = func.call @qwen4exp_qsa_token_rotary(%epoch, %token) : (buffer, index) -> (index)
+  func.return %position : index
+}
+
+func.def public pure inline @qwen4exp_qsa_group_coordinate(%mixed: index, %remapped: i1, %source_capacity: index, %origin_capacity: index, %coordinate_origin: offset, %logical: index, %first: index, %source_first: index, %begin: index, %row: index, %axis: index, %inputs: buffer, %origins: buffer, %rows: buffer, %arena: buffer) -> (index) {
+  func.return %logical : index
+}
+
+func.def public pure inline @qwen4exp_qsa_physical_token(%rows: buffer, %row: index, %position: index) -> (index) {
+  %C = config.get @qwen4exp.model.context_capacity : index
+  %one = index.constant 1 : index
+  %last = index.sub %C, %one : index
+  %physical = index.assume %position [range(%position, 0, %last)] : index
+  func.return %physical : index
+}
+
+func.def public readonly inline @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: offset) -> (offset) {
+  %stride = index.constant 40 : offset
+  %o = index.scale %row, %stride : index, offset -> offset
+  %entry = buffer.view %rows[%o] : buffer -> view<5xi64>
+  %word = view.load %entry[2] : view<5xi64> -> i64
+  %valid = scalar.assume %word [range(%word, 0, 9223372036854775807)] : i64
+  %base = index.cast %valid : i64 to offset
+  %result = index.add %base, %plane_origin : offset
+  func.return %result : offset
+}
+
+func.def public readonly inline @qwen4exp_qsa_row_state(%rows: buffer, %row: index, %position: index, %layer_origin: offset) -> (offset, offset) {
+  %stride = index.constant 40 : offset
+  %o = index.scale %row, %stride : index, offset -> offset
+  %entry = buffer.view %rows[%o] : buffer -> view<5xi64>
+  %anchor = view.load %entry[0] : view<5xi64> -> i64
+  %writer = view.load %entry[1] : view<5xi64> -> i64
+  %frontier = view.load %entry[3] : view<5xi64> -> i64
+  %p = index.cast %position : index to i64
+  %at_frontier = scalar.cmpi eq, %p, %frontier : i64
+  %reader = scf.select %at_frontier, %anchor, %writer : i64
+  %rv = scalar.assume %reader [range(%reader, 0, 9223372036854775807)] : i64
+  %wv = scalar.assume %writer [range(%writer, 0, 9223372036854775807)] : i64
+  %rb = index.cast %rv : i64 to offset
+  %wb = index.cast %wv : i64 to offset
+  %ro = index.add %rb, %layer_origin : offset
+  %wo = index.add %wb, %layer_origin : offset
+  func.return %ro, %wo : offset, offset
+}

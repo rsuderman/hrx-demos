@@ -1,0 +1,342 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Exact sparse BF16 projection anchors select both ends of K2560;
+// signed per-head score inputs distinguish ReLU-before-head-sum.
+kernel.decl @qwen4exp_qsa_index_dot(%count: index, %width$1: index) launch(%width$2: index, %epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @qwen4exp_qsa_score_blocks(%tile: index) launch(%begin: index, %index_origin: offset, %epoch: buffer, %mapping: buffer, %rows: buffer, %queries: buffer, %state: buffer, %scores: buffer)
+
+func.def @qi.seed_dot(%n: index, %epoch: buffer, %input: buffer, %weight: buffer) {
+  %o = index.constant 0 : offset
+  %e = buffer.view %epoch[%o] : buffer -> view<3xi32>
+  %x = buffer.view %input[%o] : buffer -> view<17x2560xbf16>
+  %w = buffer.view %weight[%o] : buffer -> view<512x2560xbf16>
+  %n32 = index.cast %n : index to i32
+  view.store %n32, %e[0] : i32, view<3xi32>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %T = index.constant 17 : index
+  %N = index.constant 512 : index
+  %seven = index.constant 7 : index
+  %three = scalar.constant 3 : i32
+  %two = scalar.constant 2.0 : f32
+  %unit = scalar.constant 1.0 : bf16
+  scf.for %t = [%z to %T step %one] {
+    %v = index.add %t, %one : index
+    %v32 = index.cast %v : index to i32
+    %vf = scalar.uitofp %v32 : i32 to f32
+    %twice = scalar.mulf %vf, %two : f32
+    %a = scalar.fptrunc %vf : f32 to bf16
+    %b = scalar.fptrunc %twice : f32 to bf16
+    view.store %a, %x[%t, 0] : bf16, view<17x2560xbf16>
+    view.store %b, %x[%t, 2559] : bf16, view<17x2560xbf16>
+  }
+  scf.for %row = [%z to %N step %one] {
+    %m = index.rem %row, %seven : index
+    %m32 = index.cast %m : index to i32
+    %shift = scalar.subi %m32, %three : i32
+    %wf = scalar.sitofp %shift : i32 to f32
+    %packed = scalar.fptrunc %wf : f32 to bf16
+    view.store %packed, %w[%row, 0] : bf16, view<512x2560xbf16>
+    view.store %unit, %w[%row, 2559] : bf16, view<512x2560xbf16>
+  }
+  func.return
+}
+
+kernel.def @qi.seed_dot_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%n: index, %epoch: buffer, %input: buffer, %weight: buffer) {
+  func.call @qi.seed_dot(%n, %epoch, %input, %weight) : (index, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def @qi.seed_score(%visible: index, %epoch: buffer, %rows: buffer, %query: buffer, %state: buffer) {
+  %o = index.constant 0 : offset
+  %e = buffer.view %epoch[%o] : buffer -> view<9xi32>
+  %r = buffer.view %rows[%o] : buffer -> view<5xi64>
+  %q = buffer.view %query[%o] : buffer -> view<17x4x128xbf16>
+  %v = buffer.view %state[%o] : buffer -> view<68224xbf16>
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %width = index.constant 128 : index
+  %base = index.constant 384 : index
+  %position = index.sub %visible, %one : index
+  %p32 = index.cast %position : index to i32
+  view.store %one32, %e[0] : i32, view<9xi32>
+  view.store %one32, %e[1] : i32, view<9xi32>
+  view.store %zero32, %e[2] : i32, view<9xi32>
+  view.store %one32, %e[3] : i32, view<9xi32>
+  view.store %p32, %e[4] : i32, view<9xi32>
+  view.store %zero32, %e[5] : i32, view<9xi32>
+  view.store %zero32, %e[6] : i32, view<9xi32>
+  view.store %p32, %e[7] : i32, view<9xi32>
+  view.store %zero32, %e[8] : i32, view<9xi32>
+  %cache = scalar.constant 512 : i64
+  view.store %cache, %r[2] : i64, view<5xi64>
+  %negative = scalar.constant -1.0 : f32
+  scf.for %h = [%z to %four step %one] {
+    %pair = index.div %h, %two : index
+    %mag = index.add %pair, %one : index
+    %m32 = index.cast %mag : index to i32
+    %mf = scalar.uitofp %m32 : i32 to f32
+    %parity = index.rem %h, %two : index
+    %positive = index.cmp eq, %parity, %z : index
+    %neg = scalar.mulf %mf, %negative : f32
+    %value = scf.select %positive, %mf, %neg : f32
+    %packed = scalar.fptrunc %value : f32 to bf16
+    scf.for %d = [%z to %width step %one] {
+      view.store %packed, %q[0, %h, %d] : bf16, view<17x4x128xbf16>
+    }
+  }
+  %blocks = index.div %visible, %four : index
+  scf.for %b = [%z to %blocks step %one] {
+    %m = index.rem %b, %three : index
+    %mag = index.add %m, %one : index
+    %m32 = index.cast %mag : index to i32
+    %mf = scalar.uitofp %m32 : i32 to f32
+    %parity = index.rem %b, %two : index
+    %positive = index.cmp eq, %parity, %z : index
+    %neg = scalar.mulf %mf, %negative : f32
+    %value = scf.select %positive, %mf, %neg : f32
+    %packed = scalar.fptrunc %value : f32 to bf16
+    %row = index.madd %b, %width, %base : index
+    scf.for %d = [%z to %width step %one] {
+      %i = index.add %row, %d : index
+      view.store %packed, %v[%i] : bf16, view<68224xbf16>
+    }
+  }
+  func.return
+}
+
+kernel.def @qi.seed_score_kernel() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%visible: index, %epoch: buffer, %rows: buffer, %query: buffer, %state: buffer) {
+  func.call @qi.seed_score(%visible, %epoch, %rows, %query, %state) : (index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+command.def public @qi.n0.actual() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  %T = index.constant 17 : index
+  %width = index.constant 128 : index
+  kernel.launch @qi.seed_dot_kernel(%n, %epoch, %input, %weight) : (index, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_index_dot[%T, %width](%width, %epoch, %input, %weight, %output) : [index, index](index, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qi.n0.expected(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %n = index.constant 0 : index
+  func.call @qi.seed_dot(%n, %epoch, %input, %weight) : (index, buffer, buffer, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x128xbf16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = index.constant 128 : index
+  %seven = index.constant 7 : index
+  %one32 = scalar.constant 1 : i32
+  scf.for %t = [%z to %n step %one] {
+    %v = index.add %t, %one : index
+    %v32 = index.cast %v : index to i32
+    scf.for %r = [%z to %width step %one] {
+      %m = index.rem %r, %seven : index
+      %m32 = index.cast %m : index to i32
+      %shift = scalar.subi %m32, %one32 : i32
+      %expected = scalar.muli %shift, %v32 : i32
+      %ef = scalar.sitofp %expected : i32 to f32
+      %packed = scalar.fptrunc %ef : f32 to bf16
+      view.store %packed, %out[%t, %r] : bf16, view<17x128xbf16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qi.n0.projection {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<3xi32>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %weight = check.generate.fill value(0) : tensor<512x2560xi16>
+    %output = check.generate.fill value(12345) : tensor<17x512xi16>
+    check.compare<@qi.n0.actual, @qi.n0.expected>(%epoch, %input, %weight, %output) : (tensor<3xi32>, tensor<17x2560xi16>, tensor<512x2560xi16>, tensor<17x512xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x512xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qi.n1.actual() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  %T = index.constant 17 : index
+  %width = index.constant 128 : index
+  kernel.launch @qi.seed_dot_kernel(%n, %epoch, %input, %weight) : (index, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_index_dot[%T, %width](%width, %epoch, %input, %weight, %output) : [index, index](index, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qi.n1.expected(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %n = index.constant 1 : index
+  func.call @qi.seed_dot(%n, %epoch, %input, %weight) : (index, buffer, buffer, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x128xbf16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = index.constant 128 : index
+  %seven = index.constant 7 : index
+  %one32 = scalar.constant 1 : i32
+  scf.for %t = [%z to %n step %one] {
+    %v = index.add %t, %one : index
+    %v32 = index.cast %v : index to i32
+    scf.for %r = [%z to %width step %one] {
+      %m = index.rem %r, %seven : index
+      %m32 = index.cast %m : index to i32
+      %shift = scalar.subi %m32, %one32 : i32
+      %expected = scalar.muli %shift, %v32 : i32
+      %ef = scalar.sitofp %expected : i32 to f32
+      %packed = scalar.fptrunc %ef : f32 to bf16
+      view.store %packed, %out[%t, %r] : bf16, view<17x128xbf16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qi.n1.projection {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<3xi32>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %weight = check.generate.fill value(0) : tensor<512x2560xi16>
+    %output = check.generate.fill value(12345) : tensor<17x512xi16>
+    check.compare<@qi.n1.actual, @qi.n1.expected>(%epoch, %input, %weight, %output) : (tensor<3xi32>, tensor<17x2560xi16>, tensor<512x2560xi16>, tensor<17x512xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x512xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qi.n17.actual() launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  %T = index.constant 17 : index
+  %width = index.constant 512 : index
+  kernel.launch @qi.seed_dot_kernel(%n, %epoch, %input, %weight) : (index, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_index_dot[%T, %width](%width, %epoch, %input, %weight, %output) : [index, index](index, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qi.n17.expected(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %n = index.constant 17 : index
+  func.call @qi.seed_dot(%n, %epoch, %input, %weight) : (index, buffer, buffer, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %output[%o] : buffer -> view<17x512xbf16>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = index.constant 512 : index
+  %seven = index.constant 7 : index
+  %one32 = scalar.constant 1 : i32
+  scf.for %t = [%z to %n step %one] {
+    %v = index.add %t, %one : index
+    %v32 = index.cast %v : index to i32
+    scf.for %r = [%z to %width step %one] {
+      %m = index.rem %r, %seven : index
+      %m32 = index.cast %m : index to i32
+      %shift = scalar.subi %m32, %one32 : i32
+      %expected = scalar.muli %shift, %v32 : i32
+      %ef = scalar.sitofp %expected : i32 to f32
+      %packed = scalar.fptrunc %ef : f32 to bf16
+      view.store %packed, %out[%t, %r] : bf16, view<17x512xbf16>
+    }
+  }
+  func.return
+}
+
+check.scenario @qi.n17.projection {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<3xi32>
+    %input = check.generate.fill value(0) : tensor<17x2560xi16>
+    %weight = check.generate.fill value(0) : tensor<512x2560xi16>
+    %output = check.generate.fill value(12345) : tensor<17x512xi16>
+    check.compare<@qi.n17.actual, @qi.n17.expected>(%epoch, %input, %weight, %output) : (tensor<3xi32>, tensor<17x2560xi16>, tensor<512x2560xi16>, tensor<17x512xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17x512xi16>
+    }
+  }
+  check.return
+}
+
+command.def public @qi.v2048.actual() launch(%epoch: buffer, %rows: buffer, %query: buffer, %state: buffer, %scores: buffer) {
+  %visible = index.constant 2048 : index
+  kernel.launch @qi.seed_score_kernel(%visible, %epoch, %rows, %query, %state) : (index, buffer, buffer, buffer, buffer)
+  %tile = index.constant 17 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @qwen4exp_qsa_score_blocks[%tile](%zero, %origin, %epoch, %epoch, %rows, %query, %state, %scores) : [index](index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qi.v2048.expected(%epoch: buffer, %rows: buffer, %query: buffer, %state: buffer, %scores: buffer) {
+  %visible = index.constant 2048 : index
+  func.call @qi.seed_score(%visible, %epoch, %rows, %query, %state) : (index, buffer, buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @qi.v2048.relu_heads_and_causal_scores {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %query = check.generate.fill value(32704) : tensor<17x4x128xi16>
+    %state = check.generate.fill value(32704) : tensor<68224xi16>
+    %scores = check.generate.fill value(-999.0) : tensor<17x528xf32>
+    check.compare<@qi.v2048.actual, @qi.v2048.expected>(%epoch, %rows, %query, %state, %scores) : (tensor<9xi32>, tensor<5xi64>, tensor<17x4x128xi16>, tensor<68224xi16>, tensor<17x528xf32>) -> () {
+      check.expect.bitwise actual(%scores) expected(%scores) : tensor<17x528xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @qi.v2052.actual() launch(%epoch: buffer, %rows: buffer, %query: buffer, %state: buffer, %scores: buffer) {
+  %visible = index.constant 2052 : index
+  kernel.launch @qi.seed_score_kernel(%visible, %epoch, %rows, %query, %state) : (index, buffer, buffer, buffer, buffer)
+  %tile = index.constant 17 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 256 : offset
+  kernel.launch @qwen4exp_qsa_score_blocks[%tile](%zero, %origin, %epoch, %epoch, %rows, %query, %state, %scores) : [index](index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qi.v2052.expected(%epoch: buffer, %rows: buffer, %query: buffer, %state: buffer, %scores: buffer) {
+  %visible = index.constant 2052 : index
+  func.call @qi.seed_score(%visible, %epoch, %rows, %query, %state) : (index, buffer, buffer, buffer, buffer)
+  %o = index.constant 0 : offset
+  %out = buffer.view %scores[%o] : buffer -> view<17x528xf32>
+  %z = index.constant 0 : index
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %count = index.constant 513 : index
+  %scale = scalar.constant 384.0 : f32
+  scf.for %b = [%z to %count step %one] {
+    %m = index.rem %b, %three : index
+    %v = index.add %m, %one : index
+    %v32 = index.cast %v : index to i32
+    %vf = scalar.uitofp %v32 : i32 to f32
+    %score = scalar.mulf %vf, %scale : f32
+    view.store %score, %out[0, %b] : f32, view<17x528xf32>
+  }
+  func.return
+}
+
+check.scenario @qi.v2052.relu_heads_and_causal_scores {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<9xi32>
+    %rows = check.generate.fill value(-99) : tensor<5xi64>
+    %query = check.generate.fill value(32704) : tensor<17x4x128xi16>
+    %state = check.generate.fill value(32704) : tensor<68224xi16>
+    %scores = check.generate.fill value(-999.0) : tensor<17x528xf32>
+    check.compare<@qi.v2052.actual, @qi.v2052.expected>(%epoch, %rows, %query, %state, %scores) : (tensor<9xi32>, tensor<5xi64>, tensor<17x4x128xi16>, tensor<68224xi16>, tensor<17x528xf32>) -> () {
+      check.expect.bitwise actual(%scores) expected(%scores) : tensor<17x528xf32>
+    }
+  }
+  check.return
+}

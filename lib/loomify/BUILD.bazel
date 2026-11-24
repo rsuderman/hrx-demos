@@ -369,6 +369,7 @@ iree_cc_library(
         "//lib/programs/ffn/testing:__pkg__",
         "//lib/programs/ffn/testing/routed:__pkg__",
         "//lib/programs/projection/testing:__pkg__",
+        "//lib/programs/qwen4exp/testing:__pkg__",
         "//lib/serving/testing:__pkg__",
         "//lib/text/testing:__pkg__",
     ],
