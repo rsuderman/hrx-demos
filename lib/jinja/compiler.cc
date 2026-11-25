@@ -33,12 +33,9 @@ std::string FragmentSource(const GeneratedMacroFragment &fragment) {
 bool FindLiteralDeclaration(std::string_view source,
                             const GeneratedLiteral &literal, size_t *offset) {
   if (literal.symbol.empty() ||
-      std::any_of(literal.symbol.begin(), literal.symbol.end(),
-                  [](unsigned char c) {
-                    return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                             (c >= '0' && c <= '9') || c == '_' || c == '.' ||
-                             c == '$' || c >= 128);
-                  }))
+      std::any_of(
+          literal.symbol.begin(), literal.symbol.end(),
+          [](unsigned char c) { return !internal::IsOwnedSymbolCharacter(c); }))
     return false;
   std::string expected;
   internal::AppendBufferLiteral(literal.symbol, literal.bytes, &expected);
@@ -52,24 +49,7 @@ bool FindLiteralDeclaration(std::string_view source,
         return false;
       found = i;
       i += expected.size();
-    } else if (source.substr(i, 2) == "//") {
-      while (i < source.size() && source[i] != '\n')
-        ++i;
-    } else if (source.substr(i, 2) == "/*") {
-      i += 2;
-      while (i < source.size() && source.substr(i, 2) != "*/")
-        ++i;
-      i = std::min(i + 2, source.size());
-    } else if (source[i] == '\'' || source[i] == '"') {
-      const auto quote = source[i++];
-      while (i < source.size()) {
-        const auto c = source[i++];
-        if (c == '\\' && i < source.size())
-          ++i;
-        else if (c == quote)
-          break;
-      }
-    } else {
+    } else if (!internal::SkipOwnedOpaqueSpan(source, &i)) {
       ++i;
     }
   }

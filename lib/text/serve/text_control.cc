@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/text_control.h"
+#include "lib/jinja/emission.h"
 #include "lib/text/serve/output_emitter.h"
 #include "lib/text/serve/request_emitter.h"
 #include <utility>
@@ -8,25 +9,11 @@
 namespace hrx::text::serve {
 using hrx::jinja::Diagnostic;
 using hrx::jinja::GeneratedTemplate;
+using hrx::jinja::internal::AppendBufferLiteral;
 namespace {
-std::string Hex(std::string_view text) {
-  constexpr char digits[] = "0123456789abcdef";
-  std::string encoded;
-  encoded.reserve(text.size() * 2);
-  for (unsigned char c : text) {
-    encoded.push_back(digits[c >> 4]);
-    encoded.push_back(digits[c & 15]);
-  }
-  return encoded;
-}
-void EmitInputBytes(std::string_view symbol, std::string_view value,
-                    std::string *source) {
-  *source += "global.rodata.def @" + std::string(symbol) + " = bytes(\"" +
-             Hex(value) + "\")\n";
-}
 void EmitInputSeparator(std::string_view name, std::string_view value,
                         std::string *source) {
-  EmitInputBytes(std::string(name) + ".bytes", value, source);
+  AppendBufferLiteral(std::string(name) + ".bytes", value, source);
   *source += "func.def public @" + std::string(name) +
              "() -> (buffer) {\n  %value = global.load @" + std::string(name) +
              ".bytes : buffer\n"
@@ -34,7 +21,7 @@ void EmitInputSeparator(std::string_view name, std::string_view value,
 }
 void EmitUnavailableInput(std::string_view name, bool text_argument,
                           std::string_view diagnostic, std::string *source) {
-  EmitInputBytes(std::string(name) + ".diagnostic", diagnostic, source);
+  AppendBufferLiteral(std::string(name) + ".diagnostic", diagnostic, source);
   *source += "func.def public @" + std::string(name) +
              (text_argument ? "(%text: buffer)" : "()") +
              " -> (buffer) {\n  %false = scalar.constant 0 : i32\n"
@@ -58,8 +45,8 @@ func.decl @text.input_set_member(%object: buffer, %key: buffer, %value: buffer) 
 )";
   if (analyzed.continuation) {
     const auto &continuation = *analyzed.continuation;
-    EmitInputBytes("generated_input.text_binding", continuation.text_binding,
-                   &source);
+    AppendBufferLiteral("generated_input.text_binding",
+                        continuation.text_binding, &source);
     source +=
         "func.def public @text.input_user_continuation(%text: buffer) -> (buffer) {\n"
         "  %globals = func.call @text.template_globals() : () -> (buffer)\n"

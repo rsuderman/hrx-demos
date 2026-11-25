@@ -1003,6 +1003,24 @@ TEST_P(JinjaExecutionTest, NamespaceFieldsKeepConditionalPresenceFallback) {
   EXPECT_EQ(output, "external:E;new:missing;");
 }
 
+TEST(JinjaCompilerTest, OwnedTokenRelocationRetainsUnterminatedOpaqueSpans) {
+  const std::map<std::string, std::string> names{{"item", "renamed"},
+                                                 {"itemé", "utf8"}};
+  for (const std::string opaque :
+       {"\"@item\\", "'@item\\", "// @item", "/* @item", "/* @item *"}) {
+    SCOPED_TRACE(opaque);
+    EXPECT_EQ(internal::RewriteSymbols("@item " + opaque, names, '@'),
+              "@renamed " + opaque);
+  }
+  EXPECT_EQ(internal::RewriteSymbols("@item // @item\n@item", names, '@'),
+            "@renamed // @item\n@renamed");
+  EXPECT_EQ(internal::RewriteSymbols("/* @item */@item", names, '@'),
+            "/* @item */@renamed");
+  EXPECT_EQ(
+      internal::RewriteSymbols("@itemé @itemé.field @item$tail", names, '@'),
+      "@utf8 @itemé.field @item$tail");
+}
+
 TEST(JinjaCompilerTest, OwnedTokenRelocationPreservesLiteralsAndComments) {
   const std::map<std::string, std::string> names{{"j1", "outer"},
                                                  {"j10", "other"}};

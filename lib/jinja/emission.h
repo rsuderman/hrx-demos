@@ -10,6 +10,40 @@
 
 namespace hrx::jinja::internal {
 
+inline bool IsOwnedSymbolCharacter(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$' || c >= 128;
+}
+
+// Advance over opaque quoted/comment bytes, including unterminated EOF spans.
+// Matching declarations or symbols remains the caller's responsibility.
+inline bool SkipOwnedOpaqueSpan(std::string_view source, size_t *cursor) {
+  auto &i = *cursor;
+  if (i >= source.size())
+    return false;
+  if (source[i] == '\"' || source[i] == '\'') {
+    const auto quote = source[i++];
+    while (i < source.size()) {
+      const auto c = source[i++];
+      if (c == '\\' && i < source.size())
+        ++i;
+      else if (c == quote)
+        break;
+    }
+  } else if (source.substr(i, 2) == "//") {
+    while (i < source.size() && source[i] != '\n')
+      ++i;
+  } else if (source.substr(i, 2) == "/*") {
+    i += 2;
+    while (i < source.size() && source.substr(i, 2) != "*/")
+      ++i;
+    i = std::min(i + 2, source.size());
+  } else {
+    return false;
+  }
+  return true;
+}
+
 // Substitute only explicitly owned symbol tokens, never bytes in string
 // literals or comments. This is private-name relocation, not Loom parsing.
 inline std::string
@@ -18,30 +52,15 @@ RewriteSymbols(std::string_view source,
   std::string result;
   for (size_t i = 0; i < source.size();) {
     const auto begin = i;
-    if (source[i] == '"' || source[i] == '\'') {
-      const auto quote = source[i++];
-      while (i < source.size()) {
-        const auto c = source[i++];
-        if (c == '\\' && i < source.size())
-          ++i;
-        else if (c == quote)
-          break;
-      }
-    } else if (source.substr(i, 2) == "//") {
-      while (i < source.size() && source[i] != '\n')
-        ++i;
-    } else if (source.substr(i, 2) == "/*") {
-      i += 2;
-      while (i < source.size() && source.substr(i, 2) != "*/")
-        ++i;
-      i = std::min(i + 2, source.size());
-    } else if (source[i] == sigil) {
+    if (SkipOwnedOpaqueSpan(source, &i)) {
+      result.append(source.substr(begin, i - begin));
+      continue;
+    }
+    if (source[i] == sigil) {
       ++i;
       while (i < source.size()) {
         const auto c = static_cast<unsigned char>(source[i]);
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$' ||
-              c >= 128))
+        if (!IsOwnedSymbolCharacter(c))
           break;
         ++i;
       }
