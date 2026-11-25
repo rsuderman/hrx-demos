@@ -1021,6 +1021,83 @@ TEST(JinjaCompilerTest, OwnedTokenRelocationPreservesLiteralsAndComments) {
             "@outer @other @j100 %j1 // @j1\n");
 }
 
+TEST_P(JinjaExecutionTest, ProvenBooleanValueAndLocalJoinsKeepNativeTruth) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate("{% set a = (left == 1) if pick == 0 else (right == 2) %}"
+                      "{% if a %}T{% else %}F{% endif %}|"
+                      "{% if pick == 0 %}{% set b = left == 1 %}"
+                      "{% else %}{% set b = right == 2 %}{% endif %}"
+                      "{% if b %}T{% else %}F{% endif %}",
+                      "boolean-joins.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(generated.source.find("@jinja.truth("), std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  for (const auto &[environment, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {R"({"pick":0,"left":1,"right":0})", "T|T"},
+           {R"({"pick":1,"left":0,"right":2})", "T|T"},
+           {R"({"pick":0,"left":0,"right":2})", "F|F"}}) {
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate(environment, &output)));
+    EXPECT_EQ(output, expected);
+  }
+}
+
+TEST_P(JinjaExecutionTest, MixedBooleanJoinsRetainGenericTruth) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate("{% set value = (left == 1) if pick == 0 else fallback %}"
+                      "{% if value %}T{% else %}F{% endif %}",
+                      "mixed-boolean-join.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(generated.source.find("@jinja.truth("), std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  for (const auto &[environment, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {R"({"pick":0,"left":1})", "T"},
+           {R"({"pick":1})", "F"},
+           {R"({"pick":1,"fallback":""})", "F"},
+           {R"({"pick":1,"fallback":[]})", "F"},
+           {R"({"pick":1,"fallback":0.0})", "F"},
+           {R"({"pick":1,"fallback":0.5})", "T"},
+           {R"({"pick":1,"fallback":9223372036854775808})", "T"}}) {
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate(environment, &output)));
+    EXPECT_EQ(output, expected);
+  }
+}
+
+TEST_P(JinjaExecutionTest, BooleanJoinKeepsLazyMacroAndOverflowEffects) {
+  for (
+      const auto &source : std::vector<std::string>{
+          "{% set ns=namespace(n=0) %}"
+          "{% macro mark(value='yes') %}{% set ns.n=ns.n+1 %}{{ value }}{% endmacro %}"
+          "{% set joined = (mark() == 'yes') if pick == 0 "
+          "else (raise_exception('selected failure') == '') %}"
+          "{% if joined %}{{ ns.n }}{% endif %}",
+          "{% set joined = true if pick == 0 "
+          "else ((9223372036854775807 + 1) == 0) %}"
+          "{% if joined %}1{% endif %}"}) {
+    Evaluator evaluator;
+    ASSERT_TRUE(evaluator.Init(source, GetParam(), 0));
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"pick":0})", &output)));
+    EXPECT_EQ(output, "1");
+    output = "preserved";
+    const auto status = evaluator.Evaluate(R"({"pick":1})", &output);
+    EXPECT_FALSE(iree_status_is_ok(status));
+    iree_status_ignore(status);
+    EXPECT_EQ(output, "preserved");
+    ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"pick":0})", &output)));
+    EXPECT_EQ(output, "1");
+  }
+}
+
 TEST_P(JinjaExecutionTest, ReadOnlyLoopOmitsAllNamespaceTransport) {
   GeneratedTemplate generated;
   Diagnostic diagnostic;

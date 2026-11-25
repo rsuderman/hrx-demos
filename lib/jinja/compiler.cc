@@ -65,7 +65,10 @@ struct Value {
 KnownKind MergeKind(const Value &a, const Value &b) {
   return a.known == b.known ? a.known : KnownKind::Unknown;
 }
+enum class OutputRole { Text, Native };
+
 struct State {
+  OutputRole output_role = OutputRole::Text;
   std::map<std::string, Value> locals;
   std::map<std::string, Value> module_locals;
   std::set<std::string> defined_macros;
@@ -182,7 +185,10 @@ public:
       BindWorker(2, "%call", "%has_call");
       BindWorker(3, "%call_index", "%has_call");
     }
-    StartOutput(state);
+    if (selector_ && NativeOutput(ast.body, !decisions_))
+      state.output_role = OutputRole::Native;
+    else
+      StartOutput(state);
     GatherNamespaces(ast.body);
     for (const auto &[id, target] : namespace_targets_) {
       auto &object = state.namespaces[id];
@@ -193,7 +199,7 @@ public:
     if (!macros_.empty())
       for (const auto &name : module_names_)
         state.module_locals[name] = External(name, false);
-    if (selector_) {
+    if (selector_ && !decisions_) {
       state.pair_first = state.pair_second = state.pair_count = I64(0);
     }
     if (decisions_)
@@ -654,6 +660,10 @@ private:
            nonzero + " : i1");
       return truth;
     }
+    // Value joins retain the proven Boolean tag even when their branch-local
+    // native predicates cannot escape. Read the dominating merged tag directly.
+    if (value.known == KnownKind::Boolean)
+      return Compare("eq", value.kind, I64(4));
     return Call("jinja.truth", {Data(value), value.kind}, {"buffer", "i64"},
                 "i1");
   }
@@ -676,12 +686,80 @@ private:
   std::string Concat(const std::string &left, const std::string &right) {
     return Call("jinja.join", {left, right}, {"buffer", "buffer"}, "buffer");
   }
+  // Prove the actual AST has no observable main text. Captures and macros
+  // own independent string frames; direct lowerer callers receive the same
+  // conservative check as analyzed products. Even whitespace keeps text mode.
+  static bool NativeOutput(const std::vector<Node> &nodes, bool pairs) {
+    for (const auto &node : nodes) {
+      switch (node.kind) {
+      case Node::Kind::Text:
+        if (!node.text.empty())
+          return false;
+        break;
+      case Node::Kind::Output: {
+        const auto &expr = node.expression;
+        const bool raises = expr.kind == Expr::Kind::Call &&
+                            !expr.args.empty() &&
+                            expr.args[0].kind == Expr::Kind::Name &&
+                            expr.args[0].text == "raise_exception";
+        if (raises)
+          break;
+        if (!pairs || expr.kind != Expr::Kind::List || expr.args.size() != 2)
+          return false;
+        for (const auto &value : expr.args) {
+          int64_t scalar = 0;
+          const auto parsed = std::from_chars(
+              value.text.data(), value.text.data() + value.text.size(), scalar);
+          if (value.kind != Expr::Kind::Integer || parsed.ec != std::errc{} ||
+              parsed.ptr != value.text.data() + value.text.size())
+            return false;
+        }
+        break;
+      }
+      case Node::Kind::If:
+      case Node::Kind::Generation:
+        if (!NativeOutput(node.body, pairs) ||
+            !NativeOutput(node.otherwise, pairs))
+          return false;
+        break;
+      case Node::Kind::For:
+        if (!NativeOutput(node.body, false) ||
+            !NativeOutput(node.otherwise, false))
+          return false;
+        break;
+      case Node::Kind::Set:
+      case Node::Kind::Capture:
+      case Node::Kind::Macro:
+        break;
+      }
+    }
+    return true;
+  }
+  static bool TextOutput(const State &state) {
+    return state.output_role == OutputRole::Text;
+  }
+  static std::string ResultAssignment(const std::vector<std::string> &outputs) {
+    return outputs.empty() ? "" : Join(outputs) + " = ";
+  }
+  void OutputValues(const State &state, std::vector<std::string> *values,
+                    std::vector<std::string> *types) {
+    if (TextOutput(state)) {
+      values->push_back(state.output);
+      types->push_back("buffer");
+    }
+  }
+  void EmitYield(const std::vector<std::string> &values,
+                 const std::vector<std::string> &types) {
+    Line(values.empty() ? "scf.yield"
+                        : "scf.yield " + Join(values) + " : " + Join(types));
+  }
   void SetOutput(State &state, const std::string &output) {
     state.output = output;
     state.output_pieces.clear();
     state.output_length.clear();
   }
   void StartOutput(State &state) {
+    state.output_role = OutputRole::Text;
     SetOutput(state, Literal(""));
     state.output_length = I64(0);
   }
@@ -2679,7 +2757,11 @@ private:
       if (!state.locals.count(name))
         state.locals[name] = Name(name, state, 0, false);
     State yes = state, no = state;
-    std::vector<std::string> outputs{Fresh()}, types{"buffer"};
+    std::vector<std::string> outputs, types;
+    if (TextOutput(state)) {
+      outputs.push_back(Fresh());
+      types.push_back("buffer");
+    }
     std::map<std::string, Value> results;
     for (const auto &name : names) {
       Value result{Fresh(), Fresh()};
@@ -2701,8 +2783,8 @@ private:
     const auto changed = ChangedNamespaces(state, yes, no);
     auto merged =
         NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-    Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
-         ") {");
+    Line(ResultAssignment(outputs) + "scf.if " + condition + " -> (" +
+         Join(types) + ") {");
     ++indent_;
     body_ << yes_body;
     Yield(yes, names, types, changed);
@@ -2713,7 +2795,8 @@ private:
     Yield(no, names, types, changed);
     --indent_;
     Line("}");
-    SetOutput(state, outputs[0]);
+    if (TextOutput(state))
+      SetOutput(state, outputs[0]);
     if (pair_output) {
       state.pair_first = outputs[pair_begin];
       state.pair_second = outputs[pair_begin + 1];
@@ -2759,7 +2842,8 @@ private:
              const std::vector<std::string> &types,
              const std::set<size_t> &changed) {
     FlushOutput(state);
-    std::vector<std::string> values{state.output};
+    std::vector<std::string> values, output_types;
+    OutputValues(state, &values, &output_types);
     for (const auto &name : names) {
       const auto &value = state.locals.at(name);
       values.push_back(Data(value));
@@ -2772,7 +2856,7 @@ private:
     }
     std::vector<std::string> namespace_types;
     NamespaceValues(NamespaceSubset(state, changed), &values, &namespace_types);
-    Line("scf.yield " + Join(values) + " : " + Join(types));
+    EmitYield(values, types);
   }
 
   void EmitLoop(const Node &node, State &state) {
@@ -2864,9 +2948,16 @@ private:
     Line(zero + " = index.constant 0 : index");
     Line(one + " = index.constant 1 : index");
     FlushOutput(state);
-    const auto position = Fresh(), prior = Fresh(), output = Fresh();
-    std::vector<std::string> outputs{output}, types{"buffer"};
-    std::vector<std::string> header{prior + " = " + state.output + " : buffer"};
+    const auto position = Fresh();
+    std::string prior, output;
+    std::vector<std::string> outputs, types, header;
+    if (TextOutput(state)) {
+      prior = Fresh();
+      output = Fresh();
+      outputs.push_back(output);
+      types.push_back("buffer");
+      header.push_back(prior + " = " + state.output + " : buffer");
+    }
     std::map<size_t, std::vector<std::string>> namespace_headers;
     std::map<size_t, std::vector<std::pair<std::string, std::string>>> operands;
     const bool track_accepted = node.predicate && !node.otherwise.empty();
@@ -2914,7 +3005,8 @@ private:
       // constructor must not retain the previous iteration's namespace
       // presence.
       ResetLoopNamespaces(node.body, inner);
-      SetOutput(inner, prior);
+      if (TextOutput(inner))
+        SetOutput(inner, prior);
       Loop iteration{sequence,    ordinal,    count,  false,
                      range_start, range_step, members};
       auto row = LoopRow(iteration, ordinal);
@@ -2960,14 +3052,15 @@ private:
       }
       loops_.pop_back();
       FlushOutput(inner);
-      std::vector<std::string> yields{inner.output}, yield_types{"buffer"};
+      std::vector<std::string> yields, yield_types;
+      OutputValues(inner, &yields, &yield_types);
       changed = ChangedNamespaces(incoming, inner, inner);
       NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
       if (track_accepted) {
         yields.push_back(any_accepted);
         yield_types.push_back("i1");
       }
-      Line("scf.yield " + Join(yields) + " : " + Join(yield_types));
+      EmitYield(yields, yield_types);
     });
     nested_lookups_ = std::move(outer_lookups);
     auto merged =
@@ -2986,18 +3079,51 @@ private:
       types.push_back("i1");
       header.push_back(prior_accepted + " = " + accepted_initial + " : i1");
     }
-    Line(Join(outputs) + " = scf.for " + position + " = [" + zero + " to " +
-         extent + " step " + one + "](" + Join(header) + ") -> (" +
+    Line(ResultAssignment(outputs) + "scf.for " + position + " = [" + zero +
+         " to " + extent + " step " + one + "](" + Join(header) + ") -> (" +
          Join(types) + ") {");
     // Nested captures have already rebound their own omitted arguments; this
     // outer rewrite composes those aliases, including shape/assume operands.
     body_ << internal::RewriteSymbols(body, aliases, '%');
     Line("}");
-    SetOutput(state, output);
+    if (TextOutput(state))
+      SetOutput(state, output);
     MergeNamespaces(state, std::move(merged), state, inner);
     if (!node.otherwise.empty()) {
       const auto empty =
           track_accepted ? Not(accepted) : Compare("eq", count, I64(0));
+      if (!TextOutput(state)) {
+        // Loop-else owns a local scope. Merge namespace effects, without the
+        // binding/local joins of a statement if: aliases created only here
+        // must not escape into the enclosing frame.
+        State branch = state;
+        branch.module_frame = false;
+        branch.selector_output = false;
+        const auto body =
+            CaptureBranch([&] { EmitNodes(node.otherwise, branch); });
+        const auto changed = ChangedNamespaces(state, branch, state);
+        std::vector<std::string> outputs, types;
+        auto merged =
+            NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
+        Line(ResultAssignment(outputs) + "scf.if " + empty + " -> (" +
+             Join(types) + ") {");
+        ++indent_;
+        body_ << body;
+        std::vector<std::string> yes_values, yes_types;
+        NamespaceValues(NamespaceSubset(branch, changed), &yes_values,
+                        &yes_types);
+        EmitYield(yes_values, yes_types);
+        --indent_;
+        Line("} else {");
+        ++indent_;
+        std::vector<std::string> no_values, no_types;
+        NamespaceValues(NamespaceSubset(state, changed), &no_values, &no_types);
+        EmitYield(no_values, no_types);
+        --indent_;
+        Line("}");
+        MergeNamespaces(state, std::move(merged), branch, state);
+        return;
+      }
       const auto otherwise_output =
           SelectValue(
               empty, state,
@@ -3055,7 +3181,9 @@ private:
                " : i64");
           state.pair_count = count;
         } else {
-          AppendOutput(state, ToString(Expression(node.expression, state)));
+          const auto text = ToString(Expression(node.expression, state));
+          if (TextOutput(state))
+            AppendOutput(state, text);
         }
         break;
       case Node::Kind::Set:

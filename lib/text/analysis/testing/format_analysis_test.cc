@@ -360,6 +360,113 @@ TEST(TextFormatAnalysisTest, ScalarSelectorKeepsGenerationAndPreludeScopes) {
   }
 }
 
+TEST(TextFormatAnalysisTest, NativeSelectorOmitsMainTextControlState) {
+  const std::string source =
+      "{% for value in values %}{% if value %}"
+      "{% set ignored = value %}{% endif %}{% else %}"
+      "{% set ignored = 0 %}{% endfor %}"
+      "{% if selected %}{{ [7, 1] }}{% else %}{{ [9, 0] }}{% endif %}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  GeneratedTemplate generated;
+  ASSERT_TRUE(CompileTemplateSelector(source, "native-output.jinja", ast,
+                                      &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(generated.source.find("@jinja.output_join8("), std::string::npos);
+  EXPECT_EQ(generated.source.find("@jinja.concat_extent("), std::string::npos);
+  EXPECT_NE(generated.source.find(") -> () {"), std::string::npos);
+  EXPECT_NE(generated.source.find("-> (i64, i64, i64) {"), std::string::npos);
+  EXPECT_EQ(generated.source.find("-> (buffer, i64, i64, i64) {"),
+            std::string::npos);
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareProduct(generated, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    for (const char *environment :
+         {R"({"values":[],"selected":true})",
+          R"({"values":[false,true],"selected":false})"}) {
+      int64_t id = -1, mode = -1;
+      ASSERT_TRUE(Select(*prepared, environment, &id, &mode));
+      EXPECT_EQ(
+          id, std::string(environment).find("[]") != std::string::npos ? 7 : 9);
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     NativeSelectorCaptureGenerationKeepsBytesAndErrors) {
+  const std::string source =
+      "{% macro label(value='a') %}{{ value }}{% endmacro %}"
+      "{% set captured %}{% generation %}{{ label() }}"
+      "{% for value in values %}{{ value }}{% else %}z{% endfor %}"
+      "{% endgeneration %}{% endset %}"
+      "{% if captured == 'az' %}{{ [3, 0] }}"
+      "{% elif captured == 'axy' %}{{ [5, 1] }}"
+      "{% else %}{{ raise_exception('bad capture bytes') }}{% endif %}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareSelection(source, ast, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    for (const auto &item : std::vector<std::pair<std::string, int64_t>>{
+             {R"({"values":[]})", 3}, {R"({"values":["x","y"]})", 5}}) {
+      int64_t id = -1, mode = -1;
+      ASSERT_TRUE(Select(*prepared, item.first, &id, &mode));
+      EXPECT_EQ(id, item.second);
+    }
+    int64_t id = -1, mode = -1;
+    std::string error;
+    EXPECT_FALSE(
+        prepared->SelectFormat(R"({"values":["wrong"]})", &id, &mode, &error));
+    EXPECT_NE(error.find("bad capture bytes"), std::string::npos);
+  }
+}
+
+TEST(TextFormatAnalysisTest, NativeSelectorLoopElseAliasIsLocallyScoped) {
+  const std::string source =
+      "{% set state=namespace(v=1) %}"
+      "{% for item in items %}{% else %}{% set alias=state %}"
+      "{% set alias.v=2 %}{% endfor %}"
+      "{% if state.v == 2 %}{{ [2,0] }}{% else %}{{ [1,0] }}{% endif %}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareSelection(source, ast, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    for (const auto &item : std::vector<std::pair<std::string, int64_t>>{
+             {R"({"items":[]})", 2}, {R"({"items":[1]})", 1}}) {
+      int64_t id = -1, mode = -1;
+      ASSERT_TRUE(Select(*prepared, item.first, &id, &mode));
+      EXPECT_EQ(id, item.second);
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, DirectPairLowererKeepsUnprovenTextEffects) {
+  // This public lowerer also accepts ASTs without analyzer shape validation.
+  // Rendering discarded text must still validate conversions and extents.
+  const std::string source = "{{ missing['key'] }}{{ [1, 0] }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  GeneratedTemplate generated;
+  ASSERT_TRUE(CompileTemplateIntegerPair(source, "fallback-output.jinja", ast,
+                                         "test.select", "test.", &generated,
+                                         &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(generated.source.find("@jinja.concat_extent("), std::string::npos);
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareProduct(generated, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    int64_t id = -1, mode = -1;
+    std::string error;
+    EXPECT_FALSE(prepared->SelectFormat("{}", &id, &mode, &error));
+    EXPECT_FALSE(error.empty());
+  }
+}
+
 TEST(TextFormatAnalysisTest, IntegerPairLoweringChecksRuntimeEmissionCount) {
   for (const char *source : {"", "{{ [1, 0] }}{{ [2, 0] }}"}) {
     Template ast;
