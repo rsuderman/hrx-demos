@@ -28,6 +28,57 @@ std::string FragmentSource(const GeneratedMacroFragment &fragment) {
   return internal::RewriteSymbols(fragment.source, names, '@');
 }
 
+// Validate one exact compiler-owned declaration outside quoted text/comments.
+// This recognizes the supplied declaration, not arbitrary globals or Loom IR.
+bool FindLiteralDeclaration(std::string_view source,
+                            const GeneratedLiteral &literal, size_t *offset) {
+  if (literal.symbol.empty() ||
+      std::any_of(literal.symbol.begin(), literal.symbol.end(),
+                  [](unsigned char c) {
+                    return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                             (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                             c == '$' || c >= 128);
+                  }))
+    return false;
+  std::string expected;
+  internal::AppendBufferLiteral(literal.symbol, literal.bytes, &expected);
+  if (literal.declaration != expected)
+    return false;
+  size_t found = std::string_view::npos;
+  for (size_t i = 0; i < source.size();) {
+    if ((i == 0 || source[i - 1] == '\n') &&
+        source.substr(i, expected.size()) == expected) {
+      if (found != std::string_view::npos)
+        return false;
+      found = i;
+      i += expected.size();
+    } else if (source.substr(i, 2) == "//") {
+      while (i < source.size() && source[i] != '\n')
+        ++i;
+    } else if (source.substr(i, 2) == "/*") {
+      i += 2;
+      while (i < source.size() && source.substr(i, 2) != "*/")
+        ++i;
+      i = std::min(i + 2, source.size());
+    } else if (source[i] == '\'' || source[i] == '"') {
+      const auto quote = source[i++];
+      while (i < source.size()) {
+        const auto c = source[i++];
+        if (c == '\\' && i < source.size())
+          ++i;
+        else if (c == quote)
+          break;
+      }
+    } else {
+      ++i;
+    }
+  }
+  if (found == std::string_view::npos)
+    return false;
+  *offset = found;
+  return true;
+}
+
 // Values use native JSON kinds with decoded string data and an explicit
 // Undefined kind. The helper functions operate on values, never syntax nodes.
 enum class KnownKind {
@@ -335,8 +386,12 @@ public:
     }
     if (failed_)
       return false;
-    for (const auto &[bytes, name] : literals_)
-      internal::AppendBufferLiteral(name, bytes, &result.source);
+    for (const auto &[bytes, name] : literals_) {
+      GeneratedLiteral literal{name, bytes, {}};
+      internal::AppendBufferLiteral(name, bytes, &literal.declaration);
+      result.source += literal.declaration;
+      result.literals.push_back(std::move(literal));
+    }
     for (const auto &[name, declaration] : declarations_)
       result.source += declaration + "\n";
     result.source += body_.str();
@@ -3760,6 +3815,8 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
     result.entrypoint = std::string(entrypoint);
     std::map<std::string, std::string> declarations;
     std::map<std::pair<std::string, std::string>, size_t> fragments;
+    std::map<std::string, std::string> literal_symbols;
+    std::map<std::string, size_t> literal_bytes;
     for (const auto &part : parts) {
       if (part.entrypoint == entrypoint) {
         result.adaptation_workers = part.adaptation_workers;
@@ -3767,7 +3824,10 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
       }
       auto part_source = part.source;
       std::map<std::string, std::string> renames;
+      std::set<std::string> macro_symbols;
       for (const auto &fragment : part.macro_fragments) {
+        for (const auto &symbol : fragment.symbols)
+          macro_symbols.insert(fragment.prefix + symbol);
         const auto concrete = FragmentSource(fragment);
         const auto at = part_source.find(concrete);
         if (concrete.empty() || at == std::string::npos ||
@@ -3794,6 +3854,45 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
       }
       if (!error.message.empty())
         break;
+      // Validate all records before removing anything; repeated identical
+      // metadata is harmless, while an owned symbol cannot change its bytes.
+      std::set<std::string> seen_literals;
+      std::vector<std::pair<size_t, const GeneratedLiteral *>> literals;
+      for (const auto &literal : part.literals) {
+        size_t at;
+        if (macro_symbols.count(literal.symbol) ||
+            !FindLiteralDeclaration(part_source, literal, &at)) {
+          error.message = "invalid compiler-owned literal declaration";
+          break;
+        }
+        const auto [previous, inserted] =
+            literal_symbols.emplace(literal.symbol, literal.bytes);
+        if (!inserted && previous->second != literal.bytes) {
+          error.message = "conflicting compiler-owned literal symbol";
+          break;
+        }
+        if (seen_literals.insert(literal.symbol).second)
+          literals.emplace_back(at, &literal);
+      }
+      if (!error.message.empty())
+        break;
+      std::vector<std::pair<size_t, size_t>> removed_literals;
+      for (const auto &[at, literal] : literals) {
+        const auto [retained, inserted] =
+            literal_bytes.emplace(literal->bytes, result.literals.size());
+        if (inserted) {
+          result.literals.push_back(*literal);
+        } else {
+          const auto &first = result.literals[retained->second];
+          removed_literals.emplace_back(at, literal->declaration.size());
+          if (literal->symbol != first.symbol)
+            renames.emplace(literal->symbol, first.symbol);
+        }
+      }
+      // Offsets refer to the validated part; erase from the end to keep them.
+      std::sort(removed_literals.rbegin(), removed_literals.rend());
+      for (const auto &[at, size] : removed_literals)
+        part_source.erase(at, size);
       part_source = internal::RewriteSymbols(part_source, renames, '@');
       std::istringstream source(part_source);
 

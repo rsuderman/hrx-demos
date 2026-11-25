@@ -1556,6 +1556,25 @@ GeneratedTemplate MacroRecipe(std::string_view source, std::string_view suffix,
   return generated;
 }
 
+TEST_P(JinjaExecutionTest, OwnedEntryLiteralRecordsDescribeStandaloneProducts) {
+  for (const char *suffix : {"_a", "_b"}) {
+    auto product = MacroRecipe("shared", suffix);
+    const auto found = std::find_if(
+        product.literals.begin(), product.literals.end(),
+        [](const auto &literal) { return literal.bytes == "shared"; });
+    ASSERT_NE(found, product.literals.end());
+    std::string expected;
+    internal::AppendBufferLiteral(found->symbol, found->bytes, &expected);
+    EXPECT_EQ(found->declaration, expected);
+    EXPECT_NE(product.source.find(expected), std::string::npos);
+    Evaluator evaluator;
+    ASSERT_TRUE(evaluator.InitProduct(product, GetParam()));
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+    EXPECT_EQ(output, "shared");
+  }
+}
+
 GeneratedTemplate JoinMacroProducts(const std::vector<GeneratedTemplate> &parts,
                                     const std::vector<std::string> &entries) {
   GeneratedTemplate wrapper;
@@ -1582,6 +1601,218 @@ GeneratedTemplate JoinMacroProducts(const std::vector<GeneratedTemplate> &parts,
                                         &diagnostic))
       << diagnostic.message;
   return result;
+}
+
+size_t LiteralRecords(const GeneratedTemplate &product,
+                      std::string_view bytes) {
+  return std::count_if(
+      product.literals.begin(), product.literals.end(),
+      [&](const auto &literal) { return literal.bytes == bytes; });
+}
+
+TEST_P(JinjaExecutionTest, EntryLiteralsShareAcrossDirectAndNestedProducts) {
+  auto a = MacroRecipe("shared", "_a");
+  auto b = MacroRecipe("shared", "_b");
+  auto c = MacroRecipe("shared", "_c");
+  const std::vector<std::string> entries{a.entrypoint, b.entrypoint,
+                                         c.entrypoint};
+  auto direct = JoinMacroProducts({a, b, c}, entries);
+  GeneratedTemplate ab;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CombineGeneratedTemplates({a, b}, a.entrypoint, &ab, &diagnostic));
+  auto nested = JoinMacroProducts({ab, c}, entries);
+  EXPECT_EQ(direct.source, nested.source);
+  EXPECT_EQ(LiteralRecords(direct, "shared"), 1u);
+  EXPECT_EQ(LiteralRecords(nested, "shared"), 1u);
+  EXPECT_EQ(LiteralRecords(nested, ""), 1u);
+  for (const auto *product : {&direct, &nested}) {
+    Evaluator evaluator;
+    ASSERT_TRUE(evaluator.InitProduct(*product, GetParam()));
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+    EXPECT_EQ(output, "sharedsharedshared");
+  }
+}
+
+TEST_P(JinjaExecutionTest, LiteralSharingKeepsUnequalBinaryAndEmptyValues) {
+  const std::string bytes("A\0\xff\xc3\xa9", 5), other("A\0\xff\xc3\xa8", 5);
+  // Source parsing still requires UTF-8. Exercise the owned AST literal-byte
+  // emitter directly so this test also covers arbitrary binary rodata.
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate("placeholder", &ast, &diagnostic));
+  ast.body.front().text = bytes;
+  auto a = MacroRecipe("placeholder", "_a", &ast);
+  auto b = MacroRecipe("placeholder", "_b", &ast);
+  ast.body.front().text = other;
+  auto c = MacroRecipe("placeholder", "_c", &ast);
+  auto combined =
+      JoinMacroProducts({a, b, c}, {a.entrypoint, b.entrypoint, c.entrypoint});
+  EXPECT_EQ(LiteralRecords(combined, bytes), 1u);
+  EXPECT_EQ(LiteralRecords(combined, other), 1u);
+  EXPECT_EQ(LiteralRecords(combined, ""), 1u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, bytes + bytes + other);
+}
+
+TEST_P(JinjaExecutionTest, LiteralSharingExcludesWrappersAndQuotedLookalikes) {
+  auto a = MacroRecipe("shared", "_a");
+  auto b = MacroRecipe("shared", "_b");
+  auto literal =
+      *std::find_if(b.literals.begin(), b.literals.end(),
+                    [](const auto &v) { return v.bytes == "shared"; });
+  const auto native = literal.symbol + "_native";
+  b.source +=
+      "\n// @" + literal.symbol + " @" + native + "\n// " + literal.declaration;
+  internal::AppendBufferLiteral(native, "shared", &b.source);
+  b.source += "func.def @test.literal_text(%unused: buffer) -> (buffer) {\n"
+              "  %text = buffer.constant utf8(\"@" +
+              literal.symbol +
+              "\") : buffer\n  func.return %text : buffer\n}\n";
+  b.source +=
+      "global.rodata.def @test.aligned = align(8) bytes(\"736861726564\")\n";
+  auto combined = JoinMacroProducts(
+      {a, b}, {a.entrypoint, b.entrypoint, "test.literal_text"});
+  EXPECT_EQ(LiteralRecords(combined, "shared"), 1u);
+  EXPECT_NE(combined.source.find("// @" + literal.symbol + " @" + native),
+            std::string::npos);
+  EXPECT_NE(combined.source.find("// " + literal.declaration),
+            std::string::npos);
+  EXPECT_NE(combined.source.find("global.rodata.def @" + native + " ="),
+            std::string::npos);
+  EXPECT_NE(combined.source.find("global.rodata.def @test.aligned = align(8)"),
+            std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "sharedshared@" + literal.symbol);
+}
+
+TEST_P(JinjaExecutionTest, EntryLiteralSharingKeepsCanonicalMacroOwnership) {
+  const std::string source =
+      "{% macro show() %}shared{% endmacro %}shared{{ show() }}";
+  auto a = MacroRecipe(source, "_a");
+  auto b = MacroRecipe(source, "_b");
+  auto combined = JoinMacroProducts({a, b}, {a.entrypoint, b.entrypoint});
+  ASSERT_EQ(combined.macro_fragments.size(), 1u);
+  EXPECT_EQ(combined.macro_fragments[0].source, a.macro_fragments[0].source);
+  EXPECT_EQ(combined.macro_fragments[0].identity,
+            a.macro_fragments[0].identity);
+  EXPECT_EQ(LiteralRecords(combined, "shared"), 1u);
+  EXPECT_NE(combined.macro_fragments[0].source.find("736861726564"),
+            std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "sharedsharedsharedshared");
+}
+
+TEST_P(JinjaExecutionTest,
+       ConsistentDuplicateLiteralRecordsShareOneDefinition) {
+  auto a = MacroRecipe("shared", "_a");
+  auto b = MacroRecipe("shared", "_b");
+  const auto &first =
+      *std::find_if(a.literals.begin(), a.literals.end(),
+                    [](const auto &v) { return v.bytes == "shared"; });
+  auto &second =
+      *std::find_if(b.literals.begin(), b.literals.end(),
+                    [](const auto &v) { return v.bytes == "shared"; });
+  b.source =
+      internal::RewriteSymbols(b.source, {{second.symbol, first.symbol}}, '@');
+  second = first;
+  b.literals.push_back(second);
+  auto combined = JoinMacroProducts({a, b}, {a.entrypoint, b.entrypoint});
+  EXPECT_EQ(LiteralRecords(combined, "shared"), 1u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "sharedshared");
+}
+
+TEST(JinjaCompilerTest, InvalidLiteralRecordsDoNotPublishComposition) {
+  const auto valid = MacroRecipe("shared", "_a");
+  for (int mode = 0; mode < 7; ++mode) {
+    SCOPED_TRACE(mode);
+    auto part = valid;
+    auto &literal = part.literals.front();
+    const auto at = part.source.find(literal.declaration);
+    ASSERT_NE(at, std::string::npos);
+    if (mode == 0)
+      literal.bytes += "stale";
+    if (mode == 1)
+      literal.symbol += "stale";
+    if (mode == 2)
+      literal.declaration += " ";
+    if (mode == 3)
+      part.source.erase(at, literal.declaration.size());
+    if (mode == 4)
+      part.source += literal.declaration;
+    if (mode == 5)
+      part.source.replace(at, literal.declaration.size(),
+                          "/*\n" + literal.declaration + "*/\n");
+    if (mode == 6) {
+      literal.symbol = "bad symbol";
+      part.source.erase(at, literal.declaration.size());
+      literal.declaration.clear();
+      internal::AppendBufferLiteral(literal.symbol, literal.bytes,
+                                    &literal.declaration);
+      part.source += literal.declaration;
+    }
+    GeneratedTemplate out{"preserved", "root", {}};
+    out.literals.push_back({"sentinel", "bytes", "declaration"});
+    Diagnostic diagnostic;
+    EXPECT_FALSE(
+        CombineGeneratedTemplates({part}, part.entrypoint, &out, &diagnostic));
+    EXPECT_EQ(out.source, "preserved");
+    EXPECT_EQ(out.entrypoint, "root");
+    ASSERT_EQ(out.literals.size(), 1u);
+    EXPECT_EQ(out.literals.front().symbol, "sentinel");
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+  auto b = MacroRecipe("different", "_b");
+  auto &record =
+      *std::find_if(b.literals.begin(), b.literals.end(),
+                    [](const auto &v) { return v.bytes == "different"; });
+  const auto &first =
+      *std::find_if(valid.literals.begin(), valid.literals.end(),
+                    [](const auto &v) { return v.bytes == "shared"; });
+  b.source =
+      internal::RewriteSymbols(b.source, {{record.symbol, first.symbol}}, '@');
+  record.symbol = first.symbol;
+  record.declaration.clear();
+  internal::AppendBufferLiteral(record.symbol, record.bytes,
+                                &record.declaration);
+  GeneratedTemplate out{"preserved", "root", {}};
+  Diagnostic diagnostic;
+  EXPECT_FALSE(CombineGeneratedTemplates({valid, b}, valid.entrypoint, &out,
+                                         &diagnostic));
+  EXPECT_EQ(out.source, "preserved");
+  EXPECT_NE(diagnostic.message.find("literal"), std::string::npos);
+  auto macro =
+      MacroRecipe("{% macro show() %}shared{% endmacro %}{{ show() }}", "_m");
+  bool overlap = false;
+  for (const auto &symbol : macro.macro_fragments.front().symbols) {
+    GeneratedLiteral literal{
+        macro.macro_fragments.front().prefix + symbol, "shared", {}};
+    internal::AppendBufferLiteral(literal.symbol, literal.bytes,
+                                  &literal.declaration);
+    if (macro.source.find(literal.declaration) != std::string::npos) {
+      macro.literals.push_back(literal);
+      overlap = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(overlap);
+  EXPECT_FALSE(
+      CombineGeneratedTemplates({macro}, macro.entrypoint, &out, &diagnostic));
+  EXPECT_EQ(out.source, "preserved");
 }
 
 TEST_P(JinjaExecutionTest,

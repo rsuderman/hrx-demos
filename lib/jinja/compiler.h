@@ -17,6 +17,16 @@ namespace hrx::jinja {
 struct Template;
 struct Expr;
 
+// Compiler-owned plain immutable entry literal. Its exact declaration remains
+// in the standalone product; callers may append wrappers but must not edit it.
+// Canonical macro fragments and manually appended globals own their literals
+// separately and are deliberately outside this metadata.
+struct GeneratedLiteral {
+  std::string symbol;
+  std::string bytes;
+  std::string declaration;
+};
+
 // Compiler-owned closed group of macros and their immutable literal
 // definitions. Metadata is retained through composition; source stays a
 // complete standalone product. Callers may append wrappers but must not edit a
@@ -66,6 +76,7 @@ struct GeneratedTemplate {
   // the selected root's record so its request consumer can check the contract.
   std::array<std::string, 4> adaptation_workers;
   std::array<std::string, 2> completion_workers;
+  std::vector<GeneratedLiteral> literals;
 };
 
 // Compiles the supported template language to direct Loom control flow over an
@@ -104,7 +115,10 @@ bool CompileTemplateIntegerPair(
 // declarations are deduplicated only when identical; conflicting declarations
 // fail. Equivalent compiler-owned closed macro groups share their first
 // definition and private symbols; differing groups retain separate names.
-// The selected root is copied, and helper requirements retain first-use order.
+// Eligible compiler-owned entry literals share their first exact-byte
+// definition. Metadata remains valid through nested composition; unrecorded
+// globals and canonical macro-owned literals keep their separate ownership. The
+// selected root is copied, and helper requirements retain first-use order.
 // Failure preserves *out. This accepts compiler output, not arbitrary Loom.
 bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
                                std::string_view entrypoint,
