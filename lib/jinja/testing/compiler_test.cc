@@ -1438,6 +1438,109 @@ TEST_P(JinjaExecutionTest, RegionYieldsMaterializeNativeValuesInsideTheirArms) {
   EXPECT_EQ(output, "9223372036854775807|4|6");
 }
 
+TEST_P(JinjaExecutionTest, CompletionOperandsPreserveSyntheticFieldKinds) {
+  const std::string source =
+      "{{ assistant.content is none }}|{{ assistant.content is string }}|"
+      "{{ assistant.reasoning_content is defined }}|"
+      "{{ assistant.tool_calls is defined }}|{{ assistant.role is defined }}|"
+      "{{ assistant.other is defined }}|{{ formatted }}|{{ formatted is string }}|"
+      "{{ assistant['content'] }}|{{ assistant.reasoning_content|default('ABSENT') }}|"
+      "{{ assistant.tool_calls|default('ABSENT') }}|{{ external }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  const CompletionWorkerBindings workers{"assistant", "formatted"};
+  GeneratedTemplate direct, generic;
+  ASSERT_TRUE(CompileTemplateRenderer(source, "completion.jinja", ast, &direct,
+                                      &diagnostic, "_direct", &workers));
+  ASSERT_TRUE(CompileTemplateRenderer(source, "completion.jinja", ast, &generic,
+                                      &diagnostic, "_generic"));
+  ASSERT_EQ(direct.completion_workers[0], "assistant");
+  EXPECT_TRUE(generic.completion_workers[0].empty());
+  EXPECT_EQ(direct.source.find("utf8(\"assistant\")"), std::string::npos);
+  for (
+      const auto &row : std::vector<std::array<std::string, 4>>{
+          {"", "", "", R"({"content":""})"},
+          {"", "", "TOOL", R"({"content":null,"tool_calls":"TOOL"})"},
+          {"hello", "why", "",
+           R"({"content":"hello","reasoning_content":"why"})"},
+          {"hello", "why", "TOOL",
+           R"({"content":"hello","reasoning_content":"why","tool_calls":"TOOL"})"},
+          {"x\"y", "line\nbreak", "",
+           R"({"content":"x\"y","reasoning_content":"line\nbreak"})"}}) {
+    GeneratedTemplate wrapper;
+    wrapper.entrypoint = "test.completion";
+    for (size_t i = 0; i < 3; ++i)
+      internal::AppendBufferLiteral("test.value" + std::to_string(i), row[i],
+                                    &wrapper.source);
+    wrapper.source +=
+        "func.def public @test.completion(%env: buffer) -> (buffer) {\n";
+    for (size_t i = 0; i < 3; ++i)
+      wrapper.source += "  %v" + std::to_string(i) +
+                        " = global.load @test.value" + std::to_string(i) +
+                        " : buffer\n";
+    wrapper.source +=
+        "  %result = func.call @" + direct.entrypoint +
+        "(%env, %v0, %v1, %v2) : (buffer, buffer, buffer, buffer) -> (buffer)\n  func.return %result : buffer\n}\n";
+    GeneratedTemplate combined;
+    ASSERT_TRUE(CombineGeneratedTemplates({direct, wrapper}, wrapper.entrypoint,
+                                          &combined, &diagnostic));
+    EXPECT_TRUE(combined.completion_workers[0].empty());
+    GeneratedTemplate selected, nested;
+    ASSERT_TRUE(CombineGeneratedTemplates({direct, wrapper}, direct.entrypoint,
+                                          &selected, &diagnostic));
+    ASSERT_TRUE(CombineGeneratedTemplates({selected}, direct.entrypoint,
+                                          &nested, &diagnostic));
+    EXPECT_EQ(nested.completion_workers, direct.completion_workers);
+    Evaluator fast, old;
+    ASSERT_TRUE(fast.InitProduct(combined, GetParam()));
+    ASSERT_TRUE(old.InitProduct(generic, GetParam()));
+    std::string a, b;
+    const std::string base = R"({"external":"GLOBAL","formatted":")" + row[2] +
+                             "\",\"assistant\":" + row[3] + "}";
+    ASSERT_TRUE(Ok(fast.Evaluate(base, &a)));
+    ASSERT_TRUE(Ok(old.Evaluate(base, &b)));
+    EXPECT_EQ(a, b);
+  }
+}
+
+TEST(JinjaCompletionOperands, EscapesAndRebindingsRetainEnvironmentAbi) {
+  const CompletionWorkerBindings workers{"assistant", "formatted"};
+  for (
+      const std::string source :
+      {"{{ assistant }}", "{% set alias=assistant %}{{ alias.content }}",
+       "{% set assistant=other %}{{ assistant.content }}",
+       "{% set formatted=other %}{{ formatted }}",
+       "{% for assistant in messages %}{{ assistant.content }}{% endfor %}",
+       "{% for key,assistant in pairs %}{{ assistant.content }}{% endfor %}",
+       "{% for assistant,key in pairs %}{{ assistant.content }}{% endfor %}",
+       "{% for key,formatted in pairs %}{{ formatted }}{% endfor %}",
+       "{% for formatted,key in pairs %}{{ formatted }}{% endfor %}",
+       "{% for field in assistant %}{{ field }}{% endfor %}",
+       "{{ assistant|tojson }}", "{{ assistant[key] }}",
+       "{% macro m() %}{{ assistant.content }}{% endmacro %}{{ m() }}",
+       "{% macro m(x=assistant.content) %}{{ x }}{% endmacro %}{{ m() }}",
+       "{% macro m() %}{{ formatted }}{% endmacro %}{{ m() }}",
+       "{% macro a() %}{{ assistant.content }}{% endmacro %}{% macro b() %}{{ a() }}{% endmacro %}{{ b() }}"}) {
+    SCOPED_TRACE(source);
+    Template ast;
+    Diagnostic diagnostic;
+    GeneratedTemplate product, generic;
+    ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+    ASSERT_TRUE(CompileTemplateRenderer(source, "fallback.jinja", ast, &generic,
+                                        &diagnostic));
+    ASSERT_TRUE(CompileTemplateRenderer(source, "fallback.jinja", ast, &product,
+                                        &diagnostic, "", &workers))
+        << diagnostic.message;
+    EXPECT_TRUE(product.completion_workers[0].empty());
+    EXPECT_EQ(product.source, generic.source);
+    EXPECT_EQ(product.external_bindings, generic.external_bindings);
+    EXPECT_EQ(product.protected_bindings, generic.protected_bindings);
+    EXPECT_NE(product.source.find("(%environment: buffer) -> (buffer)"),
+              std::string::npos);
+  }
+}
+
 GeneratedTemplate MacroRecipe(std::string_view source, std::string_view suffix,
                               const Template *slice = nullptr) {
   Template ast;

@@ -106,6 +106,64 @@ struct Loop {
   std::string members;
 };
 
+// Admit only fixed member observations of the exact synthetic binding. Reject
+// every rebinding and every whole-object use, including all macro captures and
+// defaults, so macro closure identity and calling conventions stay unchanged.
+bool CompletionExpression(const Expr &e, const CompletionWorkerBindings &w,
+                          bool macro = false) {
+  const auto bound = [&](const Expr &v) {
+    return v.kind == Expr::Kind::Name &&
+           (v.text == w.assistant_name || v.text == w.formatted_tools_name);
+  };
+  if (!macro &&
+      (e.kind == Expr::Kind::GetAttr ||
+       (e.kind == Expr::Kind::GetItem && e.args.size() == 2 &&
+        e.args[1].kind == Expr::Kind::String)) &&
+      !e.args.empty() && e.args[0].kind == Expr::Kind::Name &&
+      e.args[0].text == w.assistant_name)
+    return true;
+  if (bound(e))
+    return !macro && e.text == w.formatted_tools_name;
+  if (e.kind == Expr::Kind::Call && !e.args.empty() &&
+      (e.args[0].kind == Expr::Kind::GetAttr ||
+       e.args[0].kind == Expr::Kind::GetItem) &&
+      !e.args[0].args.empty() && bound(e.args[0].args[0]))
+    return false;
+  return std::all_of(e.args.begin(), e.args.end(), [&](const Expr &a) {
+    return CompletionExpression(a, w, macro);
+  });
+}
+bool CompletionNodes(const std::vector<Node> &nodes,
+                     const CompletionWorkerBindings &w, bool macro = false) {
+  for (const auto &n : nodes) {
+    const auto rebound = [&](const std::string &name) {
+      if (n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture ||
+          n.kind == Node::Kind::For || n.kind == Node::Kind::Macro) {
+        const auto comma = n.text.find(',');
+        if (n.text == name || n.text == name + "." ||
+            n.text.rfind(name + ".", 0) == 0 ||
+            (comma != std::string::npos && (n.text.substr(0, comma) == name ||
+                                            n.text.substr(comma + 1) == name)))
+          return true;
+      }
+      return std::find(n.parameters.begin(), n.parameters.end(), name) !=
+             n.parameters.end();
+    };
+    if (rebound(w.assistant_name) || rebound(w.formatted_tools_name))
+      return false;
+    const bool nested_macro = macro || n.kind == Node::Kind::Macro;
+    if (!CompletionExpression(n.expression, w, nested_macro) ||
+        (n.predicate && !CompletionExpression(*n.predicate, w, nested_macro)) ||
+        !std::all_of(
+            n.defaults.begin(), n.defaults.end(),
+            [&](const Expr &e) { return CompletionExpression(e, w, true); }) ||
+        !CompletionNodes(n.body, w, nested_macro) ||
+        !CompletionNodes(n.otherwise, w, nested_macro))
+      return false;
+  }
+  return true;
+}
+
 enum class LoweringProduct { Renderer, IntegerPair, Recipe, CompactDecision };
 
 class Lowering {
@@ -116,13 +174,15 @@ public:
            std::string_view entrypoint = {},
            std::string_view symbol_prefix = {},
            const AdaptationWorkerBindings *workers = nullptr,
-           const CompactDecisionProgram *decisions = nullptr)
+           const CompactDecisionProgram *decisions = nullptr,
+           const CompletionWorkerBindings *completion = nullptr)
       : source_(source), diagnostic_(diagnostic),
         selector_(product == LoweringProduct::IntegerPair ||
                   product == LoweringProduct::CompactDecision),
         product_(product), symbol_suffix_(symbol_suffix),
         pair_entrypoint_(entrypoint), pair_symbol_prefix_(symbol_prefix),
-        worker_bindings_(workers), decisions_(decisions) {}
+        worker_bindings_(workers), completion_bindings_(completion),
+        decisions_(decisions) {}
 
   bool Run(const Template &ast, GeneratedTemplate *out) {
     State state;
@@ -160,6 +220,8 @@ public:
         "func.def public @" + entrypoint + "(%environment: buffer" +
         (worker_bindings_
              ? ", %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1"
+         : completion_bindings_
+             ? ", %content: buffer, %reasoning: buffer, %formatted_tools: buffer"
              : "") +
         ") -> (" + (selector_ ? "i64, i64" : "buffer") + ") {");
     ++indent_;
@@ -184,6 +246,25 @@ public:
       BindWorker(1, "%message_index");
       BindWorker(2, "%call", "%has_call");
       BindWorker(3, "%call_index", "%has_call");
+    }
+    if (completion_bindings_) {
+      const auto has_tools = BufferPresent("%formatted_tools");
+      const auto has_content = BufferPresent("%content");
+      const auto null_content = Fresh();
+      Line(null_content + " = scalar.andi " + Not(has_content) + ", " +
+           has_tools + " : i1");
+      const auto content_kind = Fresh();
+      Line(content_kind + " = scf.select " + null_content + ", " + I64(6) +
+           ", " + I64(0) + " : i64");
+      const auto content_data = Fresh();
+      Line(content_data + " = scf.select " + null_content + ", " + Literal("") +
+           ", %content : buffer");
+      completion_fields_["content"] = {content_data, content_kind};
+      BindCompletionOptional("reasoning_content", "%reasoning",
+                             BufferPresent("%reasoning"));
+      BindCompletionOptional("tool_calls", "%formatted_tools", has_tools);
+      worker_values_[completion_bindings_->formatted_tools_name] = {
+          "%formatted_tools", I64(0), KnownKind::String};
     }
     if (selector_ && NativeOutput(ast.body, !decisions_))
       state.output_role = OutputRole::Native;
@@ -264,6 +345,9 @@ public:
     result.entrypoint = entrypoint;
     if (worker_bindings_)
       result.adaptation_workers = worker_bindings_->names;
+    if (completion_bindings_)
+      result.completion_workers = {completion_bindings_->assistant_name,
+                                   completion_bindings_->formatted_tools_name};
     result.helper_requirements = {"lib/text/common/strings.loom",
                                   "lib/text/common/json.loom",
                                   "lib/text/common/jinja.loom"};
@@ -406,6 +490,30 @@ private:
       }
     }
     worker_values_[worker_bindings_->names[role]] = std::move(bound);
+  }
+
+  std::string BufferPresent(const std::string &buffer) {
+    const auto length = Fresh(), zero = Fresh(), present = Fresh();
+    Line(length + " = buffer.length " + buffer);
+    Line(zero + " = index.constant 0 : offset");
+    Line(present + " = index.cmp ne, " + length + ", " + zero + " : offset");
+    return present;
+  }
+  void BindCompletionOptional(const std::string &field,
+                              const std::string &buffer,
+                              const std::string &present) {
+    const auto kind = Fresh();
+    Line(kind + " = scf.select " + present + ", " + I64(0) + ", " + I64(7) +
+         " : i64");
+    completion_fields_[field] = {buffer, kind};
+  }
+  Value CompletionField(const std::string &field) {
+    const auto found = completion_fields_.find(field);
+    return found == completion_fields_.end() ? Undefined() : found->second;
+  }
+  bool CompletionRoot(const Expr &e) const {
+    return completion_bindings_ && !in_macro_ && e.kind == Expr::Kind::Name &&
+           e.text == completion_bindings_->assistant_name;
   }
 
   std::string EntryPoint() const {
@@ -1804,6 +1912,8 @@ private:
       return Choice(Condition(expr.args[0], state), expr.args[1], expr.args[2],
                     state);
     case Kind::GetAttr:
+      if (CompletionRoot(expr.args[0]))
+        return CompletionField(expr.text);
       if (expr.args[0].kind == Kind::Name &&
           state.bindings.count(expr.args[0].text))
         return NamespaceField(expr.args[0].text, expr.text, state);
@@ -1812,6 +1922,8 @@ private:
         return LoopAttribute(expr, state);
       return Get(Expression(expr.args[0], state), Literal(expr.text));
     case Kind::GetItem: {
+      if (CompletionRoot(expr.args[0]) && expr.args[1].kind == Kind::String)
+        return CompletionField(expr.args[1].text);
       const auto value = Expression(expr.args[0], state);
       const auto key = Expression(expr.args[1], state);
       if (key.known == KnownKind::String)
@@ -3322,6 +3434,8 @@ private:
   std::string pair_entrypoint_;
   std::string pair_symbol_prefix_;
   const AdaptationWorkerBindings *worker_bindings_ = nullptr;
+  const CompletionWorkerBindings *completion_bindings_ = nullptr;
+  std::map<std::string, Value> completion_fields_;
   const CompactDecisionProgram *decisions_ = nullptr;
   std::vector<std::pair<const Expr *, std::string>> decision_facts_;
   std::string decision_table_;
@@ -3602,7 +3716,8 @@ bool CompileTemplateRenderer(std::string_view original_source,
                              std::string_view source_name,
                              const Template &renderer_slice,
                              GeneratedTemplate *out, Diagnostic *diagnostic,
-                             std::string_view symbol_suffix) {
+                             std::string_view symbol_suffix,
+                             const CompletionWorkerBindings *workers) {
   Diagnostic error;
   GeneratedTemplate result;
   if (!out) {
@@ -3613,7 +3728,14 @@ bool CompileTemplateRenderer(std::string_view original_source,
       std::string_view::npos) {
     error.message = "template recipe symbol suffix must be an identifier";
   } else if (Lowering(original_source, &error, LoweringProduct::Recipe,
-                      symbol_suffix)
+                      symbol_suffix, {}, {}, nullptr, nullptr,
+                      workers && !workers->assistant_name.empty() &&
+                              !workers->formatted_tools_name.empty() &&
+                              workers->assistant_name !=
+                                  workers->formatted_tools_name &&
+                              CompletionNodes(renderer_slice.body, *workers)
+                          ? workers
+                          : nullptr)
                  .Run(renderer_slice, &result)) {
     *out = std::move(result);
     if (diagnostic)
@@ -3639,8 +3761,10 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
     std::map<std::string, std::string> declarations;
     std::map<std::pair<std::string, std::string>, size_t> fragments;
     for (const auto &part : parts) {
-      if (part.entrypoint == entrypoint)
+      if (part.entrypoint == entrypoint) {
         result.adaptation_workers = part.adaptation_workers;
+        result.completion_workers = part.completion_workers;
+      }
       auto part_source = part.source;
       std::map<std::string, std::string> renames;
       for (const auto &fragment : part.macro_fragments) {

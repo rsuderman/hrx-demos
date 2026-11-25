@@ -34,6 +34,13 @@ struct AdaptationWorkerBindings {
   std::array<std::string, 4> names;
 };
 
+// Analyzer-owned names for the fixed completion buffers. Only eligible recipes
+// use the direct ABI; escaping or rebound synthetic values retain the old ABI.
+struct CompletionWorkerBindings {
+  std::string assistant_name;
+  std::string formatted_tools_name;
+};
+
 // Analyzer-owned bounded adaptation input. Its prelude retains the original
 // validation/effects; only stable final predicates may use this compact path.
 struct CompactDecisionProgram {
@@ -58,6 +65,7 @@ struct GeneratedTemplate {
   // Fixed operand identity only for an adaptation root; composition preserves
   // the selected root's record so its request consumer can check the contract.
   std::array<std::string, 4> adaptation_workers;
+  std::array<std::string, 2> completion_workers;
 };
 
 // Compiles the supported template language to direct Loom control flow over an
@@ -76,7 +84,8 @@ bool CompileTemplateRenderer(std::string_view original_source,
                              std::string_view source_name,
                              const Template &renderer_slice,
                              GeneratedTemplate *out, Diagnostic *diagnostic,
-                             std::string_view symbol_suffix = {});
+                             std::string_view symbol_suffix = {},
+                             const CompletionWorkerBindings *workers = nullptr);
 
 // Lowers an AST whose emitted result is a pair of i64 integer literals through
 // the same expression/scope machinery as text compilation. The caller validates

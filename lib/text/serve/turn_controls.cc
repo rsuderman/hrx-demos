@@ -1052,6 +1052,7 @@ bool internal::EmitTextTurnControls(
   };
   std::vector<TurnRecipe> turn_recipes;
   std::vector<std::string> turns;
+  std::vector<bool> direct_turns;
   std::vector<std::string> append_checks, append_errors;
   GeneratedTemplate formatter;
   bool have_formatter = false;
@@ -1238,8 +1239,10 @@ bool internal::EmitTextTurnControls(
         });
     if (recipe == turn_recipes.end()) {
       GeneratedTemplate turn;
+      const CompletionWorkerBindings workers{assistant_binding,
+                                             formatted_tools_binding};
       if (!CompileTemplateRenderer(source, name, turn_ast, &turn, diagnostic,
-                                   "_turn_" + std::to_string(id)))
+                                   "_turn_" + std::to_string(id), &workers))
         return false;
       turn_recipes.push_back({std::move(turn_ast), assistant_binding,
                               formatted_tools_binding, std::move(turn)});
@@ -1251,6 +1254,13 @@ bool internal::EmitTextTurnControls(
                        request_inputs, &omitted, source, name, Offset(format),
                        diagnostic))
       return false;
+    const auto &completion = recipe->product.completion_workers;
+    const bool direct = !completion[0].empty();
+    if (direct && (completion[0] != assistant_binding ||
+                   completion[1] != formatted_tools_binding))
+      return Fail(source, name, Offset(format),
+                  "inconsistent completion recipe ABI", diagnostic);
+    direct_turns.push_back(direct);
     turns.push_back(recipe->product.entrypoint);
     AppendBufferLiteral("turn.generation." + std::to_string(id),
                         format.generation_prefix, &code);
@@ -1525,15 +1535,20 @@ func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buf
   %shift = scalar.constant 32 : i64
   %format = scalar.shrui %initial_state, %shift : i64
 )";
-  if (deferred_formatter) {
+  const std::string completion_tools =
+      deferred_formatter ? "%formatted_tools" : "%tools";
+  if (deferred_formatter)
     code +=
         "  %formatted_tools = func.call @text.turn_format_tools(%tools, %format) : (buffer, i64) -> (buffer)\n";
+  const bool all_direct = std::all_of(direct_turns.begin(), direct_turns.end(),
+                                      [](bool value) { return value; });
+  if (all_direct)
     code +=
-        "  %environment = func.call @text.turn_environment(%content, %reasoning, %formatted_tools) : (buffer, buffer, buffer) -> (buffer)\n";
-  } else {
+        "  %environment = func.call @text.template_globals() : () -> (buffer)\n";
+  else
     code +=
-        "  %environment = func.call @text.turn_environment(%content, %reasoning, %tools) : (buffer, buffer, buffer) -> (buffer)\n";
-  }
+        "  %environment = func.call @text.turn_environment(%content, %reasoning, " +
+        completion_tools + ") : (buffer, buffer, buffer) -> (buffer)\n";
   code += R"(
 
   %append_mask = scalar.constant 16 : i64
@@ -1556,8 +1571,14 @@ func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buf
         "  %prefix = func.call @text.turn_prefix(%prompt, %tail) : (buffer, buffer) -> (buffer)\n";
     code += indent + "  %turn = scf.if %append_invalid -> (buffer) {\n";
     if (!append_errors[id].empty()) {
+      if (all_direct)
+        code +=
+            indent +
+            "    %error_environment = func.call @text.turn_environment(%content, %reasoning, " +
+            completion_tools + ") : (buffer, buffer, buffer) -> (buffer)\n";
       code += indent + "    %error = func.call @" + append_errors[id] +
-              "(%environment) : (buffer) -> (buffer)\n";
+              (all_direct ? "(%error_environment)" : "(%environment)") +
+              " : (buffer) -> (buffer)\n";
       code += indent + "    scf.yield %error : buffer\n";
     } else {
       code += indent + "    %valid = scalar.constant false : i1\n";
@@ -1567,7 +1588,11 @@ func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buf
     }
     code += indent + "  } else {\n";
     code += indent + "    %rendered = func.call @" + turns[id] +
-            "(%environment) : (buffer) -> (buffer)\n";
+            (direct_turns[id]
+                 ? "(%environment, %content, %reasoning, " + completion_tools +
+                       ") : (buffer, buffer, buffer, buffer)"
+                 : "(%environment) : (buffer)") +
+            " -> (buffer)\n";
     code += indent + "    scf.yield %rendered : buffer\n";
     code += indent + "  }\n";
     code += indent + "  %empty = buffer.constant utf8(\"\") : buffer\n";
