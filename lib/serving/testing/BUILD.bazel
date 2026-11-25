@@ -98,6 +98,7 @@ exports_files(
     "llama",
     "qwen35",
     "gemma3",
+    "qwen3",
 ]]
 
 cc_test(
@@ -108,10 +109,12 @@ cc_test(
         "llama",
         "qwen35",
         "gemma3",
+        "qwen3",
     ]] + ["//lib/architectures/" + family + ":execution" for family in [
         "llama",
         "qwen35",
         "gemma3",
+        "qwen3",
     ]],
     env = {
         "LOOMIFY_EPOCH_HOST_LLAMA_SOURCE": "$(rootpath :llama_execution_source)",
@@ -120,6 +123,8 @@ cc_test(
         "LOOMIFY_EPOCH_HOST_QWEN_BC": "$(rootpath //lib/architectures/qwen35:execution)",
         "LOOMIFY_EPOCH_HOST_GEMMA_SOURCE": "$(rootpath :gemma3_execution_source)",
         "LOOMIFY_EPOCH_HOST_GEMMA_BC": "$(rootpath //lib/architectures/gemma3:execution)",
+        "LOOMIFY_EPOCH_HOST_QWEN3_SOURCE": "$(rootpath :qwen3_execution_source)",
+        "LOOMIFY_EPOCH_HOST_QWEN3_BC": "$(rootpath //lib/architectures/qwen3:execution)",
     },
     linkstatic = True,
     deps = [

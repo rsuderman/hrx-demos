@@ -8,24 +8,30 @@ namespace hrx::loomify_gguf::testing {
 namespace {
 const OrdinaryPreparationCase kCase{
     "qwen3",
-    +[]() { return Qwen3ModelFacts(); },
+    +[]() { return Qwen3ShapeModelFacts(); },
     "lib/architectures/qwen3/generated_prepare.loom",
     "lib/architectures/qwen3/prepare_library.loombc",
     1024,
-    2,
+    28,
     1024,
     "generated.qwen3_epoch",
     "<|im_end|>",
     0,
-    "generated.qwen3_decode_epoch"};
+    "generated.qwen3_decode_epoch",
+    true};
 
 TEST(Qwen3PreparationTest, SingletonStagesSelectOneRowExecution) {
   CheckReturnedCommandStages(kCase);
 }
 
 TEST(Qwen3PreparationTest, CompleteRecordsRegistrationsAndNativeImports) {
-  CheckPreparationRecords(
-      kCase, {{1, 63}, {8, 256}, {128, 129}, {129, 129}, {512, 513}});
+  CheckPreparationRecords(kCase, {{1, 63},
+                                  {2, 64},
+                                  {8, 256},
+                                  {17, 129},
+                                  {128, 129},
+                                  {129, 129},
+                                  {512, 513}});
 }
 
 TEST(Qwen3PreparationTest, UnsupportedRequestsReachRealRequireImport) {
@@ -34,6 +40,14 @@ TEST(Qwen3PreparationTest, UnsupportedRequestsReachRealRequireImport) {
 
 TEST(Qwen3PreparationTest, MissingLiveConfigCannotLink) {
   CheckMissingPreparationConfig(kCase);
+}
+
+TEST(Qwen3PreparationTest, UnqualifiedGeometryRetainsOriginalCommandsAndState) {
+  auto fallback = kCase;
+  fallback.model = +[]() { return Qwen3ModelFacts(); };
+  fallback.layers = 2;
+  fallback.specialized_shapes = false;
+  CheckPreparationRecords(fallback, {{8, 64}, {17, 128}, {128, 512}});
 }
 } // namespace
 } // namespace hrx::loomify_gguf::testing

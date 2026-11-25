@@ -15,6 +15,7 @@ struct PreparationRequest {
   std::string weights = "fixture.gguf";
   int32_t options_type = 2;
   int64_t options_fields = 0;
+  int32_t stage_id_stride = 1;
 };
 struct PreparationStage {
   std::string root;

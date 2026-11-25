@@ -113,6 +113,20 @@ later providers; they do not qualify an unimplemented GPU family or backend.
 
 ## Shared numerical pieces
 
+The initial 1024-wide, 28-layer Qwen3 Q4_K/Q6_K profile opts into finite token capacities through the shared
+[assembly generator](../../build_tools/model_assembly.bzl). Its additional
+2/4/8/16/32/64/128/256-row roots call the existing parameterized model body;
+the maximum-capacity and singleton roots remain available. Preparation registers
+only buckets smaller than maxT. Control selects the smallest fitting bucket for
+the actual workload, retaining maxT allocations and cache strides. Other families
+keep their existing two-command routes. Other Qwen3 geometries or per-role
+format layouts also retain two commands and the original private state size;
+their exported shape wrappers execute maxT until separately admitted.
+Preparation and control tests cover
+SOURCE/bytecode selection, nonsequential returned IDs and nonpower maxima; linked
+numerical checks verify actual row counts and maintained short-row policy. These
+checks establish component behavior, not real-model performance qualification.
+
 Use the owning operation/interface and its declared dependencies; do not import
 an entire architecture merely to reach a helper. Some shared helpers retain
 historical family names or paths. Their actual signature and body determine

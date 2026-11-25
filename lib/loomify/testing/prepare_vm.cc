@@ -152,7 +152,8 @@ iree_status_t Start(iree_vm_module_t *module,
     self.observations->source_files[source].emplace_back(StringArg(call, 0),
                                                          StringArg(call, 1));
   } else {
-    const int32_t id = 101 + self.observations->stages.size();
+    const int32_t id =
+        101 + self.request->stage_id_stride * self.observations->stages.size();
     self.observations->stages.push_back(
         {StringArg(call, 0), static_cast<int64_t>(value(0)), id});
     iree_vm_call_value_result_store(&call, 0, id);

@@ -440,6 +440,47 @@ protected:
                  "lib/platforms/amdgpu/gfx11/attention_h256_schedule.loom"),
         "attention-variant");
   }
+  void CheckExecutionRows(loomc_module_t *module, int64_t rows) {
+    loomc_module_interop_view_t view{};
+    loomc_result_t *raw = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_get_interop_view(
+        module, loomc_allocator_system(), &view, &raw)));
+    Owner<loomc_result_t, loomc_result_release> result(raw,
+                                                       loomc_result_release);
+    ASSERT_TRUE(raw && loomc_result_succeeded(raw)) << Diagnostics(raw);
+    size_t embeddings = 0;
+    std::function<void(const loom_region_t *)> walk =
+        [&](const loom_region_t *region) {
+          for (size_t b = 0; b < region->block_count; ++b)
+            for (const auto *op = region->blocks[b]->first_op; op;
+                 op = op->next_op) {
+              if (loom_kernel_launch_isa(op)) {
+                const auto symbol = loom_kernel_launch_callee(op).symbol_id;
+                const auto name = loom_string_table_get(
+                    &view.module->strings,
+                    view.module->symbols.entries[symbol].name_id);
+                if (std::string(name.data, name.size) ==
+                    "llm.embedding.ordinary_f32_kernel") {
+                  const auto workloads = loom_kernel_launch_workloads(op);
+                  ASSERT_EQ(workloads.count, 1u);
+                  const auto *value = loom_value_def_op(
+                      loom_module_value(view.module, workloads.values[0]));
+                  ASSERT_TRUE(value && loom_index_constant_isa(value));
+                  EXPECT_EQ(loom_index_constant_value(value).i64, rows);
+                  ++embeddings;
+                }
+              }
+              for (size_t i = 0; i < op->region_count; ++i)
+                walk(loom_op_regions(op)[i]);
+            }
+        };
+    for (size_t i = 0; i < view.module->symbols.count; ++i) {
+      const auto *op = view.module->symbols.entries[i].defining_op;
+      if (op && loom_command_def_isa(op))
+        walk(loom_command_def_body(op));
+    }
+    EXPECT_GT(embeddings, 0u);
+  }
   void Observe(loomc_module_t *module, const std::string &name, bool compile,
                const std::vector<uint32_t> &expected_grid = {},
                const std::string &root_name = "proof.root") {
@@ -526,7 +567,8 @@ protected:
     EXPECT_EQ(std::string(executable.symbol.data, executable.symbol.size),
               root_name);
     EXPECT_GT(executable.entry_requirement_count, 0u);
-    if (name.rfind("ordinary-singleton-", 0) == 0) {
+    if (name.rfind("ordinary-singleton-", 0) == 0 ||
+        name.rfind("ordinary-small-shape-", 0) == 0) {
       std::set<std::string> selected;
       for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
         loomc_cmd_entry_requirement_t entry{};
@@ -877,6 +919,56 @@ TEST_P(LinkedConfigTest, OrdinarySingletonSelectsOneRowProjectionRequests) {
                   (q1 ? "-q1" : "-q4q6"),
               false, {}, root);
     }
+  }
+}
+
+TEST_P(LinkedConfigTest, OrdinaryShapesSelectActualExecutionRowsAndPolicy) {
+  struct Shape {
+    uint32_t capacity, bucket, rows;
+    bool eligible = true;
+  };
+  for (const auto &shape : std::vector<Shape>{{1, 256, 1},
+                                              {17, 32, 17},
+                                              {128, 2, 2},
+                                              {128, 4, 4},
+                                              {128, 8, 8},
+                                              {128, 16, 16},
+                                              {128, 32, 32},
+                                              {128, 128, 128},
+                                              {129, 256, 129},
+                                              {512, 256, 256},
+                                              {128, 2, 128, false}}) {
+    SCOPED_TRACE(::testing::Message() << shape.capacity << "/" << shape.bucket);
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(
+        shape.eligible ? hrx::loomify_gguf::testing::Qwen3ShapeModelFacts()
+                       : hrx::loomify_gguf::testing::Qwen3ModelFacts(),
+        "fixture", {shape.capacity, 1024}, &facts, &error))
+        << error;
+    facts.source +=
+        "\nconfig.def @qwen3.publication.end_text_id = 151643 : i32\n"
+        "config.def @qwen3.publication.end_turn_id = 151645 : i32\n"
+        "config.def @loomify.publication.terminal_id = 151645 : i32\n";
+    const auto root =
+        "generated.qwen3_t" + std::to_string(shape.bucket) + "_epoch";
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source,
+        {Fragment("lib/architectures/qwen3", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
+        {root.c_str()}, true, &raw, &error))
+        << error;
+    Module module(raw, loomc_module_release);
+    CheckExecutionRows(module.get(), shape.rows);
+    Observe(module.get(),
+            std::string(shape.rows <= 16 ? "ordinary-small-shape-"
+                                         : "ordinary-shape-") +
+                std::to_string(shape.capacity) + "-" +
+                std::to_string(shape.bucket),
+            false, {}, root);
   }
 }
 

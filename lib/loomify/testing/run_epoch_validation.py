@@ -207,6 +207,11 @@ def main():
         help="candidate one-row root; omit for original-reference run",
     )
     parser.add_argument(
+        "--ordinary-shapes",
+        action="store_true",
+        help="exercise finite Qwen3 shape roots with retained maxT storage",
+    )
+    parser.add_argument(
         "--source-module",
         type=Path,
         help="explicit original SOURCE product with emitted layout",
@@ -275,8 +280,9 @@ def validate(args):
     assert family == "phi3" or pool_capacity == context
     assert not args.phi_late_history or (family == "phi3" and context >= 4097)
     tokens_capacity = layout["tokens"]
-    if args.specialized_qwen:
-        assert qwen and tokens_capacity == 128 and context == 512
+    if args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
+        assert qwen if args.specialized_qwen else family == "qwen3"
+        assert tokens_capacity == 128 and context == 512
         assert not args.decode_root or args.decode_root == layout["decode_root"]
     else:
         assert tokens_capacity in ((8, 17) if gemma4 else (8,))
@@ -296,6 +302,7 @@ def validate(args):
         )
         assert not args.decode_root or args.decode_root == layout["decode_root"]
     hidden = layout["hidden"]
+    assert not args.ordinary_shapes or (family == "qwen3" and args.decode_root)
     facts = {
         key: int(value)
         for key, value in re.findall(
@@ -593,28 +600,35 @@ def validate(args):
             }
         )
 
-        # Independently reflect the second public root before reusing a bank.
+        # Independently reflect every selected public root before reusing a bank.
         # A different layout must be handled explicitly, never fed normal-root bytes.
-        if args.decode_root:
+        other_roots = [("decode", args.decode_root)] if args.decode_root else []
+        if args.ordinary_shapes:
+            other_roots += [
+                (f"shape-{bucket}", f"generated.qwen3_t{bucket}_epoch")
+                for bucket in (2, 4, 8, 16, 32, 64, 128, 256)
+                if bucket < tokens_capacity
+            ]
+        for label, other_root in other_roots:
             with (
-                (work / "decode-parameters.tsv").open("w") as out,
-                (work / "decode-reflection.log").open("w") as err,
+                (work / f"{label}-parameters.tsv").open("w") as out,
+                (work / f"{label}-reflection.log").open("w") as err,
             ):
                 subprocess.run(
-                    [str(args.reflector), args.decode_root, str(module)],
+                    [str(args.reflector), other_root, str(module)],
                     env=env,
                     stdout=out,
                     stderr=err,
                     check=True,
                 )
-            assert (work / "decode-parameters.tsv").read_bytes() == (
+            assert (work / f"{label}-parameters.tsv").read_bytes() == (
                 work / "parameters.tsv"
             ).read_bytes(), "public roots require different parameter banks"
-            decode_roots = re.findall(
+            reflected_roots = re.findall(
                 r"ROOT (\d+) length=(\d+) alignment=(\d+)",
-                (work / "decode-reflection.log").read_text(),
+                (work / f"{label}-reflection.log").read_text(),
             )
-            assert decode_roots == roots
+            assert reflected_roots == roots, (form, other_root)
         observations = {}
         last_residual = {}
 
@@ -662,13 +676,22 @@ def validate(args):
                 if args.decode_root and begin == 0 and len(tokens) == 1
                 else root
             )
-            specialized = case_root != root
+            execution_rows = 1 if case_root != root else tokens_capacity
+            if args.ordinary_shapes and case_root == root and begin == 0:
+                bucket = 2
+                while bucket < len(tokens):
+                    bucket *= 2
+                if bucket < tokens_capacity:
+                    case_root = f"generated.qwen3_t{bucket}_epoch"
+                    execution_rows = bucket
+            specialized = execution_rows < tokens_capacity
             if specialized:
                 # Only the candidate's forbidden-read suffix is poisoned. The
                 # original embedding legitimately writes all static ID rows.
                 residual = (
-                    residual[: hidden * 4]
-                    + struct.pack("<I", poison_word) * (residual_bytes // 4 - hidden)
+                    residual[: execution_rows * hidden * 4]
+                    + struct.pack("<I", poison_word)
+                    * (residual_bytes // 4 - execution_rows * hidden)
                     + residual[residual_bytes:]
                 )
             buffers = [
@@ -728,8 +751,8 @@ def validate(args):
             assert actual[1][residual_bytes:] == residual[residual_bytes:]
             if specialized:
                 assert (
-                    actual[1][hidden * 4 : residual_bytes]
-                    == residual[hidden * 4 : residual_bytes]
+                    actual[1][execution_rows * hidden * 4 : residual_bytes]
+                    == residual[execution_rows * hidden * 4 : residual_bytes]
                 ), (name, "specialized root touched unconsumed residual suffix")
             assert actual[4][:state_begin] == state[:state_begin]
             assert actual[4][state_bytes:] == state[state_bytes:]
@@ -803,7 +826,7 @@ def validate(args):
                 "nonfinite active residual",
             )
             if rejected:
-                execution_bytes = hidden * 4 if specialized else residual_bytes
+                execution_bytes = execution_rows * hidden * 4
                 assert actual[1][:execution_bytes] == bytes(execution_bytes), (
                     form,
                     name,
@@ -835,14 +858,14 @@ def validate(args):
                     "qwen3vl",
                 )
                 and not rejected
-                and not specialized
             ):
                 # The ordinary gather zeroes inactive rows inside its execution
                 # extent. A singleton root has no inactive logical rows; its
                 # untouched backing suffix is checked against the poison above.
                 active_end = (active_begin + len(tokens)) * hidden * 4
-                assert actual[1][active_end:residual_bytes] == bytes(
-                    residual_bytes - active_end
+                execution_bytes = execution_rows * hidden * 4
+                assert actual[1][active_end:execution_bytes] == bytes(
+                    execution_bytes - active_end
                 )
             selected_id = (
                 actual[6][slot * 4 : slot * 4 + 4]
@@ -895,6 +918,7 @@ def validate(args):
                 "length": len(tokens),
                 "slot": slot if selected else -1,
                 "root": case_root,
+                "execution_rows": execution_rows,
                 "module_sha256": h.digest(module.read_bytes()),
                 "specialized_suffix_preserved": specialized,
                 "packet_rejected": rejected,
@@ -1019,7 +1043,7 @@ def validate(args):
             os.close(fd)
             continue
 
-        if args.specialized_qwen:
+        if args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
 
             def prediction(proof):
                 assert proof[2] is not None
@@ -1040,13 +1064,39 @@ def validate(args):
                 [200 + i for i in range(17)],
                 state,
             )
+            next_position = 147
+            if args.ordinary_shapes:
+                partial, state = run(
+                    "small_tail_after_partial", 0, 7, 147, [300, 301, 302], state
+                )
+                next_position = 150
+                for live in (2, 5, 9):
+                    run(
+                        f"small_shape_{live}",
+                        0,
+                        0,
+                        0,
+                        [100 + i for i in range(live)],
+                        initial_state,
+                    )
             d3, state = run(
-                "decode_after_partial", 0, 0, 147, [prediction(partial)], state
+                "decode_after_partial",
+                0,
+                0,
+                next_position,
+                [prediction(partial)],
+                state,
             )
             _, state = run(
-                "no_output_decode", 0, 0, 148, [prediction(d3)], state, False
+                "no_output_decode",
+                0,
+                0,
+                next_position + 1,
+                [prediction(d3)],
+                state,
+                False,
             )
-            run("decode_after_no_output", 0, 0, 149, [401], state)
+            run("decode_after_no_output", 0, 0, next_position + 2, [401], state)
             # Independent fresh chains cross a real64-row physical page boundary.
             prefix, prefix_state = run(
                 "page_prefix", 0, 0, 0, [100 + i for i in range(63)], initial_state

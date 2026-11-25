@@ -448,6 +448,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "qwen3",
+        specialized_shapes = True,
         runtime_pool_keys = ["qwen3.attention.pool_capacity"],
         resource_stem = "Qwen3",
         reader_symbol = "kQwen3Architecture",

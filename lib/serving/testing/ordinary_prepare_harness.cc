@@ -246,17 +246,35 @@ public:
         std::string(observed.buffers[1].begin(), observed.buffers[1].end()),
         marker);
     EXPECT_EQ(observed.effective_prefill, t);
-    EXPECT_EQ(observed.shared, 2);
-    ASSERT_EQ(observed.stages.size(), 2u);
+    size_t stage_count = 2;
+    if (case_.specialized_shapes)
+      for (int64_t bucket = 2; bucket < t; bucket *= 2)
+        ++stage_count;
+    EXPECT_EQ(observed.shared, stage_count);
+    ASSERT_EQ(observed.stages.size(), stage_count);
     EXPECT_EQ(observed.stages[0].root, epoch);
     EXPECT_EQ(observed.stages[0].tag, t);
     const auto decode = t > 1 && case_.decode_root ? case_.decode_root : epoch;
     EXPECT_EQ(observed.stages[1].root, decode);
     EXPECT_EQ(observed.stages[1].tag, 1);
     EXPECT_NE(observed.stages[0].id, observed.stages[1].id);
-    EXPECT_EQ(Words<int32_t>(observed.buffers[0]),
-              (std::vector<int32_t>{observed.stages[0].id,
-                                    observed.stages[1].id, int32_t(t)}));
+    std::vector<int32_t> expected_commands{observed.stages[0].id,
+                                           observed.stages[1].id, int32_t(t)};
+    if (case_.specialized_shapes) {
+      size_t next_stage = 2;
+      for (int64_t bucket = 2; bucket < 512; bucket *= 2) {
+        if (bucket < t) {
+          const auto &stage = observed.stages[next_stage++];
+          EXPECT_EQ(stage.root, std::string("generated.") + case_.name + "_t" +
+                                    std::to_string(bucket) + "_epoch");
+          EXPECT_EQ(stage.tag, bucket);
+          expected_commands.push_back(stage.id);
+        } else {
+          expected_commands.push_back(observed.stages[0].id);
+        }
+      }
+    }
+    EXPECT_EQ(Words<int32_t>(observed.buffers[0]), expected_commands);
     const auto *architecture = SelectArchitecture(case_.model().family);
     ASSERT_NE(architecture, nullptr);
     ASSERT_EQ(observed.configurations.size(),
@@ -311,6 +329,8 @@ void CheckPreparationRecords(const OrdinaryPreparationCase &test_case,
             bytecode ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT);
         ASSERT_TRUE(reloaded);
         PreparationRequest request;
+        if (test_case.specialized_shapes)
+          request.stage_id_stride = 17;
         request.prefill = capacity[0];
         request.context = capacity[1];
         request.pool =

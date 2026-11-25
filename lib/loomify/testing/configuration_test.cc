@@ -633,13 +633,19 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
     ASSERT_NE(selected, nullptr);
     EXPECT_EQ(selected, SelectArchitecture(expected.family));
     const bool qwen = std::string(expected.family) == "qwen35";
-    ASSERT_EQ(selected->roots.size(), 2u);
+    const bool shapes = std::string(expected.family) == "qwen3";
+    ASSERT_EQ(selected->roots.size(), shapes ? 10u : 2u);
     EXPECT_STREQ(selected->roots[0], expected.root);
     const auto decode =
         qwen ? std::string("generated.qwen_decode_epoch")
              : std::string("generated.") + expected.family + "_decode_epoch";
     EXPECT_STREQ(selected->decode_root, decode.c_str());
     EXPECT_STREQ(selected->roots[1], selected->decode_root);
+    if (shapes)
+      for (size_t i = 2, rows = 2; i < selected->roots.size(); ++i, rows *= 2) {
+        const auto root = "generated.qwen3_t" + std::to_string(rows) + "_epoch";
+        EXPECT_STREQ(selected->roots[i], root.c_str());
+      }
     EXPECT_EQ(selected->required_operations, expected.required_operations);
     EXPECT_EQ(selected->context_capacity_limit, expected.limit);
     EXPECT_NE(selected->emit_configuration, nullptr);
@@ -1379,6 +1385,52 @@ TEST(ConfigurationFactsTest, LlamaQ8FactsKeepActualRootBindingAndCapacities) {
     EXPECT_FALSE(DeriveConfiguration(model, "bad-q8", {}, &facts, &error));
     EXPECT_EQ(facts.source, "preserved");
   }
+}
+
+TEST(ConfigurationFactsTest, ShapeExecutionPreservesUnqualifiedQwen3Routes) {
+  const auto check = [](const model::ModelDescriptor &descriptor, int enabled) {
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "fixture", {128, 512}, &facts, &error))
+        << error;
+    EXPECT_EQ(Scalars(facts.source).at("qwen3.model.specialized_shapes").first,
+              std::to_string(enabled));
+  };
+  auto admitted = testing::Qwen3ShapeModelFacts();
+  admitted.name = "independent checkpoint with the same numerical products";
+  check(admitted, 1);
+  auto fewer_layers = admitted;
+  fewer_layers.layers.pop_back();
+  check(fewer_layers, 0);
+  auto other_policy = admitted;
+  for (auto &binding : other_policy.layers[0].tensors)
+    if (binding.role == "value") {
+      binding.tensor.storage_type = 12;
+      ASSERT_TRUE(model::EncodedTensorByteSize(
+          12, binding.tensor.normalized_extents[0],
+          binding.tensor.normalized_extents[1], &binding.tensor.byte_size));
+    }
+  check(other_policy, 0);
+  auto none_rope = admitted;
+  none_rope.rope.scaling_kind = "none";
+  check(none_rope, 1);
+  ConfigurationFacts linear_facts, none_facts;
+  std::string error;
+  ASSERT_TRUE(DeriveConfiguration(admitted, "fixture", {128, 512},
+                                  &linear_facts, &error));
+  ASSERT_TRUE(DeriveConfiguration(none_rope, "fixture", {128, 512}, &none_facts,
+                                  &error));
+  EXPECT_EQ(linear_facts.source, none_facts.source);
+  auto other_rope = admitted;
+  other_rope.rope.scaling_kind = "yarn";
+  other_rope.rope.scaling_factor = 2;
+  other_rope.rope.original_context = 1024;
+  other_rope.rope.yarn_low = 1;
+  other_rope.rope.yarn_high = 31;
+  other_rope.rope.yarn_amplitude = 1.1f;
+  check(other_rope, 0);
+  check(testing::Qwen3ModelFacts(), 0);
 }
 
 } // namespace

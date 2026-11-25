@@ -172,7 +172,7 @@ struct Arguments {
     return Buffer(types, data.data(), data.size() * sizeof(T), write);
   }
 };
-enum class Family { kLlama, kQwen, kGemma };
+enum class Family { kLlama, kQwen, kGemma, kQwen3, kQwen3Fallback };
 struct Product {
   const char *name;
   const char *variable;
@@ -230,10 +230,14 @@ protected:
         loomc_context_create(nullptr, loomc_allocator_system(), &context_)));
     ASSERT_TRUE(check_loom(loomc_workspace_create(
         nullptr, loomc_allocator_system(), &workspace_)));
-    const std::string facts = hrx::loomify_gguf::testing::StopFacts(
+    std::string facts = hrx::loomify_gguf::testing::StopFacts(
         GetParam().family == Family::kLlama   ? std::vector<int32_t>{91, 92, 93}
         : GetParam().family == Family::kGemma ? std::vector<int32_t>{1, 106}
                                               : std::vector<int32_t>{});
+    if (GetParam().family == Family::kQwen3 ||
+        GetParam().family == Family::kQwen3Fallback)
+      facts += std::string("config.def @qwen3.model.specialized_shapes = ") +
+               (GetParam().family == Family::kQwen3 ? "1" : "0") + " : index\n";
     const auto provider =
         std::filesystem::absolute("lib/serving/request_check.loom").string();
     std::string error;
@@ -448,8 +452,12 @@ protected:
     }
     return status;
   }
-  iree_status_t Issue(std::array<int32_t, 10> controls) {
-    std::vector<int32_t> state{101, 102, 8};
+  iree_status_t Issue(std::array<int32_t, 10> controls, int32_t capacity = 8) {
+    std::vector<int32_t> state{101, 102, capacity};
+    if (GetParam().family == Family::kQwen3)
+      for (int32_t bucket = 2, id = 203; bucket < 512; bucket *= 2, id += 17)
+        state.push_back(bucket < capacity ? id : 101);
+    const auto original_state = state;
     Arguments args;
     if (!args.Buffer(types_, state))
       return iree_make_status(IREE_STATUS_INTERNAL);
@@ -458,6 +466,7 @@ protected:
     for (int i = 0; i < 12; ++i)
       args.Hal(hal_);
     auto status = Call("epoch", args, 1);
+    EXPECT_EQ(state, original_state);
     if (iree_status_is_ok(status)) {
       int64_t completion = 0;
       EXPECT_TRUE(Ok(iree_vm_i64_from_variant(args.results[0], &completion)));
@@ -572,7 +581,9 @@ TEST_P(EpochControlTest, ActualRequireEnforcesOrdinaryHostContract) {
     runner_.Reset(true, true);
     ASSERT_TRUE(Ok(Issue(active)));
     EXPECT_EQ(runner_.executes, 1);
-    EXPECT_EQ(runner_.stage, stage);
+    EXPECT_EQ(runner_.stage,
+              GetParam().family == Family::kQwen3 && workload == 3 ? 220
+                                                                   : stage);
     EXPECT_EQ(runner_.feedbacks, 1);
   }
   runner_.Reset(true, false);
@@ -600,6 +611,36 @@ TEST_P(EpochControlTest, ActualRequireEnforcesOrdinaryHostContract) {
   }
   runner_.Reset();
   Reject(Step());
+  if (GetParam().family == Family::kQwen3) {
+    // Independent expected IDs: the recording runner need not return ordinals.
+    struct ShapeCase {
+      int32_t capacity, live, stage;
+    };
+    for (const auto &shape : std::vector<ShapeCase>{{1, 1, 102},
+                                                    {17, 9, 254},
+                                                    {17, 17, 101},
+                                                    {128, 2, 203},
+                                                    {128, 3, 220},
+                                                    {128, 5, 237},
+                                                    {128, 9, 254},
+                                                    {128, 17, 271},
+                                                    {128, 65, 101},
+                                                    {129, 65, 305},
+                                                    {129, 129, 101},
+                                                    {512, 129, 322},
+                                                    {512, 512, 101}}) {
+      SCOPED_TRACE(::testing::Message() << shape.capacity << "/" << shape.live);
+      auto active = issue;
+      active[0] = shape.live;
+      runner_.Reset(true, true);
+      ASSERT_TRUE(Ok(Issue(active, shape.capacity)));
+      EXPECT_EQ(runner_.stage, shape.stage);
+      EXPECT_EQ(runner_.executes, 1);
+      active[0] = shape.capacity + 1;
+      runner_.Reset();
+      Reject(Issue(active, shape.capacity));
+    }
+  }
   // Errors unwind the actual invocation; valid calls continue to work
   // afterward.
   ASSERT_TRUE(Ok(Encode(encode)));
@@ -614,8 +655,14 @@ INSTANTIATE_TEST_SUITE_P(
         Product{"QwenBytecode", "LOOMIFY_EPOCH_HOST_QWEN_BC", Family::kQwen},
         Product{"GemmaSource", "LOOMIFY_EPOCH_HOST_GEMMA_SOURCE",
                 Family::kGemma},
-        Product{"GemmaBytecode", "LOOMIFY_EPOCH_HOST_GEMMA_BC",
-                Family::kGemma}),
+        Product{"GemmaBytecode", "LOOMIFY_EPOCH_HOST_GEMMA_BC", Family::kGemma},
+        Product{"Qwen3Source", "LOOMIFY_EPOCH_HOST_QWEN3_SOURCE",
+                Family::kQwen3},
+        Product{"Qwen3Bytecode", "LOOMIFY_EPOCH_HOST_QWEN3_BC", Family::kQwen3},
+        Product{"Qwen3FallbackSource", "LOOMIFY_EPOCH_HOST_QWEN3_SOURCE",
+                Family::kQwen3Fallback},
+        Product{"Qwen3FallbackBytecode", "LOOMIFY_EPOCH_HOST_QWEN3_BC",
+                Family::kQwen3Fallback}),
     [](const ::testing::TestParamInfo<Product> &info) {
       return info.param.name;
     });
