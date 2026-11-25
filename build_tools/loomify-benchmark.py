@@ -4,6 +4,7 @@
 """Small, explicit Loom Serve versus llama.cpp Vulkan local comparison."""
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -384,11 +385,95 @@ def sample(session, messages, engine):
     return dict(reply, **rates)
 
 
+def log_tails(root):
+    """Keep compact diagnostics before disposable model packages disappear."""
+    result = {}
+    for name in ("export.log", "loom/serve.log", "vulkan/serve.log"):
+        path = root / name
+        if path.is_file():
+            with path.open("rb") as stream:
+                stream.seek(0, 2)
+                size = stream.tell()
+                stream.seek(max(0, size - 8000))
+                result[name] = dict(
+                    bytes=size,
+                    truncated=size > 8000,
+                    tail=stream.read(8000).decode(errors="replace"),
+                )
+    return result
+
+
+@contextlib.contextmanager
+def benchmark_directory(parent, result, save):
+    with tempfile.TemporaryDirectory(prefix="benchmark-", dir=parent) as name:
+        try:
+            yield Path(name)
+        finally:
+            result["logs"] = log_tails(Path(name))
+            save()
+
+
+def tracked_request(action, publish, engine, kind, index=0, estimate=None):
+    """Publish elapsed time during a blocking request; keep its result unchanged."""
+    started = time.monotonic()
+    stop = threading.Event()
+    progress = dict(
+        engine=engine,
+        request_kind=kind,
+        sample_index=index,
+        sample_count=3,
+        max_output_tokens=64,
+        state="running",
+        estimated_request_seconds=estimate,
+    )
+
+    def emit():
+        publish(dict(progress, elapsed_seconds=time.monotonic() - started))
+
+    def heartbeat():
+        while not stop.wait(1):
+            emit()
+
+    emit()
+    thread = threading.Thread(target=heartbeat)
+    thread.start()
+    try:
+        value = action()
+    except BaseException:
+        progress["state"] = "interrupted"
+        raise
+    else:
+        progress["state"] = "complete"
+        return value
+    finally:
+        stop.set()
+        thread.join()
+        emit()
+
+
 def run(config, report_path):
-    result = dict(version=1, phase="preparing", results={}, cleanup=None)
+    result = dict(
+        version=1,
+        phase="preparing",
+        results={},
+        cleanup=None,
+        workload=dict(
+            engines=["loom", "vulkan"],
+            warmup_requests=1,
+            samples_per_engine=3,
+            max_output_tokens=64,
+            description="One 64-token warmup and three measured requests per engine; early stops may return fewer tokens.",
+        ),
+    )
+    started = time.monotonic()
 
     def save():
+        result["elapsed_seconds"] = time.monotonic() - started
         functional.atomic_json(report_path, result)
+
+    def progress(value):
+        result["progress"] = value
+        save()
 
     save()
     try:
@@ -396,10 +481,7 @@ def run(config, report_path):
         options = dict(config["options"])
         if options["context_capacity"] != 1024 or options["prefill_capacity"] != 256:
             raise ValueError("First benchmark requires context1024/prefill256")
-        with tempfile.TemporaryDirectory(
-            prefix="benchmark-", dir=config["scratch"]
-        ) as name:
-            root = Path(name)
+        with benchmark_directory(config["scratch"], result, save) as root:
             package = serve.export_package(
                 config["converter"], config["selection"], root / "package", options
             )
@@ -411,6 +493,7 @@ def run(config, report_path):
                 fresh_history_per_sample=True,
             )
             measurements, preflight = {}, config.get("accepted_preflight", {})
+            result["partial_measurements"] = measurements
             native_status = None
             messages = None
             canonical = None
@@ -479,9 +562,32 @@ def run(config, report_path):
                             canonical = session.rendered(messages)
                         result.update(phase="checking", current_stage=engine)
                         save()
-                        session.complete(messages, 64)  # excluded warmup
-                        samples = [sample(session, messages, engine) for _ in range(3)]
+                        samples = []
                         measurements[engine] = dict(
+                            samples=samples, state="partial", qualified=False
+                        )
+                        save()
+                        warmup = tracked_request(
+                            lambda: session.complete(messages, 64),
+                            progress,
+                            engine,
+                            "warmup",
+                        )
+                        estimate = warmup["request_ms"] / 1000
+                        for index in range(1, 4):
+                            reply = tracked_request(
+                                lambda: sample(session, messages, engine),
+                                progress,
+                                engine,
+                                "sample",
+                                index,
+                                estimate=estimate,
+                            )
+                            samples.append(reply)
+                            save()
+                        measurements[engine].update(
+                            state="complete",
+                            qualified=False,
                             samples=samples,
                             device=session.status,
                             server_command=session.command,

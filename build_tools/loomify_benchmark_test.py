@@ -1,5 +1,10 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
+import contextlib
+import json
+import sys
+import threading
+from unittest import mock
 import copy
 import importlib.util
 from pathlib import Path
@@ -101,6 +106,109 @@ class RatesTest(unittest.TestCase):
         )
         samples[0]["rate"] = None
         self.assertIsNone(b.summarize(samples, "rate"))
+
+
+class ProgressTest(unittest.TestCase):
+    def test_heartbeat_visible_while_request_is_blocked(self):
+        seen = []
+        heartbeat = threading.Event()
+        value = object()
+
+        def publish(progress):
+            seen.append(progress)
+            if len(seen) > 1:
+                heartbeat.set()
+
+        def action():
+            self.assertTrue(heartbeat.wait(3))
+            self.assertEqual(seen[-1]["state"], "running")
+            return value
+
+        self.assertIs(b.tracked_request(action, publish, "loom", "warmup"), value)
+        self.assertEqual(seen[-1]["state"], "complete")
+        self.assertGreaterEqual(seen[-1]["elapsed_seconds"], 1)
+
+    def test_cancel_retains_first_sample_and_bounded_runtime_logs(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            report = root / "report.json"
+            config = dict(
+                llama_server=sys.executable,
+                scratch=str(root),
+                converter="unused",
+                serve="unused",
+                gpu_lock="unused",
+                selection={"weights": [{"path": "unused"}]},
+                accepted_preflight={
+                    "loom": {"state": "pass"},
+                    "vulkan": {"state": "pass"},
+                },
+                options=dict(context_capacity=1024, prefill_capacity=256),
+            )
+
+            class Session:
+                def __init__(self, binary, model, directory, *args):
+                    self.directory = directory
+                    self.status = {}
+                    self.command = ["fake"]
+                    self.process = mock.Mock(returncode=0)
+
+                def __enter__(self):
+                    self.directory.mkdir()
+                    (self.directory / "serve.log").write_text("x" * 9000 + "KEPT")
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def count(self, *args):
+                    return 240
+
+                def complete(self, *args):
+                    return {"request_ms": 100}
+
+            def export(*args):
+                package = args[2]
+                package.mkdir()
+                (package.parent / "export.log").write_text("export kept")
+                return package / "model.json"
+
+            calls = []
+
+            def sample(*args):
+                calls.append(1)
+                if len(calls) == 2:
+                    saved = json.loads(report.read_text())
+                    self.assertEqual(
+                        len(saved["partial_measurements"]["loom"]["samples"]), 1
+                    )
+                    self.assertEqual(saved["progress"]["sample_index"], 2)
+                    raise KeyboardInterrupt
+                return dict(request_ms=10, prefill_tps=10, decode_tps=10)
+
+            with (
+                mock.patch.object(b.serve, "export_package", side_effect=export),
+                mock.patch.object(b.serve, "package_identity", return_value={}),
+                mock.patch.object(b.serve, "Session", Session),
+                mock.patch.object(
+                    b.functional, "gpu_lease", return_value=contextlib.nullcontext()
+                ),
+                mock.patch.object(b, "sample", side_effect=sample),
+            ):
+                result = b.run(config, report)
+            self.assertEqual(result["phase"], "interrupted")
+            self.assertEqual(result["results"]["benchmark"]["state"], "fail")
+            partial = result["partial_measurements"]["loom"]
+            self.assertEqual(len(partial["samples"]), 1)
+            self.assertEqual(partial["state"], "partial")
+            self.assertFalse(partial["qualified"])
+            self.assertNotIn("prefill", partial)
+            self.assertTrue(result["logs"]["loom/serve.log"]["truncated"])
+            self.assertTrue(result["logs"]["loom/serve.log"]["tail"].endswith("KEPT"))
+            self.assertLessEqual(
+                len(result["logs"]["loom/serve.log"]["tail"].encode()), 8000
+            )
+            self.assertEqual(list(root.iterdir()), [report])
 
 
 if __name__ == "__main__":
