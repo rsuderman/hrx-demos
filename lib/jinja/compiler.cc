@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/compiler.h"
 #include "lib/jinja/emission.h"
+#include "lib/jinja/ast_tools.h"
 #include "lib/jinja/source_template.h"
 
 #include <algorithm>
@@ -102,7 +103,7 @@ struct Loop {
   std::string members;
 };
 
-enum class LoweringProduct { Renderer, IntegerPair, Recipe };
+enum class LoweringProduct { Renderer, IntegerPair, Recipe, CompactDecision };
 
 class Lowering {
 public:
@@ -111,11 +112,14 @@ public:
            std::string_view symbol_suffix = {},
            std::string_view entrypoint = {},
            std::string_view symbol_prefix = {},
-           const AdaptationWorkerBindings *workers = nullptr)
+           const AdaptationWorkerBindings *workers = nullptr,
+           const CompactDecisionProgram *decisions = nullptr)
       : source_(source), diagnostic_(diagnostic),
-        selector_(product == LoweringProduct::IntegerPair), product_(product),
-        symbol_suffix_(symbol_suffix), pair_entrypoint_(entrypoint),
-        pair_symbol_prefix_(symbol_prefix), worker_bindings_(workers) {}
+        selector_(product == LoweringProduct::IntegerPair ||
+                  product == LoweringProduct::CompactDecision),
+        product_(product), symbol_suffix_(symbol_suffix),
+        pair_entrypoint_(entrypoint), pair_symbol_prefix_(symbol_prefix),
+        worker_bindings_(workers), decisions_(decisions) {}
 
   bool Run(const Template &ast, GeneratedTemplate *out) {
     State state;
@@ -191,10 +195,14 @@ public:
     if (selector_) {
       state.pair_first = state.pair_second = state.pair_count = I64(0);
     }
+    if (decisions_)
+      state.selector_output = false;
     EmitNodes(ast.body, state);
     if (failed_)
       return false;
-    if (selector_) {
+    if (decisions_) {
+      EmitCompactDecision(state);
+    } else if (selector_) {
       Require(Compare("eq", state.pair_count, I64(1)),
               Literal("selector must emit exactly one integer pair"));
       Line("func.return " + state.pair_first + ", " + state.pair_second +
@@ -206,6 +214,7 @@ public:
     --indent_;
     Line("}");
     GeneratedTemplate result;
+    result.source = decision_table_;
     if (!macros_.empty()) {
       std::ostringstream entry_body;
       body_.swap(entry_body);
@@ -280,6 +289,54 @@ public:
   }
 
 private:
+  void EmitCompactDecision(State &state) {
+    auto bits = I64(0);
+    for (size_t feature = 0; feature < decisions_->predicates.size();
+         ++feature) {
+      const auto &predicate = decisions_->predicates[feature];
+      std::string bit;
+      if (predicate.kind == Expr::Kind::Boolean) {
+        bit = I64(predicate.text == "true" || predicate.text == "True" ? 1 : 0);
+      } else {
+        const auto truth = Truth(Expression(predicate, state));
+        // Only prior whole feature roots enter this map. Their SSA values
+        // dominate later lazy regions, and the analyzer proved stable inputs.
+        decision_facts_.push_back({&predicate, truth});
+        bit = Fresh();
+        Line(bit + " = scalar.extui " + truth + " : i1 to i64");
+      }
+      if (feature) {
+        const auto weight = I64(int64_t{1} << feature), weighted = Fresh();
+        Line(weighted + " = scalar.muli " + bit + ", " + weight + " : i64");
+        bit = weighted;
+      }
+      const auto combined = Fresh();
+      Line(combined + " = scalar.addi " + bits + ", " + bit + " : i64");
+      bits = combined;
+    }
+    decision_facts_.clear();
+    std::string bytes;
+    for (const auto selection : decisions_->selections)
+      for (unsigned shift = 0; shift < 64; shift += 8)
+        bytes += static_cast<char>(static_cast<uint64_t>(selection) >> shift);
+    const auto symbol = SymbolPrefix() + "decisions";
+    decision_table_ = "global.rodata.def @" + symbol + " = align(8) bytes(\"" +
+                      internal::HexBytes(bytes) + "\")\n";
+    const auto table = Fresh(), view = Fresh(), zero = Fresh();
+    Line(table + " = global.load @" + symbol + " : buffer");
+    Line(zero + " = index.constant 0 : offset");
+    Line(view + " = buffer.view " + table + "[" + zero +
+         "] : buffer -> view<8xi64>");
+    const auto index = Fresh(), bounded = Fresh(), selected = Fresh();
+    Line(index + " = index.cast " + bits + " : i64 to index");
+    // Three i1 values weighted by 1,2,4 prove this exact finite domain.
+    Line(bounded + " = index.assume " + index + " [range(" + index +
+         ", 0, 7)] : index");
+    Line(selected + " = view.load " + view + "[" + bounded +
+         "] : view<8xi64> -> i64");
+    const auto mode = I64(0);
+    Line("func.return " + selected + ", " + mode + " : i64, i64");
+  }
   void RecordExternal(const std::string &name) {
     if (in_macro_)
       macro_external_bindings_[current_macro_].insert(name);
@@ -348,6 +405,7 @@ private:
     case LoweringProduct::Renderer:
       return "jinja.evaluate";
     case LoweringProduct::IntegerPair:
+    case LoweringProduct::CompactDecision:
       return pair_entrypoint_;
     case LoweringProduct::Recipe:
       return "jinja.render_format_recipe" + symbol_suffix_;
@@ -361,6 +419,7 @@ private:
     case LoweringProduct::Renderer:
       return "jinja.";
     case LoweringProduct::IntegerPair:
+    case LoweringProduct::CompactDecision:
       return pair_symbol_prefix_;
     case LoweringProduct::Recipe:
       return "jinja.recipe" + symbol_suffix_ + ".";
@@ -1375,6 +1434,9 @@ private:
     using Kind = Expr::Kind;
     if (failed_)
       return Undefined();
+    for (const auto &[root, truth] : decision_facts_)
+      if (SameExpressionIgnoringLocations(expr, *root))
+        return Boolean(truth);
     switch (expr.kind) {
     case Kind::Name:
       return Name(expr.text, state, expr.offset);
@@ -2994,6 +3056,9 @@ private:
   std::string pair_entrypoint_;
   std::string pair_symbol_prefix_;
   const AdaptationWorkerBindings *worker_bindings_ = nullptr;
+  const CompactDecisionProgram *decisions_ = nullptr;
+  std::vector<std::pair<const Expr *, std::string>> decision_facts_;
+  std::string decision_table_;
   std::map<std::string, Value> worker_values_;
   bool failed_ = false;
   bool uses_casing_ = false;
@@ -3205,6 +3270,31 @@ bool internal::CompileTemplate(const SourceTemplate &unit,
   if (diagnostic)
     *diagnostic = Diagnostic{};
   return true;
+}
+
+bool internal::CompileCompactAdaptation(std::string_view original_source,
+                                        std::string_view source_name,
+                                        const CompactDecisionProgram &program,
+                                        const AdaptationWorkerBindings &workers,
+                                        GeneratedTemplate *out,
+                                        Diagnostic *diagnostic) {
+  Diagnostic error;
+  GeneratedTemplate result;
+  if (!out) {
+    error.message = "compact adaptation compilation needs an output slot";
+  } else if (Lowering(original_source, &error, LoweringProduct::CompactDecision,
+                      {}, "jinja.select_adaptation", "jinja.adaptation.",
+                      &workers, &program)
+                 .Run(program.prelude, &result)) {
+    *out = std::move(result);
+    if (diagnostic)
+      *diagnostic = {};
+    return true;
+  }
+  LocateDiagnostic(original_source, source_name, &error);
+  if (diagnostic)
+    *diagnostic = std::move(error);
+  return false;
 }
 
 bool CompileTemplateIntegerPair(std::string_view original_source,

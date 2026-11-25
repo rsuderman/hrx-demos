@@ -62,6 +62,7 @@ iree_cc_library(
     cxxopts = ["-std=c++17"],
     deps = [
         ":ast",
+        ":ast_tools",
         ":diagnostic",
         ":parser",
         ":source",

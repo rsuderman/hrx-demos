@@ -2610,6 +2610,71 @@ TEST(TextFormatAnalysisTest,
   }
 }
 
+TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
+  for (const auto &[path, eligible] : std::vector<std::pair<std::string, bool>>{
+           {"lib/text/qwen3/templates/5da44855.jinja", true},
+           {"lib/text/qwen35/templates/c3cf9e34.jinja", false}}) {
+    std::ifstream file(SourceRoot() / path);
+    ASSERT_TRUE(file);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, path, {}, &analysis, &diagnostic))
+        << diagnostic.message;
+    EXPECT_EQ(analysis.compact_adaptation.has_value(), eligible);
+    if (eligible) {
+      EXPECT_EQ(analysis.compact_adaptation->selections,
+                (std::array<int64_t, 8>{0, 1, 2, 2, 4, 5, 6, 6}));
+      EXPECT_TRUE(analysis.compact_adaptation->prelude.body.empty());
+    }
+  }
+  const auto body =
+      Frame("{{ m.content }}" + ConditionalArgumentCalls("choose_mapping"));
+  for (const auto &[prefix, eligible] :
+       std::vector<std::pair<std::string, bool>>{
+           {"{% set choose_mapping=flag | default(false) %}", true},
+           {"{% set state=namespace(mapping=false) %}"
+            "{% if flag %}{% set state.mapping=true %}{% endif %}"
+            "{% set choose_mapping=state.mapping %}",
+            false},
+           {"{% macro decision() %}{{ flag }}{% endmacro %}"
+            "{% set choose_mapping=decision() %}",
+            false},
+           {"{% set state=namespace(n=0) %}"
+            "{% macro side() %}{% set state.n=state.n+1 %}x{% endmacro %}"
+            "{% macro transitive() %}{{ side() }}{% endmacro %}"
+            "{% set choose_mapping=flag|default(transitive()) %}",
+            false}}) {
+    SCOPED_TRACE(prefix);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(prefix + body, "dependency.jinja", {},
+                                  &analysis, &diagnostic))
+        << diagnostic.message;
+    EXPECT_EQ(analysis.compact_adaptation.has_value(), eligible);
+  }
+  // All three normalized features are dynamic, and explicit STRING
+  // normalization embeds the first mapping root inside the second predicate.
+  // The old tree may turn that second predicate into a path-specific fact for
+  // the content predicate. Preserve it instead of using a flat global fact.
+  const auto conditional_root = Frame(
+      "{% if m.content is string %}{{ m.content }}{% else %}"
+      "{% for part in m.content %}{{ part.text }}{% endfor %}{% endif %}" +
+      ConditionalArgumentCalls("choose_mapping"));
+  TextFormatAnalysis conditional;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(conditional_root, "conditional-root.jinja", {},
+                                &conditional, &diagnostic))
+      << diagnostic.message;
+  EXPECT_FALSE(conditional.compact_adaptation);
+  GeneratedTemplate fallback;
+  ASSERT_TRUE(CompileAdaptationSelector(conditional_root,
+                                        "conditional-root.jinja", conditional,
+                                        &fallback, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(fallback.source.find("view<8xi64>"), std::string::npos);
+}
+
 TEST(TextFormatAnalysisTest, MixedFutureFallbackDoesNotBecomeReasoningCapture) {
   const auto source = Frame("{{ m.content or m.reasoning_content }}");
   TextFormatAnalysis result;

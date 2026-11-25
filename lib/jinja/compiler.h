@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,6 +32,14 @@ struct GeneratedMacroFragment {
 // message, message_index, optional call, optional call_index.
 struct AdaptationWorkerBindings {
   std::array<std::string, 4> names;
+};
+
+// Analyzer-owned bounded adaptation input. Its prelude retains the original
+// validation/effects; only stable final predicates may use this compact path.
+struct CompactDecisionProgram {
+  Template prelude;
+  std::array<Expr, 3> predicates;
+  std::array<int64_t, 8> selections;
 };
 
 // An owned, source-derived renderer. Helpers identify finite BUILD-owned
@@ -105,6 +114,15 @@ bool ReadTemplateStringDefault(std::string_view source,
 
 class SourceTemplate;
 namespace internal {
+// Dedicated native adaptation lowering; ordinary template/selector outputs
+// retain their literal-pair contract. Worker names and the finite table are
+// supplied by the analyzer, not inferred from source spellings.
+bool CompileCompactAdaptation(std::string_view original_source,
+                              std::string_view source_name,
+                              const CompactDecisionProgram &program,
+                              const AdaptationWorkerBindings &workers,
+                              GeneratedTemplate *out, Diagnostic *diagnostic);
+
 // Finite default/d binding only. Null slots denote omitted arguments. Binding
 // performs no evaluation; consumers retain the original child evaluation order.
 struct DefaultFilterArguments {

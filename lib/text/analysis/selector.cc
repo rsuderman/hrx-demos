@@ -170,6 +170,9 @@ bool CompileAdaptationSelector(std::string_view source, std::string_view name,
        analysis.adaptation_message_index_binding,
        analysis.adaptation_call_binding,
        analysis.adaptation_call_index_binding}};
+  if (analysis.compact_adaptation)
+    return jinja::internal::CompileCompactAdaptation(
+        source, name, *analysis.compact_adaptation, workers, out, diagnostic);
   return CompileTemplateSelector(
       source, name, analysis.adaptation_selector_template, out, diagnostic,
       TemplateSelectorKind::Adaptation, &workers);

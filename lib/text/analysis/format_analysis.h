@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "lib/jinja/ast.h"
+#include "lib/jinja/compiler.h"
 #include "lib/jinja/diagnostic.h"
 
 namespace hrx::jinja {
@@ -261,6 +262,8 @@ struct TextFormatAnalysis {
   // environment. Its second terminal integer is zero. Keeping this separate
   // prevents source type tests from observing the projection they select.
   jinja::Template adaptation_selector_template;
+  std::optional<jinja::CompactDecisionProgram> compact_adaptation;
+
   // Generated predicate identifiers are collision-free with all source
   // bindings. Consumers resolve their actual semantic identity through this
   // map, never by recognizing an identifier prefix.

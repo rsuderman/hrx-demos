@@ -1625,6 +1625,15 @@ public:
     projection_predicates[1] = SimplifyBoolean(MakeBinary(
         "and", projection_predicates[1],
         MakeUnary("not", MakeBinary("or", raw_mapping, rejected_string))));
+    if (CompactDecisionsEligible(projection_predicates, ast.body)) {
+      jinja::CompactDecisionProgram compact;
+      compact.prelude = result.adaptation_selector_template;
+      std::copy(projection_predicates.begin(), projection_predicates.end(),
+                compact.predicates.begin());
+      // Explicit STRING observation suppresses mapping-only adaptation.
+      compact.selections = {0, 1, 2, 2, 4, 5, 6, 6};
+      result.compact_adaptation = std::move(compact);
+    }
     result.adaptation_selector_template.body.push_back(
         ProjectionTree(0, projection_predicates, {}, {}));
     result.format_route_guards = std::move(selected_guards);
@@ -3040,6 +3049,90 @@ private:
     for (const auto &rule : projection_rules_[feature])
       result = MakeBinary("or", std::move(result), rule);
     return SimplifyBoolean(std::move(result));
+  }
+  // This is a bounded optimization test, not source admission or general
+  // effect inference. Unknown calls/macros and mutable namespace dependencies
+  // keep the existing projection tree, including through aliases/defaults.
+  bool CompactExpression(const Expr &e) const {
+    switch (e.kind) {
+    case Expr::Kind::Call:
+      return false;
+    case Expr::Kind::Filter:
+      if (e.text != "default" && e.text != "d" && e.text != "trim" &&
+          e.text != "length")
+        return false;
+      break;
+    case Expr::Kind::Test:
+      if (e.text != "defined" && e.text != "undefined" && e.text != "string" &&
+          e.text != "iterable" && e.text != "sequence" && e.text != "mapping" &&
+          e.text != "none" && e.text != "number" && e.text != "integer" &&
+          e.text != "boolean" && e.text != "true" && e.text != "false")
+        return false;
+      break;
+    default:
+      break;
+    }
+    return std::all_of(e.args.begin(), e.args.end(), [&](const Expr &child) {
+      return CompactExpression(child);
+    });
+  }
+  bool CompactDecisionsEligible(const std::vector<Expr> &predicates,
+                                const std::vector<Node> &source_nodes) const {
+    // The old tree can simplify its second decision to a new path-specific
+    // root, which then becomes a fact for the third decision. A flat program
+    // must not invent a global fact for that conditional root. Keep that
+    // uncommon three-dynamic-feature case on the existing tree.
+    if (std::all_of(predicates.begin(), predicates.end(), [](const Expr &e) {
+          return e.kind != Expr::Kind::Boolean;
+        })) {
+      bool rewrites_second = false;
+      jinja::VisitSyntax(predicates[1], [&](const Expr &e) {
+        rewrites_second |= SameExpressionIgnoringLocations(e, predicates[0]);
+      });
+      if (rewrites_second)
+        return false;
+    }
+    std::set<std::string> needed;
+    for (const auto &predicate : predicates) {
+      if (!CompactExpression(predicate))
+        return false;
+      References(predicate, &needed);
+    }
+    needed = NeededClosure(std::move(needed));
+    std::set<std::string> roots;
+    for (const auto &name : needed) {
+      const auto root = name.substr(0, name.find('.'));
+      if (namespace_roots_.count(root) || macros_.count(root))
+        return false;
+      roots.insert(root);
+      if (const auto snapshot = selector_binding_expressions_.find(name);
+          snapshot != selector_binding_expressions_.end() &&
+          !CompactExpression(snapshot->second))
+        return false;
+    }
+    const auto stable_definitions = [&](auto &&self,
+                                        const std::vector<Node> &nodes,
+                                        bool stable_control) -> bool {
+      for (const auto &node : nodes) {
+        // A captured rendered value can conceal invocation/default effects.
+        if ((node.kind == Node::Kind::Set ||
+             node.kind == Node::Kind::Capture) &&
+            roots.count(node.text.substr(0, node.text.find('.'))) &&
+            (!stable_control || node.kind == Node::Kind::Capture ||
+             !CompactExpression(node.expression)))
+          return false;
+        if (node.kind == Node::Kind::Macro)
+          continue;
+        const bool nested_stable =
+            stable_control && CompactExpression(node.expression) &&
+            (!node.predicate || CompactExpression(*node.predicate));
+        if (!self(self, node.body, nested_stable) ||
+            !self(self, node.otherwise, nested_stable))
+          return false;
+      }
+      return true;
+    };
+    return stable_definitions(stable_definitions, source_nodes, true);
   }
   Expr GuardedBoolean(const Expr &expression,
                       const std::vector<Expr> &guards) const {

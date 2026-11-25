@@ -330,6 +330,97 @@ TEST(TemplateSelectorTest, RejectsAmbiguousResultShapeBeforeProducingSource) {
   }
 }
 
+std::string DecisionTree(const std::array<std::string, 3> &predicates,
+                         size_t feature = 0, size_t bits = 0) {
+  if (feature == predicates.size()) {
+    const std::array<int64_t, 8> selections{0, 1, 2, 2, 4, 5, 6, 6};
+    return "{{ [" + std::to_string(selections[bits]) + ", 0] }}";
+  }
+  return "{% if " + predicates[feature] + " %}" +
+         DecisionTree(predicates, feature + 1, bits | (size_t{1} << feature)) +
+         "{% else %}" + DecisionTree(predicates, feature + 1, bits) +
+         "{% endif %}";
+}
+
+TEST(TemplateSelectorTest,
+     CompactAdaptationMatchesMasksWorkersAndPreludeErrors) {
+  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  for (const auto &predicates : std::vector<std::array<std::string, 3>>{
+           {"m.a", "c is defined and c.b", "m.d"},
+           {"false", "true", "false"},
+           {"c is defined", "c is defined and c.arguments + 1 > 0", "false"}}) {
+    const std::string prelude =
+        "{% if reject | default(false) %}"
+        "{{ raise_exception('required prelude') }}{% endif %}";
+    const auto reference_source = prelude + DecisionTree(predicates);
+    CompactDecisionProgram program;
+    program.selections = {0, 1, 2, 2, 4, 5, 6, 6};
+    Diagnostic diagnostic;
+    ASSERT_TRUE(ParseTemplate(prelude, &program.prelude, &diagnostic));
+    for (size_t i = 0; i < predicates.size(); ++i) {
+      Template parsed;
+      ASSERT_TRUE(
+          ParseTemplate("{{ " + predicates[i] + " }}", &parsed, &diagnostic));
+      program.predicates[i] = parsed.body.front().expression;
+    }
+    Template reference_ast;
+    ASSERT_TRUE(ParseTemplate(reference_source, &reference_ast, &diagnostic));
+    GeneratedTemplate compact, reference;
+    ASSERT_TRUE(internal::CompileCompactAdaptation(
+        reference_source, "compact.jinja", program, workers, &compact,
+        &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(CompileTemplateSelector(
+        reference_source, "reference.jinja", reference_ast, &reference,
+        &diagnostic, TemplateSelectorKind::Adaptation, &workers))
+        << diagnostic.message;
+    EXPECT_EQ(compact.adaptation_workers, workers.names);
+    EXPECT_NE(compact.source.find("view<8xi64>"), std::string::npos);
+    for (bool bytecode : {false, true}) {
+      auto old = PrepareSelector(reference, bytecode);
+      auto current = PrepareSelector(compact, bytecode);
+      ASSERT_NE(old, nullptr);
+      ASSERT_NE(current, nullptr);
+      for (int flags = 0; flags < 8; ++flags) {
+        for (bool has_call : {false, true}) {
+          const std::string message =
+              std::string("{\"a\":") + (flags & 1 ? "true" : "false") +
+              ",\"d\":" + (flags & 4 ? "true" : "false") + "}";
+          const std::string call = std::string("{\"b\":") +
+                                   (flags & 2 ? "true" : "false") +
+                                   ",\"arguments\":1}";
+          // Request kwargs cannot spoof direct original-history operands.
+          for (const char *environment :
+               {"{}",
+                R"({"m":{"a":true,"d":true},"mi":999,"c":{"b":true},"ci":888})",
+                R"({"reject":true})"}) {
+            int64_t before = -17, before_mode = -19, after = -17,
+                    after_mode = -19;
+            std::string before_error, after_error;
+            const bool old_ok = old->SelectAdaptation(
+                environment, message, 3, call, 2, has_call, &before,
+                &before_mode, &before_error);
+            const bool new_ok = current->SelectAdaptation(
+                environment, message, 3, call, 2, has_call, &after, &after_mode,
+                &after_error);
+            EXPECT_EQ(new_ok, old_ok) << after_error;
+            EXPECT_EQ(after, before);
+            EXPECT_EQ(after_mode, before_mode);
+            if (!old_ok) {
+              EXPECT_EQ(after, -17);
+              EXPECT_EQ(after_mode, -19);
+              EXPECT_NE(before_error.find("required prelude"),
+                        std::string::npos);
+              EXPECT_NE(after_error.find("required prelude"),
+                        std::string::npos);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(TemplateSelectorTest, AdaptationCannotReturnParserStartupState) {
   constexpr std::string_view source = "{{ [1, 2] }}";
   Template ast;
