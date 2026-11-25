@@ -454,7 +454,7 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen3",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
+        required_operations = ["kScaledF16ProjectionV1", "kAttentionH128Gqa2V1"],
         unsupported = "Qwen3 requires ordinary greedy stages and matching generated capacities",
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",

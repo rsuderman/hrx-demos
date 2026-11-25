@@ -4,7 +4,10 @@ load("//build_tools:loom_merge.bzl", "loom_merge")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["attention.loom"])
+exports_files([
+    "attention.loom",
+    "attention_gqa2.loom",
+])
 
 filegroup(
     name = "implementation_sources",

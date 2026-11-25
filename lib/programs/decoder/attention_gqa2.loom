@@ -1,0 +1,21 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Operation eligibility for the separately loaded gfx11 GQA2 schedule.
+// Other groups and direct consumers retain the existing default implementation.
+template.decl @llm.decoder.attend_h128(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %qh: index, %kh$18: index) launch(%kh$19: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.h128_gqa2_rows(%rows: index, %kh: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.decoder.attend_h128> priority(20) @llm_decoder_attend_h128_gqa2(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [range(%rows, 1, 512), range(%qh, 1, 128), range(%kh, 1, 64)] {
+  %two = index.constant 2 : index
+  %twice_kh = index.mul %kh, %two : index
+  %gqa2 = index.cmp eq, %qh, %twice_kh : index
+  scf.if %gqa2 {
+    kernel.launch @llm.platform.attention.h128_gqa2_rows[%rows, %kh](%layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.decoder.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}

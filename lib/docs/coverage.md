@@ -50,6 +50,17 @@ component fixtures include that schedule separately. Its shared production
 numerical product retains the declaration and wrapper, with the implementation
 provided only by the selected platform product.
 
+Qwen3 also requires the separate gfx11 `attention_h128_implementation` product.
+Its operation-owned adapter selects the H128/global/ungated GQA2 schedule for
+exactly two query heads per KV head, with one wave per head and two heads per
+64-thread workgroup. The existing F32 query/output, F16 cache, scale order,
+causal descriptor and paged-cache contracts remain. Other head groups and raw
+consumers without the selected product keep the original H128 default; H64
+selection is unchanged. SOURCE/bytecode operation checks cover direct fallback,
+eligible selection, missing reachable bodies and strict production requirements.
+Independent numerical fixtures include full/tail rows, the shared-epoch active1
+case, nonzero origins, unequal physical pools, guards and append/reset state.
+
 Explicit Q4_K/Q6_K `_m128` and `_m256` providers share the
 [large-tile body](../platforms/amdgpu/gfx11/projection/scaled_f16_tiles.loom),
 the existing half-FMA codecs and the ordered F16 contraction motif. Their physical

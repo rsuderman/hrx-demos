@@ -1,0 +1,183 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Explicit prepared H128/GQA2 attention. Normal decoder routing is unchanged.
+// Each wave owns one head, with four consecutive F32 columns per lane.
+target.decl @llm.platform.attention.h128_gqa2.wave32
+
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
+
+func.decl @llm_attention_online_softmax_update(%m: f32, %s: f32, %a: f32, %score: f32, %v: f32) -> (f32, f32, f32)
+
+kernel.def target(@llm.platform.attention.h128_gqa2.wave32) export("llm.platform.attention.h128_gqa2_rows") @llm.platform.attention.h128_gqa2_rows(%rows0: index, %kvheads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %kvheads = index.assume %kvheads0 [range(%kvheads0, 1, 64)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%kvheads, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layers)] : index
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
+  %pool = index.assume %pool0 [range(%pool0, 0, 4194304), multiple_of(%pool0, 64)] : index
+  %rows0 = kernel.workgroup.count<y> : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %kh0 = kernel.workgroup.count<x> : index
+  %kh = index.assume %kh0 [range(%kh0, 1, 64)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %key_head0 = kernel.workgroup.id<x> : index
+  %key_head = index.assume %key_head0 [lt(%key_head0, %kh)] : index
+  %wave0 = kernel.subgroup.id : index
+  %wave = index.assume %wave0 [range(%wave0, 0, 1)] : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %h = index.constant 128 : index
+  %word = index.constant 4 : offset
+  %half = index.constant 2 : offset
+  %zero_offset = index.constant 0 : offset
+  %zero_f = scalar.constant 0.0 : f32
+  %qh = index.mul %kh, %two : index
+  %qwidth = index.mul %qh, %h : index
+  %kvwidth = index.mul %kh, %h : index
+  %head2 = index.mul %key_head, %two : index
+  %head = index.add %head2, %wave : index
+  %head_base = index.mul %head, %h : index
+  %kv_base = index.mul %key_head, %h : index
+  %lane_base = index.mul %lane, %four : index
+  %qrow_bytes = index.scale %qwidth, %word : index, offset -> offset
+  %qorigin = index.scale %row, %qrow_bytes : index, offset -> offset
+  %q = buffer.view %query[%qorigin] : buffer -> view<[%qwidth]xf32>
+  %out = buffer.view %output[%qorigin] : buffer -> view<[%qwidth]xf32>
+  %j0 = index.constant 0 : index
+  %c0_raw = index.add %lane_base, %j0 : index
+  %c0 = index.assume %c0_raw [range(%c0_raw, 0, 127)] : index
+  %qe0_raw = index.add %head_base, %c0 : index
+  %qe0 = index.assume %qe0_raw [lt(%qe0_raw, %qwidth)] : index
+  %ke0_raw = index.add %kv_base, %c0 : index
+  %ke0 = index.assume %ke0_raw [lt(%ke0_raw, %kvwidth)] : index
+  %j1 = index.constant 1 : index
+  %c1_raw = index.add %lane_base, %j1 : index
+  %c1 = index.assume %c1_raw [range(%c1_raw, 0, 127)] : index
+  %qe1_raw = index.add %head_base, %c1 : index
+  %qe1 = index.assume %qe1_raw [lt(%qe1_raw, %qwidth)] : index
+  %ke1_raw = index.add %kv_base, %c1 : index
+  %ke1 = index.assume %ke1_raw [lt(%ke1_raw, %kvwidth)] : index
+  %j2 = index.constant 2 : index
+  %c2_raw = index.add %lane_base, %j2 : index
+  %c2 = index.assume %c2_raw [range(%c2_raw, 0, 127)] : index
+  %qe2_raw = index.add %head_base, %c2 : index
+  %qe2 = index.assume %qe2_raw [lt(%qe2_raw, %qwidth)] : index
+  %ke2_raw = index.add %kv_base, %c2 : index
+  %ke2 = index.assume %ke2_raw [lt(%ke2_raw, %kvwidth)] : index
+  %j3 = index.constant 3 : index
+  %c3_raw = index.add %lane_base, %j3 : index
+  %c3 = index.assume %c3_raw [range(%c3_raw, 0, 127)] : index
+  %qe3_raw = index.add %head_base, %c3 : index
+  %qe3 = index.assume %qe3_raw [lt(%qe3_raw, %qwidth)] : index
+  %ke3_raw = index.add %kv_base, %c3 : index
+  %ke3 = index.assume %ke3_raw [lt(%ke3_raw, %kvwidth)] : index
+  %valid, %position0 = func.call @llm.decoder.position(%row, %rows, %capacity, %origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  scf.if %valid {
+    %position = index.assume %position0 [lt(%position0, %capacity)] : index
+    %end = index.add %position, %one : index
+    %pooled = index.cmp ne, %pool, %zero : index
+    %physical0 = scf.select %pooled, %pool, %capacity : index
+    %physical_capacity = index.assume %physical0 [range(%physical0, 1, 4194304)] : index
+    %row_bytes = index.scale %kvwidth, %half : index, offset -> offset
+    %stride = index.scale %physical_capacity, %row_bytes : index, offset -> offset
+    %kp = index.mul %layer, %two : index
+    %vp = index.add %kp, %one : index
+    %ka = index.scale %kp, %stride : index, offset -> offset
+    %va = index.scale %vp, %stride : index, offset -> offset
+    %ko = index.add %cache_base, %ka : offset
+    %vo = index.add %cache_base, %va : offset
+    %initial_max = scalar.constant -3.4028234663852886e+38 : f32
+    %q0 = view.load %q[%qe0] : view<[%qwidth]xf32> -> f32
+    %q1 = view.load %q[%qe1] : view<[%qwidth]xf32> -> f32
+    %q2 = view.load %q[%qe2] : view<[%qwidth]xf32> -> f32
+    %q3 = view.load %q[%qe3] : view<[%qwidth]xf32> -> f32
+    %fm, %fs, %fa0, %fa1, %fa2, %fa3 = scf.for %token = [%zero to %end step %one](%m = %initial_max : f32, %s = %zero_f : f32, %a0 = %zero_f : f32, %a1 = %zero_f : f32, %a2 = %zero_f : f32, %a3 = %zero_f : f32) -> (f32, f32, f32, f32, f32, f32) {
+      %logical = index.assume %token [lt(%token, %capacity)] : index
+      %p0 = scf.if %pooled -> (index) {
+        %p = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
+        scf.yield %p : index
+      } else {
+        scf.yield %logical : index
+      }
+      // Physical addresses are bounded by the selected pool, not logical C.
+      %p = index.assume %p0 [lt(%p0, %physical_capacity)] : index
+      %offset = index.scale %p, %row_bytes : index, offset -> offset
+      %kr = index.add %ko, %offset : offset
+      %vr = index.add %vo, %offset : offset
+      %keys = buffer.view %cache[%kr] : buffer -> view<[%kvwidth]xf16>
+      %values = buffer.view %cache[%vr] : buffer -> view<[%kvwidth]xf16>
+      %k16_0 = view.load %keys[%ke0] : view<[%kvwidth]xf16> -> f16
+      %v16_0 = view.load %values[%ke0] : view<[%kvwidth]xf16> -> f16
+      %k0 = scalar.extf %k16_0 : f16 to f32
+      %v0 = scalar.extf %v16_0 : f16 to f32
+      %qk0 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %q0, %k0 : f32
+      %dot0 = scalar.mulf<reassoc|nnan|ninf|nsz> %qk0, %scale : f32
+      %k16_1 = view.load %keys[%ke1] : view<[%kvwidth]xf16> -> f16
+      %v16_1 = view.load %values[%ke1] : view<[%kvwidth]xf16> -> f16
+      %k1 = scalar.extf %k16_1 : f16 to f32
+      %v1 = scalar.extf %v16_1 : f16 to f32
+      %qk1 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %q1, %k1 : f32
+      %dot1 = scalar.mulf<reassoc|nnan|ninf|nsz> %qk1, %scale : f32
+      %k16_2 = view.load %keys[%ke2] : view<[%kvwidth]xf16> -> f16
+      %v16_2 = view.load %values[%ke2] : view<[%kvwidth]xf16> -> f16
+      %k2 = scalar.extf %k16_2 : f16 to f32
+      %v2 = scalar.extf %v16_2 : f16 to f32
+      %qk2 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %q2, %k2 : f32
+      %dot2 = scalar.mulf<reassoc|nnan|ninf|nsz> %qk2, %scale : f32
+      %k16_3 = view.load %keys[%ke3] : view<[%kvwidth]xf16> -> f16
+      %v16_3 = view.load %values[%ke3] : view<[%kvwidth]xf16> -> f16
+      %k3 = scalar.extf %k16_3 : f16 to f32
+      %v3 = scalar.extf %v16_3 : f16 to f32
+      %qk3 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %q3, %k3 : f32
+      %dot3 = scalar.mulf<reassoc|nnan|ninf|nsz> %qk3, %scale : f32
+      %sum01 = scalar.addf %dot0, %dot1 : f32
+      %sum23 = scalar.addf %dot2, %dot3 : f32
+      %sum_local = scalar.addf %sum01, %sum23 : f32
+      %width = scalar.constant 32 : i32
+      %mask16 = scalar.constant 16 : i32
+      %peer16, %unused16 = kernel.subgroup.shuffle<xor> %sum_local, %mask16, %width : f32, i32, i32
+      %sum16 = scalar.addf %sum_local, %peer16 : f32
+      %mask8 = scalar.constant 8 : i32
+      %peer8, %unused8 = kernel.subgroup.shuffle<xor> %sum16, %mask8, %width : f32, i32, i32
+      %sum8 = scalar.addf %sum16, %peer8 : f32
+      %mask4 = scalar.constant 4 : i32
+      %peer4, %unused4 = kernel.subgroup.shuffle<xor> %sum8, %mask4, %width : f32, i32, i32
+      %sum4 = scalar.addf %sum8, %peer4 : f32
+      %mask2 = scalar.constant 2 : i32
+      %peer2, %unused2 = kernel.subgroup.shuffle<xor> %sum4, %mask2, %width : f32, i32, i32
+      %sum2 = scalar.addf %sum4, %peer2 : f32
+      %mask1 = scalar.constant 1 : i32
+      %peer1, %unused1 = kernel.subgroup.shuffle<xor> %sum2, %mask1, %width : f32, i32, i32
+      %sum1 = scalar.addf %sum2, %peer1 : f32
+      %nm0, %ns0, %na0 = func.call @llm_attention_online_softmax_update(%m, %s, %a0, %sum1, %v0) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+      %nm1, %ns1, %na1 = func.call @llm_attention_online_softmax_update(%m, %s, %a1, %sum1, %v1) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+      %nm2, %ns2, %na2 = func.call @llm_attention_online_softmax_update(%m, %s, %a2, %sum1, %v2) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+      %nm3, %ns3, %na3 = func.call @llm_attention_online_softmax_update(%m, %s, %a3, %sum1, %v3) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+      scf.yield %nm0, %ns0, %na0, %na1, %na2, %na3 : f32, f32, f32, f32, f32, f32
+    }
+    %result0 = scalar.divf<nnan|ninf|nsz|arcp> %fa0, %fs : f32
+    view.store %result0, %out[%qe0] : f32, view<[%qwidth]xf32>
+    %result1 = scalar.divf<nnan|ninf|nsz|arcp> %fa1, %fs : f32
+    view.store %result1, %out[%qe1] : f32, view<[%qwidth]xf32>
+    %result2 = scalar.divf<nnan|ninf|nsz|arcp> %fa2, %fs : f32
+    view.store %result2, %out[%qe2] : f32, view<[%qwidth]xf32>
+    %result3 = scalar.divf<nnan|ninf|nsz|arcp> %fa3, %fs : f32
+    view.store %result3, %out[%qe3] : f32, view<[%qwidth]xf32>
+  } else {
+    view.store %zero_f, %out[%qe0] : f32, view<[%qwidth]xf32>
+    view.store %zero_f, %out[%qe1] : f32, view<[%qwidth]xf32>
+    view.store %zero_f, %out[%qe2] : f32, view<[%qwidth]xf32>
+    view.store %zero_f, %out[%qe3] : f32, view<[%qwidth]xf32>
+  }
+  kernel.return
+}

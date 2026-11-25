@@ -267,3 +267,40 @@ genrule(
     256,
     4096,
 ]]
+
+# Explicit H128/GQA2 candidate; no production composition selects it.
+genrule(
+    name = "h128_wave32_fixtures",
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_wave32_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) $@",
+)
+
+[loom_merge(
+    name = "h128_wave32_module_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_wave32_fixtures",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "h128_wave32_" + form + "_test",
+    srcs = [":h128_wave32_module_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]

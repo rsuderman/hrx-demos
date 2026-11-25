@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "targets.loom",
+    "attention_h128_rows.loom",
     "attention_h256_schedule.loom",
     "attention_h256_config.loom",
 ])
@@ -37,3 +38,16 @@ loom_merge(
     name = "attention_h512_implementation",
     srcs = ["attention_h512.loom"],
 )
+
+# Operation adapter and hardware body form one selected implementation product.
+[loom_merge(
+    name = "attention_h128_implementation" + ("_text" if form == "text" else ""),
+    srcs = [
+        "attention_h128_rows.loom",
+        "//lib/programs/decoder:attention_gqa2.loom",
+    ],
+    output_format = form,
+) for form in [
+    "bc",
+    "text",
+]]

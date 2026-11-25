@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/architectures.h"
+#include "lib/loomify/platforms.h"
 #include "tools/model/testing/inkling2_fixture.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/configuration_fixture.h"
@@ -374,6 +376,30 @@ protected:
     s << "command.return\n}\n";
     return s.str();
   }
+  std::string H128Root(int rows, int qh, int kh) {
+    std::ostringstream s;
+    s << "template.decl @llm.decoder.attend_h128(%R:index,%Q:index,%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+      << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {\n"
+      << "%R = index.constant " << rows << " : index\n"
+      << "%Q = index.constant " << qh << " : index\n"
+      << "%K = index.constant " << kh << " : index\n"
+      << "%layer = index.constant 1 : index\n%layers = index.constant 2 : index\n"
+      << "%C = index.constant 4096 : index\n%P = index.constant 8192 : index\n"
+      << "%scale = scalar.constant 0.088388346135616302 : f32\n"
+      << "%cb = index.constant 1284 : offset\n%co = index.constant 12 : offset\n%mo = index.constant 2048 : offset\n"
+      << "template.apply<@llm.decoder.attend_h128>(%R,%Q,%K,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+      << "command.return\n}\n";
+    return s.str();
+  }
+  std::vector<std::string> H128Products(bool selected) {
+    std::vector<std::string> products{
+        Fragment("lib/architectures/qwen3", "implementation"),
+        Product("lib/platforms/amdgpu/gfx11/targets.loombc")};
+    if (selected)
+      products.push_back(Fragment("lib/platforms/amdgpu/gfx11",
+                                  "attention_h128_implementation"));
+    return products;
+  }
   std::string AttentionRoot(int rows, bool spans) {
     ConfigurationFacts facts;
     std::string error;
@@ -694,6 +720,89 @@ TEST_P(LinkedConfigTest, AttentionActualDenseAndSpanRequests) {
               std::string(spans ? "span-t" : "dense-t") + std::to_string(rows),
               rows == 17, {uint32_t((rows + 15) / 16), 8u, 1u});
     }
+}
+TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
+  const std::string generic = "kernel.launch @llm.decoder.attention_rows_h128[";
+  const std::string wave =
+      "kernel.launch @llm.platform.attention.h128_gqa2_rows[";
+  for (const int rows : {1, 128, 512})
+    for (const auto heads : {std::pair<int, int>{8, 8},
+                             {16, 8},
+                             {32, 8},
+                             {2, 1},
+                             {128, 64},
+                             {65, 65}})
+      for (const bool selected : {false, true}) {
+        SCOPED_TRACE(std::to_string(rows) + "/" + std::to_string(heads.first) +
+                     "/" + std::to_string(heads.second) +
+                     (selected ? "/selected" : "/raw"));
+        auto module = Link(H128Root(rows, heads.first, heads.second),
+                           H128Products(selected));
+        ASSERT_NE(module, nullptr);
+        const auto text = Text(module.get());
+        const bool gqa2 = selected && heads.first == 2 * heads.second;
+        EXPECT_NE(text.find(gqa2 ? wave : generic), std::string::npos);
+        EXPECT_EQ(text.find(gqa2 ? generic : wave), std::string::npos);
+        const auto launch = text.find("kernel.launch @");
+        ASSERT_NE(launch, std::string::npos);
+        EXPECT_EQ(text.find("kernel.launch @", launch + 1), std::string::npos);
+      }
+}
+TEST_P(LinkedConfigTest, H128SelectedProductRequiresItsConcreteBody) {
+  auto products = H128Products(false);
+  const auto adapter =
+      SaveVariant(Read(root / "lib/programs/decoder/attention_gqa2.loom"),
+                  "h128-adapter-only");
+  ASSERT_FALSE(adapter.empty());
+  products.push_back(adapter);
+  Link(H128Root(128, 16, 8), products, false,
+       "llm.platform.attention.h128_gqa2_rows");
+  // Strict native LINK validates the selected product declarations even when
+  // this geometry would use its generic branch. A partial product is invalid;
+  // raw consumers omit it altogether and retain the tested default above.
+  Link(H128Root(128, 32, 8), products, false,
+       "llm.platform.attention.h128_gqa2_rows");
+}
+TEST_P(LinkedConfigTest, H128ProductionRequirementRejectsMissingAndDuplicates) {
+  const auto *actual_arch = SelectArchitecture("qwen3");
+  const auto *actual_platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(actual_arch, nullptr);
+  ASSERT_NE(actual_platform, nullptr);
+  const auto operation = RequiredOperation::kAttentionH128Gqa2V1;
+  ASSERT_EQ(std::count(actual_arch->required_operations.begin(),
+                       actual_arch->required_operations.end(), operation),
+            1);
+  auto expect_failure = [&](const ArchitectureFiles &arch,
+                            const PlatformFiles &platform,
+                            const char *message) {
+    loomc_module_t *out = nullptr;
+    std::string error;
+    EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(),
+                                       root.string(), "", arch, platform, &out,
+                                       &error));
+    EXPECT_EQ(out, nullptr);
+    EXPECT_NE(error.find(message), std::string::npos) << error;
+  };
+  auto platform = *actual_platform;
+  platform.implementations.erase(
+      std::remove_if(platform.implementations.begin(),
+                     platform.implementations.end(),
+                     [&](const auto &v) { return v.operation == operation; }),
+      platform.implementations.end());
+  expect_failure(*actual_arch, platform,
+                 "missing platform operation implementation");
+  platform = *actual_platform;
+  const auto found = std::find_if(
+      platform.implementations.begin(), platform.implementations.end(),
+      [&](const auto &v) { return v.operation == operation; });
+  ASSERT_NE(found, platform.implementations.end());
+  const auto duplicate = *found;
+  platform.implementations.push_back(duplicate);
+  expect_failure(*actual_arch, platform,
+                 "duplicate platform operation implementation");
+  auto arch = *actual_arch;
+  arch.required_operations.push_back(operation);
+  expect_failure(arch, *actual_platform, "duplicate required operation");
 }
 TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
   ConfigurationFacts facts;

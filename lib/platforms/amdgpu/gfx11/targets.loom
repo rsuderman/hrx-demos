@@ -50,3 +50,5 @@ amdgpu.target<gfx11-generic> @llm.platform.experts.wave32 {subgroup_size = 32}
 amdgpu.target<gfx11-generic> @llm.platform.projection.q1_0.wave32 {subgroup_size = 32}
 
 amdgpu.target<gfx11-generic> @llm.platform.attention.h512_prefill.wave32 {subgroup_size = 32}
+
+amdgpu.target<gfx11-generic> @llm.platform.attention.h128_gqa2.wave32 {subgroup_size = 32}
