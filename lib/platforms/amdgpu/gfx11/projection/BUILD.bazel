@@ -49,6 +49,7 @@ filegroup(
     name = "q8_sources",
     srcs = [
         "q8.loom",
+        "scaled_f16.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
     ],
 )

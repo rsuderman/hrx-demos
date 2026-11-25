@@ -211,125 +211,130 @@ kernel.def @staging.check(%K:index,%stride:offset) {
                             f"      check.expect.bitwise actual(%hole{start}) expected(%hole{start}):tensor<{size}xf32>"
                         )
             if tag == 8 and width == 2304:
-                dense_name = "dense_q8_k2304_r128_n63"
-                dense_rows, active = 128, 63
-                dense_input = [
-                    (math.nan if r >= active else ((c + r) % 7 - 3) / 4)
-                    for r in range(dense_rows)
-                    for c in range(width)
-                ]
-                dense_inverses = [
-                    float(2 ** (r % 3)) if r < active else 0.0
-                    for r in range(dense_rows)
-                ]
-                dense_metadata = [
-                    v
-                    for inverse in dense_inverses
-                    for v in (1 / inverse if inverse else 0.0, inverse)
-                ]
-                dense_expected = []
-                for r in range(dense_rows):
-                    for column in range(columns):
-                        value = 0.0
-                        if r < active:
-                            w = reference_weights[column]
-                            value = h.F(
-                                math.fsum(
-                                    dense_input[r * width + c] * w[c]
-                                    for c in range(width)
-                                )
-                                * dense_inverses[r]
-                            )
-                        dense_expected.append(value)
-                dense_data = {
-                    "count": packed([active, 0, 0], "i"),
-                    "input": packed(dense_input, "e"),
-                    "scales": packed(dense_metadata, "f"),
-                    "weight": bytes(wire[: len(wire) // 4]),
-                    "reference": packed(dense_expected, "f"),
-                }
-                for key, blob in dense_data.items():
-                    raw.blob_initializer(out, dense_name + "." + key, [(0, blob)])
-                dense_args = ["count", "input", "scales", "weight", "output"]
-                out.func(dense_name + ".init", dense_args)
-                for key in dense_args[:-1]:
-                    out.add(f"  func.call @{dense_name}.{key}(%{key}):(buffer)")
-                out.end()
-                out.func(dense_name + ".expected", dense_args)
-                out.add(f"  func.call @{dense_name}.reference(%output):(buffer)")
-                out.end()
-                out.command(
-                    dense_name + ".actual",
-                    dense_args,
-                    f"""  %R=index.constant {dense_rows}:index
-  %K=index.constant {width}:index
-  %N=index.constant {columns}:index
-  kernel.launch @llm.platform.q8_scaled_f16_store[%R,%K,%N](%R,%K,%N,%count,%input,%scales,%weight,%output):[index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)""",
-                )
-                checks = h.Emit()
-                checks.lines = []
-                checks.scenario(
-                    dense_name,
-                    [(key, len(dense_data[key]), "i8", 99) for key in dense_args[:-1]]
-                    + [("output", dense_rows * columns, "f32", -13.0)],
-                    ["output"],
-                    approx={"output": (1e-5, 1e-5)},
-                )
-                for line in checks.lines:
-                    if line.startswith("    check.compare<"):
-                        out.add(
-                            f"    %inactive=check.tensor.view %output offset({4*active*columns}):tensor<{dense_rows*columns}xf32> -> tensor<{(dense_rows-active)*columns}xf32>"
-                        )
-                    out.lines.append(line)
-                    if "check.expect.approximate actual(%output)" in line:
-                        out.add(
-                            f"      check.expect.bitwise actual(%inactive) expected(%inactive):tensor<{(dense_rows-active)*columns}xf32>"
-                        )
-                adapter = dense_name + "_adapter"
-                full_input = [
-                    v * dense_inverses[i // width] for i, v in enumerate(dense_input)
-                ]
-                raw.blob_initializer(
-                    out, adapter + ".input", [(0, packed(full_input, "f"))]
-                )
-                out.func(adapter + ".init", dense_args)
-                for key in dense_args[:-1]:
-                    source_name = adapter if key == "input" else dense_name
-                    out.add(f"  func.call @{source_name}.{key}(%{key}):(buffer)")
-                out.end()
-                out.func(adapter + ".expected", dense_args)
-                out.add(f"  func.call @{dense_name}.reference(%output):(buffer)")
-                out.end()
-                out.command(
-                    adapter + ".actual",
-                    dense_args,
-                    f"""  %T=index.constant {dense_rows}:index
-  %K=index.constant {width}:index
-  %N=index.constant {columns}:index
-  %B=index.constant {len(dense_data['weight'])}:index
-  %o=index.constant 0:offset
-  %w=buffer.view %weight[%o]:buffer -> view<[%B]xi8>
-  template.apply<@llm.projection.q8_matrix>(%T,%K,%N,%B,%count,%input,%w,%output):(index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)""",
-                )
-                out.scenario(
-                    adapter,
-                    [
-                        (
-                            key,
-                            (
-                                len(full_input) * 4
-                                if key == "input"
-                                else len(dense_data[key])
-                            ),
-                            "i8",
-                            99,
-                        )
-                        for key in dense_args[:-1]
+                for dense_active in (0, 63, 65):
+                    dense_name = f"dense_q8_k2304_r128_n{dense_active}"
+                    dense_rows, active = 128, dense_active
+                    dense_input = [
+                        (math.nan if r >= active else ((c + r) % 7 - 3) / 4)
+                        for r in range(dense_rows)
+                        for c in range(width)
                     ]
-                    + [("output", dense_rows * columns, "f32", -13.0)],
-                    ["output"],
-                    approx={"output": (1e-5, 1e-5)},
-                )
+                    dense_inverses = [
+                        float(2 ** (r % 3)) if r < active else 0.0
+                        for r in range(dense_rows)
+                    ]
+                    dense_metadata = [
+                        v
+                        for inverse in dense_inverses
+                        for v in (1 / inverse if inverse else 0.0, inverse)
+                    ]
+                    dense_expected = []
+                    for r in range(dense_rows):
+                        for column in range(columns):
+                            value = 0.0
+                            if r < active:
+                                w = reference_weights[column]
+                                value = h.F(
+                                    math.fsum(
+                                        dense_input[r * width + c] * w[c]
+                                        for c in range(width)
+                                    )
+                                    * dense_inverses[r]
+                                )
+                            dense_expected.append(value)
+                    dense_data = {
+                        "count": packed([active, 0, 0], "i"),
+                        "input": packed(dense_input, "e"),
+                        "scales": packed(dense_metadata, "f"),
+                        "weight": bytes(wire[: len(wire) // 4]),
+                        "reference": packed(dense_expected, "f"),
+                    }
+                    for key, blob in dense_data.items():
+                        raw.blob_initializer(out, dense_name + "." + key, [(0, blob)])
+                    dense_args = ["count", "input", "scales", "weight", "output"]
+                    out.func(dense_name + ".init", dense_args)
+                    for key in dense_args[:-1]:
+                        out.add(f"  func.call @{dense_name}.{key}(%{key}):(buffer)")
+                    out.end()
+                    out.func(dense_name + ".expected", dense_args)
+                    out.add(f"  func.call @{dense_name}.reference(%output):(buffer)")
+                    out.end()
+                    out.command(
+                        dense_name + ".actual",
+                        dense_args,
+                        f"""  %R=index.constant {dense_rows}:index
+      %K=index.constant {width}:index
+      %N=index.constant {columns}:index
+      kernel.launch @llm.platform.q8_scaled_f16_store[%R,%K,%N](%R,%K,%N,%count,%input,%scales,%weight,%output):[index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)""",
+                    )
+                    checks = h.Emit()
+                    checks.lines = []
+                    checks.scenario(
+                        dense_name,
+                        [
+                            (key, len(dense_data[key]), "i8", 99)
+                            for key in dense_args[:-1]
+                        ]
+                        + [("output", dense_rows * columns, "f32", -13.0)],
+                        ["output"],
+                        approx={"output": (1e-5, 1e-5)},
+                    )
+                    for line in checks.lines:
+                        if line.startswith("    check.compare<"):
+                            out.add(
+                                f"    %inactive=check.tensor.view %output offset({4*active*columns}):tensor<{dense_rows*columns}xf32> -> tensor<{(dense_rows-active)*columns}xf32>"
+                            )
+                        out.lines.append(line)
+                        if "check.expect.approximate actual(%output)" in line:
+                            out.add(
+                                f"      check.expect.bitwise actual(%inactive) expected(%inactive):tensor<{(dense_rows-active)*columns}xf32>"
+                            )
+                    adapter = dense_name + "_adapter"
+                    full_input = [
+                        v * dense_inverses[i // width]
+                        for i, v in enumerate(dense_input)
+                    ]
+                    raw.blob_initializer(
+                        out, adapter + ".input", [(0, packed(full_input, "f"))]
+                    )
+                    out.func(adapter + ".init", dense_args)
+                    for key in dense_args[:-1]:
+                        source_name = adapter if key == "input" else dense_name
+                        out.add(f"  func.call @{source_name}.{key}(%{key}):(buffer)")
+                    out.end()
+                    out.func(adapter + ".expected", dense_args)
+                    out.add(f"  func.call @{dense_name}.reference(%output):(buffer)")
+                    out.end()
+                    out.command(
+                        adapter + ".actual",
+                        dense_args,
+                        f"""  %T=index.constant {dense_rows}:index
+      %K=index.constant {width}:index
+      %N=index.constant {columns}:index
+      %B=index.constant {len(dense_data['weight'])}:index
+      %o=index.constant 0:offset
+      %w=buffer.view %weight[%o]:buffer -> view<[%B]xi8>
+      template.apply<@llm.projection.q8_matrix>(%T,%K,%N,%B,%count,%input,%w,%output):(index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)""",
+                    )
+                    out.scenario(
+                        adapter,
+                        [
+                            (
+                                key,
+                                (
+                                    len(full_input) * 4
+                                    if key == "input"
+                                    else len(dense_data[key])
+                                ),
+                                "i8",
+                                99,
+                            )
+                            for key in dense_args[:-1]
+                        ]
+                        + [("output", dense_rows * columns, "f32", -13.0)],
+                        ["output"],
+                        approx={"output": (1e-5, 1e-5)},
+                    )
     Path(sys.argv[-1]).write_text("".join(out.lines))
 
 

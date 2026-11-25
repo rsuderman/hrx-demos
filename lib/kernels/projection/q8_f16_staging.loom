@@ -10,3 +10,18 @@ func.def public inline @ggml.q8_0.f16_values16(%weight: buffer, %row_origin: off
   %half_values = vector.mulf %float_codes, %scales : vector<16xf16>
   func.return %half_values : vector<16xf16>
 }
+
+// The shared full-K traversal groups eight physical Q8_0 blocks per K256.
+template.decl @ggml.qk.f16_block_bytes(%tag: index) -> (offset)
+
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@ggml.qk.f16_block_bytes> device @ggml_q8_f16_block_bytes(%tag: index) -> (offset) where [eq(%tag, 8)] {
+  %bytes = index.constant 272 : offset
+  template.return %bytes : offset
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_q8_f16_fragment(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 8)] {
+  %fragment = func.call @ggml.q8_0.f16_values16(%weight, %row_origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+  template.return %fragment : vector<16xf16>
+}
