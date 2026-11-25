@@ -1590,73 +1590,62 @@ private:
     }
   }
   template <typename Yes, typename No>
-  std::string SelectPredicate(const std::string &condition, State &state,
-                              Yes yes_fn, No no_fn) {
-    const auto result = Fresh();
-    std::vector<std::string> outputs{result}, types{"i1"};
+  void SelectBranches(const std::string &condition, State &state,
+                      std::vector<std::string> outputs,
+                      const std::vector<std::string> &value_types, Yes yes_fn,
+                      No no_fn) {
     State yes = state, no = state;
-    std::string a, b;
+    std::vector<std::string> a, b;
     const auto yes_body = CaptureBranch([&] { a = yes_fn(yes); });
     const auto no_body = CaptureBranch([&] { b = no_fn(no); });
     const auto changed = ChangedNamespaces(state, yes, no);
+    auto types = value_types;
     auto merged =
         NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
+    const auto emit_arm = [&](const std::string &body, const State &branch,
+                              std::vector<std::string> values) {
+      body_ << body;
+      auto arm_types = value_types;
+      NamespaceValues(NamespaceSubset(branch, changed), &values, &arm_types);
+      Line("scf.yield " + Join(values) + " : " + Join(arm_types));
+    };
     Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
          ") {");
     ++indent_;
-    body_ << yes_body;
-    std::vector<std::string> av{a}, at{"i1"};
-    NamespaceValues(NamespaceSubset(yes, changed), &av, &at);
-    Line("scf.yield " + Join(av) + " : " + Join(at));
+    emit_arm(yes_body, yes, std::move(a));
     --indent_;
     Line("} else {");
     ++indent_;
-    body_ << no_body;
-    std::vector<std::string> bv{b}, bt{"i1"};
-    NamespaceValues(NamespaceSubset(no, changed), &bv, &bt);
-    Line("scf.yield " + Join(bv) + " : " + Join(bt));
+    emit_arm(no_body, no, std::move(b));
     --indent_;
     Line("}");
     MergeNamespaces(state, std::move(merged), yes, no);
+  }
+  template <typename Yes, typename No>
+  std::string SelectPredicate(const std::string &condition, State &state,
+                              Yes yes_fn, No no_fn) {
+    const auto result = Fresh();
+    SelectBranches(
+        condition, state, {result}, {"i1"},
+        [&](State &yes) { return std::vector<std::string>{yes_fn(yes)}; },
+        [&](State &no) { return std::vector<std::string>{no_fn(no)}; });
     return result;
   }
   template <typename Yes, typename No>
   Value SelectValue(const std::string &condition, State &state, Yes yes_fn,
                     No no_fn) {
     Value result{Fresh(), Fresh()};
-    std::vector<std::string> outputs{result.data, result.kind},
-        types{"buffer", "i64"};
-    State yes = state, no = state;
     Value a, b;
-    std::string a_data, b_data;
-    const auto yes_body = CaptureBranch([&] {
-      a = yes_fn(yes);
-      a_data = Data(a);
-    });
-    const auto no_body = CaptureBranch([&] {
-      b = no_fn(no);
-      b_data = Data(b);
-    });
-    const auto changed = ChangedNamespaces(state, yes, no);
-    auto merged =
-        NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-    Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
-         ") {");
-    ++indent_;
-    body_ << yes_body;
-    std::vector<std::string> av{a_data, a.kind}, at{"buffer", "i64"};
-    NamespaceValues(NamespaceSubset(yes, changed), &av, &at);
-    Line("scf.yield " + Join(av) + " : " + Join(at));
-    --indent_;
-    Line("} else {");
-    ++indent_;
-    body_ << no_body;
-    std::vector<std::string> bv{b_data, b.kind}, bt{"buffer", "i64"};
-    NamespaceValues(NamespaceSubset(no, changed), &bv, &bt);
-    Line("scf.yield " + Join(bv) + " : " + Join(bt));
-    --indent_;
-    Line("}");
-    MergeNamespaces(state, std::move(merged), yes, no);
+    SelectBranches(
+        condition, state, {result.data, result.kind}, {"buffer", "i64"},
+        [&](State &yes) {
+          a = yes_fn(yes);
+          return std::vector<std::string>{Data(a), a.kind};
+        },
+        [&](State &no) {
+          b = no_fn(no);
+          return std::vector<std::string>{Data(b), b.kind};
+        });
     result.known = MergeKind(a, b);
     result.tuple_data = a.tuple_data || b.tuple_data;
     return result;
