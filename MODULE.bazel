@@ -9,7 +9,7 @@ module(
 bazel_dep(name = "hrx", version = "0.0.0", repo_name = "hrx_system")
 git_override(
     module_name = "hrx",
-    commit = "e2c41a720363911c04606ce0f4417e2d55630352",
+    commit = "5fbb30ba847ffadf872e3f2fe527ad4f36f69180",
     remote = "https://github.com/ROCm/hrx-system.git",
 )
 
