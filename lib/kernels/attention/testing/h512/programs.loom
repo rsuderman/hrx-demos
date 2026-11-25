@@ -83,6 +83,63 @@ func.def public @h512.fixture_cache(%H: index, %KH: index, %M: index, %P: index,
   func.return
 }
 
+// Skewed partition maxima and values expose producer/statistic ABI mistakes.
+// This is independent test input construction; no production partials are used.
+func.def public @h512.fixture_shifted_cache(%visible: index, %H: index, %KH: index, %M: index, %P: index, %pages: index, %position: index, %paged: i1, %cache: buffer, %map: buffer) {
+  func.call @h512.fixture_cache(%H, %KH, %M, %P, %pages, %position, %paged, %cache, %map) : (index, index, index, index, index, index, i1, buffer, buffer)
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %sixty_four = index.constant 64 : index
+  %half = index.constant 2 : offset
+  %stride = index.scale %M, %half : index, offset -> offset
+  %plane = index.scale %P, %stride : index, offset -> offset
+  %ko = index.constant 64 : offset
+  %vo = index.add %ko, %plane : offset
+  %keys = buffer.view %cache[%ko] : buffer -> view<[%P]x[%M]xf16>
+  %values = buffer.view %cache[%vo] : buffer -> view<[%P]x[%M]xf16>
+  %prior_page = index.sub %pages, %one : index
+  %last_lane = index.sub %H, %one : index
+  %width = index.div %visible, %four : index
+  %eight = scalar.constant 8.0 : f32
+  %twelve = scalar.constant 12.0 : f32
+  scf.for %physical = [%zero to %P step %one] {
+    %page = index.div %physical, %sixty_four : index
+    %within = index.rem %physical, %sixty_four : index
+    %prior = index.add %page, %prior_page : index
+    %logical_page = index.rem %prior, %pages : index
+    %begin = index.mul %logical_page, %sixty_four : index
+    %permuted = index.add %begin, %within : index
+    %logical = scf.select %paged, %permuted, %physical : index
+    %active = index.cmp ult, %logical, %visible : index
+    scf.if %active {
+      %part = index.div %logical, %width : index
+      %part32 = index.cast %part : index to i32
+      %part_f = scalar.uitofp %part32 : i32 to f32
+      %value_shift = scalar.mulf %part_f, %eight : f32
+      %key_shift = scalar.subf %value_shift, %twelve : f32
+      scf.for %head = [%zero to %KH step %one] {
+        %head_base = index.mul %head, %H : index
+        %last = index.add %head_base, %last_lane : index
+        %key16 = view.load %keys[%physical, %last] : view<[%P]x[%M]xf16> -> f16
+        %key = scalar.extf %key16 : f16 to f32
+        %shifted_key = scalar.addf %key, %key_shift : f32
+        %shifted_key16 = scalar.fptrunc %shifted_key : f32 to f16
+        view.store %shifted_key16, %keys[%physical, %last] : f16, view<[%P]x[%M]xf16>
+        scf.for %lane = [%zero to %H step %one] {
+          %column = index.add %head_base, %lane : index
+          %value16 = view.load %values[%physical, %column] : view<[%P]x[%M]xf16> -> f16
+          %value = scalar.extf %value16 : f16 to f32
+          %shifted_value = scalar.addf %value, %value_shift : f32
+          %shifted_value16 = scalar.fptrunc %shifted_value : f32 to f16
+          view.store %shifted_value16, %values[%physical, %column] : f16, view<[%P]x[%M]xf16>
+        }
+      }
+    }
+  }
+  func.return
+}
+
 func.decl @llm.decoder.position(%row: index, %C: index, %capacity: index, %origin: offset, %control: buffer) -> (i1, index)
 
 func.decl @llm.attention.unweighted_head_rms(%raw: f32, %divisor: f32, %epsilon: f32) -> (f32)

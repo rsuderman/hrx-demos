@@ -162,7 +162,19 @@ PROFILES = (
 )
 
 
-def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
+def attention(
+    h,
+    raw,
+    destination,
+    profile,
+    C,
+    sink_mode=False,
+    sink_head=128,
+    visible_keys=None,
+    split_compare=False,
+    shifted=False,
+    edges=False,
+):
     H, QH, KH, M, window = (
         (
             (
@@ -178,8 +190,11 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
         if sink_mode
         else PROFILES[profile]
     )
-    P = capacity = 1088
-    pages = 17
+    if visible_keys is not None:
+        assert not sink_mode and H == 512 and C == 128
+        assert visible_keys in (511, 512, 513, 1024, 2048)
+    P = capacity = 4096 if visible_keys is not None else 1088
+    pages = P // 64
     stride = 2 * M
     ko = 64
     vo = ko + P * stride
@@ -189,6 +204,14 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
     o.add(
         "func.decl @h512.fixture_cache(%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
     )
+    if shifted:
+        o.add(
+            "func.decl @h512.fixture_shifted_cache(%visible:index,%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
+        )
+    if split_compare:
+        o.add(
+            "template.decl @llm.attention.padded_split_h512(%C:index,%H:index,%QH:index,%KH:index,%M:index,%capacity:index,%pool:index,%map_count:index,%cache_bytes:index,%key_origin:index,%value_origin:index,%control:view<5xi32>,%map:view<[%map_count]xi32>,%query:view<[%C]x[%QH]x[%H]xf32>,%cache:view<[%cache_bytes]xi8>,%output:view<[%C]x[%QH]x[%H]xf32>)"
+        )
     if not sink_mode:
         o.add(
             f"kernel.decl @llm.attention.attend_padded_h{H}(%C:index,%heads:index) launch(%C:index,%heads:index,%KH:index,%capacity:index,%window:index,%pool:index,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
@@ -222,14 +245,25 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
             if C == 1
             else [(C, window - C // 2)]
         )
+    if visible_keys is not None:
+        # Match the actual model's baked capacity and launched rows. These
+        # values change the visible prefix, not the allocation geometry.
+        cases = [(1, visible_keys - 1)]
+    if edges:
+        cases = [(0, 2047), (-1, 2047), (129, 2047), (1, -1), (1, 4096), (2, 2047)]
     for A, position in cases:
         valid = (
             max(0, min(A, C, capacity - position))
             if 0 <= A <= C and 0 <= position < capacity
             else 0
         )
-        for paged in (False, True):
+        for paged, split in (
+            (p, s)
+            for p in (False, True)
+            for s in ((False, True) if split_compare else (False,))
+        ):
             name = f'{"sink" if sink_mode else "attention"}_g{profile}_c{C}_a{valid}_count{A if A>=0 else "negative"}_p{position if position>=0 else "negative"}_paged{int(paged)}'
+            name += ("_shifted" if shifted else "") + ("_split" if split else "")
             query = [0.0] * (C * QH * H)
             expected = [0.0] * (C * QH * H)
             for row in range(C):
@@ -250,7 +284,15 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
                     # Scalar F64 softmax over independently stated fixed F16
                     # inputs. No production traversal/reduction helper is read.
                     keys = [
-                        h.H((token % 7 - 3) / 16 + kh / 32)
+                        h.H(
+                            (token % 7 - 3) / 16
+                            + kh / 32
+                            + (
+                                8 * (token // (visible_keys // 4)) - 12
+                                if shifted
+                                else 0
+                            )
+                        )
                         for token in range(start, pos + 1)
                     ]
                     scores = [h.F(h.F(q * key) * scale) for key in keys]
@@ -271,6 +313,7 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
                                 + (token % 13) / 32
                                 + kh / 4
                                 + lane / 16
+                                + (8 * (token // (visible_keys // 4)) if shifted else 0)
                             )
                             for token in range(start, pos + 1)
                         ]
@@ -280,10 +323,44 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
                                 / total
                             )
                         )
+                        if shifted and lane == 0:
+                            # Independent mutation witnesses: an otherwise correct
+                            # merge must not hide missing/wrong partial maxima.
+                            width = visible_keys // 4
+                            states = []
+                            for part in range(4):
+                                ps = scores[part * width : (part + 1) * width]
+                                pv = values[part * width : (part + 1) * width]
+                                pm = max(ps)
+                                pw = [math.exp(s - pm) for s in ps]
+                                states.append(
+                                    (
+                                        pm,
+                                        math.fsum(pw),
+                                        math.fsum(w * v for w, v in zip(pw, pv)),
+                                    )
+                                )
+                            wrong_equal = math.fsum(s[2] for s in states) / math.fsum(
+                                s[1] for s in states
+                            )
+                            reversed_weights = [
+                                math.exp(s[0] - maximum) for s in reversed(states)
+                            ]
+                            wrong_wired = math.fsum(
+                                w * s[2] for w, s in zip(reversed_weights, states)
+                            ) / math.fsum(
+                                w * s[1] for w, s in zip(reversed_weights, states)
+                            )
+                            bound = 2e-5 + 2e-5 * abs(components[-1])
+                            assert abs(wrong_equal - components[-1]) > bound
+                            assert abs(wrong_wired - components[-1]) > bound
                     for lane in range(H):
                         expected[(row * QH + head) * H + lane] = components[lane % 11]
-            copy(h, raw, o, name + ".init_query", packed(query))
-            copy(h, raw, o, name + ".expected_output", packed(expected))
+            # Decode witnesses retain full guarded C128 storage and assertions;
+            # only the active row needs a constant initializer payload.
+            initialized = valid * QH * H if visible_keys is not None else len(query)
+            copy(h, raw, o, name + ".init_query", packed(query[:initialized]))
+            copy(h, raw, o, name + ".expected_output", packed(expected[:initialized]))
             if sink_mode:
                 copy(
                     h,
@@ -303,6 +380,14 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
             o.view("control", 5, "i32")
             for j, value in enumerate([A, position, 31, 37, 41]):
                 o.put("control", j, value, 5, "i32")
+            cache_init = (
+                "h512.fixture_shifted_cache" if shifted else "h512.fixture_cache"
+            )
+            extra = (
+                f"  %visible = index.constant {visible_keys} : index\n"
+                if shifted
+                else ""
+            )
             o.add(
                 f"""  %H = index.constant {H} : index
   %KH = index.constant {KH} : index
@@ -311,10 +396,12 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
   %pages = index.constant {pages} : index
   %position = index.constant {max(position,0)} : index
   %paged = scalar.constant {str(paged).lower()} : i1
-  func.call @h512.fixture_cache(%H,%KH,%M,%P,%pages,%position,%paged,%cache,%map) : (index,index,index,index,index,index,i1,buffer,buffer)"""
+{extra}  func.call @{cache_init}({"%visible," if shifted else ""}%H,%KH,%M,%P,%pages,%position,%paged,%cache,%map) : ({"index," if shifted else ""}index,index,index,index,index,index,i1,buffer,buffer)"""
             )
             o.end()
             o.func(name + ".expected", args)
+            if visible_keys is not None:
+                o.zero("output", C * QH * H)
             o.add(f"  func.call @{name}.expected_output(%output) : (buffer)")
             o.end()
             body = f"""  %C = index.constant {C} : index
@@ -328,6 +415,23 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
   %vo = index.constant {vo} : offset
   %origin = index.constant 0 : offset
   kernel.launch @llm.attention.attend_padded_h{H}[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%control,%map,%query,%cache,%output) : [index,index](index,index,index,index,index,index,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"""
+            if split:
+                before, _ = body.split("  kernel.launch", 1)
+                body = (
+                    before
+                    + f"""  %H = index.constant {H} : index
+  %M = index.constant {M} : index
+  %pages = index.constant {pages} : index
+  %bytes = index.constant {cachebytes} : index
+  %ki = index.constant {ko} : index
+  %vi = index.constant {vo} : index
+  %cv = buffer.view %control[%origin] : buffer -> view<5xi32>
+  %mv = buffer.view %map[%origin] : buffer -> view<{pages}xi32>
+  %qv = buffer.view %query[%origin] : buffer -> view<{C}x{QH}x{H}xf32>
+  %cachev = buffer.view %cache[%origin] : buffer -> view<{cachebytes}xi8>
+  %ov = buffer.view %output[%origin] : buffer -> view<{C}x{QH}x{H}xf32>
+  template.apply<@llm.attention.padded_split_h512>(%C,%H,%QH,%KH,%M,%capacity,%pool,%pages,%bytes,%ki,%vi,%cv,%mv,%qv,%cachev,%ov) : (index,index,index,index,index,index,index,index,index,index,index,view<5xi32>,view<{pages}xi32>,view<{C}x{QH}x{H}xf32>,view<{cachebytes}xi8>,view<{C}x{QH}x{H}xf32>)"""
+                )
             if sink_mode:
                 before, _ = body.split("  kernel.launch", 1)
                 body = (
@@ -338,7 +442,7 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
             fill = struct.unpack("<i", struct.pack("<2e", -777.0, -777.0))[0]
             tensors = [
                 ("control", 5, "i32", 99),
-                ("query", C * QH * H, "f32", "0.0"),
+                ("query", C * QH * H, "f32", "99.0" if visible_keys else "0.0"),
                 ("cache", cachebytes // 4, "i32", fill),
                 ("map", pages, "i32", 99),
                 ("output", C * QH * H, "f32", "99.0"),
@@ -352,6 +456,9 @@ def attention(h, raw, destination, profile, C, sink_mode=False, sink_head=128):
                 approx={"output": (2e-5, 2e-5)},
                 repeat=3 if C == 17 else 1,
             )
+            if visible_keys is not None:
+                o.add(f"check.benchmark<@{name}> @bench_{name}")
+                o.add(f"check.benchmark<@{name}> @bench_{name}_control")
     Path(destination).write_text("".join(o.lines))
 
 
@@ -654,6 +761,392 @@ def publication(h, raw, destination, profile, C):
     Path(destination).write_text("".join(o.lines))
 
 
+def split_replay(h, raw, destination):
+    """Reuse actual provider scratch/output across changing eligibility and Q."""
+    C, QH, KH, H, M, P = 128, 16, 2, 512, 2048, 4096
+    words, partial_words = C * QH * H, QH * 4 * (H + 2)
+    zero_flags = 4 * C * QH
+    flags_words = zero_flags + 2 * partial_words
+    stride, ko = M * 2, 64
+    vo = ko + P * stride
+    cachebytes = vo + P * stride + 16
+    args = [
+        "control",
+        "query",
+        "cache",
+        "map",
+        "parts",
+        "saved_parts",
+        "flags",
+        "output",
+        "first",
+        "fallback",
+        "invalid",
+    ]
+    o = h.Emit()
+    o.add(
+        "func.decl @h512.fixture_cache(%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
+    )
+    o.add(
+        "kernel.decl @llm.attention.attend_padded_split4_h512(%C:index,%heads:index) launch(%C:index,%heads:index,%kh:index,%capacity:index,%window:index,%pool:index,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%partials:buffer,%output:buffer)"
+    )
+    o.add(
+        "kernel.decl @llm.attention.merge_padded_split4_h512(%heads:index) launch(%C:index,%heads:index,%capacity:index,%window:index,%co:offset,%oo:offset,%control:buffer,%partials:buffer,%output:buffer)"
+    )
+    o.add(f"""kernel.def @h512.replay_control() {{
+  %one=index.constant 1:index
+  %heads=index.constant 16:index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%heads,%one,%one):index
+}} launch(%count:i32,%position:i32,%q:f32,%control:buffer,%query:buffer) {{
+  %origin=index.constant 0:offset
+  %zero=index.constant 0:index
+  %lane=kernel.workitem.id<x>:index
+  %head=index.assume %lane [range(%lane,0,15)]:index
+  %cv=buffer.view %control[%origin]:buffer -> view<5xi32>
+  %qv=buffer.view %query[%origin]:buffer -> view<16x512xf32>
+  view.store %q,%qv[%head,511]:f32,view<16x512xf32>
+  %leader=index.cmp eq,%head,%zero:index
+  scf.if %leader {{
+    view.store %count,%cv[0]:i32,view<5xi32>
+    view.store %position,%cv[1]:i32,view<5xi32>
+  }}
+  kernel.return
+}}
+kernel.def @h512.replay_copy(%words:index) {{
+  %step=index.constant 256:index
+  %tail=index.constant 255:index
+  %padded=index.add %words,%tail:index
+  %groups=index.div %padded,%step:index
+  %one=index.constant 1:index
+  kernel.launch.config workgroups(%groups,%one,%one) workgroup_size(%step,%one,%one):index
+}} launch(%words:index,%source:buffer,%target:buffer) {{
+  %group=kernel.workgroup.id<x>:index
+  %lane=kernel.workitem.id<x>:index
+  %step=index.constant 256:index
+  %base=index.mul %group,%step:index
+  %i=index.add %base,%lane:index
+  %valid=index.cmp ult,%i,%words:index
+  scf.if %valid {{
+    %origin=index.constant 0:offset
+    %src=buffer.view %source[%origin]:buffer -> view<[%words]xf32>
+    %dst=buffer.view %target[%origin]:buffer -> view<[%words]xf32>
+    %v=view.load %src[%i]:view<[%words]xf32> -> f32
+    view.store %v,%dst[%i]:f32,view<[%words]xf32>
+  }}
+  kernel.return
+}}
+kernel.def @h512.replay_zeros() {{
+  %heads=index.constant 16:index
+  %rows=index.constant 128:index
+  %threads=index.constant 512:index
+  %one=index.constant 1:index
+  kernel.launch.config workgroups(%heads,%rows,%one) workgroup_size(%threads,%one,%one):index
+}} launch(%active:index,%offset:index,%output:buffer,%flags:buffer) {{
+  %row=kernel.workgroup.id<y>:index
+  %head=kernel.workgroup.id<x>:index
+  %lane=kernel.workitem.id<x>:index
+  %heads=index.constant 16:index
+  %width=index.constant 512:index
+  %r=index.mul %row,%heads:index
+  %slot=index.add %r,%head:index
+  %base=index.mul %slot,%width:index
+  %i=index.add %base,%lane:index
+  %origin=index.constant 0:offset
+  %zero=index.constant 0:index
+  %zi=scalar.constant 0:i32
+  %one=scalar.constant 1:i32
+  %inactive=index.cmp uge,%row,%active:index
+  %bad=scf.if %inactive -> (i32) {{
+    %out=buffer.view %output[%origin]:buffer -> view<{words}xi32>
+    %bits=view.load %out[%i]:view<{words}xi32> -> i32
+    %same=scalar.cmpi eq,%bits,%zi:i32
+    %flag=scf.select %same,%zi,%one:i32
+    scf.yield %flag:i32
+  }} else {{
+    scf.yield %zi:i32
+  }}
+  %sum=kernel.workgroup.reduce<addi> %bad:i32
+  %leader=index.cmp eq,%lane,%zero:index
+  scf.if %leader {{
+    %at=index.add %offset,%slot:index
+    %fv=buffer.view %flags[%origin]:buffer -> view<{flags_words}xi32>
+    view.store %sum,%fv[%at]:i32,view<{flags_words}xi32>
+  }}
+  kernel.return
+}}
+kernel.def @h512.replay_preserved() {{
+  %groups=index.constant {(partial_words+255)//256}:index
+  %threads=index.constant 256:index
+  %one=index.constant 1:index
+  kernel.launch.config workgroups(%groups,%one,%one) workgroup_size(%threads,%one,%one):index
+}} launch(%offset:index,%saved:buffer,%current:buffer,%flags:buffer) {{
+  %g=kernel.workgroup.id<x>:index
+  %l=kernel.workitem.id<x>:index
+  %step=index.constant 256:index
+  %base=index.mul %g,%step:index
+  %i=index.add %base,%l:index
+  %words=index.constant {partial_words}:index
+  %valid=index.cmp ult,%i,%words:index
+  scf.if %valid {{
+    %origin=index.constant 0:offset
+    %a=buffer.view %saved[%origin]:buffer -> view<{partial_words}xi32>
+    %b=buffer.view %current[%origin]:buffer -> view<{partial_words}xi32>
+    %f=buffer.view %flags[%origin]:buffer -> view<{flags_words}xi32>
+    %av=view.load %a[%i]:view<{partial_words}xi32> -> i32
+    %bv=view.load %b[%i]:view<{partial_words}xi32> -> i32
+    %same=scalar.cmpi eq,%av,%bv:i32
+    %zero=scalar.constant 0:i32
+    %one=scalar.constant 1:i32
+    %flag=scf.select %same,%zero,%one:i32
+    %at=index.add %offset,%i:index
+    view.store %flag,%f[%at]:i32,view<{flags_words}xi32>
+  }}
+  kernel.return
+}}""")
+
+    def reference(visible, q):
+        output, partials = [], []
+        for head in range(QH):
+            kh = head // (QH // KH)
+            keys = [h.H((token % 7 - 3) / 16 + kh / 32) for token in range(visible)]
+            scores = [h.F(q * key) for key in keys]
+            values = [
+                [
+                    h.H(
+                        (32 if token == 0 else 2)
+                        + (token % 13) / 32
+                        + kh / 4
+                        + lane / 16
+                    )
+                    for token in range(visible)
+                ]
+                for lane in range(11)
+            ]
+            maximum = max(scores)
+            weights = [math.exp(score - maximum) for score in scores]
+            denominator = math.fsum(weights)
+            components = [
+                h.F(math.fsum(w * v for w, v in zip(weights, lane)) / denominator)
+                for lane in values
+            ]
+            output.extend(components[lane % 11] for lane in range(H))
+            for part in range(4):
+                begin, end = visible * part // 4, visible * (part + 1) // 4
+                pm = max(scores[begin:end])
+                pw = [math.exp(score - pm) for score in scores[begin:end]]
+                numerators = [
+                    h.F(math.fsum(w * v for w, v in zip(pw, lane[begin:end])))
+                    for lane in values
+                ]
+                partials.extend(numerators[lane % 11] for lane in range(H))
+                partials.extend([h.F(pm), h.F(math.fsum(pw))])
+        return output, partials
+
+    first, saved = reference(2048, 0.25)
+    fallback, _ = reference(128, 0.5)
+    last, parts = reference(1024, 0.75)
+    name = "split_replay"
+    for suffix, values in [
+        ("first", first),
+        ("fallback", fallback),
+        ("last", last),
+        ("saved", saved),
+        ("parts", parts),
+        ("query", [0.0] * (QH * H)),
+    ]:
+        copy(h, raw, o, name + "." + suffix, packed(values))
+    o.func(name + ".init", args)
+    o.add(f"  func.call @{name}.query(%query) : (buffer)")
+    o.view("control", 5, "i32")
+    for at, value in enumerate((1, 2047, 31, 37, 41)):
+        o.put("control", at, value, 5, "i32")
+    o.add(
+        f"""  %H=index.constant {H}:index
+  %KH=index.constant {KH}:index
+  %M=index.constant {M}:index
+  %P=index.constant {P}:index
+  %pages=index.constant 64:index
+  %position=index.constant 4095:index
+  %paged=scalar.constant true:i1
+  func.call @h512.fixture_cache(%H,%KH,%M,%P,%pages,%position,%paged,%cache,%map):(index,index,index,index,index,index,i1,buffer,buffer)"""
+    )
+    o.end()
+    o.func(name + ".expected", args)
+    o.view("control", 5, "i32")
+    o.put("control", 0, 1, 5, "i32")
+    o.put("control", 1, 1023, 5, "i32")
+    o.add(f"  func.call @{name}.query(%query) : (buffer)")
+    o.view("query", words)
+    for head in range(QH):
+        o.put("query", head * H + H - 1, 0.75, words)
+    for key, suffix in [
+        ("output", "last"),
+        ("first", "first"),
+        ("fallback", "fallback"),
+    ]:
+        o.zero(key, words)
+        o.add(f"  func.call @{name}.{suffix}(%{key}) : (buffer)")
+    o.zero("invalid", words)
+    o.zero("flags", flags_words, "i32")
+    o.add(
+        f"  func.call @{name}.saved(%saved_parts) : (buffer)\n  func.call @{name}.parts(%parts) : (buffer)"
+    )
+    o.end()
+    body = f"""  %C=index.constant {C}:index
+  %heads=index.constant {QH}:index
+  %kh=index.constant {KH}:index
+  %capacity=index.constant {P}:index
+  %pool=index.constant {P}:index
+  %window=index.constant 0:index
+  %stride=index.constant {stride}:offset
+  %ko=index.constant {ko}:offset
+  %vo=index.constant {vo}:offset
+  %origin=index.constant 0:offset
+  %words=index.constant {words}:index
+  %part_words=index.constant {partial_words}:index
+  %zero=index.constant 0:index
+  %scratch_first=index.constant {zero_flags}:index
+  %scratch_second=index.constant {zero_flags+partial_words}:index
+"""
+    for ordinal, (stage, count, position, q) in enumerate(
+        [
+            ("first", 1, 2047, 0.25),
+            ("fallback", 1, 127, 0.5),
+            ("invalid", 0, 2047, 0.5),
+            ("last", 1, 1023, 0.75),
+        ]
+    ):
+        body += f"""  %{stage}_count=scalar.constant {count}:i32
+  %{stage}_position=scalar.constant {position}:i32
+  %{stage}_q=scalar.constant {q}:f32
+  kernel.launch @h512.replay_control(%{stage}_count,%{stage}_position,%{stage}_q,%control,%query):(i32,i32,f32,buffer,buffer)
+  kernel.launch @llm.attention.attend_padded_split4_h512[%C,%heads](%C,%heads,%kh,%capacity,%window,%pool,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%control,%map,%query,%cache,%parts,%output):[index,index](index,index,index,index,index,index,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @llm.attention.merge_padded_split4_h512[%heads](%C,%heads,%capacity,%window,%origin,%origin,%control,%parts,%output):[index](index,index,index,index,offset,offset,buffer,buffer,buffer)
+"""
+        body += f"  %{stage}_active=index.constant {count}:index\n  %{stage}_zero_offset=index.constant {ordinal*C*QH}:index\n  kernel.launch @h512.replay_zeros(%{stage}_active,%{stage}_zero_offset,%output,%flags):(index,index,buffer,buffer)\n"
+        if stage != "last":
+            body += f"  kernel.launch @h512.replay_copy[%words](%words,%output,%{stage}):[index](index,buffer,buffer)\n"
+        if stage == "first":
+            body += "  kernel.launch @h512.replay_copy[%part_words](%part_words,%parts,%saved_parts):[index](index,buffer,buffer)\n"
+        if stage in ("fallback", "invalid"):
+            offset = "%scratch_first" if stage == "fallback" else "%scratch_second"
+            body += f"  kernel.launch @h512.replay_preserved({offset},%saved_parts,%parts,%flags):(index,buffer,buffer,buffer)\n"
+    o.command(name + ".actual", args, body)
+    fill = struct.unpack("<i", struct.pack("<2e", -777.0, -777.0))[0]
+    tensors = [
+        ("control", 5, "i32", 99),
+        ("query", words, "f32", "99.0"),
+        ("cache", cachebytes // 4, "i32", fill),
+        ("map", 64, "i32", 99),
+        ("parts", partial_words, "f32", "99.0"),
+        ("saved_parts", partial_words, "f32", "99.0"),
+        ("flags", flags_words, "i32", 99),
+    ]
+    tensors += [
+        (key, words, "f32", "99.0")
+        for key in ("output", "first", "fallback", "invalid")
+    ]
+    o.scenario(
+        name,
+        tensors,
+        args,
+        approx={
+            key: (2e-5, 2e-5)
+            for key in (
+                "parts",
+                "saved_parts",
+                "output",
+                "first",
+                "fallback",
+            )
+        },
+    )
+    Path(destination).write_text("".join(o.lines))
+
+
+def merge_cases(h, raw, destination):
+    """Independent unnormalized-state, empty and shifted-maximum witnesses."""
+    o = h.Emit()
+    o.add(
+        "func.decl @llm.attention.merge_partial_f32(%m:f32,%s:f32,%a:f32,%pm:f32,%ps:f32,%pa:f32) -> (f32,f32,f32)"
+    )
+    o.add("""kernel.def @h512.merge_fixture() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%one,%one,%one) : index
+} launch(%parts:buffer,%output:buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %negative = scalar.constant -3.4028234663852886e+38 : f32
+  %zf = scalar.constant 0.0 : f32
+  %in = buffer.view %parts[%origin] : buffer -> view<3x3xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<4xf32>
+  %m,%s,%a = scf.for %p = [%zero to %three step %one](%om=%negative:f32,%os=%zf:f32,%oa=%zf:f32) -> (f32,f32,f32) {
+    %pm = view.load %in[%p,0] : view<3x3xf32> -> f32
+    %ps = view.load %in[%p,1] : view<3x3xf32> -> f32
+    %pa = view.load %in[%p,2] : view<3x3xf32> -> f32
+    %nm,%ns,%na = func.call @llm.attention.merge_partial_f32(%om,%os,%oa,%pm,%ps,%pa) : (f32,f32,f32,f32,f32,f32) -> (f32,f32,f32)
+    scf.yield %nm,%ns,%na : f32,f32,f32
+  }
+  %nonempty = scalar.cmpf ogt,%s,%zf : f32
+  %value = scf.if %nonempty -> (f32) {
+    %v = scalar.divf %a,%s : f32
+    scf.yield %v : f32
+  } else {
+    scf.yield %zf : f32
+  }
+  view.store %m,%out[0] : f32,view<4xf32>
+  view.store %s,%out[1] : f32,view<4xf32>
+  view.store %a,%out[2] : f32,view<4xf32>
+  view.store %value,%out[3] : f32,view<4xf32>
+  kernel.return
+}""")
+    empty = (float("nan"), 0.0, float("nan"))
+    cases = [
+        (empty, empty, empty),
+        (empty, (-100.0, 2.0, 6.0), (0.0, 1.0, 5.0)),
+        ((3.0, 2.0, 8.0), (-1.0, 4.0, 4.0), (2.0, 1.0, 9.0)),
+        ((80.0, 1.0, 3.0), (-80.0, 2.0, 8.0), empty),
+    ]
+    args = ["parts", "output"]
+    for ordinal, states in enumerate(cases):
+        name = f"split_merge_{ordinal}"
+        live = [state for state in states if state[1] > 0]
+        maximum = max(s[0] for s in live) if live else h.F(-3.4028234663852886e38)
+        denominator = math.fsum(s[1] * math.exp(s[0] - maximum) for s in live)
+        numerator = math.fsum(s[2] * math.exp(s[0] - maximum) for s in live)
+        result = [
+            h.F(v)
+            for v in (
+                maximum,
+                denominator,
+                numerator,
+                numerator / denominator if denominator else 0,
+            )
+        ]
+        copy(h, raw, o, name + ".parts", packed([v for state in states for v in state]))
+        copy(h, raw, o, name + ".output", packed(result))
+        o.func(name + ".init", args)
+        o.add(f"  func.call @{name}.parts(%parts) : (buffer)")
+        o.end()
+        o.func(name + ".expected", args)
+        o.add(f"  func.call @{name}.output(%output) : (buffer)")
+        o.end()
+        o.command(
+            name + ".actual",
+            args,
+            "  kernel.launch @h512.merge_fixture(%parts,%output) : (buffer,buffer)",
+        )
+        o.scenario(
+            name,
+            [("parts", 9, "f32", "99.0"), ("output", 4, "f32", "99.0")],
+            args,
+            approx={"output": (2e-5, 2e-5)},
+        )
+    Path(destination).write_text("".join(o.lines))
+
+
 def main():
     paths = sys.argv[1:3]
     destination, kind, H, C = sys.argv[3:]
@@ -664,6 +1157,24 @@ def main():
         prepare(h, raw, destination, int(H), int(C))
     elif kind == "attention":
         attention(h, raw, destination, int(H), int(C))
+    elif kind == "decode_attention":
+        attention(h, raw, destination, int(H), 128, visible_keys=int(C))
+    elif kind in ("split_attention", "split_shifted", "split_edges"):
+        attention(
+            h,
+            raw,
+            destination,
+            int(H),
+            128,
+            visible_keys=int(C),
+            split_compare=True,
+            shifted=kind == "split_shifted",
+            edges=kind == "split_edges",
+        )
+    elif kind == "split_replay":
+        split_replay(h, raw, destination)
+    elif kind == "split_merge":
+        merge_cases(h, raw, destination)
     elif kind == "sink":
         attention(h, raw, destination, int(H), int(C), sink_mode=True)
     elif kind == "sink64":

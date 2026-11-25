@@ -133,6 +133,65 @@ exports_files([
     17,
 ]]
 
+# Prepared-query decode subjects retain the actual C128/C4096 geometry.
+[genrule(
+    name = "decode_g2_k" + str(visible) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["decode_g2_k" + str(visible) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ decode_attention 2 " + str(visible),
+) for visible in [
+    512,
+    1024,
+    2048,
+]]
+
+[loom_checks(
+    name = "decode_g2_k" + str(visible),
+    checks = [":decode_g2_k" + str(visible) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for visible in [
+    512,
+    1024,
+    2048,
+]]
+
+# One bounded split schedule, threshold edges, ABI skew and a second geometry.
+SPLIT_SUBJECTS = [
+    ("split_g2_k511", "split_attention", 2, 511),
+    ("split_g2_k512", "split_attention", 2, 512),
+    ("split_g2_k513", "split_attention", 2, 513),
+    ("split_g2_k1024", "split_attention", 2, 1024),
+    ("split_g2_k2048", "split_attention", 2, 2048),
+    ("split_g1_k2048", "split_attention", 1, 2048),
+    ("split_shifted_g2_k2048", "split_shifted", 2, 2048),
+    ("split_edges_g2_k2048", "split_edges", 2, 2048),
+    ("split_merge", "split_merge", 0, 0),
+    ("split_replay", "split_replay", 0, 0),
+]
+
+[genrule(
+    name = subject[0] + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = [subject[0] + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ " + subject[1] + " " + str(subject[2]) + " " + str(subject[3]),
+) for subject in SPLIT_SUBJECTS]
+
+[loom_checks(
+    name = subject[0],
+    checks = [":" + subject[0] + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for subject in SPLIT_SUBJECTS]
+
 # Actual selected-weight witnesses use the same public matrix/padded operations.
 [loom_merge(
     name = "actual_provider_" + format,

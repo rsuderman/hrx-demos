@@ -363,3 +363,22 @@ different depth/unroll settings need not produce different machine code.
 Use the existing complete Q4/Q6 and preparation/dense subjects for their own
 cuts and original qualified source identities. Shared source association does
 not imply model selection or translate motif latency into a model speedup.
+
+## Padded H512 decode attention
+
+`//lib/kernels/attention/testing/h512:split_g2_k{512,1024,2048}_{text,bc}_test_module`
+provides original and split subjects at the actual launched 128 rows, one active
+row, 16 query/2 KV heads and logical/physical capacity 4096. The number in each target
+is the visible key count, not a smaller allocation. Select the paged subject
+`bench_attention_g2_c128_a1_count1_p2047_paged1` and its `_split` counterpart for
+the 2048-key comparison; the other targets use positions 511 and 1023. `_control`
+benchmark aliases invoke the same scenario for a bounded A/A plumbing check.
+
+This cut evaluates complete attention over a prepared F32 query and F16 cache.
+The split subject includes its private partial allocation, all partial writes,
+inactive output zeros and final merge; it requires no scratch clear or reset.
+Query preparation, RoPE and cache publication belong to the preceding unchanged
+operation and are outside this cut. With one binding ring, label the comparison
+cache-hot; it is not full-model residency or GPU-only time. The threshold,
+invalid/multirow, unequal-max, empty-merge and changing-control replay fixtures
+are correctness controls, and the 16:1 fixture proves component reuse only.

@@ -17,6 +17,8 @@ filegroup(
     name = "padded_attention_sources",
     srcs = [
         "padded_attention.loom",
+        "padded_split.loom",
+        "//lib/kernels/attention:padded_split.loom",
         "//lib/kernels/attention:padded_rows.loom",
         "//lib/kernels/attention:proportional_rotary.loom",
         "//lib/kernels/decoder:implementation_sources",
