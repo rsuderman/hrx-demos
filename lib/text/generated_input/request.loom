@@ -218,7 +218,7 @@ func.def public @text.request_base_environment(%request: buffer, %globals: buffe
 
 // Install both actual adaptation results after every adapter has read the same
 // base. has_tools distinguishes omission from explicit null and empty arrays.
-func.def public @text.request_apply_adaptation(%base: buffer, %messages: buffer, %tools: buffer, %has_tools: i1) -> (buffer) {
+func.def public inline @text.request_apply_adaptation(%base: buffer, %messages: buffer, %tools: buffer, %has_tools: i1) -> (buffer) {
   %records, %type, %count_value = func.call @members(%base) : (buffer) -> (buffer, i32, i64)
   %message_records, %message_type, %message_count = func.call @members(%messages) : (buffer) -> (buffer, i32, i64)
   %two32 = scalar.constant 2 : i32
@@ -407,7 +407,7 @@ func.def public @text.adapt_tools(%base: buffer) -> (buffer, i1) {
 
 // The sole structured request environment, shared by input, output selection
 // and completed-history replay. Every adaptation reads the same original base.
-func.def public @text.request_environment(%request: buffer, %operation: i32) -> (buffer) {
+func.def public inline @text.request_environment(%request: buffer, %operation: i32) -> (buffer) {
   %globals = func.call @text.template_globals() : () -> (buffer)
   %protected_names = func.call @text.request_protected_names() : () -> (buffer)
   %base = func.call @text.request_base_environment(%request, %globals, %protected_names, %operation) : (buffer, buffer, buffer, i32) -> (buffer)

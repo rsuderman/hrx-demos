@@ -36,6 +36,7 @@ cc_test(
     srcs = ["testing/output_test.cc"],
     copts = ["-std=c++17"],
     linkstatic = True,
+    shard_count = 4,
     deps = [
         "//lib/text/testing:selected_policy",
         "@hrx_system//loom/binding/c:loomc",

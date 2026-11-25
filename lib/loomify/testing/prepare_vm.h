@@ -11,7 +11,7 @@ namespace hrx::loomify_gguf::testing {
 struct PreparationRequest {
   int64_t prefill = 128, context = 512, pool = 512, rows = 1, pins = 0;
   int32_t draft_depth = 0;
-  std::vector<std::array<int64_t, 2>> shapes = {{1, 1}, {128, 1}};
+  int64_t span_capacity = 1;
   std::string weights = "fixture.gguf";
   int32_t options_type = 2;
   int64_t options_fields = 0;

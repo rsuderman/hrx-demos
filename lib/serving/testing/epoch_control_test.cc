@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Actual SDK input.require plus maintained host execution products. The runner
 // records submissions only: this tests host admission/progress, never GPU math.
-// Built in the SDK's existing allowed external test package; the repository
-// exports this source without depending on private SDK BUILD targets.
+// Uses the published SDK's public VM/HAL interfaces and maintained execution
+// products; the recording runner never performs numerical GPU work.
 #include "gtest/gtest.h"
+#include "lib/loom/native_linking.h"
+#include "lib/loomify/testing/publication_fixture.h"
 #include "iree/hal/vm/types.h"
 #include "iree/vm/buffer.h"
 #include "iree/vm/sync.h"
@@ -15,6 +17,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -36,16 +39,16 @@ bool Ok(iree_status_t status) {
 }
 using Field = iree_vm_module_signature_type_t;
 constexpr Field kFeedbackIn[] = {{IREE_VM_SCALAR_TYPE_I32, 0},
-                                 {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
+                                 {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR, 0},
                                  {IREE_VM_SCALAR_TYPE_I64, 0},
                                  {IREE_VM_SCALAR_TYPE_I64, 0}};
 constexpr Field kExecuteIn[] = {{IREE_VM_SCALAR_TYPE_I32, 0},
-                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
-                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
-                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
-                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
-                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
-                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}};
+                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR, 0},
+                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR, 0},
+                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR, 0},
+                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR, 0},
+                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR, 0},
+                                {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR, 0}};
 constexpr Field kCompletion[] = {{IREE_VM_SCALAR_TYPE_I64, 0}};
 // Canonical type order is independent of alphabetically ordered exports.
 const iree_vm_module_callable_type_declaration_t kRunnerTypes[] = {
@@ -146,7 +149,10 @@ struct Arguments {
     iree_vm_variant_span_reset({results.data(), results.size()});
   }
   void I32(int32_t value) { values.push_back(iree_vm_variant_from_i32(value)); }
-  void Null() { values.push_back(iree_vm_variant_null()); }
+  void Hal(const iree_hal_vm_types_t &types) {
+    values.push_back(
+        iree_hal_buffer_variant_from_ptr_borrowed(&types, nullptr));
+  }
   bool Buffer(const iree_vm_ref_types_t &types, void *data, size_t bytes,
               bool write = false) {
     iree_vm_buffer_t *buffer = nullptr;
@@ -178,6 +184,7 @@ protected:
     const char *path = std::getenv(GetParam().variable);
     ASSERT_TRUE(path && *path)
         << "required maintained execution product: " << GetParam().variable;
+    const std::string absolute_path = std::filesystem::absolute(path).string();
     auto status =
         loomc_target_environment_create_vm(loomc_allocator_system(), &target_);
     if (!loomc_status_is_ok(status)) {
@@ -207,6 +214,42 @@ protected:
     ASSERT_TRUE(Ok(iree_vm_module_initialize(
         &kRunnerVtable, &runner_.descriptor, &runner_.module)));
     runner_.initialized = true;
+    const std::vector<const char *> link_roots = {
+        "encode_state", "encode_epoch", "publish_epoch",
+        "epoch",        "step",         "resize_state"};
+    auto check_loom = [](loomc_status_t status) {
+      const bool ok = loomc_status_is_ok(status);
+      if (!ok) {
+        const auto message = loomc_status_message(status);
+        ADD_FAILURE() << std::string(message.data, message.size);
+      }
+      loomc_status_free(status);
+      return ok;
+    };
+    ASSERT_TRUE(check_loom(
+        loomc_context_create(nullptr, loomc_allocator_system(), &context_)));
+    ASSERT_TRUE(check_loom(loomc_workspace_create(
+        nullptr, loomc_allocator_system(), &workspace_)));
+    const std::string facts = hrx::loomify_gguf::testing::StopFacts(
+        GetParam().family == Family::kLlama   ? std::vector<int32_t>{91, 92, 93}
+        : GetParam().family == Family::kGemma ? std::vector<int32_t>{1, 106}
+                                              : std::vector<int32_t>{});
+    const auto provider =
+        std::filesystem::absolute("lib/serving/request_check.loom").string();
+    std::string error;
+    ASSERT_TRUE(hrx::loom::LinkConfiguredProducts(context_, workspace_, facts,
+                                                  {absolute_path, provider},
+                                                  link_roots, &linked_, &error))
+        << error;
+    const auto linked_path =
+        (std::filesystem::path(std::getenv("TEST_TMPDIR")) /
+         (std::string(GetParam().name) + ".loombc"))
+            .string();
+    loomc_module_serialize_options_t serialization{};
+    serialization.format = LOOMC_SOURCE_FORMAT_BYTECODE;
+    ASSERT_TRUE(check_loom(loomc_module_serialize_to_path(
+        linked_, &serialization, loomc_make_cstring_view(linked_path.c_str()),
+        loomc_allocator_system())));
     const iree_string_view_t roots[] = {
         IREE_SV("encode_state"),  IREE_SV("encode_epoch"),
         IREE_SV("publish_epoch"), IREE_SV("epoch"),
@@ -215,9 +258,10 @@ protected:
     loom_runtime_sources_t sources{};
     loom_runtime_compilation_report_t report{};
     auto compiled = loom_runtime_program_allocate(
-        target_, environment_, &sources, iree_make_cstring_view(path),
-        IREE_ARRAYSIZE(roots), roots, iree_vm_module_span_from_array(libraries),
-        &report, iree_allocator_system(), &program_);
+        target_, environment_, &sources,
+        iree_make_cstring_view(linked_path.c_str()), IREE_ARRAYSIZE(roots),
+        roots, iree_vm_module_span_from_array(libraries), &report,
+        iree_allocator_system(), &program_);
     if (!iree_status_is_ok(compiled)) {
       for (iree_host_size_t i = 0; i < report.diagnostic_count; ++i) {
         const auto &d = report.diagnostics[i];
@@ -234,6 +278,12 @@ protected:
     iree_vm_module_release(input_);
     iree_vm_environment_free(environment_);
     loomc_target_environment_release(target_);
+    if (linked_)
+      loomc_module_release(linked_);
+    if (workspace_)
+      loomc_workspace_release(workspace_);
+    if (context_)
+      loomc_context_release(context_);
   }
   iree_status_t Call(const char *name, Arguments &arguments,
                      size_t result_count) {
@@ -352,7 +402,7 @@ protected:
     std::vector<uint8_t> control_state{0x19, 0xa7, 0x00, 0xff, 0x53};
     const auto original_control_state = control_state;
     std::vector<int32_t> plan(32 * 9, 0), ids(16, 0), empty,
-        progress(16 * 21, -77);
+        progress(16 * 21, -77), proposal_counts(16, -77);
     plan[0] = 3;
     plan[1] = 11;
     plan[2] = 11;
@@ -370,13 +420,18 @@ protected:
     continuations[0] = controls[5];
     if (!args.Buffer(types_, continuations) || !args.Buffer(types_, ids) ||
         !args.Buffer(types_, empty) || !args.Buffer(types_, empty) ||
-        !args.Buffer(types_, progress, true))
+        !args.Buffer(types_, progress, true) ||
+        !args.Buffer(types_, proposal_counts, true))
       return iree_make_status(IREE_STATUS_INTERNAL);
     auto status = Call("publish_epoch", args, 0);
     EXPECT_EQ(control_state, original_control_state);
     EXPECT_EQ(plan, original_plan);
     EXPECT_EQ(ids, original_ids);
     if (iree_status_is_ok(status)) {
+      EXPECT_EQ(proposal_counts[0], 0);
+      EXPECT_EQ(std::vector<int32_t>(proposal_counts.begin() + 1,
+                                     proposal_counts.end()),
+                std::vector<int32_t>(15, -77));
       std::vector<int32_t> expected(16 * 21, 0);
       expected[0] = expected[1] = 3;
       expected[2] = flags & 1;
@@ -387,18 +442,21 @@ protected:
         published_id = GetParam().family == Family::kLlama ? 93 : 91;
       expected[5] = flags & 1 ? published_id : 0;
       EXPECT_EQ(progress, expected);
+    } else {
+      EXPECT_EQ(progress, std::vector<int32_t>(16 * 21, -77));
+      EXPECT_EQ(proposal_counts, std::vector<int32_t>(16, -77));
     }
     return status;
   }
   iree_status_t Issue(std::array<int32_t, 10> controls) {
-    std::vector<int32_t> state(2, 0);
+    std::vector<int32_t> state{101, 102, 8};
     Arguments args;
     if (!args.Buffer(types_, state))
       return iree_make_status(IREE_STATUS_INTERNAL);
     for (auto value : controls)
       args.I32(value);
     for (int i = 0; i < 12; ++i)
-      args.Null();
+      args.Hal(hal_);
     auto status = Call("epoch", args, 1);
     if (iree_status_is_ok(status)) {
       int64_t completion = 0;
@@ -408,7 +466,7 @@ protected:
     return status;
   }
   iree_status_t Step() {
-    std::vector<int32_t> state(2, 0);
+    std::vector<int32_t> state{101, 102, 8};
     Arguments args;
     if (!args.Buffer(types_, state))
       return iree_make_status(IREE_STATUS_INTERNAL);
@@ -416,9 +474,12 @@ protected:
     args.I32(11);
     args.I32(3);
     for (int i = 0; i < 6; ++i)
-      args.Null();
+      args.Hal(hal_);
     return Call("step", args, 2);
   }
+  loomc_context_t *context_ = nullptr;
+  loomc_workspace_t *workspace_ = nullptr;
+  loomc_module_t *linked_ = nullptr;
   loomc_target_environment_t *target_ = nullptr;
   iree_vm_environment_t *environment_ = nullptr;
   iree_vm_ref_types_t types_{};
@@ -494,23 +555,44 @@ TEST_P(EpochControlTest, ActualRequireEnforcesOrdinaryHostContract) {
     EXPECT_EQ(runner_.executes, 0);
     EXPECT_EQ(runner_.feedbacks, 0);
   }
-  const std::array<int32_t, 10> issue = {5, 0, 0, 1, 1, 1, 0, 0, 0, 0};
+  const std::array<int32_t, 10> issue = {5, 0, 0, 1, 1, 0, 0, 0, 0, 0};
   runner_.Reset(true, true);
   ASSERT_TRUE(Ok(Issue(issue)));
   EXPECT_EQ(runner_.executes, 1);
-  EXPECT_EQ(runner_.stage, 7);
+  EXPECT_EQ(runner_.stage, 101);
   EXPECT_EQ(runner_.feedbacks, 1);
   EXPECT_EQ(runner_.slot, 0);
   EXPECT_EQ(runner_.offset, 0);
   EXPECT_EQ(runner_.length, 4);
+  for (const auto &[workload, stage] :
+       std::array<std::pair<int32_t, int32_t>, 3>{
+           {{1, 102}, {3, 101}, {8, 101}}}) {
+    auto active = issue;
+    active[0] = workload;
+    runner_.Reset(true, true);
+    ASSERT_TRUE(Ok(Issue(active)));
+    EXPECT_EQ(runner_.executes, 1);
+    EXPECT_EQ(runner_.stage, stage);
+    EXPECT_EQ(runner_.feedbacks, 1);
+  }
   runner_.Reset(true, false);
   auto no_output = issue;
   no_output[4] = 0;
   ASSERT_TRUE(Ok(Issue(no_output)));
   EXPECT_EQ(runner_.executes, 1);
   EXPECT_EQ(runner_.feedbacks, 0);
-  for (const auto &change : std::vector<std::pair<size_t, int32_t>>{
-           {1, 1}, {2, 1}, {3, 2}, {4, 2}, {5, 2}, {7, 1}, {8, 1}, {9, 1}}) {
+  for (const auto &change : std::vector<std::pair<size_t, int32_t>>{{0, 0},
+                                                                    {0, -1},
+                                                                    {0, 9},
+                                                                    {1, 1},
+                                                                    {2, 1},
+                                                                    {3, 2},
+                                                                    {4, 2},
+                                                                    {5, 1},
+                                                                    {6, 1},
+                                                                    {7, 1},
+                                                                    {8, 1},
+                                                                    {9, 1}}) {
     auto bad = issue;
     bad[change.first] = change.second;
     runner_.Reset();

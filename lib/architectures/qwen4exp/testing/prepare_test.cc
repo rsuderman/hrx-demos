@@ -154,7 +154,7 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
       r.context = C;
       r.pool = 0;
       r.weights = "primary";
-      r.shapes = {{1, 1}, {T, 1}, {T, 2}};
+      r.span_capacity = 1;
       PreparationObservation out;
       std::string error;
       ASSERT_TRUE(RunProfile(Config(T, C), bc, r, &out, &error)) << error;
@@ -189,17 +189,16 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
       EXPECT_EQ(
           Words(out.buffers[6]),
           (std::vector<int64_t>{64, 512, 0, 384, 256, stride, recurrent, 1}));
-      EXPECT_EQ(Words(out.buffers[0], 4),
-                (std::vector<int64_t>{101, 102, 3, 0}));
+      EXPECT_EQ(Words(out.buffers[0], 4), (std::vector<int64_t>{101, 102, T}));
       EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
                 "<|im_end|>");
       EXPECT_EQ(out.effective_prefill, T);
-      EXPECT_EQ(out.shared, 5);
-      ASSERT_EQ(out.stages.size(), 5u);
-      ASSERT_EQ(out.parameters.size(), 5u);
-      ASSERT_EQ(out.source_files.size(), 5u);
-      const std::vector<int64_t> tags{T, 1, 1, T, T};
-      for (size_t i = 0; i < 5; ++i) {
+      EXPECT_EQ(out.shared, 2);
+      ASSERT_EQ(out.stages.size(), 2u);
+      ASSERT_EQ(out.parameters.size(), 2u);
+      ASSERT_EQ(out.source_files.size(), 2u);
+      const std::vector<int64_t> tags{T, 1};
+      for (size_t i = 0; i < 2; ++i) {
         EXPECT_EQ(out.stages[i].root, "generated.qwen4exp_epoch");
         EXPECT_EQ(out.stages[i].tag, tags[i]);
         EXPECT_EQ(out.parameters[i].binding, 0);
@@ -227,7 +226,7 @@ TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
       r.prefill = 8;
       r.context = 128;
       r.pool = 0;
-      r.shapes = {{1, 1}, {8, 1}};
+      r.span_capacity = 1;
       switch (bad) {
       case 0:
         r.prefill = 7;
@@ -254,19 +253,19 @@ TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
         r.options_type = 0;
         break;
       case 8:
-        r.shapes.clear();
+        r.span_capacity = 0;
         break;
       case 9:
-        r.shapes = {{9, 1}};
+        r.span_capacity = 9;
         break;
       case 10:
-        r.shapes = {{0, 1}};
+        r.span_capacity = -1;
         break;
       case 11:
-        r.shapes = {{1, 2}};
+        r.span_capacity = 9223372036854775807;
         break;
       case 12:
-        r.shapes = {{8, 0}};
+        r.span_capacity = INT64_MIN;
         break;
       }
       PreparationObservation out;

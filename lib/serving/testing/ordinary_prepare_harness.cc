@@ -245,26 +245,18 @@ public:
     EXPECT_EQ(
         std::string(observed.buffers[1].begin(), observed.buffers[1].end()),
         marker);
-    int64_t maximum = 0;
-    for (const auto &shape : request.shapes)
-      maximum = std::max(maximum, shape[0]);
-    EXPECT_EQ(observed.effective_prefill, std::min(t, maximum));
-    EXPECT_EQ(observed.shared, int32_t(2 + request.shapes.size()));
-    ASSERT_EQ(observed.stages.size(), 2 + request.shapes.size());
+    EXPECT_EQ(observed.effective_prefill, t);
+    EXPECT_EQ(observed.shared, 2);
+    ASSERT_EQ(observed.stages.size(), 2u);
     EXPECT_EQ(observed.stages[0].root, epoch);
     EXPECT_EQ(observed.stages[0].tag, t);
     const auto decode = t > 1 && case_.decode_root ? case_.decode_root : epoch;
     EXPECT_EQ(observed.stages[1].root, decode);
     EXPECT_EQ(observed.stages[1].tag, 1);
-    for (size_t i = 0; i < request.shapes.size(); ++i) {
-      EXPECT_EQ(observed.stages[2 + i].root,
-                request.shapes[i][0] == 1 ? decode : epoch);
-      EXPECT_EQ(observed.stages[2 + i].tag, request.shapes[i][0]);
-    }
     EXPECT_NE(observed.stages[0].id, observed.stages[1].id);
-    EXPECT_EQ(
-        Words<int32_t>(observed.buffers[0]),
-        (std::vector<int32_t>{observed.stages[0].id, observed.stages[1].id}));
+    EXPECT_EQ(Words<int32_t>(observed.buffers[0]),
+              (std::vector<int32_t>{observed.stages[0].id,
+                                    observed.stages[1].id, int32_t(t)}));
     const auto *architecture = SelectArchitecture(case_.model().family);
     ASSERT_NE(architecture, nullptr);
     ASSERT_EQ(observed.configurations.size(),
@@ -287,7 +279,7 @@ public:
       EXPECT_EQ(parameter.path, request.weights);
       EXPECT_EQ(parameter.policy, "weights.loom");
     }
-    ASSERT_EQ(observed.requirements.size(), 2 + request.shapes.size());
+    ASSERT_EQ(observed.requirements.size(), 2u);
     for (auto condition : observed.requirements)
       EXPECT_EQ(condition, 1);
   }
@@ -324,7 +316,7 @@ void CheckPreparationRecords(const OrdinaryPreparationCase &test_case,
         request.pool =
             elastic ? std::max<int64_t>(74880, (capacity[1] + 63) / 64 * 64)
                     : (capacity[1] + 63) / 64 * 64;
-        request.shapes = {{1, 1}, {capacity[0], 1}};
+        request.span_capacity = 1;
         request.weights = "external/immutable fixture.gguf";
         PreparationObservation observed;
         std::string error;
@@ -336,14 +328,14 @@ void CheckPreparationRecords(const OrdinaryPreparationCase &test_case,
       }
 }
 
-void CheckEffectivePrefill(const OrdinaryPreparationCase &test_case) {
+void CheckDeclaredPrefill(const OrdinaryPreparationCase &test_case) {
   SCOPED_TRACE(test_case.name);
   PreparationContext context(test_case);
   ASSERT_NO_FATAL_FAILURE(context.Init());
   auto linked = context.Build(128, 512, true);
   ASSERT_TRUE(linked);
   PreparationRequest request;
-  request.shapes = {{1, 1}, {4, 1}};
+  request.span_capacity = 4;
   PreparationObservation observed;
   std::string error;
   ASSERT_TRUE(testing::RunPreparation(context.environment_, context.context_,
@@ -353,29 +345,28 @@ void CheckEffectivePrefill(const OrdinaryPreparationCase &test_case) {
   context.CheckRecords(request, observed);
 }
 
-void CheckSingleRowStageOrdinals(const OrdinaryPreparationCase &test_case) {
+void CheckReturnedCommandStages(const OrdinaryPreparationCase &test_case) {
   SCOPED_TRACE(test_case.name);
   PreparationContext context(test_case);
   ASSERT_NO_FATAL_FAILURE(context.Init());
-  for (bool bytecode : {false, true}) {
-    SCOPED_TRACE(bytecode);
-    auto linked = context.Build(8, 512, bytecode);
-    ASSERT_TRUE(linked);
-    PreparationRequest request;
-    request.prefill = 8;
-    request.shapes = {{1, 1}, {2, 1}, {2, 2}, {4, 1}, {4, 2},
-                      {4, 4}, {8, 1}, {8, 2}, {8, 4}, {8, 8}};
-    PreparationObservation observed;
-    std::string error;
-    ASSERT_TRUE(testing::RunPreparation(context.environment_, context.context_,
-                                        context.workspace_, linked.get(),
-                                        request, &observed, &error))
-        << error;
-    // Native packing prefers the span-1 sibling for the admitted one row.
-    // Every ordinal remains registered; singleton capacities may opt into the
-    // independently expected single-row root.
-    context.CheckRecords(request, observed);
-  }
+  for (bool bytecode : {false, true})
+    for (int64_t span_budget : {1, 2, 8}) {
+      SCOPED_TRACE(bytecode);
+      auto linked = context.Build(8, 512, bytecode);
+      ASSERT_TRUE(linked);
+      PreparationRequest request;
+      request.prefill = 8;
+      request.span_capacity = span_budget;
+      PreparationObservation observed;
+      std::string error;
+      ASSERT_TRUE(testing::RunPreparation(
+          context.environment_, context.context_, context.workspace_,
+          linked.get(), request, &observed, &error))
+          << error;
+      // The span budget does not create extra command variants; control selects
+      // the returned prefill/decode IDs for its actual one-row workload.
+      context.CheckRecords(request, observed);
+    }
 }
 
 void CheckRejectedPreparationRequests(
@@ -414,16 +405,16 @@ void CheckRejectedPreparationRequests(
       request.pool = 448;
       break;
     case 8:
-      request.shapes = {{1, 2}};
+      request.span_capacity = 129;
       break;
     case 9:
-      request.shapes = {{0, 1}};
+      request.span_capacity = -1;
       break;
     case 10:
-      request.shapes = {{129, 1}};
+      request.span_capacity = 9223372036854775807;
       break;
     case 11:
-      request.shapes.clear();
+      request.span_capacity = 0;
       break;
     case 12:
       request.pool = 0;

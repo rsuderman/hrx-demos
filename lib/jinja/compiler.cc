@@ -2150,6 +2150,24 @@ private:
   std::string MacroSymbol(const std::string &name) {
     return std::string(SymbolPrefix()) + "macro." + name;
   }
+  bool InlineEffectfulMacro(const std::string &name) const {
+    if (macro_captures_.at(name).effects.empty())
+      return false;
+    // Keep mutation-state facts in an acyclic caller instead of propagating
+    // wide worker returns. Recursive workers must retain their call boundary.
+    std::set<std::string> pending = macro_calls_.at(name), seen;
+    while (!pending.empty()) {
+      const auto current = *pending.begin();
+      pending.erase(pending.begin());
+      if (current == name)
+        return false;
+      if (!seen.insert(current).second)
+        continue;
+      const auto &calls = macro_calls_.at(current);
+      pending.insert(calls.begin(), calls.end());
+    }
+    return true;
+  }
   Value MacroCall(const Expr &expr, State &state) {
     const auto &name = expr.args[0].text;
     if (!in_macro_)
@@ -2314,8 +2332,10 @@ private:
           result_types.insert(result_types.end(), {"buffer", "i64"});
       }
     }
-    Line("func.def @" + MacroSymbol(macro.text) + "(" + Join(arguments) +
-         ") -> (" + Join(result_types) + ") {");
+    Line(std::string(InlineEffectfulMacro(macro.text) ? "func.def inline @"
+                                                      : "func.def @") +
+         MacroSymbol(macro.text) + "(" + Join(arguments) + ") -> (" +
+         Join(result_types) + ") {");
     ++indent_;
     environment_ = {"%environment", I64(2), KnownKind::Mapping};
     for (const auto &[role, value, present] : worker_parameters)

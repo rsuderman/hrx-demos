@@ -233,14 +233,14 @@ func.def @storage(%context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1
   func.return %allocations, %views, %target_origins, %draft_origins, %geometry : buffer, buffer, buffer, buffer, buffer
 }
 
-// The caller supplies validated native payload capacities. Shape pairs are
-// little-endian i64 {tokens, spans}; no C struct layout crosses this boundary.
+// The caller supplies native payload capacities and a scalar span budget.
+// No C struct layout crosses this boundary.
 // Commands, specialization and their shared checkpoint identity are source
 // policy. Returned state is interpreted only by control.loom.
 // This checkpoint has no MTP tensors. Empty native MTP storage rejects explicit
 // MTP requests at construction; the selected Python adapter supplies the capability
 // diagnostic. The request argument remains in the native preparation ABI.
-func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %shapes: buffer, %shape_count: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
+func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %span_capacity: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
@@ -278,17 +278,16 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %pool_matches = scalar.andi %pool_bounded, %pool_aligned : i1
   %single_row = scalar.cmpi eq, %rows, %one64 : i64
   %no_pins = scalar.cmpi eq, %pins, %zero64 : i64
-  %has_shapes = scalar.cmpi sgt, %shape_count, %zero64 : i64
+  %span_min = scalar.cmpi uge, %span_capacity, %one64 : i64
+  %span_max = scalar.cmpi ule, %span_capacity, %prefill : i64
+  %has_spans = scalar.andi %span_min, %span_max : i1
   %c0 = scalar.andi %context_matches, %prefill_matches : i1
   %c1 = scalar.andi %pool_matches, %single_row : i1
-  %c2 = scalar.andi %no_pins, %has_shapes : i1
+  %c2 = scalar.andi %no_pins, %has_spans : i1
   %c3 = scalar.andi %c0, %c1 : i1
   %valid_profile = scalar.andi %c3, %c2 : i1
   %profile32 = scalar.extui %valid_profile : i1 to i32
   func.call @require(%profile32, %diagnostic) : (i32, buffer)
-  %bounded = scalar.assume %shape_count [range(%shape_count, 0, 2147483647)] : i64
-  %count = index.cast %bounded : i64 to index
-  %view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
   %epoch_root = global.load @epoch_root : buffer
   %decode_candidate = global.load @decode_epoch_root : buffer
   %specialization = config.get @runner.qwen38.specialized_decode : index
@@ -296,46 +295,16 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %decode_root = scf.select %specialized, %decode_candidate, %epoch_root : buffer
   %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
   %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
-  %maximum = scf.for %i = [%zero to %count step %one](%previous = %zero64 : i64) -> (i64) {
-    %tokens = view.load %view[%i, 0] : view<[%count]x2xi64> -> i64
-    %spans = view.load %view[%i, 1] : view<[%count]x2xi64> -> i64
-    %positive_tokens = scalar.cmpi uge, %tokens, %one64 : i64
-    %fit_tokens = scalar.cmpi ule, %tokens, %capacity : i64
-    // Default native shape capacities include unreachable multi-span siblings;
-    // packing the admitted one row selects the same-token span-1 sibling.
-    %positive_spans = scalar.cmpi uge, %spans, %one64 : i64
-    %fit_spans = scalar.cmpi ule, %spans, %tokens : i64
-    %span_range = scalar.andi %positive_spans, %fit_spans : i1
-    %token_range = scalar.andi %positive_tokens, %fit_tokens : i1
-    %shape_ok = scalar.andi %token_range, %span_range : i1
-    %shape32 = scalar.extui %shape_ok : i1 to i32
-    func.call @require(%shape32, %diagnostic) : (i32, buffer)
-    %one_token = scalar.cmpi eq, %tokens, %one64 : i64
-    %shape_root = scf.select %one_token, %decode_root, %epoch_root : buffer
-    %target = func.call @declare_stage(%shape_root, %tokens, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
-    %larger = scalar.cmpi ugt, %tokens, %previous : i64
-    %next = scf.select %larger, %tokens, %previous : i64
-    scf.yield %next : i64
-  }
-  // No proposal, warm, verifier or continuation stages exist for this checkpoint.
-  %proposal_stage = scalar.constant 0 : i32
-  %pooled = scalar.cmpi ne, %pool, %zero64 : i64
-  %smaller = scalar.cmpi ult, %maximum, %prefill : i64
-  %packed_capacity = scf.select %smaller, %maximum, %prefill : i64
-  %effective_prefill = scf.select %pooled, %packed_capacity, %prefill : i64
-  %two64 = scalar.constant 2 : i64
-  %shared64 = scalar.addi %shape_count, %two64 : i64
-  %shared = scalar.trunci %shared64 : i64 to i32
-  %state_bytes = index.constant 16 : offset
+  %shared = scalar.constant 2 : i32
+  %state_bytes = index.constant 12 : offset
   %state = buffer.alloca<private> align(4) %state_bytes : buffer
-  %state_view = buffer.view %state[%origin] : buffer -> view<4xi32>
-  %count32 = scalar.trunci %shape_count : i64 to i32
-  view.store %prefill_stage, %state_view[0] : i32, view<4xi32>
-  view.store %decode_stage, %state_view[1] : i32, view<4xi32>
-  view.store %count32, %state_view[2] : i32, view<4xi32>
-  view.store %proposal_stage, %state_view[3] : i32, view<4xi32>
+  %state_view = buffer.view %state[%origin] : buffer -> view<3xi32>
+  view.store %prefill_stage, %state_view[0] : i32, view<3xi32>
+  view.store %decode_stage, %state_view[1] : i32, view<3xi32>
+  %capacity32 = scalar.trunci %prefill : i64 to i32
+  view.store %capacity32, %state_view[2] : i32, view<3xi32>
   %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
-  %packed = scalar.cmpi ne, %shape_count, %zero64 : i64
+  %packed = scalar.cmpi ne, %span_capacity, %zero64 : i64
   %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage(%context, %pool, %rows, %pins, %packed) : (i64, i64, i64, i64, i1) -> (buffer, buffer, buffer, buffer, buffer)
-  func.return %effective_prefill, %shared, %state, %terminal, %allocations, %views, %target_origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  func.return %prefill, %shared, %state, %terminal, %allocations, %views, %target_origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
 }

@@ -148,6 +148,7 @@ iree_cc_library(
     cxxopts = _CXXOPTS,
     visibility = [
         "//lib/loomify:__pkg__",
+        "//lib/serving/testing:__pkg__",
         "//lib/architectures/llama:__pkg__",
     ],
     deps = ["//tools/model:model_descriptor"],

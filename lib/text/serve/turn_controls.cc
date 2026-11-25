@@ -1401,19 +1401,19 @@ func.decl @text.slice(%text: buffer, %begin: offset, %end: offset) -> (buffer)
 func.decl @jinja.integer(%a0: i64) -> (buffer)
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
-func.def @text.turn_check(%valid: i1) {
+func.def inline @text.turn_check(%valid: i1) {
   %flag = scalar.extui %valid : i1 to i32
   %error = buffer.constant utf8("invalid source-derived turn completion") : buffer
   func.call @require(%flag, %error) : (i32, buffer)
   func.return
 }
 
-func.def @text.turn_set(%object: buffer, %key: buffer, %value: buffer) -> (buffer) {
+func.def inline @text.turn_set(%object: buffer, %key: buffer, %value: buffer) -> (buffer) {
   %quoted = func.call @text.json_quote(%value) : (buffer) -> (buffer)
   %result = func.call @text.input_set_member(%object, %key, %quoted) : (buffer, buffer, buffer) -> (buffer)
   func.return %result : buffer
 }
-func.def @text.turn_environment(%content: buffer, %reasoning: buffer, %tools: buffer) -> (buffer) {
+func.def inline @text.turn_environment(%content: buffer, %reasoning: buffer, %tools: buffer) -> (buffer) {
   %empty_object = buffer.constant utf8("{}") : buffer
   %content_key = buffer.constant utf8("content") : buffer
   %reason_key = buffer.constant utf8("reasoning_content") : buffer
@@ -1452,7 +1452,7 @@ func.def @text.turn_environment(%content: buffer, %reasoning: buffer, %tools: bu
   %environment = func.call @text.turn_set(%with_assistant, %tools_key, %tools) : (buffer, buffer, buffer) -> (buffer)
   func.return %environment : buffer
 }
-func.def @text.turn_prefix(%prompt: buffer, %tail: buffer) -> (buffer) {
+func.def inline @text.turn_prefix(%prompt: buffer, %tail: buffer) -> (buffer) {
   %length = buffer.length %prompt
   %tail_length = buffer.length %tail
   %fits = index.cmp ule, %tail_length, %length : offset

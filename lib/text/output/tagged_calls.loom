@@ -38,7 +38,7 @@ func.decl import("tools") @parse_xml(%schemas: buffer, %response: buffer, %trunc
 
 // Required literals are always nonempty, so success strictly advances. Limit
 // is an already established containing span, not an unbounded search window.
-func.def public @output_tagged.expect(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (offset) {
+func.def public inline @output_tagged.expect(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (offset) {
   %zero = index.constant 0 : offset
   %length = buffer.length %text
   %size = buffer.length %marker

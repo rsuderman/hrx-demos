@@ -51,8 +51,8 @@ global.rodata.def @empty = bytes("")
 
 func.decl @ordinary.unsupported() -> (buffer)
 
-// Reserved slots0/1 retain T/1 tags. The selected assembly may opt singleton
-// stages into a distinct one-row root; every ordinal and binding is retained.
+// The prefill/decode stages retain T/1 tags and their returned native IDs.
+// The selected assembly may opt decode into a distinct one-row root.
 // Each complete command has one immutable weight root followed by six native
 // issue bindings. No proposal, catch-up, verifier or continuation is declared.
 func.def @ordinary_declare_stage(%root: buffer, %tokens: i64, %weights: buffer, %pool: i64) -> (i32) {
@@ -193,9 +193,9 @@ func.def @ordinary_storage(%pool: i64) -> (buffer, buffer, buffer, buffer, buffe
 
 // Native validates its shared envelope first. This variant additionally caps
 // source materialization at512 tokens and the checkpoint's131072 context.
-// Shapes are little-endian i64 {tokens, spans}; all returned records are cold,
+// The scalar span budget is bounded by prefill. Returned records are cold,
 // retained by their native owner and never freed by a model command.
-func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %shapes: buffer, %shape_count: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
+func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %span_capacity: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
@@ -209,7 +209,6 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %maximum_pool = scalar.constant 4194304 : i64
   %maximum_rows = scalar.constant 16 : i64
   %maximum_count = scalar.constant 2147483647 : i64
-  %maximum_shapes = scalar.constant 2147483645 : i64
   %page_size = scalar.constant 64 : i64
   %fields, %options_type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
   %object_type = scalar.constant 2 : i32
@@ -234,13 +233,15 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %valid_pool_max = scalar.andi %valid_row_max, %pool_max : i1
   %pin_max = scalar.cmpi ule, %pins, %maximum_count : i64
   %valid_pin_max = scalar.andi %valid_pool_max, %pin_max : i1
-  %shape_max = scalar.cmpi ule, %shape_count, %maximum_shapes : i64
-  %valid_shape_max = scalar.andi %valid_pin_max, %shape_max : i1
+  %span_min = scalar.cmpi uge, %span_capacity, %one64 : i64
+  %span_max = scalar.cmpi ule, %span_capacity, %prefill : i64
+  %span_range = scalar.andi %span_min, %span_max : i1
+  %valid_span_max = scalar.andi %valid_pin_max, %span_range : i1
   %remainder = scalar.remui %pool, %page_size : i64
   %pool_aligned = scalar.cmpi eq, %remainder, %zero64 : i64
-  %pool_options = scalar.andi %valid_shape_max, %pool_aligned : i1
+  %pool_options = scalar.andi %valid_span_max, %pool_aligned : i1
   %dense = scalar.cmpi eq, %pool, %zero64 : i64
-  %packed = scalar.cmpi ne, %shape_count, %zero64 : i64
+  %packed = scalar.cmpi ne, %span_capacity, %zero64 : i64
   %has_epochs = scalar.ori %dense, %packed : i1
   %no_pins = scalar.cmpi eq, %pins, %zero64 : i64
   %pooled = scalar.cmpi ne, %pool, %zero64 : i64
@@ -266,48 +267,19 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %bounded_profile = scalar.andi %bounded_profile2, %no_pins : i1
   %bounded_profile32 = scalar.extui %bounded_profile : i1 to i32
   func.call @require(%bounded_profile32, %diagnostic) : (i32, buffer)
-  %bounded = scalar.assume %shape_count [range(%shape_count, 0, 2147483645)] : i64
-  %count = index.cast %bounded : i64 to index
-  %view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
   %epoch_root = func.call @ordinary.epoch_root(%prefill) : (i64) -> (buffer)
   %prefill_stage = func.call @ordinary_declare_stage(%epoch_root, %prefill, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
   %decode_root = func.call @ordinary.epoch_root(%one64) : (i64) -> (buffer)
   %decode_stage = func.call @ordinary_declare_stage(%decode_root, %one64, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
-  %maximum = scf.for %i = [%zero to %count step %one](%previous = %zero64 : i64) -> (i64) {
-    %tokens = view.load %view[%i, 0] : view<[%count]x2xi64> -> i64
-    %spans = view.load %view[%i, 1] : view<[%count]x2xi64> -> i64
-    %positive = scalar.cmpi uge, %tokens, %one64 : i64
-    %token_bound = scalar.cmpi ule, %tokens, %capacity : i64
-    %fits_context = scalar.cmpi ule, %tokens, %context : i64
-    %span_min = scalar.cmpi uge, %spans, %one64 : i64
-    // Serve's default inventory includes larger span capacities. With the
-    // admitted one row, native packing selects the same-token span-1 sibling.
-    // Keep every ordinal slot; these are capacities, not active span counts.
-    %span_bound = scalar.cmpi ule, %spans, %tokens : i64
-    %token_range = scalar.andi %positive, %token_bound : i1
-    %token_fit = scalar.andi %token_range, %fits_context : i1
-    %span_range = scalar.andi %span_min, %span_bound : i1
-    %valid_shape = scalar.andi %token_fit, %span_range : i1
-    %valid_shape32 = scalar.extui %valid_shape : i1 to i32
-    func.call @require(%valid_shape32, %diagnostic) : (i32, buffer)
-    %shape_root = func.call @ordinary.epoch_root(%tokens) : (i64) -> (buffer)
-    %stage = func.call @ordinary_declare_stage(%shape_root, %tokens, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
-    %larger = scalar.cmpi ugt, %tokens, %previous : i64
-    %next = scf.select %larger, %tokens, %previous : i64
-    scf.yield %next : i64
-  }
-  %smaller = scalar.cmpi ult, %maximum, %prefill : i64
-  %packed_prefill = scf.select %smaller, %maximum, %prefill : i64
-  %effective_prefill = scf.select %pooled, %packed_prefill, %prefill : i64
-  %two64 = scalar.constant 2 : i64
-  %stage_count64 = scalar.addi %shape_count, %two64 : i64
-  %shared = scalar.trunci %stage_count64 : i64 to i32
-  %state_bytes = index.constant 8 : offset
+  %shared = scalar.constant 2 : i32
+  %state_bytes = index.constant 12 : offset
   %state = buffer.alloca<private> align(4) %state_bytes : buffer
-  %state_view = buffer.view %state[%origin] : buffer -> view<2xi32>
-  view.store %prefill_stage, %state_view[0] : i32, view<2xi32>
-  view.store %decode_stage, %state_view[1] : i32, view<2xi32>
+  %state_view = buffer.view %state[%origin] : buffer -> view<3xi32>
+  view.store %prefill_stage, %state_view[0] : i32, view<3xi32>
+  view.store %decode_stage, %state_view[1] : i32, view<3xi32>
+  %capacity32 = scalar.trunci %prefill : i64 to i32
+  view.store %capacity32, %state_view[2] : i32, view<3xi32>
   %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
   %allocations, %views, %origins, %draft_origins, %geometry = func.call @ordinary_storage(%pool) : (i64) -> (buffer, buffer, buffer, buffer, buffer)
-  func.return %effective_prefill, %shared, %state, %terminal, %allocations, %views, %origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  func.return %prefill, %shared, %state, %terminal, %allocations, %views, %origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
 }

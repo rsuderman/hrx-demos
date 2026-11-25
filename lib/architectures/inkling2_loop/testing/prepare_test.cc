@@ -30,7 +30,7 @@ TEST(Inkling2PreparationTest, ActualRootsAndDeploymentStateRecords) {
   CheckPreparationRecords(kCase, {{1, 64}, {17, 512}, {128, 512}, {512, 4096}});
 }
 TEST(Inkling2PreparationTest, SingletonShapesKeepNativeStageOrdinals) {
-  CheckSingleRowStageOrdinals(kCase);
+  CheckReturnedCommandStages(kCase);
 }
 TEST(Inkling2PreparationTest, RejectedPreparationRequests) {
   CheckRejectedPreparationRequests(kCase);

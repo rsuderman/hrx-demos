@@ -147,7 +147,7 @@ func.def public inline @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64
   func.return %value, %kind, %found : buffer, i64, i1
 }
 
-func.def public @text.string(%json: buffer, %key: buffer) -> (buffer, i1) {
+func.def public inline @text.string(%json: buffer, %key: buffer) -> (buffer, i1) {
   %value, %type, %found = func.call @text.lookup(%json, %key) : (buffer, buffer) -> (buffer, i64, i1)
   %zero64 = scalar.constant 0 : i64
   %string = scalar.cmpi eq, %type, %zero64 : i64
@@ -291,7 +291,7 @@ func.def public @text.whitespace_width(%text: buffer, %position: offset, %end: o
   func.return %width : offset
 }
 
-func.def public @text.trim(%text: buffer) -> (buffer) {
+func.def public inline @text.trim(%text: buffer) -> (buffer) {
   %zero = index.constant 0 : offset
   %one = index.constant 1 : offset
   %length = buffer.length %text
@@ -396,7 +396,7 @@ func.def public @text.find(%text: buffer, %start: offset, %marker: buffer) -> (o
   func.return %p, %found : offset, i1
 }
 
-func.def public @text.slice(%text: buffer, %begin: offset, %end: offset) -> (buffer) {
+func.def public inline @text.slice(%text: buffer, %begin: offset, %end: offset) -> (buffer) {
   %length = index.sub %end, %begin : offset
   %b = index.cast %begin : offset to i64
   %n = index.cast %length : offset to i64

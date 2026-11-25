@@ -238,18 +238,13 @@ protected:
         Words64(out.buffers[6]),
         (std::vector<int64_t>{64, 2048, 0, 384, 256, B, S, 1, 1, B, planes,
                               P * plane_token_bytes, 64 * plane_token_bytes}));
-    const int64_t max_tokens =
-        std::max_element(request.shapes.begin(), request.shapes.end(),
-                         [](auto a, auto b) { return a[0] < b[0]; })
-            ->at(0);
-    EXPECT_EQ(out.effective_prefill, max_tokens);
-    EXPECT_EQ(out.shared, int32_t(request.shapes.size() + 2));
-    EXPECT_EQ(
-        Words32(out.buffers[0]),
-        (std::vector<int32_t>{101, 102, int32_t(request.shapes.size()), 0}));
+    EXPECT_EQ(out.effective_prefill, request.prefill);
+    EXPECT_EQ(out.shared, 2);
+    EXPECT_EQ(Words32(out.buffers[0]),
+              (std::vector<int32_t>{101, 102, int32_t(request.prefill)}));
     EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
               "<|im_end|>");
-    ASSERT_EQ(out.stages.size(), request.shapes.size() + 2);
+    ASSERT_EQ(out.stages.size(), 2u);
     ASSERT_EQ(out.configurations.size(), out.stages.size());
     for (size_t i = 0; i < out.stages.size(); ++i) {
       EXPECT_EQ(out.configurations[i].stage, out.stages[i].id);
@@ -258,8 +253,6 @@ protected:
     }
     ASSERT_EQ(out.parameters.size(), out.stages.size());
     std::vector<int64_t> tags = {request.prefill, 1};
-    for (auto shape : request.shapes)
-      tags.push_back(shape[0]);
     for (size_t i = 0; i < tags.size(); ++i) {
       const bool eligible = !large && !alternating && request.prefill == 128 &&
                             (request.context == 512 || request.context == 2048);
@@ -276,8 +269,7 @@ protected:
       EXPECT_EQ(p.path, request.weights);
       EXPECT_EQ(p.policy, "weights.loom");
     }
-    EXPECT_EQ(out.requirements,
-              std::vector<int32_t>(request.shapes.size() + 2, 1));
+    EXPECT_EQ(out.requirements, std::vector<int32_t>(2, 1));
   }
   unsigned source_id = 0;
   Owner<loomc_target_environment_t, loomc_target_environment_release>
@@ -302,7 +294,7 @@ TEST_F(QwenPrepareTest, CompleteRecordsAndRegistrationsFromSourceAndBytecode) {
           request.context = C;
           request.pool = elastic ? std::max<uint64_t>(74880, (C + 63) / 64 * 64)
                                  : (C + 63) / 64 * 64;
-          request.shapes = {{1, 1}, {int64_t(T), 1}};
+          request.span_capacity = 1;
           request.weights = "external immutable fixture.gguf";
           PreparationObservation observed;
           std::string error;
@@ -326,7 +318,7 @@ TEST_F(QwenPrepareTest, Qwen27AllRecordsAcrossCapacityAndPoolBoundaries) {
         request.prefill = T;
         request.context = C;
         request.pool = (C + 63) / 64 * 64;
-        request.shapes = {{1, 1}, {int64_t(T), 1}};
+        request.span_capacity = 1;
         PreparationObservation out;
         std::string error;
         ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
@@ -336,41 +328,41 @@ TEST_F(QwenPrepareTest, Qwen27AllRecordsAcrossCapacityAndPoolBoundaries) {
         Records(request, out, true);
       }
 }
-TEST_F(QwenPrepareTest, EffectivePrefillUsesRequestedShapeMaximum) {
+TEST_F(QwenPrepareTest, DeclaredPrefillIsIndependentOfSpanBudget) {
   for (bool bytecode : {false, true}) {
     auto module = Link(128, 512, bytecode);
     ASSERT_TRUE(module);
     PreparationRequest request;
-    request.shapes = {{17, 1}, {1, 1}};
+    request.span_capacity = 17;
     PreparationObservation observed;
     std::string error;
     ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
                                workspace.get(), module.get(), request,
                                &observed, &error))
         << error;
-    EXPECT_EQ(observed.effective_prefill, 17);
+    EXPECT_EQ(observed.effective_prefill, 128);
     Records(request, observed);
   }
 }
-TEST_F(QwenPrepareTest, NativeSingleRowShapeInventoryPreservesStageOrdinals) {
-  for (bool bytecode : {false, true}) {
-    SCOPED_TRACE(bytecode);
-    auto module = Link(8, 512, bytecode);
-    ASSERT_TRUE(module);
-    PreparationRequest request;
-    request.prefill = 8;
-    request.shapes = {{1, 1}, {2, 1}, {2, 2}, {4, 1}, {4, 2},
-                      {4, 4}, {8, 1}, {8, 2}, {8, 4}, {8, 8}};
-    PreparationObservation observed;
-    std::string error;
-    ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
-                               workspace.get(), module.get(), request,
-                               &observed, &error))
-        << error;
-    Records(request, observed);
-  }
+TEST_F(QwenPrepareTest, NativeSpanBudgetKeepsTwoReturnedStages) {
+  for (bool bytecode : {false, true})
+    for (int64_t span_budget : {1, 2, 8}) {
+      SCOPED_TRACE(bytecode);
+      auto module = Link(8, 512, bytecode);
+      ASSERT_TRUE(module);
+      PreparationRequest request;
+      request.prefill = 8;
+      request.span_capacity = span_budget;
+      PreparationObservation observed;
+      std::string error;
+      ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
+                                 workspace.get(), module.get(), request,
+                                 &observed, &error))
+          << error;
+      Records(request, observed);
+    }
 }
-TEST_F(QwenPrepareTest, QualifiedDecodeAndOneTokenShapesKeepExactStageOrder) {
+TEST_F(QwenPrepareTest, QualifiedDecodeKeepsItsDeclaredRoot) {
   for (bool bytecode : {false, true})
     for (uint64_t capacity : {512, 1024, 2048}) {
       SCOPED_TRACE(::testing::Message()
@@ -380,8 +372,7 @@ TEST_F(QwenPrepareTest, QualifiedDecodeAndOneTokenShapesKeepExactStageOrder) {
       PreparationRequest request;
       request.context = capacity;
       request.pool = capacity;
-      request.shapes = {{1, 1}, {2, 1},  {2, 2},   {4, 1},  {4, 2},
-                        {4, 4}, {17, 1}, {128, 1}, {128, 2}};
+      request.span_capacity = 1;
       PreparationObservation observed;
       std::string error;
       ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
@@ -395,9 +386,6 @@ TEST_F(QwenPrepareTest, QualifiedDecodeAndOneTokenShapesKeepExactStageOrder) {
                                     : "generated.qwen_decode_epoch";
       EXPECT_EQ(observed.stages[0].root, "generated.qwen_epoch");
       EXPECT_EQ(observed.stages[1].root, decode_root);
-      EXPECT_EQ(observed.stages[2].root, decode_root);
-      for (size_t i = 3; i < observed.stages.size(); ++i)
-        EXPECT_EQ(observed.stages[i].root, "generated.qwen_epoch");
     }
 }
 TEST_F(QwenPrepareTest, IndependentEightLayerGgufControlsNativeStorageRecords) {
@@ -412,7 +400,7 @@ TEST_F(QwenPrepareTest, IndependentEightLayerGgufControlsNativeStorageRecords) {
     request.prefill = 3;
     request.context = 65;
     request.pool = 128;
-    request.shapes = {{1, 1}, {3, 1}};
+    request.span_capacity = 1;
     request.weights = "independent sparse fixture.gguf";
     PreparationObservation observed;
     ASSERT_TRUE(RunPreparation(environment.get(), context.get(),
@@ -460,13 +448,13 @@ TEST_F(QwenPrepareTest,
         request.pool = 448;
         break;
       case 8:
-        request.shapes = {{129, 1}};
+        request.span_capacity = 129;
         break;
       case 9:
-        request.shapes = {{1, 2}};
+        request.span_capacity = -1;
         break;
       case 10:
-        request.shapes.clear();
+        request.span_capacity = 0;
         break;
       case 11:
         request.pool = 0;

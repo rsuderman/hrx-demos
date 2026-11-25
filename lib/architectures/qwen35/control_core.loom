@@ -3,13 +3,15 @@
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+type.decl import("hal", "buffer") @HalBuffer
+
 func.decl @generation.full_packet_transfers(%metadata: buffer, %tokens: buffer) -> (buffer)
 
 func.decl @loomify.request.check(%condition: i1)
 
-func.decl import("runner") @execute_6(%stage: i32, %b0: hal.buffer, %b1: hal.buffer, %b2: hal.buffer, %b3: hal.buffer, %b4: hal.buffer, %b5: hal.buffer) -> (i64)
+func.decl import("runner") @execute_6(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>) -> (i64)
 
-func.decl import("runner") @feedback(%slot: i32, %source: hal.buffer, %offset: i64, %length: i64) -> (i64)
+func.decl import("runner") @feedback(%slot: i32, %source: ptr<@HalBuffer>, %offset: i64, %length: i64) -> (i64)
 
 func.def public @encode_state(%bindings: buffer, %count: i32, %origins: buffer) {
   %origin = index.constant 0 : offset
@@ -148,7 +150,7 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   func.return %outputs, %transfer_plan, %transfer_offset, %transfer_length : i32, buffer, i64, i64
 }
 
-func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_plan: buffer, %count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %ordinary: buffer, %first_results: buffer, %next_results: buffer, %progress: buffer) {
+func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_plan: buffer, %count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %ordinary: buffer, %first_results: buffer, %next_results: buffer, %progress: buffer, %proposal_counts: buffer) {
   %zero32 = scalar.constant 0 : i32
   %one32 = scalar.constant 1 : i32
   %origin = index.constant 0 : offset
@@ -168,6 +170,8 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
   %text_ordinary = scalar.andi %ordinary_single, %no_media : i1
   %valid = scalar.andi %text_ordinary, %no_speculation : i1
   func.call @loomify.request.check(%valid) : (i1)
+  %proposal_count_view = buffer.view %proposal_counts[%origin] : buffer -> view<1xi32>
+  view.store %zero32, %proposal_count_view[0] : i32, view<1xi32>
   %bytes = buffer.length %progress
   buffer.fill %zero32, %progress[%origin], %bytes : i32
   %requests = buffer.view %plan[%origin] : buffer -> view<32x9xi32>
@@ -187,42 +191,53 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
   func.return
 }
 
-func.def public @step(%state: buffer, %initialize: i32, %source_position: i32, %input_count: i32, %residual: hal.buffer, %control: hal.buffer, %gdn: hal.buffer, %attention: hal.buffer, %tokens: hal.buffer, %progress: hal.buffer) -> (i64, i32) {
+func.def public @step(%state: buffer, %initialize: i32, %source_position: i32, %input_count: i32, %residual: ptr<@HalBuffer>, %control: ptr<@HalBuffer>, %gdn: ptr<@HalBuffer>, %attention: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %progress: ptr<@HalBuffer>) -> (i64, i32) {
   %unsupported = scalar.constant false : i1
   func.call @loomify.request.check(%unsupported) : (i1)
   %zero64 = scalar.constant 0 : i64
   func.return %zero64, %source_position : i64, i32
 }
 
-func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %verifies: i32, %span_count: i32, %output_count: i32, %epoch_count: i32, %continuation_shape: i32, %continuation_proposes: i32, %first_media_count: i32, %next_media_count: i32, %residual: hal.buffer, %metadata: hal.buffer, %origins: hal.buffer, %state: hal.buffer, %tokens: hal.buffer, %outputs: hal.buffer, %carry: hal.buffer, %committed: hal.buffer, %results: hal.buffer, %draft_cache: hal.buffer, %draft_origins: hal.buffer, %next_results: hal.buffer) -> (i64) {
+func.def public @epoch(%control_state: buffer, %workload: i32, %proposes: i32, %verifies: i32, %span_count: i32, %output_count: i32, %next_span_count: i32, %next_workload: i32, %next_proposes: i32, %first_media_count: i32, %next_media_count: i32, %residual: ptr<@HalBuffer>, %metadata: ptr<@HalBuffer>, %origins: ptr<@HalBuffer>, %state: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %outputs: ptr<@HalBuffer>, %carry: ptr<@HalBuffer>, %committed: ptr<@HalBuffer>, %results: ptr<@HalBuffer>, %draft_cache: ptr<@HalBuffer>, %draft_origins: ptr<@HalBuffer>, %next_results: ptr<@HalBuffer>) -> (i64) {
   %zero = scalar.constant 0 : i32
   %one = scalar.constant 1 : i32
-  %two = scalar.constant 2 : i32
   %no_proposal = scalar.cmpi eq, %proposes, %zero : i32
   %no_verify = scalar.cmpi eq, %verifies, %zero : i32
-  %single = scalar.cmpi eq, %epoch_count, %one : i32
+  %no_next_span = scalar.cmpi eq, %next_span_count, %zero : i32
+  %no_next_workload = scalar.cmpi eq, %next_workload, %zero : i32
+  %no_next_proposal = scalar.cmpi eq, %next_proposes, %zero : i32
   %one_span = scalar.cmpi eq, %span_count, %one : i32
   %outputs_fit = scalar.cmpi ule, %output_count, %one : i32
   %first_text = scalar.cmpi eq, %first_media_count, %zero : i32
   %next_text = scalar.cmpi eq, %next_media_count, %zero : i32
   %ordinary = scalar.andi %no_proposal, %no_verify : i1
+  %no_next_packet = scalar.andi %no_next_span, %no_next_workload : i1
+  %no_continuation = scalar.andi %no_next_packet, %no_next_proposal : i1
   %text = scalar.andi %first_text, %next_text : i1
   %bounded = scalar.andi %one_span, %outputs_fit : i1
-  %single_text = scalar.andi %single, %text : i1
-  %c0 = scalar.andi %ordinary, %single_text : i1
-  %ordinary_epoch = scalar.andi %c0, %bounded : i1
-  %no_continuation_proposal = scalar.cmpi eq, %continuation_proposes, %zero : i32
-  %valid = scalar.andi %ordinary_epoch, %no_continuation_proposal : i1
+  %ordinary_text = scalar.andi %ordinary, %text : i1
+  %bounded_packet = scalar.andi %bounded, %no_continuation : i1
+  %valid_packet = scalar.andi %ordinary_text, %bounded_packet : i1
+  %state_origin = index.constant 0 : offset
+  %commands = buffer.view %control_state[%state_origin] : buffer -> view<3xi32>
+  %prefill_stage = view.load %commands[0] : view<3xi32> -> i32
+  %decode_stage = view.load %commands[1] : view<3xi32> -> i32
+  %capacity = view.load %commands[2] : view<3xi32> -> i32
+  %positive = scalar.cmpi sgt, %workload, %zero : i32
+  %fits = scalar.cmpi ule, %workload, %capacity : i32
+  %valid_workload = scalar.andi %positive, %fits : i1
+  %valid = scalar.andi %valid_packet, %valid_workload : i1
   func.call @loomify.request.check(%valid) : (i1)
-  %stage = scalar.addi %shape, %two : i32
-  %completion = func.call @execute_6(%stage, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)
+  %singleton = scalar.cmpi eq, %workload, %one : i32
+  %stage = scf.select %singleton, %decode_stage, %prefill_stage : i32
+  %completion = func.call @execute_6(%stage, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
   %has_output = scalar.cmpi ne, %output_count, %zero : i32
   scf.if %has_output {
     %count = scalar.extui %output_count : i32 to i64
     %word_bytes = scalar.constant 4 : i64
     %origin = scalar.constant 0 : i64
     %length = scalar.muli %count, %word_bytes : i64
-    %transfer = func.call @feedback(%zero, %outputs, %origin, %length) : (i32, hal.buffer, i64, i64) -> (i64)
+    %transfer = func.call @feedback(%zero, %outputs, %origin, %length) : (i32, ptr<@HalBuffer>, i64, i64) -> (i64)
   }
   func.return %completion : i64
 }

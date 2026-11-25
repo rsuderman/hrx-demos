@@ -107,7 +107,7 @@ func.def @generated_input.append_member(%body: buffer, %key: buffer, %value: buf
 }
 
 // Replace once in place, or append a missing key. Replacement is complete JSON.
-func.def public @text.input_set_member(%object: buffer, %key: buffer, %replacement: buffer) -> (buffer) {
+func.def public inline @text.input_set_member(%object: buffer, %key: buffer, %replacement: buffer) -> (buffer) {
   %members, %kind, %count_value = func.call @members(%object) : (buffer) -> (buffer, i32, i64)
   %two = scalar.constant 2 : i32
   %mapping = scalar.cmpi eq, %kind, %two : i32

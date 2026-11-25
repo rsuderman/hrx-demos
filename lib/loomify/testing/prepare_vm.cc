@@ -237,7 +237,7 @@ struct Runtime {
   iree_vm_invocation_t *invocation = nullptr;
   Native providers[3];
   int initialized = 0;
-  std::array<iree_vm_variant_t, 10> arguments{};
+  std::array<iree_vm_variant_t, 9> arguments{};
   std::array<iree_vm_variant_t, 9> results{};
   alignas(iree_max_align_t) std::array<uint8_t, 32768> storage{};
   ~Runtime() {
@@ -401,12 +401,10 @@ bool RunPreparation(loomc_target_environment_t *environment,
     *variant = iree_vm_buffer_variant_from_ptr_move(&types, &b);
     return true;
   };
-  if (!buffer(request.shapes.data(),
-              request.shapes.size() * sizeof(request.shapes[0]), &args[6]) ||
-      !buffer(request.weights.data(), request.weights.size(), &args[8]) ||
-      !buffer(nullptr, 0, &args[9]))
+  args[6] = iree_vm_variant_from_i64(request.span_capacity);
+  if (!buffer(request.weights.data(), request.weights.size(), &args[7]) ||
+      !buffer(nullptr, 0, &args[8]))
     return false;
-  args[7] = iree_vm_variant_from_i64(request.shapes.size());
   // Artifact compilation materializes the explicitly selected Loom root; the
   // emitted VM export may carry its native function-version suffix. Inspect
   // the actual single-root artifact instead of inventing that export spelling.

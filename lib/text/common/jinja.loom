@@ -200,7 +200,7 @@ func.def public inline @jinja.concat_extent(%prior: i64, %next: i64) -> (i64) {
   func.return %total : i64
 }
 
-func.def public @jinja.join(%a: buffer, %b: buffer) -> (buffer) {
+func.def public inline @jinja.join(%a: buffer, %b: buffer) -> (buffer) {
   %al = buffer.length %a
   %bl = buffer.length %b
   %a64 = index.cast %al : offset to i64
@@ -238,7 +238,7 @@ func.def @jinja.decode_member(%source: buffer, %begin: i64, %length: i64, %kind:
   func.return %value : buffer
 }
 
-func.def public @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> (buffer, i64) {
+func.def public inline @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> (buffer, i64) {
   %undefined = scalar.constant 7 : i64
   %defined = scalar.cmpi ne, %kind, %undefined : i64
   func.call @jinja.check(%defined) : (i1)
@@ -268,7 +268,7 @@ func.def public @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> (buffer
 
 // The generated entrypoint already validated this immutable mapping and owns
 // its exact native member table. Keep lookup/decode/Undefined behavior identical.
-func.def public @jinja.get_members(%source: buffer, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64) {
+func.def public inline @jinja.get_members(%source: buffer, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64) {
   %raw, %type, %present = func.call @text.lookup_members(%source, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (buffer, i64, i1)
   %zero = scalar.constant 0 : i64
   %undefined = scalar.constant 7 : i64
@@ -323,7 +323,7 @@ func.def @jinja.utf8_offset(%text: buffer, %ordinal: i64) -> (offset) {
   func.return %position : offset
 }
 
-func.def public @jinja.length(%value: buffer, %kind: i64) -> (i64) {
+func.def public inline @jinja.length(%value: buffer, %kind: i64) -> (i64) {
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
   %two64 = scalar.constant 2 : i64
@@ -360,7 +360,7 @@ func.def public @jinja.length(%value: buffer, %kind: i64) -> (i64) {
   func.return %result : i64
 }
 
-func.def public @jinja.member(%source: buffer, %members: buffer, %count_value: i64, %ordinal: i64) -> (buffer, i64) {
+func.def public inline @jinja.member(%source: buffer, %members: buffer, %count_value: i64, %ordinal: i64) -> (buffer, i64) {
   %zero64 = scalar.constant 0 : i64
   %nonnegative = scalar.cmpi sge, %ordinal, %zero64 : i64
   %within = scalar.cmpi slt, %ordinal, %count_value : i64
@@ -475,7 +475,7 @@ func.def inline @jinja.index_sequence(%value: buffer, %kind: i64, %ordinal: i64)
   func.return %result, %result_kind : buffer, i64
 }
 
-func.def public @jinja.index(%value: buffer, %kind: i64, %ordinal: i64) -> (buffer, i64) {
+func.def public inline @jinja.index(%value: buffer, %kind: i64, %ordinal: i64) -> (buffer, i64) {
   %zero = scalar.constant 0 : i64
   %three = scalar.constant 3 : i64
   %seven = scalar.constant 7 : i64
@@ -649,7 +649,7 @@ func.def public @jinja.slice(%value: buffer, %kind: i64, %begin_value: i64, %end
   func.return %output, %kind : buffer, i64
 }
 
-func.def public @jinja.truth(%value: buffer, %kind: i64) -> (i1) {
+func.def public inline @jinja.truth(%value: buffer, %kind: i64) -> (i1) {
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
   %two64 = scalar.constant 2 : i64
@@ -723,7 +723,7 @@ func.def public @jinja.integer(%value: i64) -> (buffer) {
   func.return %output : buffer
 }
 
-func.def public @jinja.tointeger(%value: buffer, %kind: i64) -> (i64) {
+func.def public inline @jinja.tointeger(%value: buffer, %kind: i64) -> (i64) {
   %zero = scalar.constant 0 : i64
   %one = scalar.constant 1 : i64
   %four = scalar.constant 4 : i64
@@ -824,47 +824,54 @@ func.def public @jinja.range_at(%start: i64, %step: i64, %ordinal: i64) -> (i64)
   func.return %result : i64
 }
 
-func.def public @jinja.string(%value: buffer, %kind: i64) -> (buffer) {
-  %zero = scalar.constant 0 : i64
+// Keep conversion temporaries out of recursive renderer frames while the
+// string identity arm stays visible to boundary refinement.
+func.def @jinja.string_nonstring(%value: buffer, %kind: i64) -> (buffer) {
   %one = scalar.constant 1 : i64
   %four = scalar.constant 4 : i64
   %five = scalar.constant 5 : i64
   %six = scalar.constant 6 : i64
   %seven = scalar.constant 7 : i64
-  %string = scalar.cmpi eq, %kind, %zero : i64
   %number = scalar.cmpi eq, %kind, %one : i64
-  %result = scf.if %string -> (buffer) {
-    scf.yield %value : buffer
+  %result = scf.if %number -> (buffer) {
+    // Match Python's integer -0 -> 0; floating lexemes retain their deferred
+    // spelling, independently of JSON's integer normalization.
+    %canonical = func.call @text.json_dump(%value) : (buffer) -> (buffer)
+    scf.yield %canonical : buffer
   } else {
-    %result = scf.if %number -> (buffer) {
-      // Match Python's integer -0 -> 0; floating lexemes retain their deferred
-      // spelling, independently of JSON's integer normalization.
-      %canonical = func.call @text.json_dump(%value) : (buffer) -> (buffer)
-      scf.yield %canonical : buffer
-    } else {
-      %is_true = scalar.cmpi eq, %kind, %four : i64
-      %is_false = scalar.cmpi eq, %kind, %five : i64
-      %is_none = scalar.cmpi eq, %kind, %six : i64
-      %is_missing = scalar.cmpi eq, %kind, %seven : i64
-      %boolean = scalar.ori %is_true, %is_false : i1
-      %emptyish = scalar.ori %is_none, %is_missing : i1
-      %supported = scalar.ori %boolean, %emptyish : i1
-      func.call @jinja.check(%supported) : (i1)
-      %yes = global.load @jinja.true : buffer
-      %no = global.load @jinja.false : buffer
-      %none = global.load @jinja.none : buffer
-      %empty = global.load @jinja.empty : buffer
-      %base = scf.select %is_none, %none, %empty : buffer
-      %without_true = scf.select %is_false, %no, %base : buffer
-      %text = scf.select %is_true, %yes, %without_true : buffer
-      scf.yield %text : buffer
-    }
-    scf.yield %result : buffer
+    %is_true = scalar.cmpi eq, %kind, %four : i64
+    %is_false = scalar.cmpi eq, %kind, %five : i64
+    %is_none = scalar.cmpi eq, %kind, %six : i64
+    %is_missing = scalar.cmpi eq, %kind, %seven : i64
+    %boolean = scalar.ori %is_true, %is_false : i1
+    %emptyish = scalar.ori %is_none, %is_missing : i1
+    %supported = scalar.ori %boolean, %emptyish : i1
+    func.call @jinja.check(%supported) : (i1)
+    %yes = global.load @jinja.true : buffer
+    %no = global.load @jinja.false : buffer
+    %none = global.load @jinja.none : buffer
+    %empty = global.load @jinja.empty : buffer
+    %base = scf.select %is_none, %none, %empty : buffer
+    %without_true = scf.select %is_false, %no, %base : buffer
+    %text = scf.select %is_true, %yes, %without_true : buffer
+    scf.yield %text : buffer
   }
   func.return %result : buffer
 }
 
-func.def public @jinja.trim(%value: buffer, %kind: i64) -> (buffer, i64) {
+func.def public inline @jinja.string(%value: buffer, %kind: i64) -> (buffer) {
+  %zero = scalar.constant 0 : i64
+  %string = scalar.cmpi eq, %kind, %zero : i64
+  %result = scf.if %string -> (buffer) {
+    scf.yield %value : buffer
+  } else {
+    %converted = func.call @jinja.string_nonstring(%value, %kind) : (buffer, i64) -> (buffer)
+    scf.yield %converted : buffer
+  }
+  func.return %result : buffer
+}
+
+func.def public inline @jinja.trim(%value: buffer, %kind: i64) -> (buffer, i64) {
   %string = func.call @jinja.string(%value, %kind) : (buffer, i64) -> (buffer)
   %trimmed = func.call @text.trim(%string) : (buffer) -> (buffer)
   %string_kind = scalar.constant 0 : i64
@@ -964,7 +971,7 @@ func.def public @jinja.add(%a: buffer, %ak: i64, %b: buffer, %bk: i64) -> (buffe
   func.return %result, %kind : buffer, i64
 }
 
-func.def @jinja.numeric_text(%value: buffer, %kind: i64) -> (buffer) {
+func.def inline @jinja.numeric_text(%value: buffer, %kind: i64) -> (buffer) {
   %one = scalar.constant 1 : i64
   %four = scalar.constant 4 : i64
   %true = scalar.cmpi eq, %kind, %four : i64
@@ -980,7 +987,7 @@ func.def @jinja.numeric_text(%value: buffer, %kind: i64) -> (buffer) {
   func.return %result : buffer
 }
 
-func.def @jinja.is_integer(%text: buffer) -> (i1) {
+func.def inline @jinja.is_integer(%text: buffer) -> (i1) {
   %zero = index.constant 0 : offset
   %one = index.constant 1 : offset
   %length = buffer.length %text
@@ -1189,7 +1196,7 @@ func.def public @jinja.contains(%container: buffer, %kind: i64, %item: buffer, %
   func.return %found : i1
 }
 
-func.def @jinja.indent(%depth: i64, %width: i64) -> (buffer) {
+func.def inline @jinja.indent(%depth: i64, %width: i64) -> (buffer) {
   %zero64 = scalar.constant 0 : i64
   %two64 = scalar.constant 2 : i64
   %four64 = scalar.constant 4 : i64
@@ -1398,7 +1405,7 @@ func.def public @jinja.default(%value: buffer, %kind: i64, %fallback: buffer, %f
   func.return %result, %result_kind : buffer, i64
 }
 
-func.def @jinja.member_key(%source: buffer, %members: buffer, %count_value: i64, %ordinal: i64) -> (buffer) {
+func.def inline @jinja.member_key(%source: buffer, %members: buffer, %count_value: i64, %ordinal: i64) -> (buffer) {
   %zero64 = scalar.constant 0 : i64
   %nonnegative = scalar.cmpi sge, %ordinal, %zero64 : i64
   %within = scalar.cmpi slt, %ordinal, %count_value : i64
@@ -1472,7 +1479,7 @@ func.def public @jinja.startswith(%value: buffer, %kind: i64, %prefix: buffer, %
   func.return %match : i1
 }
 
-func.def public @jinja.endswith(%value: buffer, %kind: i64, %suffix: buffer, %suffix_kind: i64) -> (i1) {
+func.def public inline @jinja.endswith(%value: buffer, %kind: i64, %suffix: buffer, %suffix_kind: i64) -> (i1) {
   func.call @jinja.check_strings(%kind, %suffix_kind) : (i64, i64)
   %length = buffer.length %value
   %size = buffer.length %suffix
@@ -1488,7 +1495,7 @@ func.def public @jinja.endswith(%value: buffer, %kind: i64, %suffix: buffer, %su
   func.return %match : i1
 }
 
-func.def public @jinja.split(%value: buffer, %kind: i64, %separator: buffer, %separator_kind: i64) -> (buffer, i64) {
+func.def public inline @jinja.split(%value: buffer, %kind: i64, %separator: buffer, %separator_kind: i64) -> (buffer, i64) {
   func.call @jinja.check_strings(%kind, %separator_kind) : (i64, i64)
   %zero = index.constant 0 : offset
   %separator_length = buffer.length %separator
@@ -1750,7 +1757,7 @@ func.def public @jinja.strip(%value: buffer, %kind: i64, %characters: buffer, %c
   func.return %result, %zero64 : buffer, i64
 }
 
-func.def public @jinja.mapping_get(%value: buffer, %kind: i64, %key: buffer, %key_kind: i64, %fallback: buffer, %fallback_kind: i64) -> (buffer, i64) {
+func.def public inline @jinja.mapping_get(%value: buffer, %kind: i64, %key: buffer, %key_kind: i64, %fallback: buffer, %fallback_kind: i64) -> (buffer, i64) {
   %zero = scalar.constant 0 : i64
   %two = scalar.constant 2 : i64
   %three = scalar.constant 3 : i64
@@ -2041,7 +2048,7 @@ func.def public @jinja.list(%value: buffer, %kind: i64) -> (buffer, i64) {
   func.return %result, %three : buffer, i64
 }
 
-func.def public @jinja.join_values(%value: buffer, %kind: i64, %separator: buffer, %separator_kind: i64) -> (buffer, i64) {
+func.def public inline @jinja.join_values(%value: buffer, %kind: i64, %separator: buffer, %separator_kind: i64) -> (buffer, i64) {
   %zero64 = scalar.constant 0 : i64
   %delimiter = func.call @jinja.string(%separator, %separator_kind) : (buffer, i64) -> (buffer)
   %sequence, %sequence_kind = func.call @jinja.iteration(%value, %kind) : (buffer, i64) -> (buffer, i64)

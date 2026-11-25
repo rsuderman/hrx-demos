@@ -1139,8 +1139,7 @@ TEST_P(OutputEmitterTest, InklingOriginalMessageFramesRunPublicCallbacks) {
     ASSERT_TRUE(OutputProgram(source, response, &fixture, &error)) << error;
     for (const std::string request :
          {R"({"messages":[{"role":"user","content":"Hi"}]})",
-          R"({"messages":[{"role":"system","content":"Be brief"}]})",
-          R"({"messages":[]})"}) {
+          R"({"messages":[{"role":"system","content":"Be brief"}]})"}) {
       const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
       ASSERT_TRUE(result.has_value());
       ASSERT_EQ(result->exit, 0) << result->error;
@@ -1150,6 +1149,21 @@ TEST_P(OutputEmitterTest, InklingOriginalMessageFramesRunPublicCallbacks) {
       EXPECT_EQ(JsonString(report, "reasoning_content"),
                 response.find("Think") == std::string::npos ? "" : "Think é");
     }
+    // The native chat transport requires a nonempty history before callbacks.
+    const auto empty =
+        RunNativeOutput(fixture, R"({"messages":[]})", GetParam(), 1);
+    ASSERT_TRUE(empty.has_value());
+    EXPECT_EQ(empty->exit, 1);
+    EXPECT_TRUE(empty->output.empty());
+    EXPECT_NE(empty->error.find("must contain at least one message"),
+              std::string::npos);
+    // Empty histories remain supported by the generated callback buffer ABI.
+    // Preserve the original content/reasoning expectations at that boundary.
+    Expect(static_cast<const GeneratedTemplate &>(fixture),
+           R"({"messages":[]})",
+           response.find("Think") == std::string::npos
+               ? R"({"content":"Hello é","reasoning":"","calls":[]})"
+               : R"({"content":"Hello é","reasoning":"Think é","calls":[]})");
   }
 }
 

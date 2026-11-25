@@ -632,7 +632,7 @@ func.decl @output_tagged.check_recipients(%environment: buffer, %prefix: buffer,
                   .Emit();
   }
   source += R"(
-func.def public @text.output_check_environment(%environment: buffer, %format: i64) {
+func.def public inline @text.output_check_environment(%environment: buffer, %format: i64) {
 )";
   if (any_ambiguous) {
     source += R"(
@@ -800,7 +800,7 @@ func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %ph
                 : "  func.return %k0, %b0, %e0, %s0 : i64, i64, i64, i64\n}\n";
   }
   source += R"(
-func.def public @text.output_initial(%format: i64, %startup: i64) -> (i64) {
+func.def public inline @text.output_initial(%format: i64, %startup: i64) -> (i64) {
   %ordinary = func.call @generated_output.initial(%format, %startup) : (i64, i64) -> (i64)
   %mask = scalar.constant -8 : i64
   %six = scalar.constant 6 : i64

@@ -462,7 +462,7 @@ func.def inline @text_json.dump(%document: buffer, %spaced: i1) -> (buffer) {
 }
 
 // Quote an already decoded UTF8 string using the same escaping as json_dump.
-func.def public @text.json_quote(%text: buffer) -> (buffer) {
+func.def public inline @text.json_quote(%text: buffer) -> (buffer) {
   %zero = index.constant 0 : offset
   %two = index.constant 2 : offset
   %size = buffer.length %text

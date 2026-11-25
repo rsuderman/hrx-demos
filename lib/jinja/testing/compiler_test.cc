@@ -855,6 +855,46 @@ TEST_P(JinjaExecutionTest, NativeScalarsRetainCheckedFailures) {
   }
 }
 
+TEST_P(JinjaExecutionTest, RecursiveNamespaceEffectsKeepCallableBoundaries) {
+  struct Case {
+    const char *macros;
+    const char *expected;
+    bool mutual;
+  };
+  for (const auto &test :
+       {Case{"{% macro left(n) %}{% set ns.n=ns.n+1 %}"
+             "{% if n %}{{ left(n-1) }}{% endif %}{{ ns.n }}{% endmacro %}",
+             "22;2", false},
+        Case{"{% macro left(n) %}{% set ns.n=ns.n+1 %}"
+             "{% if n %}{{ right(n-1) }}{% endif %}{{ ns.n }}{% endmacro %}"
+             "{% macro right(n) %}{{ left(n) }}{% endmacro %}",
+             "22;2", true},
+        Case{"{% macro left(n=right()) %}{% set ns.n=ns.n+1 %}"
+             "{{ n }}{% endmacro %}"
+             "{% macro right() %}{{ left(0) }}{% endmacro %}",
+             "1;1", true}}) {
+    const std::string source = "{% set ns=namespace(n=0) %}" +
+                               std::string(test.macros) +
+                               "{{ left(1) }};{{ ns.n }}";
+    SCOPED_TRACE(source);
+    GeneratedTemplate generated;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CompileTemplate(source, "recursive-effects.jinja", &generated,
+                                &diagnostic))
+        << diagnostic.message;
+    EXPECT_NE(generated.source.find("func.def @jinja.macro.left("),
+              std::string::npos);
+    if (test.mutual)
+      EXPECT_NE(generated.source.find("func.def @jinja.macro.right("),
+                std::string::npos);
+    Evaluator evaluator;
+    ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+    EXPECT_EQ(output, test.expected);
+  }
+}
+
 TEST_P(JinjaExecutionTest, NamespaceFieldsKeepUnrelatedMacroSignaturesFixed) {
   std::pair<size_t, size_t> expected{6, 4};
   for (const char *unrelated : {"other=namespace(extra='O')",
@@ -871,7 +911,8 @@ TEST_P(JinjaExecutionTest, NamespaceFieldsKeepUnrelatedMacroSignaturesFixed) {
     ASSERT_TRUE(CompileTemplate(source, "namespace-fields.jinja", &generated,
                                 &diagnostic))
         << diagnostic.message;
-    const auto start = generated.source.find("func.def @jinja.macro.update(");
+    const auto start =
+        generated.source.find("func.def inline @jinja.macro.update(");
     ASSERT_NE(start, std::string::npos);
     const auto header = generated.source.substr(
         start, generated.source.find('\n', start) - start);

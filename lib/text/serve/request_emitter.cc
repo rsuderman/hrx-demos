@@ -94,11 +94,11 @@ bool EmitRequestAdapters(std::string_view source_name,
   hrx::jinja::internal::AppendBufferLiteral("request_adapters.protected_names",
                                             array, &source);
   source += R"(
-func.def public @text.template_globals() -> (buffer) {
+func.def public inline @text.template_globals() -> (buffer) {
   %globals = global.load @request_adapters.globals : buffer
   func.return %globals : buffer
 }
-func.def public @text.request_protected_names() -> (buffer) {
+func.def public inline @text.request_protected_names() -> (buffer) {
   %names = global.load @request_adapters.protected_names : buffer
   func.return %names : buffer
 }

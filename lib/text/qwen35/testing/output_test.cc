@@ -19,6 +19,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -551,68 +552,75 @@ TEST(QwenOutput, NeverThinkingKeepsLiteralMarkersAndNoPrefixCompletionPlain) {
     EXPECT_EQ(result.second, 0);
   }
 }
-TEST(QwenOutput, EverySplitAndBytewiseGrowthFromSourceAndBytecode) {
-  for (bool bc : {false, true})
-    for (bool thinking : {false, true}) {
-      VM vm;
-      ASSERT_TRUE(vm.Init(
-          thinking ? Profile::ExplicitReasoning : Profile::InlineHistory, bc));
-      EXPECT_GE(vm.Initial(false, true), 0);
-      EXPECT_GE(vm.Initial(true, true), 0);
-      EXPECT_GE(vm.Initial(false, false), 0);
-      EXPECT_GE(vm.Initial(true, false), 0);
-      std::vector<Fixture> fixtures = {
-          {"reason</think>\n\nanswer", "reason", "answer", "",
-           Startup::Enabled},
-          {"reason</think>answer</think>literal", "reason",
-           "answer</think>literal", "", Startup::Enabled},
-          {"reason</think>\nanswer", "reason", "answer", "", Startup::Enabled},
-          {"reason</think>\n\n\nanswer", "reason", "\nanswer", "",
-           Startup::Enabled},
-          {"reason</think>", "reason", "", "", Startup::Enabled},
-          {"reason</thi", "reason</thi", "", "", Startup::Enabled},
-          {"reason 🦙 café 中", "reason 🦙 café 中", "", "", Startup::Enabled},
-          {"answer 🦙 café 中", "", "answer 🦙 café 中", "", Startup::Disabled},
-          {"answer<tool_cal", "", "answer<tool_cal", "", Startup::Disabled},
-          {"answer\n\n<tool_call>\n<function=f>\n</function>\n</tool_call>", "",
-           "answer\n\n", "<tool_call>\n<function=f>\n</function>\n</tool_call>",
-           Startup::Disabled},
-          {"reason<tool_call>broken", "reason", "", "<tool_call>broken",
-           Startup::Enabled},
-          {"<tool_call>broken", "", "", "<tool_call>broken", Startup::Enabled},
-          {"<tool_call>broken", "", "", "<tool_call>broken", Startup::Disabled},
-          {"reason</think>\n\nanswer<tool_call>x", "reason", "answer",
-           "<tool_call>x", Startup::Enabled},
-          {"", "", "", "", Startup::Default},
-          {"raw bytes", thinking ? "raw bytes" : "",
-           thinking ? "" : "raw bytes", "", Startup::Default},
-          {"explicit false", "", "explicit false", "", Startup::Disabled},
-          {"no prefix </think>", "", "no prefix </think>", "",
-           Startup::NoGeneration},
-      };
-      const std::string tool_marker = "<tool_call>", think_marker = "</think>";
-      for (size_t n = 1; n < tool_marker.size(); ++n) {
-        auto partial = tool_marker.substr(0, n);
-        fixtures.push_back({"answer" + partial, "", "answer" + partial, "",
-                            Startup::Disabled});
-        fixtures.push_back(
-            {"reason" + partial, "reason" + partial, "", "", Startup::Enabled});
-      }
-      for (size_t n = 1; n < think_marker.size(); ++n) {
-        auto partial = think_marker.substr(0, n);
-        fixtures.push_back(
-            {"reason" + partial, "reason" + partial, "", "", Startup::Enabled});
-      }
-      for (const auto &f : fixtures) {
-        SCOPED_TRACE(::testing::Message()
-                     << "bc=" << bc << " default=" << thinking
-                     << " text=" << f.response);
-        for (size_t split = 0; split <= f.response.size(); ++split)
-          Check(vm, f, split, false);
-        Check(vm, f, 0, true);
-      }
-    }
+class QwenOutputSplit : public ::testing::TestWithParam<std::pair<bool, bool>> {
+};
+
+TEST_P(QwenOutputSplit, EverySplitAndBytewiseGrowth) {
+  const auto [bc, thinking] = GetParam();
+  VM vm;
+  ASSERT_TRUE(vm.Init(
+      thinking ? Profile::ExplicitReasoning : Profile::InlineHistory, bc));
+  EXPECT_GE(vm.Initial(false, true), 0);
+  EXPECT_GE(vm.Initial(true, true), 0);
+  EXPECT_GE(vm.Initial(false, false), 0);
+  EXPECT_GE(vm.Initial(true, false), 0);
+  std::vector<Fixture> fixtures = {
+      {"reason</think>\n\nanswer", "reason", "answer", "", Startup::Enabled},
+      {"reason</think>answer</think>literal", "reason", "answer</think>literal",
+       "", Startup::Enabled},
+      {"reason</think>\nanswer", "reason", "answer", "", Startup::Enabled},
+      {"reason</think>\n\n\nanswer", "reason", "\nanswer", "",
+       Startup::Enabled},
+      {"reason</think>", "reason", "", "", Startup::Enabled},
+      {"reason</thi", "reason</thi", "", "", Startup::Enabled},
+      {"reason 🦙 café 中", "reason 🦙 café 中", "", "", Startup::Enabled},
+      {"answer 🦙 café 中", "", "answer 🦙 café 中", "", Startup::Disabled},
+      {"answer<tool_cal", "", "answer<tool_cal", "", Startup::Disabled},
+      {"answer\n\n<tool_call>\n<function=f>\n</function>\n</tool_call>", "",
+       "answer\n\n", "<tool_call>\n<function=f>\n</function>\n</tool_call>",
+       Startup::Disabled},
+      {"reason<tool_call>broken", "reason", "", "<tool_call>broken",
+       Startup::Enabled},
+      {"<tool_call>broken", "", "", "<tool_call>broken", Startup::Enabled},
+      {"<tool_call>broken", "", "", "<tool_call>broken", Startup::Disabled},
+      {"reason</think>\n\nanswer<tool_call>x", "reason", "answer",
+       "<tool_call>x", Startup::Enabled},
+      {"", "", "", "", Startup::Default},
+      {"raw bytes", thinking ? "raw bytes" : "", thinking ? "" : "raw bytes",
+       "", Startup::Default},
+      {"explicit false", "", "explicit false", "", Startup::Disabled},
+      {"no prefix </think>", "", "no prefix </think>", "",
+       Startup::NoGeneration},
+  };
+  const std::string tool_marker = "<tool_call>", think_marker = "</think>";
+  for (size_t n = 1; n < tool_marker.size(); ++n) {
+    auto partial = tool_marker.substr(0, n);
+    fixtures.push_back(
+        {"answer" + partial, "", "answer" + partial, "", Startup::Disabled});
+    fixtures.push_back(
+        {"reason" + partial, "reason" + partial, "", "", Startup::Enabled});
+  }
+  for (size_t n = 1; n < think_marker.size(); ++n) {
+    auto partial = think_marker.substr(0, n);
+    fixtures.push_back(
+        {"reason" + partial, "reason" + partial, "", "", Startup::Enabled});
+  }
+  for (const auto &f : fixtures) {
+    SCOPED_TRACE(::testing::Message() << "bc=" << bc << " default=" << thinking
+                                      << " text=" << f.response);
+    for (size_t split = 0; split <= f.response.size(); ++split)
+      Check(vm, f, split, false);
+    Check(vm, f, 0, true);
+  }
 }
+INSTANTIATE_TEST_SUITE_P(
+    SourceAndBytecode, QwenOutputSplit,
+    ::testing::Values(std::make_pair(false, false), std::make_pair(false, true),
+                      std::make_pair(true, false), std::make_pair(true, true)),
+    [](const ::testing::TestParamInfo<QwenOutputSplit::ParamType> &info) {
+      return std::string(info.param.first ? "Bytecode" : "Source") +
+             (info.param.second ? "ExplicitReasoning" : "InlineHistory");
+    });
 TEST(QwenOutput, CanonicalAssistantAndConservativeReplayFromSourceAndBytecode) {
   for (bool bc : {false, true})
     for (bool thinking : {false, true}) {

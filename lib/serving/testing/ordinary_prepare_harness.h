@@ -26,8 +26,8 @@ using Capacity = std::array<int64_t, 2>;
 
 void CheckPreparationRecords(const OrdinaryPreparationCase &,
                              const std::vector<Capacity> &);
-void CheckEffectivePrefill(const OrdinaryPreparationCase &);
-void CheckSingleRowStageOrdinals(const OrdinaryPreparationCase &);
+void CheckDeclaredPrefill(const OrdinaryPreparationCase &);
+void CheckReturnedCommandStages(const OrdinaryPreparationCase &);
 void CheckRejectedPreparationRequests(const OrdinaryPreparationCase &);
 void CheckMissingPreparationConfig(const OrdinaryPreparationCase &);
 

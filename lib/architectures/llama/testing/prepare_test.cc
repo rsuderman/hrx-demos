@@ -30,12 +30,12 @@ TEST(LlamaPreparationTest, CompleteRecordsRegistrationsAndNativeImports) {
 }
 
 TEST(LlamaPreparationTest, EffectivePrefillUsesRequestedShapes) {
-  CheckEffectivePrefill(kCase);
+  CheckDeclaredPrefill(kCase);
 }
 
 TEST(LlamaPreparationTest,
      NativeSingleRowShapeInventoryPreservesStageOrdinals) {
-  CheckSingleRowStageOrdinals(kCase);
+  CheckReturnedCommandStages(kCase);
 }
 
 TEST(LlamaPreparationTest, UnsupportedRequestsReachRealRequireImport) {

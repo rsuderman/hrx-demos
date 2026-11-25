@@ -1,6 +1,9 @@
 load("@hrx_system//build_tools/bazel:cc.bzl", "iree_cc_library")
 load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 
+# Exercise the real current typed hook ABI before allocating a model device.
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
 iree_cc_library(
     name = "ordinary_prepare_harness",
     testonly = True,
@@ -84,4 +87,51 @@ cc_test(
 exports_files(
     ["epoch_control_test.cc"],
     visibility = ["//visibility:public"],
+)
+
+[loom_merge(
+    name = family + "_execution_source",
+    testonly = True,
+    srcs = ["//lib/architectures/" + family + ":execution"],
+    output_format = "text",
+) for family in [
+    "llama",
+    "qwen35",
+    "gemma3",
+]]
+
+cc_test(
+    name = "epoch_control_test",
+    srcs = ["epoch_control_test.cc"],
+    copts = ["-std=c++17"],
+    data = ["//lib/serving:request_check.loom"] + [":" + family + "_execution_source" for family in [
+        "llama",
+        "qwen35",
+        "gemma3",
+    ]] + ["//lib/architectures/" + family + ":execution" for family in [
+        "llama",
+        "qwen35",
+        "gemma3",
+    ]],
+    env = {
+        "LOOMIFY_EPOCH_HOST_LLAMA_SOURCE": "$(rootpath :llama_execution_source)",
+        "LOOMIFY_EPOCH_HOST_LLAMA_BC": "$(rootpath //lib/architectures/llama:execution)",
+        "LOOMIFY_EPOCH_HOST_QWEN_SOURCE": "$(rootpath :qwen35_execution_source)",
+        "LOOMIFY_EPOCH_HOST_QWEN_BC": "$(rootpath //lib/architectures/qwen35:execution)",
+        "LOOMIFY_EPOCH_HOST_GEMMA_SOURCE": "$(rootpath :gemma3_execution_source)",
+        "LOOMIFY_EPOCH_HOST_GEMMA_BC": "$(rootpath //lib/architectures/gemma3:execution)",
+    },
+    linkstatic = True,
+    deps = [
+        "//lib/loomify/testing:configuration_fixture",
+        "//lib/loom:native_linking",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/vm",
+        "@hrx_system//loom/src/loom/runtime/program:input",
+        "@hrx_system//loom/src/loom/runtime/program:program",
+        "@hrx_system//runtime/src/iree/base",
+        "@hrx_system//runtime/src/iree/hal/vm:types",
+        "@hrx_system//runtime/src/iree/vm",
+    ],
 )

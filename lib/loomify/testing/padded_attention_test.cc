@@ -336,7 +336,7 @@ func.def public @ordinary.unsupported() -> (buffer) {
         request.prefill = T;
         request.context = C;
         request.pool = P;
-        request.shapes = {{1, 1}, {17, 1}};
+        request.span_capacity = 1;
         hrx::loomify_gguf::testing::PreparationObservation out;
         ASSERT_TRUE(hrx::loomify_gguf::testing::RunPreparation(
             env.get(), context.get(), ws.get(), module.get(), request, &out,
@@ -348,7 +348,7 @@ func.def public @ordinary.unsupported() -> (buffer) {
         EXPECT_EQ(geometry,
                   (std::array<int64_t, 13>{64, 2048, 0, 64, 256, B, 4, 1, 1, B,
                                            2 * L, 2 * P * M, 128 * M}));
-        ASSERT_EQ(out.stages.size(), 4u);
+        ASSERT_EQ(out.stages.size(), 2u);
         ASSERT_EQ(out.configurations.size(), out.stages.size());
         for (size_t i = 0; i < out.stages.size(); ++i) {
           EXPECT_EQ(out.configurations[i].stage, out.stages[i].id);
