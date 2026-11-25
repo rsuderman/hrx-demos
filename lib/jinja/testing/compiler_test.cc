@@ -2495,6 +2495,92 @@ TEST(JinjaCompilerTest, ReusesOnlyTheValidatedRootMemberTable) {
             std::string::npos);
 }
 
+TEST_P(JinjaExecutionTest, LookupBoundaryAdmissionAndDecodedBytes) {
+  Evaluator root, generic;
+  ASSERT_TRUE(root.Init("{{ value|tojson }}|{{ value is undefined }}|"
+                        "{{ missing is undefined }}",
+                        GetParam(), 0));
+  ASSERT_TRUE(
+      generic.Init("{{ box.value|tojson }}|{{ box.value is undefined }}|"
+                   "{{ box.missing is undefined }}",
+                   GetParam(), 0));
+  for (const auto &[json_value, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {R"("")", R"(""|False|True)"},
+           {R"("é\n\"\\\u0000")", R"("é\n\"\\\u0000"|False|True)"},
+           {"null", "null|False|True"},
+           {"false", "false|False|True"},
+           {"17", "17|False|True"}}) {
+    const auto fields = "\"value\":" + json_value;
+    const auto environment = "{" + fields + ",\"box\":{" + fields + "}}";
+    std::string direct, nested;
+    ASSERT_TRUE(Ok(root.Evaluate(environment, &direct)));
+    ASSERT_TRUE(Ok(generic.Evaluate(environment, &nested)));
+    EXPECT_EQ(direct, expected);
+    EXPECT_EQ(nested, expected);
+  }
+  Evaluator admission;
+  ASSERT_TRUE(admission.Init("{{ box.value is undefined }}|"
+                             "{{ box.value|default('absent') }}",
+                             GetParam(), 0));
+  for (const char *box : {"{}", "[]", "null", "false", "7", R"("text")"}) {
+    std::string output;
+    ASSERT_TRUE(
+        Ok(admission.Evaluate("{\"box\":" + std::string(box) + "}", &output)));
+    EXPECT_EQ(output, "True|absent");
+  }
+  std::string output = "preserved";
+  const auto status = admission.Evaluate("{}", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved");
+  ASSERT_TRUE(Ok(admission.Evaluate(R"({"box":{"value":null}})", &output)));
+  EXPECT_EQ(output, "False|None");
+  ASSERT_TRUE(Ok(admission.Evaluate(R"({"box":{"value":"ok"}})", &output)));
+  EXPECT_EQ(output, "False|ok");
+}
+
+TEST_P(JinjaExecutionTest, LookupBoundaryKeepsRecursiveDefaultsAndErrorOrder) {
+  Evaluator recursive;
+  ASSERT_TRUE(recursive.Init(
+      "{% set ns=namespace(n=0) %}"
+      "{% macro choose(arg=data.value) %}{% set ns.n=ns.n+1 %}"
+      "{% if arg is undefined %}{{ raise_exception('missing default') }}"
+      "{% else %}{{ arg }}{% endif %}{% endmacro %}"
+      "{% macro walk(depth) %}{% if depth > 0 %}{{ walk(depth-1) }}{% endif %}"
+      "{{ choose() }}{% endmacro %}{{ walk(2) }}|{{ ns.n }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(recursive.Evaluate(R"({"data":{"value":"é\n"}})", &output)));
+  EXPECT_EQ(output, "é\né\né\n|3");
+  output = "preserved";
+  auto status = recursive.Evaluate(R"({"data":{}})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  EXPECT_NE(StatusText(iree_status_clone(status)).find("missing default"),
+            std::string::npos);
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved");
+  ASSERT_TRUE(Ok(recursive.Evaluate(R"({"data":{"value":"ok"}})", &output)));
+  EXPECT_EQ(output, "okokok|3");
+  for (const auto &[source, first] : std::vector<std::pair<std::string, bool>>{
+           {"{{ missing.value }}{{ raise_exception('later marker') }}", false},
+           {"{{ raise_exception('first marker') }}{{ missing.value }}",
+            true}}) {
+    Evaluator ordered;
+    ASSERT_TRUE(ordered.Init(source, GetParam(), 0));
+    output = "preserved";
+    status = ordered.Evaluate("{}", &output);
+    EXPECT_FALSE(iree_status_is_ok(status));
+    const auto message = StatusText(iree_status_clone(status));
+    if (first)
+      EXPECT_NE(message.find("first marker"), std::string::npos);
+    else
+      EXPECT_EQ(message.find("later marker"), std::string::npos);
+    iree_status_ignore(status);
+    EXPECT_EQ(output, "preserved");
+  }
+}
+
 TEST_P(JinjaExecutionTest, ParsedRootMatchesGenericLookupBytesAndMissingKinds) {
   const std::string fields =
       R"("item":1,"\u0069tem":"é\n\"\\\u0000","number":-0.00e+09,"null_value":null,"false_value":false)";

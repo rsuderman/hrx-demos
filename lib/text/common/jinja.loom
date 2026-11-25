@@ -238,6 +238,16 @@ func.def @jinja.decode_member(%source: buffer, %begin: i64, %length: i64, %kind:
   func.return %value : buffer
 }
 
+// The caller keeps lookup admission, presence and result-kind facts inline.
+// Only the present-string buffer work crosses this acyclic private boundary.
+func.def @jinja.decode_lookup_string(%raw: buffer) -> (buffer) {
+  %zero = scalar.constant 0 : i64
+  %bytes = buffer.length %raw
+  %length = index.cast %bytes : offset to i64
+  %decoded = func.call @text.decode(%raw, %zero, %length) : (buffer, i64, i64) -> (buffer)
+  func.return %decoded : buffer
+}
+
 func.def public inline @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> (buffer, i64) {
   %undefined = scalar.constant 7 : i64
   %defined = scalar.cmpi ne, %kind, %undefined : i64
@@ -250,9 +260,7 @@ func.def public inline @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> 
     %string = scalar.cmpi eq, %type, %zero : i64
     %decode = scalar.andi %present, %string : i1
     %value = scf.if %decode -> (buffer) {
-      %bytes = buffer.length %raw
-      %length = index.cast %bytes : offset to i64
-      %decoded = func.call @text.decode(%raw, %zero, %length) : (buffer, i64, i64) -> (buffer)
+      %decoded = func.call @jinja.decode_lookup_string(%raw) : (buffer) -> (buffer)
       scf.yield %decoded : buffer
     } else {
       scf.yield %raw : buffer
@@ -275,9 +283,7 @@ func.def public inline @jinja.get_members(%source: buffer, %members: buffer, %co
   %string = scalar.cmpi eq, %type, %zero : i64
   %decode = scalar.andi %present, %string : i1
   %value = scf.if %decode -> (buffer) {
-    %bytes = buffer.length %raw
-    %length = index.cast %bytes : offset to i64
-    %decoded = func.call @text.decode(%raw, %zero, %length) : (buffer, i64, i64) -> (buffer)
+    %decoded = func.call @jinja.decode_lookup_string(%raw) : (buffer) -> (buffer)
     scf.yield %decoded : buffer
   } else {
     scf.yield %raw : buffer
