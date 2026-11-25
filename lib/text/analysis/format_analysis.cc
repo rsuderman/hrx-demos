@@ -29,6 +29,15 @@ using jinja::SourceTemplate;
 using jinja::Template;
 namespace {
 using Parts = std::vector<TextFormatPart>;
+// Remove only this binding and its dotted fields, never a same-prefix name.
+void RemoveBindingRoot(const std::string &root, std::set<std::string> *names) {
+  names->erase(root);
+  const auto prefix = root + ".";
+  for (auto it = names->lower_bound(prefix);
+       it != names->end() && it->compare(0, prefix.size(), prefix) == 0;)
+    it = names->erase(it);
+}
+
 enum class Origin {
   Unknown,
   Request,
@@ -1390,7 +1399,7 @@ public:
 
   bool Run(TextFormatAnalysis *out) {
     const auto &ast = ast_;
-    GatherDependencies(ast.body, {}, false);
+    GatherDependencies(ast.body, {});
     CloseNamespaceAliasDependencies(ast.body);
     GatherHistorySearches(ast.body);
     ProveMacroPromptPrefixes();
@@ -1663,7 +1672,7 @@ public:
                        TextUserContinuation *out) {
     continuation_mode_ = true;
     const auto &ast = ast_;
-    GatherDependencies(ast.body, {}, false);
+    GatherDependencies(ast.body, {});
     CloseNamespaceAliasDependencies(ast.body);
     analysis_needed_ = NeededClosure(analysis_roots_);
     literal_needed_ = NeededClosure(literal_roots_, true);
@@ -2600,8 +2609,7 @@ private:
     }
   }
   void GatherDependencies(const std::vector<Node> &nodes,
-                          std::set<std::string> controls,
-                          bool in_message_loop) {
+                          std::set<std::string> controls) {
     for (const auto &node : nodes) {
       if (node.kind == Node::Kind::Macro) {
         auto &refs = definitions_[node.text];
@@ -2641,25 +2649,13 @@ private:
         for (const auto &value : node.defaults)
           References(value, &refs);
         for (const auto &parameter : node.parameters) {
-          refs.erase(parameter);
-          for (auto it = refs.begin(); it != refs.end();) {
-            if (it->compare(0, parameter.size() + 1, parameter + ".") == 0)
-              it = refs.erase(it);
-            else
-              ++it;
-          }
+          RemoveBindingRoot(parameter, &refs);
         }
         auto &literal = literal_definitions_[node.text];
         std::set<std::string> control_dependencies;
         OutputRoots(node.body, &control_dependencies, {}, &literal);
         for (const auto &parameter : node.parameters) {
-          literal.erase(parameter);
-          for (auto it = literal.begin(); it != literal.end();) {
-            if (it->compare(0, parameter.size() + 1, parameter + ".") == 0)
-              it = literal.erase(it);
-            else
-              ++it;
-          }
+          RemoveBindingRoot(parameter, &literal);
         }
         continue;
       }
@@ -2725,10 +2721,8 @@ private:
                     message_loop ? node.text : "", &literal_roots_);
         References(node.expression, &analysis_roots_);
       }
-      GatherDependencies(node.body, nested_controls,
-                         in_message_loop || message_loop);
-      GatherDependencies(node.otherwise, nested_controls,
-                         in_message_loop || message_loop);
+      GatherDependencies(node.body, nested_controls);
+      GatherDependencies(node.otherwise, nested_controls);
     }
   }
   std::set<std::string> NeededClosure(std::set<std::string> pending,
@@ -3563,13 +3557,12 @@ private:
     return search.initial_flag ? flag : MakeUnary("not", std::move(flag));
   }
   bool HistoricalOrdinal(const Expr &expression, const Expr &sequence,
-                         bool reversed,
                          const std::map<std::string, Expr> &aliases,
                          std::set<std::string> seen = {}) const {
     if (expression.kind == Expr::Kind::Name) {
       const auto alias = aliases.find(expression.text);
       return alias != aliases.end() && seen.insert(expression.text).second &&
-             HistoricalOrdinal(alias->second, sequence, reversed, aliases,
+             HistoricalOrdinal(alias->second, sequence, aliases,
                                std::move(seen));
     }
     const auto access = Access(expression);
@@ -3840,7 +3833,7 @@ private:
                          const std::map<std::string, Expr> &messages,
                          const SearchDependencies &locals,
                          std::set<std::string> seen = {}) {
-    if (HistoricalOrdinal(expression, search.sequence, false, aliases) &&
+    if (HistoricalOrdinal(expression, search.sequence, aliases) &&
         SameExpressionIgnoringLocations(OrdinalExpression(expression, aliases),
                                         ordinal))
       return true;
@@ -3950,7 +3943,7 @@ private:
             SameExpressionIgnoringLocations(node.expression.args[0],
                                             search->sequence) &&
             HistoricalOrdinal(node.expression.args[1], search->sequence,
-                              reversed, aliases))
+                              aliases))
           message_ordinals[node.text] =
               OrdinalExpression(node.expression.args[1], aliases);
         else if (node.expression.kind == Expr::Kind::Name) {
@@ -3969,8 +3962,7 @@ private:
         selected.args = {search->sequence, Name(loop.text)};
         // Source-order aliases are checked at the role test, not just by the
         // index variable's spelling: a rebound index is not the loop ordinal.
-        if (HistoricalOrdinal(Name(loop.text), search->sequence, false,
-                              aliases))
+        if (HistoricalOrdinal(Name(loop.text), search->sequence, aliases))
           if (const auto role = RoleGuard(node.expression, selected);
               role && !*role)
             protected_body.push_back(
@@ -3996,7 +3988,7 @@ private:
             continue;
           }
           if (write.text == search->root + "." + search->index &&
-              HistoricalOrdinal(write.expression, search->sequence, reversed,
+              HistoricalOrdinal(write.expression, search->sequence,
                                 write_aliases)) {
             const auto ordinal =
                 OrdinalExpression(write.expression, write_aliases);
@@ -6584,12 +6576,7 @@ private:
       for (const auto &value : definition->defaults)
         References(value, &inputs);
       for (const auto &parameter : definition->parameters)
-        for (auto it = inputs.begin(); it != inputs.end();)
-          if (*it == parameter ||
-              it->compare(0, parameter.size() + 1, parameter + ".") == 0)
-            it = inputs.erase(it);
-          else
-            ++it;
+        RemoveBindingRoot(parameter, &inputs);
     }
     for (const auto &[name, unused] : macros_) {
       std::set<std::string> pending = recursive_dependencies_[name], seen;
@@ -6622,12 +6609,12 @@ private:
   }
   void GatherCalls(const Expr &expression,
                    std::vector<const Expr *> *calls) const {
-    if (expression.kind == Expr::Kind::Call && !expression.args.empty() &&
-        expression.args[0].kind == Expr::Kind::Name &&
-        macros_.count(expression.args[0].text))
-      calls->push_back(&expression);
-    for (const auto &argument : expression.args)
-      GatherCalls(argument, calls);
+    jinja::VisitSyntax(expression, [&](const Expr &value) {
+      if (value.kind == Expr::Kind::Call && !value.args.empty() &&
+          value.args[0].kind == Expr::Kind::Name &&
+          macros_.count(value.args[0].text))
+        calls->push_back(&value);
+    });
   }
   void GatherCalls(const std::vector<Node> &nodes,
                    std::vector<const Expr *> *calls) const {
@@ -9694,42 +9681,40 @@ private:
       *error_ = std::move(message);
     return false;
   }
+  bool MergeEncoding(const Encoding &yes, const Encoding &no, Encoding *out) {
+    if (yes.json != no.json || yes.trim != no.trim || yes.quoted != no.quoted ||
+        yes.cdata != no.cdata)
+      return Fail(
+          "value codec depends on an unsupported non-type source predicate");
+    *out = yes;
+    out->coerced |= no.coerced;
+    return true;
+  }
   void Captures(const TextFormatPart &part, std::set<TextCapture> *out) {
-    switch (part.capture) {
-    case TextCapture::Content:
-    case TextCapture::Reasoning:
-    case TextCapture::FunctionName:
-    case TextCapture::Arguments:
-    case TextCapture::ArgumentKey:
-    case TextCapture::ArgumentValue:
-      out->insert(part.capture);
-      break;
-    default:
-      break;
-    }
-    auto referenced = [&](auto &&self, const Expr &expression) -> void {
+    const auto remember = [&](TextCapture capture) {
+      switch (capture) {
+      case TextCapture::Content:
+      case TextCapture::Reasoning:
+      case TextCapture::FunctionName:
+      case TextCapture::Arguments:
+      case TextCapture::ArgumentKey:
+      case TextCapture::ArgumentValue:
+        out->insert(capture);
+        break;
+      default:
+        break;
+      }
+    };
+    remember(part.capture);
+    const auto referenced = [&](const Expr &expression) {
       if (expression.kind == Expr::Kind::Name) {
         const auto found = analysis_.predicate_bindings.find(expression.text);
-        if (found != analysis_.predicate_bindings.end()) {
-          switch (found->second) {
-          case TextCapture::Content:
-          case TextCapture::Reasoning:
-          case TextCapture::FunctionName:
-          case TextCapture::Arguments:
-          case TextCapture::ArgumentKey:
-          case TextCapture::ArgumentValue:
-            out->insert(found->second);
-            break;
-          default:
-            break;
-          }
-        }
+        if (found != analysis_.predicate_bindings.end())
+          remember(found->second);
       }
-      for (const auto &argument : expression.args)
-        self(self, argument);
     };
-    referenced(referenced, part.predicate);
-    referenced(referenced, part.value_expression);
+    jinja::VisitSyntax(part.predicate, referenced);
+    jinja::VisitSyntax(part.value_expression, referenced);
     for (const auto &child : part.body)
       Captures(child, out);
     for (const auto &child : part.otherwise)
@@ -9949,13 +9934,7 @@ private:
         !PartSequenceEncoding(part.body, type, &yes) ||
         !PartSequenceEncoding(part.otherwise, type, &no))
       return Fail("value codec has an unsupported conditional source domain");
-    if (yes.json != no.json || yes.trim != no.trim || yes.quoted != no.quoted ||
-        yes.cdata != no.cdata)
-      return Fail(
-          "value codec depends on an unsupported non-type source predicate");
-    *out = yes;
-    out->coerced |= no.coerced;
-    return true;
+    return MergeEncoding(yes, no, out);
   }
   bool EncodingFor(const Expr &expression, int type, Encoding *out) {
     if (type == 0 && QuotedString(expression)) {
@@ -10000,13 +9979,7 @@ private:
       if (!EncodingFor(expression.args[1], type, &yes) ||
           !EncodingFor(expression.args[2], type, &no))
         return false;
-      if (yes.json != no.json || yes.trim != no.trim ||
-          yes.quoted != no.quoted || yes.cdata != no.cdata)
-        return Fail(
-            "value codec depends on an unsupported non-type source predicate");
-      *out = yes;
-      out->coerced |= no.coerced;
-      return true;
+      return MergeEncoding(yes, no, out);
     }
     if (expression.kind == Expr::Kind::Filter && !expression.args.empty()) {
       if (!EncodingFor(expression.args[0], type, out))

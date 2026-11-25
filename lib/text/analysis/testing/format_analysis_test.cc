@@ -554,6 +554,76 @@ TEST(TextFormatAnalysisTest, ConditionalCdataCodecHasFiniteSourceProof) {
       EXPECT_EQ(codec.wire, TextValueWire::ConditionalCdataStringElseScalar);
   }
 }
+TEST(TextFormatAnalysisTest, UnknownCodecBranchesShareWireButRetainCoercion) {
+  TextFormatAnalysis analysis;
+  analysis.predicate_bindings["captured"] = TextCapture::Arguments;
+  for (const char *expression : {"captured if flag else captured|string",
+                                 "captured|string if flag else captured"}) {
+    SCOPED_TRACE(expression);
+    Template ast;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(ParseTemplate(std::string("{{ ") + expression + " }}", &ast,
+                              &diagnostic));
+    TextFormatPart part;
+    part.capture = TextCapture::Arguments;
+    part.value_expression = ast.body[0].expression;
+    TextValueCodec codec;
+    std::string error;
+    ASSERT_TRUE(ClassifyTextValueCodec(part, analysis, &codec, &error))
+        << error;
+    EXPECT_EQ(codec.wire, TextValueWire::RawScalar);
+
+    TextFormatPart choice;
+    choice.capture = TextCapture::Choice;
+    choice.predicate = part.value_expression.args[0];
+    for (size_t arm = 1; arm != 3; ++arm) {
+      TextFormatPart child;
+      child.capture = TextCapture::Arguments;
+      child.value_expression = part.value_expression.args[arm];
+      (arm == 1 ? choice.body : choice.otherwise).push_back(child);
+    }
+    ASSERT_TRUE(ClassifyTextValueCodec(choice, analysis, &codec, &error))
+        << error;
+    EXPECT_EQ(codec.wire, TextValueWire::RawScalar);
+
+    ASSERT_TRUE(ParseTemplate(std::string("{{ (") + expression + ")|tojson }}",
+                              &ast, &diagnostic));
+    part.value_expression = ast.body[0].expression;
+    codec = {TextValueWire::RawScalar, true};
+    EXPECT_FALSE(ClassifyTextValueCodec(part, analysis, &codec, &error));
+    EXPECT_EQ(codec.wire, TextValueWire::RawScalar);
+    EXPECT_TRUE(codec.trim);
+    EXPECT_NE(error.find("transform chain"), std::string::npos);
+  }
+}
+
+TEST(TextFormatAnalysisTest, MacroParameterRemovalKeepsSamePrefixExternalRoot) {
+  constexpr std::string_view source =
+      "{% macro frame(x) %}{% if xy.field %}"
+      "{{ '<a>' + x.content + '</a>' }}{% else %}"
+      "{{ '<b>' + x.content + '</b>' }}{% endif %}{% endmacro %}"
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{{ frame(m) }}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}"
+      "{{ '<a>' if xy.field else '<b>' }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "macro-prefix.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate generated;
+  ASSERT_TRUE(CompileTemplateSelector(source, "macro-prefix.jinja",
+                                      analysis.selector_template, &generated,
+                                      &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(std::find(generated.external_bindings.begin(),
+                      generated.external_bindings.end(), "xy"),
+            generated.external_bindings.end());
+  EXPECT_EQ(std::find(generated.external_bindings.begin(),
+                      generated.external_bindings.end(), "x"),
+            generated.external_bindings.end());
+}
+
 TEST(TextFormatAnalysisTest, JsonCodecRecognizesLiteralFormattingOptions) {
   TextFormatAnalysis analysis;
   analysis.predicate_bindings["captured"] = TextCapture::Arguments;
