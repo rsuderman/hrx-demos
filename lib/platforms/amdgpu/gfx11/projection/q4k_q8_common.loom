@@ -1,0 +1,31 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @ggml.qk.unsigned_q8_1_dot(%q4: vector<16xi8>, %d: f32, %minimum: f32, %q8: vector<16xi8>, %q8_d: f32, %q8_s: f32) -> (f32)
+
+// One Q8 half-group, retaining the canonical F16 scale/sum physical contract.
+func.def inline @llm.q4q8.half_dot(%q4: vector<16xi8>, %d: f32, %minimum: f32, %q8: buffer, %row_base: offset, %group: index, %inner: index, %half: index) -> (f32) {
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %one = index.constant 1 : index
+  %group_bytes = index.constant 144 : offset
+  %payload = index.constant 16 : offset
+  %add = index.scale %group, %group_bytes : index, offset -> offset
+  %base = index.add %row_base, %add : offset
+  %codes_base = index.add %base, %payload : offset
+  %metadata = buffer.view %q8[%base] : buffer -> view<8xf16>
+  %words = buffer.view %q8[%codes_base] : buffer -> view<32xi32>
+  %di = index.mul %inner, %two : index
+  %si = index.add %di, %one : index
+  %word_begin = index.mul %inner, %eight : index
+  %half_add = index.mul %half, %four : index
+  %wi = index.add %word_begin, %half_add : index
+  %dh = view.load %metadata[%di] : view<8xf16> -> f16
+  %sh = view.load %metadata[%si] : view<8xf16> -> f16
+  %qd = scalar.extf %dh : f16 to f32
+  %qs = scalar.extf %sh : f16 to f32
+  %packed = vector.load %words[%wi] : view<32xi32> -> vector<4xi32>
+  %values = vector.bitcast %packed : vector<4xi32> to vector<16xi8>
+  %dot = template.apply<@ggml.qk.unsigned_q8_1_dot>(%q4, %d, %minimum, %values, %qd, %qs) : (vector<16xi8>, f32, f32, vector<16xi8>, f32, f32) -> (f32)
+  func.return %dot : f32
+}

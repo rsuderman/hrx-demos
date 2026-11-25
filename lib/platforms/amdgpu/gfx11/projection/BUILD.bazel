@@ -10,6 +10,8 @@ exports_files([
     "scaled_f16.loom",
     "scaled_f16_tiles.loom",
     "q4k_q8_pair.loom",
+    "q4k_q8_common.loom",
+    "q4k_q8_quad.loom",
     "q8.loom",
     "q6k.loom",
     "gated_q4k.loom",

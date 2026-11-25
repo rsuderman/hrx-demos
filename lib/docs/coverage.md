@@ -77,6 +77,23 @@ cover prepared and complete packing paths at M1/7/8,K2048,N1024, active prefixes
 unchanged operands and exact allocation guards. This bounded component coverage
 does not qualify other shapes, performance or model adoption.
 
+Canonical policy1 Q4_K projection selects the
+[four-row schedule](../platforms/amdgpu/gfx11/projection/q4k_q8_quad.loom)
+for full logical/launch extents C4..16, zero row/count origins, dynamic count
+and N<=32768, retaining the existing K256..32768/multiple256 contract.
+It shares one decoded weight fragment across four independent F32 row sums,
+with the original canonical Q8_1_x4 metadata and reduction policy. It computes
+**every logical row irrespective of count**, masking only rows beyond C in
+the final group. Callers still supply a defined full-row canonical packet;
+active-prefix zeroing belongs to preparation. C1, partial launches, other
+origins/fixed counts and larger extents retain the original provider.
+The same [operation-owned SOURCE/BC checks](../platforms/amdgpu/gfx11/projection/testing/packed_pair/BUILD.bazel)
+exercise public prepared/complete paths with independent scalar wire goldens,
+nonzero inactive rows, invalid counts, odd groups, column tails, readonly
+operands and allocation guards. Native materialization checks verify selection
+and fallback admission. These finite checks do not qualify every consumer or
+establish model throughput; performance evidence remains workload-specific.
+
 The public builder and CLI select the recipe during generation; Serve selects
 its actual device later. Component fixtures explicitly include the maintained
 target provider. Model/configuration, codecs, arithmetic policy and other shared

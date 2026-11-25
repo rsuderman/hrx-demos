@@ -88,6 +88,8 @@ config.decl @ggml.linear_iq4_xs_q8_1_x4.output_capacity : index
 
 kernel.decl @ggml_linear_q4k_q8_1_x4(%rows: index, %input_width$96: index, %output_width$97: index) launch(%capacity: index, %input_width$99: index, %output_width$100: index, %packed: buffer, %weight: buffer, %output: buffer)
 
+kernel.decl @llm.projection.q4k_q8_quad(%rows: index, %width: index, %columns: index) launch(%rows0: index, %width0: index, %columns0: index, %packed: buffer, %weight: buffer, %output: buffer)
+
 template.def<@llm.projection.project_packed> @llm_projection_canonical_q4k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 1), eq(%weight_tag, 12), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 32768), multiple_of(%input_width, 256), range(%output_width, 1, 262144)] {
   %block_width = index.constant 256 : index
   %block_bytes = index.constant 144 : index
@@ -97,7 +99,32 @@ template.def<@llm.projection.project_packed> @llm_projection_canonical_q4k(%poli
   %rows_limit = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
   %width_limit = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %row_capacity, %rows_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  kernel.launch @ggml_linear_q4k_q8_1_x4[%launch_rows, %input_width, %output_width](%row_capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+  // Canonical packets define every logical row, independently of count.
+  // Keep all origin/fixed-count/partial-launch and singleton routes unchanged.
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %four = index.constant 4 : index
+  %sixteen = index.constant 16 : index
+  %max_columns = index.constant 32768 : index
+  %dynamic = scalar.constant -1 : i32
+  %rows_match = index.cmp eq, %launch_rows, %row_capacity : index
+  %enough = index.cmp uge, %row_capacity, %four : index
+  %short = index.cmp ule, %row_capacity, %sixteen : index
+  %columns_fit = index.cmp ule, %output_width, %max_columns : index
+  %row_zero = index.cmp eq, %row_origin, %zero : index
+  %count_zero = index.cmp eq, %count_origin, %origin : offset
+  %count_dynamic = scalar.cmpi eq, %fixed_count, %dynamic : i32
+  %bounded_rows = scalar.andi %enough, %short : i1
+  %full_rows = scalar.andi %bounded_rows, %rows_match : i1
+  %bounded_shape = scalar.andi %full_rows, %columns_fit : i1
+  %origins_zero = scalar.andi %row_zero, %count_zero : i1
+  %normal_count = scalar.andi %origins_zero, %count_dynamic : i1
+  %reuse = scalar.andi %bounded_shape, %normal_count : i1
+  scf.if %reuse {
+    kernel.launch @llm.projection.q4k_q8_quad[%launch_rows, %input_width, %output_width](%row_capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    kernel.launch @ggml_linear_q4k_q8_1_x4[%launch_rows, %input_width, %output_width](%row_capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
   template.return
 }
 

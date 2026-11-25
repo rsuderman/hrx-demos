@@ -18,6 +18,7 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_pair.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_common.loom",
         "//lib/kernels/projection:q4k.loom",
         "//lib/kernels/projection:qk_common.loom",
         "//lib/kernels/projection:f16_staging.loom",
@@ -25,5 +26,27 @@ loom_provider_checks(
         "//lib/kernels/projection:scaled_f16_policy.loom",
         "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/kernels/quantization:q8_1_x4_canonical.loom",
+    ],
+)
+
+genrule(
+    name = "quad_fixtures",
+    testonly = True,
+    srcs = [
+        "quad_fixtures.py",
+        "fixtures.py",
+    ],
+    outs = ["quad_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location quad_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "packed_quad",
+    checks = [":quad_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "packed_quad_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/projection:packed_sources",
     ],
 )

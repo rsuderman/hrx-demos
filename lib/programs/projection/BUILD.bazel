@@ -22,6 +22,8 @@ filegroup(
     name = "packed_sources",
     srcs = [
         "projection.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_common.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_quad.loom",
         "contract.loom",
         "rows.loom",
         "//lib/kernels/epoch:active_rows.loom",

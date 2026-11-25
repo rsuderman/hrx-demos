@@ -78,6 +78,8 @@ struct Input {
   int fixed_count = 1;
   bool matrix_route = false;
   bool prepared_dispatch = false;
+  int row_origin = 0;
+  int count_origin = 0;
 };
 std::vector<Input> Inputs() {
   std::vector<Input> cases = {
@@ -444,6 +446,32 @@ std::vector<Input> Inputs() {
     v.bytes = 4718592;
     cases.push_back(v);
   }
+  for (int rows : {1, 3, 4, 5, 7, 8, 15, 16, 17}) {
+    Input v;
+    v.name = "q4_row_reuse_" + std::to_string(rows);
+    v.rows = v.capacity = rows;
+    v.fixed_count = -1;
+    cases.push_back(v);
+  }
+  for (int variant = 0; variant < 5; ++variant) {
+    Input v;
+    v.name = "q4_row_reuse_fallback_" + std::to_string(variant);
+    v.rows = v.capacity = 8;
+    v.fixed_count = -1;
+    if (variant == 0)
+      v.row_origin = 1;
+    if (variant == 1)
+      v.count_origin = 4;
+    if (variant == 2)
+      v.fixed_count = 1;
+    if (variant == 3)
+      v.rows = 4;
+    if (variant == 4) {
+      v.columns = 32769;
+      v.bytes = v.columns * (v.width / 256) * 144;
+    }
+    cases.push_back(v);
+  }
   return cases;
 }
 using Case = std::tuple<Input, bool>;
@@ -517,10 +545,10 @@ TEST_P(ProjectionMaterializationTest,
                                                  {"width", input.width},
                                                  {"cols", input.columns},
                                                  {"bytes", input.bytes},
-                                                 {"begin", 0}})
+                                                 {"begin", input.row_origin}})
     source << "  %" << key << " = index.constant " << value << " : index\n";
   source
-      << "  %origin = index.constant 0 : offset\n"
+      << "  %origin = index.constant " << input.count_origin << " : offset\n"
       << "  %fixed = scalar.constant " << input.fixed_count << " : i32\n"
       << "  %weight = buffer.view %weights[%origin] : buffer -> view<[%bytes]xi8>\n";
   if (input.paired) {
@@ -567,6 +595,29 @@ TEST_P(ProjectionMaterializationTest,
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
   EXPECT_EQ(succeeded, input.expected) << error;
+  if (succeeded && input.name.find("q4_row_reuse_") == 0) {
+    loomc_source_t *raw_text = nullptr;
+    status = loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text);
+    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+    Owner<loomc_source_t, loomc_source_release> printed(raw_text,
+                                                        loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    const bool reuse = input.rows >= 4 && input.rows <= 16 &&
+                       input.rows == input.capacity && input.row_origin == 0 &&
+                       input.count_origin == 0 && input.fixed_count == -1 &&
+                       input.columns <= 32768;
+    EXPECT_EQ(text.find("kernel.launch @llm.projection.q4k_q8_quad[") !=
+                  std::string::npos,
+              reuse)
+        << text;
+    EXPECT_EQ(text.find("kernel.launch @ggml_linear_q4k_q8_1_x4[") !=
+                  std::string::npos,
+              !reuse)
+        << text;
+  }
   if (succeeded && input.tag == 30) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(
