@@ -84,6 +84,9 @@ struct State {
   std::map<std::string, size_t> bindings;
   std::map<size_t, Namespace> namespaces;
   std::string output;
+  // Immutable pieces and their already checked base-plus-piece extent.
+  std::vector<std::string> output_pieces;
+  std::string output_length;
   // Selector results travel as scalars; captured and macro output stays text.
   std::string pair_first, pair_second, pair_count;
 };
@@ -174,7 +177,7 @@ public:
       BindWorker(2, "%call", "%has_call");
       BindWorker(3, "%call_index", "%has_call");
     }
-    state.output = Literal("");
+    StartOutput(state);
     GatherNamespaces(ast.body);
     for (const auto &[id, target] : namespace_targets_) {
       auto &object = state.namespaces[id];
@@ -197,6 +200,7 @@ public:
       Line("func.return " + state.pair_first + ", " + state.pair_second +
            " : i64, i64");
     } else {
+      FlushOutput(state);
       Line("func.return " + state.output + " : buffer");
     }
     --indent_;
@@ -572,6 +576,47 @@ private:
   }
   std::string Concat(const std::string &left, const std::string &right) {
     return Call("jinja.join", {left, right}, {"buffer", "buffer"}, "buffer");
+  }
+  void SetOutput(State &state, const std::string &output) {
+    state.output = output;
+    state.output_pieces.clear();
+    state.output_length.clear();
+  }
+  void StartOutput(State &state) {
+    SetOutput(state, Literal(""));
+    state.output_length = I64(0);
+  }
+  std::string BufferLength(const std::string &buffer) {
+    const auto length = Fresh(), result = Fresh();
+    Line(length + " = buffer.length " + buffer);
+    Line(result + " = index.cast " + length + " : offset to i64");
+    return result;
+  }
+  void FlushOutput(State &state) {
+    if (state.output_pieces.empty())
+      return;
+    std::vector<std::string> arguments{state.output_length, state.output};
+    arguments.insert(arguments.end(), state.output_pieces.begin(),
+                     state.output_pieces.end());
+    while (arguments.size() < 9)
+      arguments.push_back(Literal(""));
+    // Every prefix sum was checked at append time; buffers are immutable.
+    // The materializer uses that proven total for its one allocation/copy.
+    state.output = Call("jinja.output_join8", arguments,
+                        {"i64", "buffer", "buffer", "buffer", "buffer",
+                         "buffer", "buffer", "buffer", "buffer"},
+                        "buffer");
+    state.output_pieces.clear();
+  }
+  void AppendOutput(State &state, const std::string &piece) {
+    if (state.output_length.empty())
+      state.output_length = BufferLength(state.output);
+    state.output_length =
+        Call("jinja.concat_extent", {state.output_length, BufferLength(piece)},
+             {"i64", "i64"}, "i64");
+    state.output_pieces.push_back(piece);
+    if (state.output_pieces.size() == 7)
+      FlushOutput(state);
   }
   std::string Compare(const std::string &predicate, const std::string &a,
                       const std::string &b) {
@@ -2213,7 +2258,7 @@ private:
     environment_ = {"%environment", I64(2), KnownKind::Mapping};
     for (const auto &[role, value, present] : worker_parameters)
       BindWorker(role, value, present);
-    state.output = Literal("");
+    StartOutput(state);
     for (const auto id : captures.local_namespaces)
       if (!state.namespaces.count(id)) {
         auto &object = state.namespaces[id];
@@ -2240,6 +2285,7 @@ private:
       state.locals.erase(root);
     }
     EmitNodes(macro.body, state);
+    FlushOutput(state);
     std::vector<std::string> values{state.output}, types{"buffer"};
     NamespaceValues(NamespaceSubset(state, captures.effects), &values, &types);
     Line("func.return " + Join(values) + " : " + Join(types));
@@ -2422,6 +2468,7 @@ private:
   }
 
   void EmitIf(const Node &node, const std::string &condition, State &state) {
+    FlushOutput(state);
     Prebind(node.body, state);
     Prebind(node.otherwise, state);
     std::set<std::string> names;
@@ -2470,7 +2517,7 @@ private:
     Yield(no, names, types, changed);
     --indent_;
     Line("}");
-    state.output = outputs[0];
+    SetOutput(state, outputs[0]);
     if (pair_output) {
       state.pair_first = outputs[pair_begin];
       state.pair_second = outputs[pair_begin + 1];
@@ -2512,9 +2559,10 @@ private:
     }
   }
 
-  void Yield(const State &state, const std::set<std::string> &names,
+  void Yield(State &state, const std::set<std::string> &names,
              const std::vector<std::string> &types,
              const std::set<size_t> &changed) {
+    FlushOutput(state);
     std::vector<std::string> values{state.output};
     for (const auto &name : names) {
       const auto &value = state.locals.at(name);
@@ -2619,6 +2667,7 @@ private:
     const auto zero = Fresh(), one = Fresh();
     Line(zero + " = index.constant 0 : index");
     Line(one + " = index.constant 1 : index");
+    FlushOutput(state);
     const auto position = Fresh(), prior = Fresh(), output = Fresh();
     std::vector<std::string> outputs{output}, types{"buffer"};
     std::vector<std::string> header{prior + " = " + state.output + " : buffer"};
@@ -2666,7 +2715,7 @@ private:
       // constructor must not retain the previous iteration's namespace
       // presence.
       ResetLoopNamespaces(node.body, inner);
-      inner.output = prior;
+      SetOutput(inner, prior);
       Loop iteration{sequence,    ordinal,    count,  false,
                      range_start, range_step, members};
       auto row = LoopRow(iteration, ordinal);
@@ -2711,6 +2760,7 @@ private:
         EmitNodes(node.body, inner);
       }
       loops_.pop_back();
+      FlushOutput(inner);
       std::vector<std::string> yields{inner.output}, yield_types{"buffer"};
       changed = ChangedNamespaces(incoming, inner, inner);
       NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
@@ -2743,24 +2793,26 @@ private:
     // outer rewrite composes those aliases, including shape/assume operands.
     body_ << internal::RewriteSymbols(body, aliases, '%');
     Line("}");
-    state.output = output;
+    SetOutput(state, output);
     MergeNamespaces(state, std::move(merged), state, inner);
     if (!node.otherwise.empty()) {
       const auto empty =
           track_accepted ? Not(accepted) : Compare("eq", count, I64(0));
-      state.output =
+      const auto otherwise_output =
           SelectValue(
               empty, state,
               [&](State &branch) {
                 branch.module_frame = false;
                 branch.selector_output = false;
                 EmitNodes(node.otherwise, branch);
+                FlushOutput(branch);
                 return Value{branch.output, I64(0), KnownKind::String};
               },
               [&](State &branch) {
                 return Value{branch.output, I64(0), KnownKind::String};
               })
               .data;
+      SetOutput(state, otherwise_output);
     }
   }
 
@@ -2775,7 +2827,7 @@ private:
       switch (node.kind) {
       case Node::Kind::Text:
         if (!node.text.empty())
-          state.output = Concat(state.output, Literal(node.text));
+          AppendOutput(state, Literal(node.text));
         break;
       case Node::Kind::Output:
         if (PairOutput(state) && node.expression.kind == Expr::Kind::List) {
@@ -2803,8 +2855,7 @@ private:
                " : i64");
           state.pair_count = count;
         } else {
-          state.output = Concat(state.output,
-                                ToString(Expression(node.expression, state)));
+          AppendOutput(state, ToString(Expression(node.expression, state)));
         }
         break;
       case Node::Kind::Set:
@@ -2895,12 +2946,14 @@ private:
                "namespace and JSON rebinding has ambiguous identity");
           break;
         }
+        FlushOutput(state);
         State inner = state;
-        inner.output = Literal("");
+        StartOutput(inner);
         inner.module_frame = false;
         inner.selector_output = false;
         EmitNodes(node.body, inner);
         state.namespaces = std::move(inner.namespaces);
+        FlushOutput(inner);
         state.locals[node.text] = {inner.output, I64(0), KnownKind::String};
         if (state.module_frame)
           state.module_locals[node.text] = state.locals.at(node.text);
@@ -2913,7 +2966,10 @@ private:
         State inner = state;
         inner.module_frame = false;
         EmitNodes(node.body, inner);
+        FlushOutput(inner);
         state.output = inner.output;
+        state.output_length = inner.output_length;
+        state.output_pieces = std::move(inner.output_pieces);
         state.pair_first = inner.pair_first;
         state.pair_second = inner.pair_second;
         state.pair_count = inner.pair_count;

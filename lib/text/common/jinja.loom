@@ -130,6 +130,8 @@ func.def @jinja.tojson_sorted(%value: buffer, %kind: i64, %indent: i64) -> (buff
 
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
+func.decl @text.join8_extent(%size: offset, %a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer)
+
 func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 
 func.decl @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1)
@@ -187,21 +189,40 @@ func.def @jinja.check(%valid: i1) {
   func.return
 }
 
+// Lengths come from immutable valid VM buffers or previously checked totals.
+// Validate each append before evaluating the next source expression.
+func.def public inline @jinja.concat_extent(%prior: i64, %next: i64) -> (i64) {
+  %max = scalar.constant 9223372036854775807 : i64
+  %room = scalar.subi %max, %prior : i64
+  %valid = scalar.cmpi ule, %next, %room : i64
+  func.call @jinja.check(%valid) : (i1)
+  %total = scalar.addi %prior, %next : i64
+  func.return %total : i64
+}
+
 func.def public @jinja.join(%a: buffer, %b: buffer) -> (buffer) {
   %al = buffer.length %a
   %bl = buffer.length %b
   %a64 = index.cast %al : offset to i64
   %b64 = index.cast %bl : offset to i64
-  %max = scalar.constant 9223372036854775807 : i64
-  %room = scalar.subi %max, %a64 : i64
-  %valid = scalar.cmpi ule, %b64, %room : i64
-  func.call @jinja.check(%valid) : (i1)
-  %length = index.add %al, %bl : offset
+  %total = func.call @jinja.concat_extent(%a64, %b64) : (i64, i64) -> (i64)
+  %bounded = scalar.assume %total [range(%total, 0, 9223372036854775807)] : i64
+  %length = index.cast %bounded : i64 to offset
   %zero = index.constant 0 : offset
   %output = buffer.alloca<private> align(1) %length : buffer
   buffer.copy %a[%zero], %output[%zero], %al
   buffer.copy %b[%zero], %output[%al], %bl
   func.return %output : buffer
+}
+
+// Internal renderer contract: each component and each prefix sum was checked
+// before this call. Immutable buffers still have those same lengths. Use the
+// checked total as the shared join8 materializer's allocation extent.
+func.def public inline @jinja.output_join8(%total: i64, %a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer) {
+  %bounded = scalar.assume %total [range(%total, 0, 9223372036854775807)] : i64
+  %length = index.cast %bounded : i64 to offset
+  %result = func.call @text.join8_extent(%length, %a, %b, %c, %d, %e, %f, %g, %h) : (offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  func.return %result : buffer
 }
 
 func.def @jinja.decode_member(%source: buffer, %begin: i64, %length: i64, %kind: i64) -> (buffer) {

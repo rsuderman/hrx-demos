@@ -466,6 +466,123 @@ TEST_P(JinjaExecutionTest, RangeBoundsPreserveOutputAndReuse) {
     EXPECT_EQ(output, "2;1;0;");
   }
 }
+TEST_P(JinjaExecutionTest, BatchedOutputKeepsForcedFlushAndUnicodeBytes) {
+  const std::string source =
+      "a{{ x }}b{{ x }}c{{ x }}d{{ x }}e{{ x }}f{{ x }}g{{ x }}h{{ x }}i";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "batch-output.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  const std::regex batch(R"(func.call @jinja.output_join8\()");
+  EXPECT_EQ(std::distance(std::sregex_iterator(generated.source.begin(),
+                                               generated.source.end(), batch),
+                          std::sregex_iterator()),
+            3);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  for (const auto &value : std::vector<std::pair<std::string, std::string>>{
+           {R"({"x":"λ\"\\"})", "λ\"\\"}, {R"({"x":""})", ""}}) {
+    std::string output, expected;
+    for (char c = 'a'; c <= 'i'; ++c) {
+      expected += c;
+      if (c != 'i')
+        expected += value.second;
+    }
+    ASSERT_TRUE(Ok(evaluator.Evaluate(value.first, &output)));
+    EXPECT_EQ(output, expected);
+  }
+}
+
+TEST_P(JinjaExecutionTest,
+       BatchedOutputTransfersCaptureGenerationAndNamespaces) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% set ns=namespace(value='N') %}A{{ x }}"
+      "{% generation %}B{{ x }}{% set capture %}C{{ x }}"
+      "{% generation %}D{{ x }}{% endgeneration %}E{% set ns.value='M' %}"
+      "{% endset %}F{{ capture }}G{% endgeneration %}H{{ x }}"
+      "{% if flag %}I{% set inside %}J{{ x }}K{% endset %}{{ inside }}"
+      "{% else %}L{{ x }}{% endif %}|{{ ns.value }}"
+      "{% macro m() %}m{{ x }}n{{ x }}o{% endmacro %}{{ m() }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"x":"!","flag":true})", &output)));
+  EXPECT_EQ(output, "A!B!FC!D!EGH!IJ!K|Mm!n!o");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"x":"","flag":false})", &output)));
+  EXPECT_EQ(output, "ABFCDEGHL|Mmno");
+}
+
+TEST_P(JinjaExecutionTest, BatchedLoopElseAndLaterErrorsKeepOutputAndReuse) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "A{{ x }}{% for item in items if item %}B{{ item }}C{{ x }}"
+      "{% else %}D{{ x }}E{% endfor %}F{{ x }}"
+      "{{ raise_exception('later failure') if fail else 'ok' }}",
+      GetParam(), 0));
+  std::string output = "sentinel";
+  auto status =
+      evaluator.Evaluate(R"({"x":"!","items":[1,2],"fail":true})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  EXPECT_NE(StatusText(iree_status_clone(status)).find("later failure"),
+            std::string::npos);
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "sentinel");
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"x":"!","items":[],"fail":false})", &output)));
+  EXPECT_EQ(output, "A!D!EF!ok");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"x":"!","items":[0,1,2],"fail":false})",
+                                    &output)));
+  EXPECT_EQ(output, "A!B1C!B2C!F!ok");
+}
+
+TEST_P(JinjaExecutionTest,
+       ProductionConcatExtentChecksLimitBeforeLaterFailure) {
+  GeneratedTemplate generated;
+  generated.entrypoint = "extent_boundary";
+  generated.helper_requirements = {"lib/text/common/strings.loom",
+                                   "lib/text/common/json.loom",
+                                   "lib/text/common/jinja.loom"};
+  generated.source = R"loom(
+func.decl @jinja.concat_extent(%prior: i64, %next: i64) -> (i64)
+func.decl @jinja.integer(%value: i64) -> (buffer)
+func.decl @jinja.truth(%data: buffer, %kind: i64) -> (i1)
+func.decl @jinja.get(%data: buffer, %kind: i64, %key: buffer) -> (buffer, i64)
+func.decl import("input") @require(%valid: i32, %message: buffer)
+global.rodata.def @key = utf8("overflow")
+global.rodata.def @later = utf8("later failure")
+func.def public @extent_boundary(%environment: buffer) -> (buffer) {
+  %max = scalar.constant 9223372036854775807 : i64
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %key = global.load @key : buffer
+  %data, %kind = func.call @jinja.get(%environment, %two, %key) : (buffer, i64, buffer) -> (buffer, i64)
+  %overflow = func.call @jinja.truth(%data, %kind) : (buffer, i64) -> (i1)
+  %prior = scalar.subi %max, %one : i64
+  %next = scf.select %overflow, %two, %one : i64
+  %total = func.call @jinja.concat_extent(%prior, %next) : (i64, i64) -> (i64)
+  scf.if %overflow {
+    %later = global.load @later : buffer
+    %false = scalar.constant 0 : i32
+    func.call @require(%false, %later) : (i32, buffer)
+  }
+  %result = func.call @jinja.integer(%total) : (i64) -> (buffer)
+  func.return %result : buffer
+}
+)loom";
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output = "sentinel";
+  auto status = evaluator.Evaluate(R"({"overflow":true})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  EXPECT_EQ(StatusText(iree_status_clone(status)).find("later failure"),
+            std::string::npos);
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "sentinel");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"overflow":false})", &output)));
+  EXPECT_EQ(output, "9223372036854775807");
+}
+
 TEST_P(JinjaExecutionTest, RangeCountAcceptsExactNativeExtentWithoutIteration) {
   // Exercise the actual helper at its boundary without constructing or walking
   // two billion rows. Ordinary range rows exercise it through compiler
@@ -1060,6 +1177,7 @@ GeneratedTemplate JoinMacroProducts(const std::vector<GeneratedTemplate> &parts,
   GeneratedTemplate wrapper;
   wrapper.entrypoint = "test.shared_macros";
   wrapper.source =
+      "func.decl @jinja.join(%a: buffer, %b: buffer) -> (buffer)\n"
       "func.def public @test.shared_macros(%environment: buffer) -> (buffer) {\n";
   for (size_t i = 0; i < entries.size(); ++i) {
     wrapper.source += "  %part" + std::to_string(i) + " = func.call @" +

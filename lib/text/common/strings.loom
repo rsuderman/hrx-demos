@@ -54,6 +54,27 @@ func.def public inline @text.join8(%a: buffer, %b: buffer, %c: buffer, %d: buffe
   %abcdef = index.add %abcde, %f_size : offset
   %abcdefg = index.add %abcdef, %g_size : offset
   %size = index.add %abcdefg, %h_size : offset
+  %output = func.call @text.join8_extent(%size, %a, %b, %c, %d, %e, %f, %g, %h) : (offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  func.return %output : buffer
+}
+
+// Allocation/copy shared by ordinary join8 and the checked renderer bundle.
+// The caller proves size equals the sum of these immutable buffer lengths.
+func.def public inline @text.join8_extent(%size: offset, %a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer) {
+  %a_size = buffer.length %a
+  %b_size = buffer.length %b
+  %c_size = buffer.length %c
+  %d_size = buffer.length %d
+  %e_size = buffer.length %e
+  %f_size = buffer.length %f
+  %g_size = buffer.length %g
+  %h_size = buffer.length %h
+  %ab = index.add %a_size, %b_size : offset
+  %abc = index.add %ab, %c_size : offset
+  %abcd = index.add %abc, %d_size : offset
+  %abcde = index.add %abcd, %e_size : offset
+  %abcdef = index.add %abcde, %f_size : offset
+  %abcdefg = index.add %abcdef, %g_size : offset
   %output = buffer.alloca<private> align(1) %size : buffer
   %zero = index.constant 0 : offset
   buffer.copy %a[%zero], %output[%zero], %a_size
