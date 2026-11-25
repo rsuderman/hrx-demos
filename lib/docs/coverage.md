@@ -517,6 +517,16 @@ an unsupported source construct rather than handwriting a prompt renderer or add
 a profile. Validate actual published controls against independent original Jinja and
 full token IDs. Similar marker strings alone do not prove compatibility.
 
+
+The exact MiniCPM-OCR-1.0 checkpoint also qualifies bounded ordinary text through
+its existing Qwen35 numerical sequence. Original-template full-token-ID controls
+and generated SOURCE/serialized-control-bytecode packages pass actual streamed
+prefill beyond one chunk, dependent complete history, fresh reset, accounting,
+canonical continuation and pair parity, followed by clean shutdown. Image inputs
+are explicitly rejected. The short output budgets establish operational behavior;
+they do not qualify OCR images, answer quality, independent full-model accuracy,
+throughput or later source/runtime changes.
+
 ## Extraction, configuration and packaging
 
 | Piece | Owner | Current coverage |
