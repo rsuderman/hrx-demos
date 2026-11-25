@@ -40,7 +40,7 @@ target.decl @llm.platform.attention.llama_rows.wave32
 // nonselected rows are zeroed in this transient attention matrix, ensuring
 // the following full-capacity packing/projection never reads stale scratch.
 kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_rows(%token_capacity0: index) {
-  %tokens = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
+  %tokens = index.assume %token_capacity0 [range(%token_capacity0, 0, 512)] : index
   %heads = config.get @llama.model.query_heads : index
   %width = config.get @llama.model.head_size : index
   %one = index.constant 1 : index

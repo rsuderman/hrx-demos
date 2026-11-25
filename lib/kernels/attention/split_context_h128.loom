@@ -10,6 +10,28 @@ func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %
 
 func.decl @llm_attention_online_softmax_update(%old_max: f32, %old_sum: f32, %old_acc: f32, %score: f32, %value: f32) -> (f32, f32, f32)
 
+// Singleton n/base descriptors select one output owner. Invalid or short
+// requests retain the original row kernel; skipped launches read no scratch.
+func.def public readonly inline @llm.attention.h128_split_counts(%capacity: index, %rows: index, %heads: index, %minimum_visible: index, %origin: offset, %epoch: buffer) -> (index, index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %one32 = scalar.constant 1 : i32
+  %minimum_base = index.sub %minimum_visible, %one : index
+  %minimum32 = index.cast %minimum_base : index to i32
+  %limit32 = index.cast %capacity : index to i32
+  %words = buffer.view %epoch[%origin] : buffer -> view<2xi32>
+  %count = view.load %words[0] : view<2xi32> -> i32
+  %base = view.load %words[1] : view<2xi32> -> i32
+  %single = scalar.cmpi eq, %count, %one32 : i32
+  %long = scalar.cmpi sge, %base, %minimum32 : i32
+  %inside = scalar.cmpi slt, %base, %limit32 : i32
+  %valid = scalar.andi %single, %inside : i1
+  %selected = scalar.andi %valid, %long : i1
+  %scalar_rows = scf.select %selected, %zero, %rows : index
+  %split_heads = scf.select %selected, %heads, %zero : index
+  func.return %scalar_rows, %split_heads : index, index
+}
+
 kernel.def @llm.attention.split_context_h128(%rows0: index, %heads0: index) {
   %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   %splits = index.constant 8 : index

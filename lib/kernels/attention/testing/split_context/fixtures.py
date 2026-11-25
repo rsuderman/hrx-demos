@@ -16,7 +16,8 @@ import sys
 
 SCALE = struct.unpack("<f", struct.pack("<f", 1 / math.sqrt(128)))[0]
 NEGATIVE = -3.4028234663852886e38
-# tag, capacity, physical pool (0=dense), position, count, KV heads, dirty reuse
+# tag, capacity, physical pool (0=dense), position, count, KV heads, dirty reuse,
+# optional GQA (existing cases retain2).
 CASES = [
     ("small127", 8192, 8192, 126, 1, 8, False),
     ("small128", 8192, 8192, 127, 1, 8, False),
@@ -28,6 +29,25 @@ CASES = [
     ("dirty_small256", 8192, 8192, 254, 1, 8, True),
     ("small128_pool", 2048, 4096, 127, 1, 8, False),
     ("small256_dense", 2048, 0, 255, 1, 8, False),
+    ("parity_gqa3_2k", 4096, 4096, 2047, 1, 8, False, 3),
+    ("parity_gqa6_2k", 4096, 4096, 2047, 1, 2, False, 6),
+    ("parity_gqa3_zero", 4096, 4096, 0, 0, 8, False, 3),
+    ("parity_gqa6_dirty", 4096, 4096, 2046, 1, 2, True, 6),
+    ("parity_gqa3_invalid_count", 4096, 4096, 0, 2, 8, False, 3),
+    ("parity_gqa6_invalid_base", 4096, 4096, 4096, 1, 2, False, 6),
+    ("parity_gqa3_before", 4096, 4096, 2046, 1, 8, False, 3),
+    ("parity_gqa3_after", 4096, 4096, 2048, 1, 8, False, 3),
+    ("parity_gqa6_before", 4096, 4096, 2046, 1, 2, False, 6),
+    ("parity_gqa6_after", 4096, 4096, 2048, 1, 2, False, 6),
+    ("parity_gqa3_tail", 4096, 4096, 4095, 1, 8, False, 3),
+    ("parity_gqa6_tail", 4096, 4096, 4095, 1, 2, False, 6),
+    ("parity_gqa3_dirty", 4096, 4096, 2046, 1, 8, True, 3),
+    ("parity_gqa6_dense", 4096, 0, 2047, 1, 2, False, 6),
+    ("parity_gqa6_pool", 4096, 8192, 2047, 1, 2, False, 6),
+    ("parity_gqa6_short", 4096, 4096, 31, 1, 2, False, 6),
+    ("parity_gqa3_legacy_short", 4096, 4096, 1, 1, 8, False, 3),
+    ("parity_gqa3_negative_count", 4096, 4096, 0, -1, 8, False, 3),
+    ("parity_gqa6_negative_base", 4096, 4096, -1, 1, 2, False, 6),
     ("threshold_before", 8192, 8192, 510, 1, 8, False),
     ("threshold_at", 8192, 8192, 511, 1, 8, False),
     ("threshold_after", 8192, 8192, 512, 1, 8, False),
@@ -83,14 +103,14 @@ def common_value(token, head):
 
 
 @lru_cache(maxsize=None)
-def anchors(length, kh):
+def anchors(length, kh, gqa=2):
     """F64 full and independent max-rescaled partition anchors."""
     output, workspace, empty = [], [], []
     requested = min(8, (length + 31) // 32) if length else 1
     per = (length + requested - 1) // requested
     maxima_differ = False
-    for head in range(kh * 2):
-        kv = head // 2
+    for head in range(kh * gqa):
+        kv = head // gqa
         # Dyadic terms make this period decomposition exact in F64. It avoids
         # regenerating the same 128-column sum for every logical cache token.
         periodic = [
@@ -131,7 +151,7 @@ def anchors(length, kh):
                 f32(numerator + denom * (lane % 7) / 32) for lane in range(128)
             )
         maxima_differ |= bool(maxima and max(maxima) - min(maxima) > 0.0001)
-    if length in (128, 129, 256, 257, 512, 513, 1353, 1354, 8192):
+    if length in (128, 129, 256, 257, 512, 513, 1353, 1354, 2048, 8192):
         assert maxima_differ, "Data must exercise unequal partition maxima"
     return output, workspace, empty
 
@@ -147,18 +167,33 @@ def bank(name, values):
 def fixtures():
     lines = [
         "// Generated independent F64 anchors.\n",
+        f"""config.def @llama.model.query_heads = 24 : index
+config.def @llama.model.kv_heads = 8 : index
+config.def @llama.model.head_size = 128 : index
+config.def @llama.model.kv_size = 1024 : index
+config.def @llama.model.layer_count = 2 : index
+config.def @llama.model.attention_scale = {SCALE!r} : f32
+config.def @llama.attention.cache_capacity = 4096 : index
+config.def @llama.attention.pool_capacity = 4096 : index
+""",
         """
+template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%co:offset,%cb:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+kernel.decl @llama32_attention_rows(%R:index) launch(%layer:index,%cb:offset,%phase:index,%co:offset,%begin:index,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+func.decl readonly @llm.attention.h128_split_counts(%capacity:index,%rows:index,%heads:index,%minimum:index,%origin:offset,%epoch:buffer) -> (index,index)
 template.decl @llm.decoder.attend_h128(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 func.decl readonly @llm.decoder.h128_context_counts(%capacity:index,%qh:index,%kh:index,%origin:offset,%epoch:buffer) -> (index,index)
 
 kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+kernel.decl @llm.decoder.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.attention.split_context_h128(%R:index,%QH:index) launch(%R:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%workspace:buffer)
 kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:index,%co:offset,%epoch:buffer,%workspace:buffer,%out:buffer)
 """,
     ]
-    for tag, C, P, position, count, kh, dirty in CASES:
+    for case in CASES:
+        tag, C, P, position, count, kh, dirty = case[:7]
+        gqa = case[7] if len(case) == 8 else 2
         n = "context_" + tag
-        qh = 2 * kh
+        qh = gqa * kh
         width = qh * 128
         kvwidth = kh * 128
         physical = P or C
@@ -174,6 +209,8 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
                     "dirty_threshold": [(510, 1), (511, 1), (0, 0), (512, 1)],
                     "dirty_small128": [(126, 1), (127, 1), (0, 0), (128, 1)],
                     "dirty_small256": [(254, 1), (255, 1), (0, 0), (256, 1)],
+                    "parity_gqa3_dirty": [(2046, 1), (2047, 1), (0, 0), (2048, 1)],
+                    "parity_gqa6_dirty": [(2046, 1), (2047, 1), (0, 0), (2048, 1)],
                 }.get(tag, [(63, 1), (64, 1), (0, 0), (0, 1)])
             )
             if dirty
@@ -183,7 +220,7 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
         outs, partials, empties = [], [], []
         for base, active in ordered:
             length = base + 1 if active == 1 and 0 <= base < C else 0
-            out, work, empty = anchors(length, kh)
+            out, work, empty = anchors(length, kh, gqa)
             outs.extend(out)
             partials.extend(work)
             empties.append(empty)
@@ -227,7 +264,8 @@ func.def @{n}.epoch(%base:index,%count:i32,%epoch:buffer) {{
   %words = buffer.view %epoch[%co] : buffer -> view<5xi32>
   view.store %count,%words[0] : i32,view<5xi32>
   view.store %base32,%words[1] : i32,view<5xi32>
-  view.store %zero,%words[2] : i32,view<5xi32>
+  %unused = scalar.constant {2047 if tag == "parity_gqa3_legacy_short" else 0} : i32
+  view.store %unused,%words[2] : i32,view<5xi32>
   view.store %zero,%words[3] : i32,view<5xi32>
   view.store %zero,%words[4] : i32,view<5xi32>
   func.return
@@ -374,7 +412,11 @@ kernel.def @{n}.snapshot() {{
 """)
         args = "%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%workspace:buffer,%out:buffer"
         types = f"tensor<10xi32>,tensor<{maps}xi32>,tensor<{width}xf32>,tensor<{cachehalves}xf16>,tensor<{worksize}xf32>,tensor<{outsize}xf32>"
-        for arm in ("wave32", "split", "selected"):
+        baseline = "wave32" if gqa == 2 else "scalar"
+        arms = [baseline, "split", "selected"]
+        if gqa == 3 and C == 4096 and P == 4096 and (position >= 256 or count != 1):
+            arms.append("llama")
+        for arm in arms:
             lines.append(f"""command.def @{n}.{arm}() launch({args}) {{
   %R = index.constant 1 : index
   %QH = index.constant {qh} : index
@@ -388,19 +430,29 @@ kernel.def @{n}.snapshot() {{
   %mo = index.constant {mo} : offset
   %scale = scalar.constant {SCALE!r} : f32
 """)
+            if arm == "llama":
+                lines.append("  %phase0 = index.constant 0 : index\n")
             for stage in range(banks):
                 if stage:
                     base, active = stages[stage]
                     lines.append(
-                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
+                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
-                if arm == "wave32":
+                if arm == "scalar":
+                    lines.append(
+                        "  kernel.launch @llm.decoder.attention_rows_h128[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                    )
+                elif arm == "wave32":
                     lines.append(
                         "  kernel.launch @llm.platform.attention.h128_gqa2_rows[%R,%KH](%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index](index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 elif arm == "split":
                     lines.append(
                         "  kernel.launch @llm.attention.split_context_h128[%R,%QH](%R,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%workspace) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n  kernel.launch @llm.attention.combine_context_h128[%R,%QH](%C,%co,%epoch,%workspace,%out) : [index,index](index,offset,buffer,buffer,buffer)\n"
+                    )
+                elif arm == "llama":
+                    lines.append(
+                        "  template.apply<@loomify.llama.attend_rows>(%layer,%phase0,%R,%co,%cb,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 else:
                     lines.append(
@@ -437,7 +489,7 @@ kernel.def @{n}.snapshot() {{
             if dirty:
                 for stage, (base, active) in enumerate(stages[1:], 1):
                     lines.append(
-                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256') and stage==3) else 'false'} : i1\n  func.call @{n}.step(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
+                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty') and stage==3) else 'false'} : i1\n  func.call @{n}.step(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
             lines.append("  func.return\n}\n")
             lines.append(f"""check.scenario @{n}.{arm}.case {{
@@ -504,7 +556,7 @@ kernel.def @{n}.snapshot() {{
                             f"      check.expect.bitwise actual(%empty{bank_id}_{j}) expected(%empty{bank_id}_{j}) : tensor<130xf32>\n"
                         )
             lines.append("    }\n  }\n  check.return\n}\n")
-            if tag in (
+            if (tag.startswith("parity_") and tag.endswith("_2k")) or tag in (
                 "short",
                 "long",
                 "cross32",
@@ -536,7 +588,11 @@ kernel.def @context.selector_probe() {
   kernel.return
 }
 """)
-    for tag, C, P, base, count, kh, dirty in CASES:
+    for case in CASES:
+        # The production count selector below remains the existing GQA2 probe.
+        if len(case) != 7:
+            continue
+        tag, C, P, base, count, kh, dirty = case
         n = "context_" + tag
         selected = count == 1 and 127 <= base < C
         lines.append(f"""
@@ -571,6 +627,178 @@ check.scenario @{n}.counts.case {{
     check.compare<@{n}.probe_actual,@{n}.probe_expected>(%epoch,%out) : (tensor<10xi32>,tensor<2xi32>) -> () {{
       check.expect.bitwise actual(%owner) expected(%owner) : tensor<4xi32>
       check.expect.bitwise actual(%eowner) expected(%eowner) : tensor<12xi32>
+    }}
+  }}
+  check.return
+}}
+""")
+    lines.append(route_controls())
+    return "".join(lines)
+
+
+def route_controls():
+    lines = ["""
+kernel.def @context.qualified_counts() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%one,%one,%one) : index
+} launch(%C:index,%QH:index,%epoch:buffer,%out:buffer) {
+  %one = index.constant 1 : index
+  %minimum = index.constant 2048 : index
+  %origin = index.constant 12 : offset
+  %zero = index.constant 0 : offset
+  %rows,%heads = func.call readonly @llm.attention.h128_split_counts(%C,%one,%QH,%minimum,%origin,%epoch) : (index,index,index,index,offset,buffer) -> (index,index)
+  %r = index.cast %rows : index to i32
+  %h = index.cast %heads : index to i32
+  %v = buffer.view %out[%zero] : buffer -> view<2xi32>
+  view.store %r,%v[0] : i32,view<2xi32>
+  view.store %h,%v[1] : i32,view<2xi32>
+  kernel.return
+}
+"""]
+    split_cases = {
+        "parity_gqa3_2k",
+        "parity_gqa6_2k",
+        "parity_gqa3_after",
+        "parity_gqa6_after",
+        "parity_gqa3_tail",
+        "parity_gqa6_tail",
+        "parity_gqa6_dense",
+        "parity_gqa6_pool",
+    }
+    for case in CASES:
+        if len(case) != 8:
+            continue
+        tag, capacity, _, base, count, kh, _, gqa = case
+        heads = kh * gqa
+        selected = tag in split_cases
+        n = "context_" + tag
+        lines.append(f"""
+func.def @{n}.counts_init(%epoch:buffer) {{
+  %base = index.constant {base} : index
+  %count = scalar.constant {count} : i32
+  func.call @{n}.epoch(%base,%count,%epoch) : (index,i32,buffer)
+  func.return
+}}
+command.def @{n}.qualified_actual() launch(%epoch:buffer,%out:buffer) {{
+  %C = index.constant {capacity} : index
+  %QH = index.constant {heads} : index
+  kernel.launch @context.qualified_counts(%C,%QH,%epoch,%out) : (index,index,buffer,buffer)
+  command.return
+}}
+func.def @{n}.qualified_expected(%epoch:buffer,%out:buffer) {{
+  %zero = index.constant 0 : offset
+  %rows = scalar.constant {0 if selected else 1} : i32
+  %heads = scalar.constant {heads if selected else 0} : i32
+  %v = buffer.view %out[%zero] : buffer -> view<2xi32>
+  view.store %rows,%v[0] : i32,view<2xi32>
+  view.store %heads,%v[1] : i32,view<2xi32>
+  func.return
+}}
+check.scenario @{n}.qualified_counts.case {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %eowner = check.generate.fill value(-77) : tensor<12xi32>
+    %epoch = check.tensor.view %eowner offset(4) : tensor<12xi32> -> tensor<10xi32>
+    %owner = check.generate.fill value(-99) : tensor<4xi32>
+    %out = check.tensor.view %owner offset(4) : tensor<4xi32> -> tensor<2xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<4xi32> -> tensor<1xi32>
+    %suffix = check.tensor.view %owner offset(12) : tensor<4xi32> -> tensor<1xi32>
+    check.generate<@{n}.counts_init>(%epoch) : (tensor<10xi32>) -> ()
+    check.compare<@{n}.qualified_actual,@{n}.qualified_expected>(%epoch,%out) : (tensor<10xi32>,tensor<2xi32>) -> () {{
+      check.expect.bitwise actual(%out) expected(%out) : tensor<2xi32>
+      check.expect.bitwise actual(%eowner) expected(%eowner) : tensor<12xi32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<1xi32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<1xi32>
+    }}
+  }}
+  check.return
+}}
+""")
+    # Supplement independent long-context F64 checks with exact preservation of
+    # the existing short-prefix math and legacy phase1 packet (position word0).
+    n = "context_parity_gqa3_legacy_short"
+    width = 24 * 128
+    maps = 2048 // 4 + 4096 // 64 + 4
+    cachehalves = 1284 // 2 + 4 * 4096 * 1024 + 8
+    lines.append(f"""
+kernel.def @context.llama_route_equal() {{
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one) : index
+}} launch(%lhs:buffer,%rhs:buffer,%flags:buffer) {{
+  %zero = index.constant 0 : offset
+  %step = index.constant 256 : index
+  %end = index.constant {width} : index
+  %lane = kernel.workitem.id<x> : index
+  %a = buffer.view %lhs[%zero] : buffer -> view<{width}xi32>
+  %b = buffer.view %rhs[%zero] : buffer -> view<{width}xi32>
+  %f = buffer.view %flags[%zero] : buffer -> view<{width}xi32>
+  scf.for %i = [%lane to %end step %step] {{
+    %x = view.load %a[%i] : view<{width}xi32> -> i32
+    %y = view.load %b[%i] : view<{width}xi32> -> i32
+    %ne = scalar.cmpi ne,%x,%y : i32
+    %v = scalar.extui %ne : i1 to i32
+    view.store %v,%f[%i] : i32,view<{width}xi32>
+  }}
+  kernel.return
+}}
+""")
+    for phase in (0, 1):
+        co = 12 if phase == 0 else 16
+        name = f"context.llama_short_phase{phase}"
+        args = "%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer,%flags:buffer"
+        types = f"tensor<10xi32>,tensor<{maps}xi32>,tensor<{width}xf32>,tensor<{cachehalves}xf16>,tensor<{width}xf32>,tensor<{width}xi32>"
+        lines.append(f"""
+command.def @{name}.actual() launch({args}) {{
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %phase = index.constant {phase} : index
+  %co = index.constant {co} : offset
+  %cb = index.constant 1284 : offset
+  %mo = index.constant 2048 : offset
+  %bytes = index.constant {width*4} : offset
+  %reference = buffer.alloca<global> align(256) %bytes : buffer
+  template.apply<@loomify.llama.attend_rows>(%one,%phase,%one,%co,%cb,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @llama32_attention_rows[%one](%one,%cb,%phase,%co,%zero,%mo,%epoch,%map,%q,%cache,%reference) : [index](index,offset,index,offset,index,offset,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @context.llama_route_equal(%out,%reference,%flags) : (buffer,buffer,buffer)
+  command.return
+}}
+func.def @{name}.expected({args}) {{
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %begin = index.constant 0 : index
+  %end = index.constant {width} : index
+  %value = scalar.constant 0 : i32
+  %f = buffer.view %flags[%zero] : buffer -> view<{width}xi32>
+  scf.for %i = [%begin to %end step %one] {{
+    view.store %value,%f[%i] : i32,view<{width}xi32>
+  }}
+  func.return
+}}
+check.scenario @{name}.case {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %epoch = check.generate.fill value(-77) : tensor<10xi32>
+    %map = check.generate.fill value(-99) : tensor<{maps}xi32>
+    %q = check.generate.fill value(-41.0) : tensor<{width}xf32>
+    %cache = check.generate.fill value(-77.0) : tensor<{cachehalves}xf16>
+    %owner = check.generate.fill value(-99.0) : tensor<{width+2}xf32>
+    %out = check.tensor.view %owner offset(4) : tensor<{width+2}xf32> -> tensor<{width}xf32>
+    %flags_owner = check.generate.fill value(-1) : tensor<{width+2}xi32>
+    %flags = check.tensor.view %flags_owner offset(4) : tensor<{width+2}xi32> -> tensor<{width}xi32>
+    %prefix = check.tensor.view %owner offset(0) : tensor<{width+2}xf32> -> tensor<1xf32>
+    %suffix = check.tensor.view %owner offset({(width+1)*4}) : tensor<{width+2}xf32> -> tensor<1xf32>
+    %fprefix = check.tensor.view %flags_owner offset(0) : tensor<{width+2}xi32> -> tensor<1xi32>
+    %fsuffix = check.tensor.view %flags_owner offset({(width+1)*4}) : tensor<{width+2}xi32> -> tensor<1xi32>
+    check.generate<@{n}.init>(%epoch,%map,%q,%cache) : (tensor<10xi32>,tensor<{maps}xi32>,tensor<{width}xf32>,tensor<{cachehalves}xf16>) -> ()
+    check.compare<@{name}.actual,@{name}.expected>(%epoch,%map,%q,%cache,%out,%flags) : ({types}) -> () {{
+      check.expect.bitwise actual(%flags) expected(%flags) : tensor<{width}xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<10xi32>
+      check.expect.bitwise actual(%map) expected(%map) : tensor<{maps}xi32>
+      check.expect.bitwise actual(%q) expected(%q) : tensor<{width}xf32>
+      check.expect.bitwise actual(%cache) expected(%cache) : tensor<{cachehalves}xf16>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<1xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<1xf32>
+      check.expect.bitwise actual(%fprefix) expected(%fprefix) : tensor<1xi32>
+      check.expect.bitwise actual(%fsuffix) expected(%fsuffix) : tensor<1xi32>
     }}
   }}
   check.return

@@ -1,0 +1,23 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Qualified singleton GQA6 route. Other shapes retain the default operation.
+template.decl @llm.decoder.attend_h128(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+func.decl readonly @llm.attention.h128_split_counts(%capacity: index, %rows: index, %heads: index, %minimum_visible: index, %origin: offset, %epoch: buffer) -> (index, index)
+
+kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %qh: index, %kh$26: index) launch(%kh$27: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.attention.split_context_h128(%rows$41: index, %heads: index) launch(%rows$43: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer)
+
+kernel.decl @llm.attention.combine_context_h128(%rows: index, %heads: index) launch(%capacity: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer)
+
+template.def<@llm.decoder.attend_h128> priority(30) @llm_decoder_attend_h128_gqa6_split(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%rows, 1), eq(%qh, 12), eq(%kh, 2), range(%capacity, 2048, 262144)] {
+  %minimum = index.constant 2048 : index
+  %scalar_rows, %split_heads = func.call readonly @llm.attention.h128_split_counts(%capacity, %rows, %qh, %minimum, %control_origin, %epoch) : (index, index, index, index, offset, buffer) -> (index, index)
+  %bytes = index.constant 49920 : offset
+  %workspace = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.decoder.attention_rows_h128[%scalar_rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.attention.split_context_h128[%rows, %split_heads](%rows, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.attention.combine_context_h128[%rows, %split_heads](%capacity, %control_origin, %epoch, %workspace, %output) : [index, index](index, offset, buffer, buffer, buffer)
+  template.return
+}

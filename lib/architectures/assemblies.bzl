@@ -407,9 +407,11 @@ ASSEMBLIES = [
         architecture_srcs = [
             "//lib/architectures/qwen2:model.loom",
             "//lib/programs/qwen2:implementation_sources",
+            "//lib/programs/decoder:attention_split.loom",
         ],
         implementation_srcs = [
             "//lib/kernels/decoder:implementation_sources",
+            "//lib/kernels/attention:split_context_h128.loom",
             "//lib/programs/projection:packed_sources",
             "//lib/programs/projection:prepared_rows_sources",
             "//lib/programs/projection:matrix_sources",

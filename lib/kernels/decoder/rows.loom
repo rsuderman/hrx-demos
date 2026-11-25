@@ -281,7 +281,7 @@ kernel.def @llm.decoder.publish_kv_h256(%rows0: index, %kv_heads0: index) {
 }
 
 kernel.def @llm.decoder.attention_rows_h128(%rows0: index, %query_heads0: index, %kv_heads0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %rows = index.assume %rows0 [range(%rows0, 0, 512)] : index
   %heads = index.assume %query_heads0 [range(%query_heads0, 1, 128)] : index
   %h = index.constant 128 : index
   %one = index.constant 1 : index

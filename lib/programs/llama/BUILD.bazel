@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 _PROGRAM_SOURCES = [
     "attention.loom",
+    "attention_rows.loom",
     "ffn_adapter.loom",
     "layer.loom",
     "output.loom",

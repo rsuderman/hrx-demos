@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "attention.loom",
     "attention_gqa2.loom",
+    "attention_split.loom",
 ])
 
 filegroup(

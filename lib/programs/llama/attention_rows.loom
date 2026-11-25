@@ -1,0 +1,65 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Llama packet/precision adapter around shared singleton split attention.
+config.decl @llama.model.query_heads : index
+
+config.decl @llama.model.kv_heads : index
+
+config.decl @llama.model.head_size : index
+
+config.decl @llama.model.layer_count : index
+
+config.decl @llama.model.attention_scale : f32
+
+config.decl @llama.attention.cache_capacity : %value: index where [range(%value, 1, 131072)]
+
+config.decl @llama.attention.pool_capacity : %value: index where [range(%value, 0, 4194304), multiple_of(%value, 64)]
+
+kernel.decl @llama32_attention_rows(%token_capacity0: index) launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+func.decl readonly @llm.attention.h128_split_counts(%capacity: index, %rows: index, %heads: index, %minimum_visible: index, %origin: offset, %epoch: buffer) -> (index, index)
+
+kernel.decl @llm.attention.split_context_h128(%rows$27: index, %heads: index) launch(%rows$29: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer)
+
+kernel.decl @llm.attention.combine_context_h128(%rows: index, %heads: index) launch(%capacity: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer)
+
+template.decl @loomify.llama.attend_rows(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer)
+
+template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer) where [range(%layer, 0, 63), range(%phase, 0, 1), range(%rows, 1, 512)] {
+  %q_heads = config.get @llama.model.query_heads : index
+  %head_size = config.get @llama.model.head_size : index
+  %zero = index.constant 0 : index
+  %kh = config.get @llama.model.kv_heads : index
+  %capacity = config.get @llama.attention.cache_capacity : index
+  %one = index.constant 1 : index
+  %qh24 = index.constant 24 : index
+  %kh8 = index.constant 8 : index
+  %h128 = index.constant 128 : index
+  %minimum = index.constant 2048 : index
+  %singleton = index.cmp eq, %rows, %one : index
+  %standard = index.cmp eq, %phase, %zero : index
+  %query_ok = index.cmp eq, %q_heads, %qh24 : index
+  %key_ok = index.cmp eq, %kh, %kh8 : index
+  %head_ok = index.cmp eq, %head_size, %h128 : index
+  %capacity_ok = index.cmp uge, %capacity, %minimum : index
+  %shape = scalar.andi %singleton, %standard : i1
+  %heads_ok = scalar.andi %query_ok, %key_ok : i1
+  %extent = scalar.andi %head_ok, %capacity_ok : i1
+  %geometry = scalar.andi %heads_ok, %extent : i1
+  %eligible = scalar.andi %shape, %geometry : i1
+  scf.if %eligible {
+    %pool = config.get @llama.attention.pool_capacity : index
+    %layers = config.get @llama.model.layer_count : index
+    %scale = config.get @llama.model.attention_scale : f32
+    %scalar_rows, %split_heads = func.call readonly @llm.attention.h128_split_counts(%capacity, %rows, %q_heads, %minimum, %control_origin, %control) : (index, index, index, index, offset, buffer) -> (index, index)
+    %scratch_bytes = index.constant 99840 : offset
+    %workspace = buffer.alloca<global> align(256) %scratch_bytes : buffer
+    kernel.launch @llama32_attention_rows[%scalar_rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.attention.split_context_h128[%rows, %split_heads](%rows, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %control, %map, %query, %cache, %workspace) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.attention.combine_context_h128[%rows, %split_heads](%capacity, %control_origin, %control, %workspace, %attended) : [index, index](index, offset, buffer, buffer, buffer)
+  } else {
+    // Legacy phase1 packets and short-prefix precision policies stay native.
+    kernel.launch @llama32_attention_rows[%rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}

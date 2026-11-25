@@ -19,6 +19,9 @@ genrule(
     srcs = [
         ":fixtures",
         "//lib/programs/decoder:attention_gqa2.loom",
+        "//lib/programs/decoder:attention_split.loom",
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/kernels/llama:configured_provider_sources",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
