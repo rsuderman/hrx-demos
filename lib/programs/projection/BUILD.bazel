@@ -24,6 +24,8 @@ filegroup(
         "projection.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_common.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_quad.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:q5k_q8_common.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:q5k_q8_quad.loom",
         "//lib/platforms/amdgpu/gfx11/projection:packed_q8_small_rows.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q6k_q8_common.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q6k_q8_quad.loom",

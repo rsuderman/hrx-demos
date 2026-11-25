@@ -12,6 +12,8 @@ exports_files([
     "q4k_q8_pair.loom",
     "q4k_q8_common.loom",
     "q4k_q8_quad.loom",
+    "q5k_q8_common.loom",
+    "q5k_q8_quad.loom",
     "packed_q8_small_rows.loom",
     "q6k_q8_common.loom",
     "q6k_q8_quad.loom",

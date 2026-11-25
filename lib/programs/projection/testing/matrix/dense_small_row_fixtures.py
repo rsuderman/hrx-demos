@@ -60,6 +60,18 @@ def weights(tag, width, columns, role=0):
                 + bytes([code * 17] * 128)
             )
             coefficient = d * code
+        elif tag == 13:
+            d *= sign
+            minimum = d * (role + 1) / 2
+            # Constant logical code, independent physical fifth-bit packing.
+            code += 16 if column % 2 else 0
+            block = (
+                struct.pack("<ee", d, minimum)
+                + bytes([1] * 8 + [17] * 4)
+                + bytes([255 if code >= 16 else 0] * 32)
+                + bytes([(code & 15) * 17] * 128)
+            )
+            coefficient = d * code
         else:
             assert tag == 14
             unsigned = code + 32
@@ -251,6 +263,10 @@ def catalog():
             add(p, 1, 1, (tag,), width=768)
             if p == 1:
                 add(p, 1, 1, (tag,), width=2048)
+    for c, a in ((1, 1), (4, 0), (4, 3), (8, 7), (16, 16), (17, 9)):
+        add(1, c, a, (13,), columns=13)
+    add(1, 8, 8, (13,), width=1024, columns=3584)
+    add(1, 8, 8, (13,), width=3584, columns=1024, cut="prepared")
     for tags in ((12, 12), (12, 14), (14, 12), (14, 14)):
         for c, a in ((1, 1), (4, 1), (4, 3), (4, 4)):
             add(1, c, a, tags)
@@ -341,13 +357,128 @@ def rich_q6_case(capacity, width, columns, public_count=None):
     )
 
 
+def rich_q5_weights(width, columns):
+    """Author wire bytes from logical group codes/scales, never decode a subject."""
+    wire, logical = bytearray(), []
+    for column in range(columns):
+        groups = []
+        for block in range(width // 256):
+            d = half((-1 if (column + block) % 2 else 1) / 1024)
+            dm = half((1 + column % 3) / 2048)
+            scales = [(g * 13 + column * 7 + block * 3) % 64 for g in range(8)]
+            minima = [(63 - g * 9 + column * 5 + block * 11) % 64 for g in range(8)]
+            header = bytearray(12)
+            for g in range(4):
+                header[g] = (scales[g] & 63) | ((scales[g + 4] >> 4) << 6)
+                header[g + 4] = (minima[g] & 63) | ((minima[g + 4] >> 4) << 6)
+                header[g + 8] = (scales[g + 4] & 15) | ((minima[g + 4] & 15) << 4)
+            high, low = bytearray(32), bytearray(128)
+            for g in range(8):
+                codes = [(j * 7 + g * 3 + column + block * 5) % 32 for j in range(32)]
+                for j, code in enumerate(codes):
+                    high[j] |= (code >> 4) << g
+                    low[(g // 2) * 32 + j] |= (code & 15) << ((g % 2) * 4)
+                groups.append((d * scales[g], dm * minima[g], codes))
+            wire.extend(struct.pack("<ee", d, dm) + header + high + low)
+        logical.append(groups)
+    return bytes(wire), logical
+
+
+def rich_q5_case(rows, capacity, width, columns, count, complete=False):
+    """Launch only the logical prefix; retained packet/output tails stay private."""
+    name = f"q5_quad_rich_r{rows}_c{capacity}_k{width}_n{columns}_count{count}".replace(
+        "-", "neg"
+    )
+    if complete:
+        assert count == rows
+        name += "_complete"
+    wire, logical = rich_q5_weights(width, columns)
+    packed, products = bytearray(), []
+    for row in range(rows):
+        values, codes = input_row(row, width)
+        packed.extend(prep.packet_bytes(values, codes, False))
+        for groups in logical:
+            terms = []
+            for g, (d, minimum, weight_codes) in enumerate(groups):
+                q = codes[g * 32 : (g + 1) * 32]
+                values_g = values[g * 32 : (g + 1) * 32]
+                scale = max(map(abs, values_g)) / 127
+                terms.append(
+                    d * half(scale) * sum(a * b for a, b in zip(weight_codes, q))
+                    - minimum * half(sum(q) * scale)
+                )
+            products.append(prep.f32(math.fsum(terms)))
+    packed.extend(bytes([91]) * ((capacity - rows) * (width // 128) * 144))
+    products.extend([-991.0] * ((capacity - rows) * columns))
+    command = f"""  %R = index.constant {rows} : index
+  %C = index.constant {capacity} : index
+  %K = index.constant {width} : index
+  %N = index.constant {columns} : index
+  %B = index.constant {len(wire)} : index
+  %policy = index.constant 1 : index
+  %tag = index.constant 13 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %fixed = scalar.constant -1 : i32
+  %view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.project_packed>(%policy,%tag,%R,%C,%K,%N,%B,%zero,%fixed,%origin,%count,%packed,%view,%product) : (index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%B]xi8>,buffer)
+"""
+    buffers = [
+        ("packed", "i8", len(packed), 91),
+        ("weight", "i8", len(wire), 83),
+        ("count", "i32", 3, -19),
+        ("product", "f32", capacity * columns, -991.0),
+    ]
+    inputs = {"weight": wire, "count": prep.bytes_of([count, 7, 11], "i")}
+    outputs = {"product": prep.bytes_of(products, "f")}
+    if complete:
+        raw = [x for row in range(rows) for x in input_row(row, width)[0]]
+        raw.extend([math.nan] * ((capacity - rows) * width))
+        prefix = raw[: rows * width] + [-991.0] * ((capacity - rows) * width)
+        buffers += [
+            ("input", "f32", capacity * width, -777.0),
+            ("prefix", "f32", capacity * width, -991.0),
+        ]
+        inputs["input"] = prep.bytes_of(raw, "f")
+        outputs["prefix"] = prep.bytes_of(prefix, "f")
+        outputs["packed"] = bytes(packed)
+        split = command.index("  template.apply<@llm.projection.project_packed>")
+        command = (
+            command[:split]
+            + """  kernel.launch @llm.projection.prepare_f32_prefix[%R,%K](%R,%K,%count,%input,%prefix) : [index,index](index,index,buffer,buffer,buffer)
+  template.apply<@llm.projection.pack_input>(%policy,%R,%C,%K,%zero,%fixed,%origin,%count,%prefix,%packed) : (index,index,index,index,index,i32,offset,buffer,buffer,buffer)
+"""
+            + command[split:]
+        )
+    else:
+        inputs["packed"] = bytes(packed)
+    return prep.scenario(
+        name,
+        buffers,
+        inputs,
+        outputs,
+        command,
+        benchmark=True,
+        approximate=("product",),
+        inactive=(capacity - rows) * columns,
+    )
+
+
 def emit():
     return (
         HEADER
-        + prep.fixture_config(tokens=512, groups=4096)
+        + prep.fixture_config(
+            tokens=512, groups=4096, overrides={"q5k": (2048, 262144)}
+        )
         + "".join(case(**row) for row in catalog())
         + "".join(rich_q6_case(c, 512 if c % 2 else 768, 13) for c in (4, 5, 8, 15, 16))
         + "".join(rich_q6_case(5, 512, 13, count) for count in (0, 1, 4, 5, -1, 6))
+        + "".join(
+            rich_q5_case(r, c, 512 if r % 2 else 768, 13, r - 1)
+            for r, c in ((4, 4), (5, 64), (8, 512), (15, 512), (16, 2048))
+        )
+        + "".join(rich_q5_case(8, 512, 512, 13, count) for count in (0, 1, 8, -1, 9))
+        + rich_q5_case(8, 512, 1024, 13, 8, complete=True)
     )
 
 

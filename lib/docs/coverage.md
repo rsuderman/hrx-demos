@@ -130,6 +130,19 @@ Independent [dense small-row checks](../programs/projection/testing/matrix/dense
 include signed high-bit/scaled Q6 wire anchors, row/column tails, actual Qwen2.5
 projection geometries and canonical count independence in both representations.
 
+Q5_K reuses that outer body and Q4_K's unsigned-code traversal through a static
+codec binding; only the existing Q5 decoder and 176-byte block layout differ.
+Canonical Q5 launches of 4..16 rows may address a logical prefix of larger
+retained storage (up to the existing 2048-row packed-operation bound), with
+N<=32768 and the existing K256..32768/multiple256 contract. Configured physical
+capacity and exact weight-byte checks precede selection. The quad receives only
+the launched extent, preserving packet/output storage beyond that prefix.
+Other origins, fixed counts, small/large launches and wider outputs use the
+unchanged scalar provider; Q4/Q6 retain their full-span selection requirement.
+Dense fixtures independently cover fifth bits, six-bit scales/minima, signed
+scales, multiple blocks, complete prefix preparation and bitwise retained tails.
+The higher-level prepared-rows API retains its separate 512-row capacity bound.
+
 The public builder and CLI select the recipe during generation; Serve selects
 its actual device later. Component fixtures explicitly include the maintained
 target provider. Model/configuration, codecs, arithmetic policy and other shared
