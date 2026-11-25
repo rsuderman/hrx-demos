@@ -44,6 +44,7 @@ struct Input {
   bool bad_up_bytes = false;
   bool bad_down_bytes = false;
   bool expected = true;
+  bool matrix_pair = false;
 };
 // Fixture byte sizes, not a production admission table.
 int Bytes(int tag, int input, int output) {
@@ -74,6 +75,19 @@ std::vector<Input> Inputs() {
         result.push_back(v);
       }
     }
+  }
+  // Native import must also materialize the changed large-capacity default,
+  // rather than proving only the canonical short-row/fallback composition.
+  for (int rows : {17, 128}) {
+    Input v;
+    v.name = "paired_matrix_default_" + std::to_string(rows);
+    v.matrix_pair = true;
+    v.hidden = 1024;
+    v.ffn = 3072;
+    v.rows = rows;
+    v.phase = 0;
+    v.down_tag = 14;
+    result.push_back(v);
   }
   for (int rows : {1, 3}) {
     Input v;
@@ -208,6 +222,10 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
       "lib/programs/projection/testing/generated_ffn_capability_config.loom"));
   ASSERT_TRUE(capacities);
   source << capacities.rdbuf();
+  if (v.matrix_pair)
+    source
+        << "template.decl @llm.projection.gated_matrix(%C: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)\n";
+
   source << "config.def @" << family << ".model.hidden_size = " << v.hidden
          << " : index\n"
          << "config.def @" << family << ".model.rms_epsilon = 0.000001 : f32\n";
@@ -240,13 +258,24 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
       << "  %gamma = buffer.view %gamma_bytes[%origin] : buffer -> view<[%hidden]xf32>\n"
       << "  %gate = buffer.view %gate_bytes[%origin] : buffer -> view<[%gate_size]xi8>\n"
       << "  %up = buffer.view %up_bytes[%origin] : buffer -> view<[%up_size]xi8>\n"
-      << "  %down = buffer.view %down_bytes[%origin] : buffer -> view<[%down_size]xi8>\n"
-      << "  template.apply<@loomify.ffn>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_size, %up_size, %down_size, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_size]xi8>, view<[%up_size]xi8>, view<[%down_size]xi8>)\n"
-      << "  command.return\n}\n";
-  const auto product =
-      Runfile(std::string("lib/programs/ffn/testing/capability_") +
-              (compatible_provider ? "compatible" : "canonical") +
-              "_provider_" + (bytecode ? "bc.loombc" : "text.loom"));
+      << "  %down = buffer.view %down_bytes[%origin] : buffer -> view<[%down_size]xi8>\n";
+  if (v.matrix_pair) {
+    source
+        << "  %out_bytes = index.constant "
+        << ((v.rows + 63) / 64 * 64 * v.ffn * 4) << " : offset\n"
+        << "  %output = buffer.alloca<global> align(256) %out_bytes : buffer\n"
+        << "  template.apply<@llm.projection.gated_matrix>(%rows, %hidden, %ffn, %gate_tag, %up_tag, %gate_size, %up_size, %count, %residual, %gate, %up, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_size]xi8>, view<[%up_size]xi8>, buffer)\n";
+  } else {
+    source
+        << "  template.apply<@loomify.ffn>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_size, %up_size, %down_size, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_size]xi8>, view<[%up_size]xi8>, view<[%down_size]xi8>)\n";
+  }
+  source << "  command.return\n}\n";
+  const auto product = Runfile(
+      (v.matrix_pair
+           ? std::string("lib/programs/projection/testing/matrix/dense_paired")
+           : std::string("lib/programs/ffn/testing/capability_") +
+                 (compatible_provider ? "compatible" : "canonical")) +
+      "_provider_" + (bytecode ? "bc.loombc" : "text.loom"));
   std::string error;
   loomc_module_t *raw_module = nullptr;
   const bool ok = hrx::loomify_gguf::LinkConfiguredProducts(

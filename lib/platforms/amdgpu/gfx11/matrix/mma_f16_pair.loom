@@ -1,0 +1,87 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Ready LDS A16x64 times two independent transposed B32x64 operands.
+// One LHS fragment load feeds four F32 MMA updates per K16; serial depth1.
+// Caller owns staging/barriers, scales, lifetime, masks and publication.
+template.decl @llm.platform.gfx11.mma_f16_pair_16x32x64(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+
+template.decl @llm.platform.gfx11.mma_f16_pair_step(%L: index, %G: index, %U: index, %column: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+
+template.def<@llm.platform.gfx11.mma_f16_pair_step> device @llm_gfx11_mma_f16_pair_step(%L: index, %G: index, %U: index, %column: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) where [range(%L, 64, 256), multiple_of(%L, 8), range(%G, 64, 256), multiple_of(%G, 8), range(%U, 64, 256), multiple_of(%U, 8), range(%column, 0, 48), multiple_of(%column, 16)] {
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %row0 = index.rem %lane, %sixteen : index
+  %row1 = index.add %row0, %sixteen : index
+  %a = vector.fragment.load<lhs> %lhs[%zero, %column] shape [%sixteen, %sixteen] : view<16x[%L]xf16> -> vector<16xf16>
+  %g0_values = vector.load %gate[%row0, %column] : view<32x[%G]xf16> -> vector<16xf16>
+  %g0_rhs = vector.fragment<rhs> %g0_values shape [%sixteen, %sixteen] : vector<16xf16>
+  %next_g0 = vector.mma %a, %g0_rhs, %g0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %g1_values = vector.load %gate[%row1, %column] : view<32x[%G]xf16> -> vector<16xf16>
+  %g1_rhs = vector.fragment<rhs> %g1_values shape [%sixteen, %sixteen] : vector<16xf16>
+  %next_g1 = vector.mma %a, %g1_rhs, %g1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %u0_values = vector.load %up[%row0, %column] : view<32x[%U]xf16> -> vector<16xf16>
+  %u0_rhs = vector.fragment<rhs> %u0_values shape [%sixteen, %sixteen] : vector<16xf16>
+  %next_u0 = vector.mma %a, %u0_rhs, %u0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %u1_values = vector.load %up[%row1, %column] : view<32x[%U]xf16> -> vector<16xf16>
+  %u1_rhs = vector.fragment<rhs> %u1_values shape [%sixteen, %sixteen] : vector<16xf16>
+  %next_u1 = vector.mma %a, %u1_rhs, %u1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %next_g0, %next_g1, %next_u0, %next_u1 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+}
+
+// Literal loop policy remains available before native model template binding.
+template.def<@llm.platform.gfx11.mma_f16_pair_16x32x64> device @llm_gfx11_mma_f16_pair_d1_u1(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) where [range(%L, 64, 256), multiple_of(%L, 8), range(%G, 64, 256), multiple_of(%G, 8), range(%U, 64, 256), multiple_of(%U, 8), eq(%depth, 1), eq(%factor, 1)] {
+  %policy_factor = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %r0, %r1, %r2, %r3 = scf.for %k = [%zero to %sixty_four step %sixteen](%a0 = %g0 : vector<8xf32>, %a1 = %g1 : vector<8xf32>, %a2 = %u0 : vector<8xf32>, %a3 = %u1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %n0, %n1, %n2, %n3 = template.apply<@llm.platform.gfx11.mma_f16_pair_step>(%L, %G, %U, %column, %lhs, %gate, %up, %a0, %a1, %a2, %a3) : (index, index, index, index, view<16x[%L]xf16>, view<32x[%G]xf16>, view<32x[%U]xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    scf.yield %n0, %n1, %n2, %n3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+  }
+  template.return %r0, %r1, %r2, %r3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+}
+
+// Literal loop policy remains available before native model template binding.
+template.def<@llm.platform.gfx11.mma_f16_pair_16x32x64> device @llm_gfx11_mma_f16_pair_d1_u2(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) where [range(%L, 64, 256), multiple_of(%L, 8), range(%G, 64, 256), multiple_of(%G, 8), range(%U, 64, 256), multiple_of(%U, 8), eq(%depth, 1), eq(%factor, 2)] {
+  %policy_factor = index.constant 2 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %r0, %r1, %r2, %r3 = scf.for %k = [%zero to %sixty_four step %sixteen](%a0 = %g0 : vector<8xf32>, %a1 = %g1 : vector<8xf32>, %a2 = %u0 : vector<8xf32>, %a3 = %u1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %n0, %n1, %n2, %n3 = template.apply<@llm.platform.gfx11.mma_f16_pair_step>(%L, %G, %U, %column, %lhs, %gate, %up, %a0, %a1, %a2, %a3) : (index, index, index, index, view<16x[%L]xf16>, view<32x[%G]xf16>, view<32x[%U]xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    scf.yield %n0, %n1, %n2, %n3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+  }
+  template.return %r0, %r1, %r2, %r3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+}
+
+// Literal loop policy remains available before native model template binding.
+template.def<@llm.platform.gfx11.mma_f16_pair_16x32x64> device @llm_gfx11_mma_f16_pair_d1_u3(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) where [range(%L, 64, 256), multiple_of(%L, 8), range(%G, 64, 256), multiple_of(%G, 8), range(%U, 64, 256), multiple_of(%U, 8), eq(%depth, 1), eq(%factor, 3)] {
+  %policy_factor = index.constant 3 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %r0, %r1, %r2, %r3 = scf.for %k = [%zero to %sixty_four step %sixteen](%a0 = %g0 : vector<8xf32>, %a1 = %g1 : vector<8xf32>, %a2 = %u0 : vector<8xf32>, %a3 = %u1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %n0, %n1, %n2, %n3 = template.apply<@llm.platform.gfx11.mma_f16_pair_step>(%L, %G, %U, %column, %lhs, %gate, %up, %a0, %a1, %a2, %a3) : (index, index, index, index, view<16x[%L]xf16>, view<32x[%G]xf16>, view<32x[%U]xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    scf.yield %n0, %n1, %n2, %n3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+  }
+  template.return %r0, %r1, %r2, %r3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+}
+
+// Literal loop policy remains available before native model template binding.
+template.def<@llm.platform.gfx11.mma_f16_pair_16x32x64> device @llm_gfx11_mma_f16_pair_d1_u4(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) where [range(%L, 64, 256), multiple_of(%L, 8), range(%G, 64, 256), multiple_of(%G, 8), range(%U, 64, 256), multiple_of(%U, 8), eq(%depth, 1), eq(%factor, 4)] {
+  %policy_factor = index.constant 4 : index
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %r0, %r1, %r2, %r3 = scf.for %k = [%zero to %sixty_four step %sixteen](%a0 = %g0 : vector<8xf32>, %a1 = %g1 : vector<8xf32>, %a2 = %u0 : vector<8xf32>, %a3 = %u1 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) unroll(%policy_factor) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %n0, %n1, %n2, %n3 = template.apply<@llm.platform.gfx11.mma_f16_pair_step>(%L, %G, %U, %column, %lhs, %gate, %up, %a0, %a1, %a2, %a3) : (index, index, index, index, view<16x[%L]xf16>, view<32x[%G]xf16>, view<32x[%U]xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    scf.yield %n0, %n1, %n2, %n3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+  }
+  template.return %r0, %r1, %r2, %r3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+}

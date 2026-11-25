@@ -140,6 +140,8 @@ def main():
             "lib/platforms/amdgpu/gfx11/projection/scaled_f16.loom",
             "lib/platforms/amdgpu/gfx11/matrix/mma_f16.loom",
             "lib/platforms/amdgpu/gfx11/projection/gated_q4k.loom",
+            "lib/platforms/amdgpu/gfx11/projection/paired_scaled_f16.loom",
+            "lib/platforms/amdgpu/gfx11/matrix/mma_f16_pair.loom",
             "lib/kernels/projection/f16_staging.loom",
             "lib/kernels/projection/qk_common.loom",
             "lib/kernels/projection/scaled_f16.loom",

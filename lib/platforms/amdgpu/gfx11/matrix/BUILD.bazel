@@ -8,3 +8,8 @@ filegroup(
     name = "sources",
     srcs = ["mma_f16.loom"],
 )
+
+filegroup(
+    name = "paired_sources",
+    srcs = ["mma_f16_pair.loom"],
+)

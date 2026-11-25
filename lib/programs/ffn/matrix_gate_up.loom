@@ -95,3 +95,67 @@ template.def<@llm.projection.gated_matrix> @llm_projection_gated_matrix(%capacit
   }
   template.return
 }
+
+// Explicit finite paired candidates. Ordinary gated_matrix selection is unchanged.
+template.decl @llm.projection.paired_tags(%gate_tag: index, %up_tag: index)
+
+template.def<@llm.projection.paired_tags> @llm_projection_paired_tags_12_12(%gate_tag: index, %up_tag: index) where [eq(%gate_tag, 12), eq(%up_tag, 12)] {
+  template.return
+}
+
+template.def<@llm.projection.paired_tags> @llm_projection_paired_tags_12_14(%gate_tag: index, %up_tag: index) where [eq(%gate_tag, 12), eq(%up_tag, 14)] {
+  template.return
+}
+
+template.def<@llm.projection.paired_tags> @llm_projection_paired_tags_14_14(%gate_tag: index, %up_tag: index) where [eq(%gate_tag, 14), eq(%up_tag, 14)] {
+  template.return
+}
+
+template.decl @llm.projection.paired_policy(%depth: index, %factor: index)
+
+template.def<@llm.projection.paired_policy> @llm_projection_paired_serial(%depth: index, %factor: index) where [eq(%depth, 1), range(%factor, 1, 4)] {
+  template.return
+}
+
+kernel.decl @llm.platform.paired_scaled_f16_swiglu(%gt: index, %ut: index, %depth: index, %factor: index, %rows: index, %K: index, %N: index) launch(%gt0: index, %ut0: index, %depth0: index, %factor0: index, %rows0: index, %K0: index, %N0: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+template.decl @llm.projection.scaled_f16_pair(%rows: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)
+
+template.def<@llm.projection.scaled_f16_pair> @llm_projection_scaled_f16_pair(%rows: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer) where [range(%rows, 64, 512), multiple_of(%rows, 64)] {
+  template.apply<@llm.projection.paired_tags>(%gt, %ut) : (index, index)
+  template.apply<@llm.projection.paired_policy>(%depth, %factor) : (index, index)
+  %q4 = index.constant 12 : index
+  %block = index.constant 256 : index
+  %q4bytes = index.constant 144 : index
+  %q6bytes = index.constant 210 : index
+  %gate_q4 = index.cmp eq, %gt, %q4 : index
+  %up_q4 = index.cmp eq, %ut, %q4 : index
+  %gate_block = scf.select %gate_q4, %q4bytes, %q6bytes : index
+  %up_block = scf.select %up_q4, %q4bytes, %q6bytes : index
+  %blocks = index.div %K, %block : index
+  %gate_row = index.mul %blocks, %gate_block : index
+  %up_row = index.mul %blocks, %up_block : index
+  %gate_bytes = index.mul %N, %gate_row : index
+  %up_bytes = index.mul %N, %up_row : index
+  template.apply<@llm.projection.scaled_contract>(%rows, %K, %N, %gb, %gate_bytes) : (index, index, index, index, index)
+  template.apply<@llm.projection.scaled_contract>(%rows, %K, %N, %ub, %up_bytes) : (index, index, index, index, index)
+  kernel.launch @llm.platform.paired_scaled_f16_swiglu[%gt, %ut, %depth, %factor, %rows, %K, %N](%gt, %ut, %depth, %factor, %rows, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index, index](index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.projection.paired_matrix(%C: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)
+
+template.def<@llm.projection.paired_matrix> @llm_projection_paired_matrix(%C: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer) where [range(%C, 17, 512)] {
+  %rows = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+  %two = index.constant 2 : offset
+  %eight = index.constant 8 : offset
+  %origin = index.constant 0 : offset
+  %elements = index.mul %rows, %K : index
+  %half_bytes = index.scale %elements, %two : index, offset -> offset
+  %scale_bytes = index.scale %rows, %eight : index, offset -> offset
+  %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  kernel.launch @llm.projection.prepare_scaled_f16[%C, %rows, %K](%C, %rows, %K, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.scaled_f16_pair>(%rows, %K, %N, %gt, %ut, %gb, %ub, %depth, %factor, %count, %prepared, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+  template.return
+}

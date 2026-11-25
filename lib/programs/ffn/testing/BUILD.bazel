@@ -241,6 +241,7 @@ cc_test(
         ":capability_canonical_provider_text",
         ":capability_compatible_provider_bc",
         ":capability_compatible_provider_text",
+        "//lib/programs/projection/testing/matrix:dense_paired_native_providers",
         "//lib/programs/ffn:interface.loom",
         "//lib/programs/projection/testing:ffn_capability_config",
     ],

@@ -832,3 +832,69 @@ genrule(
     "text",
     "bc",
 ]]
+
+genrule(
+    name = "dense_paired_fixtures",
+    testonly = True,
+    srcs = [
+        "dense_paired_fixtures.py",
+        "fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["dense_paired_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location dense_paired_fixtures.py) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location //lib/programs/projection/testing:fixture_config.py) $@",
+)
+
+loom_provider_checks(
+    name = "dense_paired",
+    checks = [":dense_paired_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "dense_paired_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/programs/ffn:matrix_gate_up_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+    ],
+)
+
+genrule(
+    name = "dense_paired_negative_fixtures",
+    testonly = True,
+    srcs = [
+        "dense_paired_negative.py",
+        "dense_paired_fixtures.py",
+        "fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["dense_paired_negative_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location dense_paired_negative.py) $(location dense_paired_fixtures.py) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location //lib/programs/projection/testing:fixture_config.py) $@",
+)
+
+[loom_merge(
+    name = "dense_paired_negative_" + format,
+    testonly = True,
+    srcs = [
+        ":dense_paired_negative_fixtures",
+        ":dense_paired_provider_" + format,
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+filegroup(
+    name = "dense_paired_native_providers",
+    testonly = True,
+    srcs = [
+        ":dense_paired_provider_bc",
+        ":dense_paired_provider_text",
+    ],
+    visibility = ["//lib/programs/ffn/testing:__pkg__"],
+)

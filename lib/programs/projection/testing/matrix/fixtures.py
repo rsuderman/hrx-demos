@@ -128,6 +128,7 @@ def emit(negative_controls=False):
     # Keep the original geometry anchors, then exercise genuinely empty and
     # partially live 64-row tiles through the same public matrix composition.
     cases = [(*case, 2) for case in cases]
+    cases.append(("gated_full", 12, 1024, 3072, 128, False, True, 128))
     for t in (128, 512):
         for active in (0, 1, 63, 64, 65, t - 1, t):
             for kind, tag, gated in (
@@ -182,6 +183,7 @@ def emit(negative_controls=False):
         inf_input = name.startswith("inf_")
         overflow_weight = name.startswith("overflow_")
         exceptional_result = nan_input or inf_input or overflow_weight
+        row_period = 2 if dyadic or exceptional_result else 7
         tp = (t + 63) // 64 * 64
         wb = n * (k // 256) * {12: 144, 14: 210}[tag]
         out.append(
@@ -346,9 +348,13 @@ def emit(negative_controls=False):
       %active = index.cmp ult, %row, %active_rows : index
 """
         )
+        if row_period == 7:
+            out.append("""      %row_period = index.constant 7 : index
+      %row_phase = index.rem %row, %row_period : index
+""")
         for c in range(4):
             vals = []
-            for row in range(2):
+            for row in range(row_period):
                 v = (
                     0.0
                     if zero_input or exceptional_result
@@ -364,8 +370,21 @@ def emit(negative_controls=False):
                     v = f32(silu * u)
                 vals.append(v)
             out.append(
-                f"      %c{c} = index.constant {c} : index\n      %is{c} = index.cmp eq, %phase, %c{c} : index\n      %r0c{c} = scalar.constant {vals[0]!r} : f32\n      %r1c{c} = scalar.constant {vals[1]!r} : f32\n      %v{c} = scf.select %first, %r0c{c}, %r1c{c} : f32\n"
+                f"      %c{c} = index.constant {c} : index\n      %is{c} = index.cmp eq, %phase, %c{c} : index\n"
             )
+            for row, value in enumerate(vals):
+                out.append(f"      %r{row}c{c} = scalar.constant {value!r} : f32\n")
+            if row_period == 2:
+                out.append(f"      %v{c} = scf.select %first, %r0c{c}, %r1c{c} : f32\n")
+            else:
+                # The nondyadic input advances by three modulo seven per row.
+                selected = f"%r6c{c}"
+                for row in reversed(range(6)):
+                    result = f"%s{row}c{c}" if row else f"%v{c}"
+                    out.append(
+                        f"      %row{row}c{c} = index.constant {row} : index\n      %match{row}c{c} = index.cmp eq, %row_phase, %row{row}c{c} : index\n      {result} = scf.select %match{row}c{c}, %r{row}c{c}, {selected} : f32\n"
+                    )
+                    selected = result
         out.append("""      %v01 = scf.select %is0, %v0, %v1 : f32
       %v23 = scf.select %is2, %v2, %v3 : f32
       %low = index.cmp ult, %phase, %two : index

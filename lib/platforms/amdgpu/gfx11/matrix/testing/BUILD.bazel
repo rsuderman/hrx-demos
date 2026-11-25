@@ -56,3 +56,57 @@ loom_merge(
     ],
     output_format = "text",
 )
+
+[genrule(
+    name = "paired_" + name + "fixtures",
+    testonly = True,
+    srcs = [
+        "paired_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["paired_" + name + "checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location paired_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) " + option + "$@",
+) for name, option in [
+    ("", ""),
+    ("negative_", "--negative "),
+]]
+
+[loom_merge(
+    name = "paired_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "paired_motif",
+    checks = [":paired_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "paired_provider",
+)
+
+loom_merge(
+    name = "paired_negative_module",
+    testonly = True,
+    srcs = [
+        ":paired_negative_fixtures",
+        ":paired_provider_text",
+    ],
+    output_format = "text",
+)
+
+loom_merge(
+    name = "paired_negative_bc",
+    testonly = True,
+    srcs = [
+        ":paired_negative_fixtures",
+        ":paired_provider_bc",
+    ],
+    output_format = "bc",
+)

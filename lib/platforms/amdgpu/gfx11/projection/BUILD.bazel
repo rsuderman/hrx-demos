@@ -18,6 +18,7 @@ exports_files([
     "q8.loom",
     "q6k.loom",
     "gated_q4k.loom",
+    "paired_scaled_f16.loom",
 ])
 
 filegroup(
@@ -29,7 +30,9 @@ filegroup(
         "scaled_f16_tiles.loom",
         "q6k.loom",
         "gated_q4k.loom",
+        "paired_scaled_f16.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
+        "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
     ],
 )
 
