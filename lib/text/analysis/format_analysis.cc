@@ -3733,6 +3733,21 @@ private:
     }
     return false;
   }
+  // Match one actual at its original evaluation point. Duplicate occupancy,
+  // diagnostics and defaults remain owned by each caller. The parameter count
+  // is the invalid-index sentinel, checked before any occupancy access.
+  static size_t NextMacroParameter(const Node &definition, const Expr &call,
+                                   size_t argument, size_t &positional) {
+    size_t parameter = positional++;
+    if (argument < call.keywords.size() && !call.keywords[argument].empty())
+      parameter =
+          std::find(definition.parameters.begin(), definition.parameters.end(),
+                    call.keywords[argument]) -
+          definition.parameters.begin();
+    if (parameter >= definition.parameters.size())
+      return definition.parameters.size();
+    return parameter;
+  }
   bool MacroMayWriteField(const Expr &call, std::string_view field,
                           Path &caller, std::set<std::string> active) {
     const auto macro = macros_.find(call.args[0].text);
@@ -3745,15 +3760,11 @@ private:
     std::vector<bool> supplied(definition.parameters.size(), false);
     size_t positional = 0;
     for (size_t argument = 1; argument < call.args.size(); ++argument) {
-      size_t parameter = positional++;
-      if (argument < call.keywords.size() && !call.keywords[argument].empty()) {
-        const auto found =
-            std::find(definition.parameters.begin(),
-                      definition.parameters.end(), call.keywords[argument]);
-        parameter = static_cast<size_t>(found - definition.parameters.begin());
-      }
+      const auto parameter =
+          NextMacroParameter(definition, call, argument, positional);
       if (parameter >= supplied.size() || supplied[parameter])
         return true;
+
       supplied[parameter] = true;
       if (MacroExpressionMayWrite(call.args[argument], field, caller, active))
         return true;
@@ -6320,21 +6331,15 @@ private:
         size_t positional = 0;
         for (size_t argument = 1; argument < expression.args.size();
              ++argument) {
-          size_t parameter = positional++;
-          if (argument < expression.keywords.size() &&
-              !expression.keywords[argument].empty()) {
-            const auto found = std::find(definition.parameters.begin(),
-                                         definition.parameters.end(),
-                                         expression.keywords[argument]);
-            parameter =
-                static_cast<size_t>(found - definition.parameters.begin());
-          }
+          const auto parameter =
+              NextMacroParameter(definition, expression, argument, positional);
           if (parameter >= actuals.size() || actuals[parameter]) {
             Fail(expression.offset,
                  "invalid or duplicate macro argument in format analysis");
             macro_stack_.erase(name);
             return {};
           }
+
           // Every actual is resolved in the unchanged caller frame. Parameter
           // shadowing in this invocation cannot affect another actual.
           actuals[parameter] =
@@ -6639,15 +6644,11 @@ private:
       std::vector<bool> supplied(definition.parameters.size(), false);
       size_t positional = 0;
       for (size_t i = 1; i < call.args.size(); ++i) {
-        size_t parameter = positional++;
-        if (i < call.keywords.size() && !call.keywords[i].empty()) {
-          const auto found =
-              std::find(definition.parameters.begin(),
-                        definition.parameters.end(), call.keywords[i]);
-          parameter = found - definition.parameters.begin();
-        }
+        const auto parameter =
+            NextMacroParameter(definition, call, i, positional);
         if (parameter >= supplied.size() || supplied[parameter])
           return false;
+
         supplied[parameter] = true;
       }
       // There are finitely many source callsites/provided masks. Reaching the

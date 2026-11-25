@@ -624,6 +624,58 @@ TEST(TextFormatAnalysisTest, MacroParameterRemovalKeepsSamePrefixExternalRoot) {
             generated.external_bindings.end());
 }
 
+TEST(TextFormatAnalysisTest, IncrementalMacroMatchingRetainsCallerSemantics) {
+  const std::string definitions =
+      "{% set state=namespace(n=0) %}"
+      "{% macro bump(value) %}{% set state.n=state.n+1 %}{{ value }}{% endmacro %}"
+      "{% macro echo(value,suffix='') %}{{ value }}{{ suffix }}{% endmacro %}";
+  size_t valid_index = 0;
+  std::vector<std::vector<std::string>> expected_endings;
+  for (const char *call :
+       {"echo(m.content)", "echo(value=m.content)",
+        "echo(suffix='',value=m.content)", "echo(m.content,suffix='')"}) {
+    SCOPED_TRACE(call);
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(
+        definitions + Frame(std::string("{{ ") + call + " }}"),
+        "macro-matching.jinja", {}, &result, &diagnostic))
+        << diagnostic.message;
+    ASSERT_FALSE(result.alternatives.empty());
+    std::vector<std::vector<std::string>> endings;
+    std::string signature = std::to_string(result.alternatives.size());
+    for (const auto &alternative : result.alternatives) {
+      endings.push_back(alternative.frame_endings);
+      for (const auto &ending : alternative.frame_endings)
+        signature += ";" + ending;
+    }
+    if (valid_index == 0)
+      expected_endings = endings;
+    EXPECT_EQ(endings, expected_endings);
+    RecordProperty("valid_" + std::to_string(valid_index++), signature);
+  }
+  size_t index = 0;
+  for (const char *call :
+       {"echo(m.content,value='duplicate')", "echo(m.content,absent='unknown')",
+        "echo(m.content,'','extra')",
+        "echo(bump(m.content),absent='after-effect')"}) {
+    SCOPED_TRACE(call);
+    TextFormatAnalysis result;
+    result.alternatives.resize(1);
+    result.alternatives[0].frame_endings = {"preserved"};
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(
+        definitions + Frame(std::string("{{ ") + call + " }}"),
+        "macro-matching.jinja", {}, &result, &diagnostic));
+    EXPECT_EQ(result.alternatives[0].frame_endings,
+              std::vector<std::string>{"preserved"});
+    EXPECT_FALSE(diagnostic.message.empty());
+    RecordProperty("invalid_" + std::to_string(index++),
+                   diagnostic.message + ":" +
+                       std::to_string(diagnostic.offset));
+  }
+}
+
 TEST(TextFormatAnalysisTest, JsonCodecRecognizesLiteralFormattingOptions) {
   TextFormatAnalysis analysis;
   analysis.predicate_bindings["captured"] = TextCapture::Arguments;
