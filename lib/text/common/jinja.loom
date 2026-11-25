@@ -215,6 +215,17 @@ func.def public inline @jinja.join(%a: buffer, %b: buffer) -> (buffer) {
   func.return %output : buffer
 }
 
+// Add a delimiter only after the first element; retain checked join ordering.
+func.def inline @jinja.delimited_prefix(%prior: buffer, %delimiter: buffer, %first: i1) -> (buffer) {
+  %result = scf.if %first -> (buffer) {
+    scf.yield %prior : buffer
+  } else {
+    %joined = func.call @jinja.join(%prior, %delimiter) : (buffer, buffer) -> (buffer)
+    scf.yield %joined : buffer
+  }
+  func.return %result : buffer
+}
+
 // Internal renderer contract: each component and each prefix sum was checked
 // before this call. Immutable buffers still have those same lengths. Use the
 // checked total as the shared join8 materializer's allocation extent.
@@ -640,12 +651,7 @@ func.def public @jinja.slice(%value: buffer, %kind: i64, %begin_value: i64, %end
       %item, %item_kind = func.call @jinja.member(%value, %members, %n, %i) : (buffer, buffer, i64, i64) -> (buffer, i64)
       %serialized = func.call @jinja.tojson(%item, %item_kind, %default_indent) : (buffer, i64, i64) -> (buffer)
       %first = scalar.cmpi eq, %i, %begin : i64
-      %prefix = scf.if %first -> (buffer) {
-        scf.yield %prior : buffer
-      } else {
-        %joined = func.call @jinja.join(%prior, %comma) : (buffer, buffer) -> (buffer)
-        scf.yield %joined : buffer
-      }
+      %prefix = func.call @jinja.delimited_prefix(%prior, %comma, %first) : (buffer, buffer, i1) -> (buffer)
       %next = func.call @jinja.join(%prefix, %serialized) : (buffer, buffer) -> (buffer)
       scf.yield %next : buffer
     }
@@ -1523,12 +1529,7 @@ func.def public inline @jinja.split(%value: buffer, %kind: i64, %separator: buff
     %size64 = index.cast %size : offset to i64
     %piece = func.call @text.range(%value, %begin64, %size64) : (buffer, i64, i64) -> (buffer)
     %quoted = func.call @text.json_quote(%piece) : (buffer) -> (buffer)
-    %prefix = scf.if %first -> (buffer) {
-      scf.yield %body : buffer
-    } else {
-      %joined = func.call @jinja.join(%body, %comma) : (buffer, buffer) -> (buffer)
-      scf.yield %joined : buffer
-    }
+    %prefix = func.call @jinja.delimited_prefix(%body, %comma, %first) : (buffer, buffer, i1) -> (buffer)
     %next_body = func.call @jinja.join(%prefix, %quoted) : (buffer, buffer) -> (buffer)
     %advance = scf.select %found, %separator_length, %zero : offset
     %next_position = index.add %end, %advance : offset
@@ -1810,12 +1811,7 @@ func.def public inline @jinja.iteration(%value: buffer, %kind: i64) -> (buffer, 
       %key = func.call @jinja.member_key(%value, %members, %count_value, %ordinal) : (buffer, buffer, i64, i64) -> (buffer)
       %quoted = func.call @text.json_quote(%key) : (buffer) -> (buffer)
       %first = index.cmp eq, %i, %origin : index
-      %prefix = scf.if %first -> (buffer) {
-        scf.yield %prior : buffer
-      } else {
-        %delimited = func.call @jinja.join(%prior, %comma) : (buffer, buffer) -> (buffer)
-        scf.yield %delimited : buffer
-      }
+      %prefix = func.call @jinja.delimited_prefix(%prior, %comma, %first) : (buffer, buffer, i1) -> (buffer)
       %next = func.call @jinja.join(%prefix, %quoted) : (buffer, buffer) -> (buffer)
       scf.yield %next : buffer
     }
@@ -1864,12 +1860,7 @@ func.def public @jinja.items(%value: buffer, %kind: i64, %allow_undefined: i1) -
       %row_value = func.call @jinja.join(%row_separator, %item_json) : (buffer, buffer) -> (buffer)
       %row = func.call @jinja.join(%row_value, %close) : (buffer, buffer) -> (buffer)
       %first = index.cmp eq, %i, %zero : index
-      %prefix = scf.if %first -> (buffer) {
-        scf.yield %prior : buffer
-      } else {
-        %delimited = func.call @jinja.join(%prior, %comma) : (buffer, buffer) -> (buffer)
-        scf.yield %delimited : buffer
-      }
+      %prefix = func.call @jinja.delimited_prefix(%prior, %comma, %first) : (buffer, buffer, i1) -> (buffer)
       %next = func.call @jinja.join(%prefix, %row) : (buffer, buffer) -> (buffer)
       scf.yield %next : buffer
     }
@@ -1952,12 +1943,7 @@ func.def public @jinja.reverse_slice(%value: buffer, %kind: i64, %start_value: i
     } else {
       %serialized = func.call @jinja.tojson(%item, %item_kind, %default_indent) : (buffer, i64, i64) -> (buffer)
       %first = index.cmp eq, %offset, %zero : index
-      %prefix = scf.if %first -> (buffer) {
-        scf.yield %prior : buffer
-      } else {
-        %delimited = func.call @jinja.join(%prior, %comma) : (buffer, buffer) -> (buffer)
-        scf.yield %delimited : buffer
-      }
+      %prefix = func.call @jinja.delimited_prefix(%prior, %comma, %first) : (buffer, buffer, i1) -> (buffer)
       %joined = func.call @jinja.join(%prefix, %serialized) : (buffer, buffer) -> (buffer)
       scf.yield %joined : buffer
     }
@@ -2037,12 +2023,7 @@ func.def public @jinja.list(%value: buffer, %kind: i64) -> (buffer, i64) {
         %item, %item_kind = func.call @jinja.index_sequence(%sequence, %sequence_kind, %ordinal) : (buffer, i64, i64) -> (buffer, i64)
         %quoted = func.call @text.json_quote(%item) : (buffer) -> (buffer)
         %first = index.cmp eq, %i, %zero : index
-        %prefix = scf.if %first -> (buffer) {
-          scf.yield %prior : buffer
-        } else {
-          %delimited = func.call @jinja.join(%prior, %comma) : (buffer, buffer) -> (buffer)
-          scf.yield %delimited : buffer
-        }
+        %prefix = func.call @jinja.delimited_prefix(%prior, %comma, %first) : (buffer, buffer, i1) -> (buffer)
         %next = func.call @jinja.join(%prefix, %quoted) : (buffer, buffer) -> (buffer)
         scf.yield %next : buffer
       }
@@ -2069,12 +2050,7 @@ func.def public inline @jinja.join_values(%value: buffer, %kind: i64, %separator
     %item, %item_kind = func.call @jinja.index_sequence(%sequence, %sequence_kind, %ordinal) : (buffer, i64, i64) -> (buffer, i64)
     %text = func.call @jinja.string(%item, %item_kind) : (buffer, i64) -> (buffer)
     %first = index.cmp eq, %i, %zero : index
-    %prefix = scf.if %first -> (buffer) {
-      scf.yield %prior : buffer
-    } else {
-      %delimited = func.call @jinja.join(%prior, %delimiter) : (buffer, buffer) -> (buffer)
-      scf.yield %delimited : buffer
-    }
+    %prefix = func.call @jinja.delimited_prefix(%prior, %delimiter, %first) : (buffer, buffer, i1) -> (buffer)
     %next = func.call @jinja.join(%prefix, %text) : (buffer, buffer) -> (buffer)
     scf.yield %next : buffer
   }

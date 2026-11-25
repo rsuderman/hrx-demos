@@ -1021,6 +1021,32 @@ TEST(JinjaCompilerTest, OwnedTokenRelocationRetainsUnterminatedOpaqueSpans) {
       "@utf8 @itemé.field @item$tail");
 }
 
+TEST_P(JinjaExecutionTest, CollectionDelimitersKeepEmptyValuesAndSliceOrigins) {
+  for (
+      const auto &[source, expected] :
+      std::vector<std::pair<std::string, std::string>>{
+          {"{{ ['', 'a', ''][0:3]|join('|') }}", "|a|"},
+          {"{{ ',a,'.split(',')|join('|') }}", "|a|"},
+          {"{{ {'':'x','b':'y'}|join('|') }}", "|b"},
+          {"{% for k,v in {'':'x','b':'y'}.items() %}{{ k }}={{ v }};{% endfor %}",
+           "=x;b=y;"},
+          {"{{ ['z','','a'][1:3]|join('|') }}", "|a"},
+          {"{{ ['', 'a', ''][::-1]|join('|') }}", "|a|"},
+          {u8"{{ 'éx'|list|join('|') }}", u8"é|x"}}) {
+    SCOPED_TRACE(source);
+    GeneratedTemplate generated;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CompileTemplate(source, "delimiter-values.jinja", &generated,
+                                &diagnostic))
+        << diagnostic.message;
+    Evaluator evaluator;
+    ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+    EXPECT_EQ(output, expected);
+  }
+}
+
 TEST(JinjaCompilerTest, OwnedTokenRelocationPreservesLiteralsAndComments) {
   const std::map<std::string, std::string> names{{"j1", "outer"},
                                                  {"j10", "other"}};
