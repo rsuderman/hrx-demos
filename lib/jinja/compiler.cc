@@ -160,6 +160,7 @@ public:
              : "") +
         ") -> (" + (selector_ ? "i64, i64" : "buffer") + ") {");
     ++indent_;
+    BeginFunctionOperands();
     environment_ = {"%environment", I64(2), KnownKind::Mapping};
     // The explicit environment ABI is a JSON object, not an arbitrary JSON
     // scalar/container whose missing fields would accidentally look Undefined.
@@ -213,6 +214,7 @@ public:
     }
     --indent_;
     Line("}");
+    FinishFunctionOperands();
     GeneratedTemplate result;
     result.source = decision_table_;
     if (!macros_.empty()) {
@@ -298,7 +300,7 @@ private:
       if (predicate.kind == Expr::Kind::Boolean) {
         bit = I64(predicate.text == "true" || predicate.text == "True" ? 1 : 0);
       } else {
-        const auto truth = Truth(Expression(predicate, state));
+        const auto truth = Condition(predicate, state);
         // Only prior whole feature roots enter this map. Their SSA values
         // dominate later lazy regions, and the analyzer proved stable inputs.
         decision_facts_.push_back({&predicate, truth});
@@ -435,9 +437,11 @@ private:
   template <typename Emit> std::string CaptureBranch(Emit emit) {
     std::ostringstream outer;
     body_.swap(outer);
+    auto incoming_lookups = nested_lookups_;
     ++indent_;
     emit();
     --indent_;
+    nested_lookups_ = std::move(incoming_lookups);
     auto result = body_.str();
     body_.swap(outer);
     return result;
@@ -449,14 +453,45 @@ private:
     }
     failed_ = true;
   }
+  // Pure operands are owned by one actual function, including each macro.
+  // Captured regions keep this frame so its entry prelude dominates every use.
+  void BeginFunctionOperands() {
+    nested_lookups_.clear();
+    function_operands_ = {};
+    function_operands_.insertion = static_cast<size_t>(body_.tellp());
+    function_operands_.indent = indent_;
+  }
+  void FinishFunctionOperands() {
+    auto source = body_.str();
+    source.insert(function_operands_.insertion, function_operands_.prelude);
+    body_.str(source);
+    body_.seekp(0, std::ios_base::end);
+    function_operands_ = {};
+  }
+  void OperandLine(const std::string &line) {
+    function_operands_.prelude +=
+        std::string(function_operands_.indent * 2, ' ') + line + "\n";
+  }
   std::string I64(int64_t value) {
+    auto &operands = function_operands_.integers;
+    const auto found = operands.find(value);
+    if (found != operands.end())
+      return found->second;
     const auto name = Fresh();
-    Line(name + " = scalar.constant " + std::to_string(value) + " : i64");
+    OperandLine(name + " = scalar.constant " + std::to_string(value) +
+                " : i64");
+    operands.emplace(value, name);
     return name;
   }
   std::string Bool(bool value) {
+    auto &operands = function_operands_.booleans;
+    const auto found = operands.find(value);
+    if (found != operands.end())
+      return found->second;
     const auto name = Fresh();
-    Line(name + " = scalar.constant " + (value ? "true" : "false") + " : i1");
+    OperandLine(name + " = scalar.constant " + (value ? "true" : "false") +
+                " : i1");
+    operands.emplace(value, name);
     return name;
   }
   std::string Literal(std::string_view bytes) {
@@ -467,8 +502,13 @@ private:
                         std::to_string(literals_.size());
       found = literals_.emplace(std::string(bytes), name).first;
     }
+    auto &operands = function_operands_.literals;
+    const auto loaded = operands.find(found->second);
+    if (loaded != operands.end())
+      return loaded->second;
     const auto name = Fresh();
-    Line(name + " = global.load @" + found->second + " : buffer");
+    OperandLine(name + " = global.load @" + found->second + " : buffer");
+    operands.emplace(found->second, name);
     return name;
   }
   Value Undefined() { return {Literal(""), I64(7), KnownKind::Undefined}; }
@@ -698,9 +738,17 @@ private:
                                subject.parsed_count, key},
                               {"buffer", "buffer", "i64", "buffer"}),
                          subject);
-    return TupleResult(Pair("jinja.get", {Data(subject), subject.kind, key},
-                            {"buffer", "i64", "buffer"}),
-                       subject);
+    const auto data = Data(subject);
+    const auto identity = std::make_tuple(data, subject.kind, key);
+    const auto found = nested_lookups_.find(identity);
+    if (found != nested_lookups_.end())
+      return TupleResult(found->second, subject);
+    // Buffers/tags are immutable SSA values. Keep the first checked lookup in
+    // place and reuse only its decoded pair in this dominating region.
+    const auto result = Pair("jinja.get", {data, subject.kind, key},
+                             {"buffer", "i64", "buffer"});
+    nested_lookups_.emplace(identity, result);
+    return TupleResult(result, subject);
   }
   static Value TupleResult(Value result, const Value &source) {
     result.tuple_data = source.tuple_data;
@@ -1321,6 +1369,37 @@ private:
     }
   }
   template <typename Yes, typename No>
+  std::string SelectPredicate(const std::string &condition, State &state,
+                              Yes yes_fn, No no_fn) {
+    const auto result = Fresh();
+    std::vector<std::string> outputs{result}, types{"i1"};
+    State yes = state, no = state;
+    std::string a, b;
+    const auto yes_body = CaptureBranch([&] { a = yes_fn(yes); });
+    const auto no_body = CaptureBranch([&] { b = no_fn(no); });
+    const auto changed = ChangedNamespaces(state, yes, no);
+    auto merged =
+        NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
+    Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
+         ") {");
+    ++indent_;
+    body_ << yes_body;
+    std::vector<std::string> av{a}, at{"i1"};
+    NamespaceValues(NamespaceSubset(yes, changed), &av, &at);
+    Line("scf.yield " + Join(av) + " : " + Join(at));
+    --indent_;
+    Line("} else {");
+    ++indent_;
+    body_ << no_body;
+    std::vector<std::string> bv{b}, bt{"i1"};
+    NamespaceValues(NamespaceSubset(no, changed), &bv, &bt);
+    Line("scf.yield " + Join(bv) + " : " + Join(bt));
+    --indent_;
+    Line("}");
+    MergeNamespaces(state, std::move(merged), yes, no);
+    return result;
+  }
+  template <typename Yes, typename No>
   Value SelectValue(const std::string &condition, State &state, Yes yes_fn,
                     No no_fn) {
     Value result{Fresh(), Fresh()};
@@ -1430,6 +1509,39 @@ private:
         [&](State &branch) { return Expression(no, branch); });
   }
 
+  // Truth consumers need only a native predicate. Keep operand-returning
+  // and/or in Expression, and merge lazy namespace effects through the same
+  // capture/descriptor machinery as value branches.
+  std::string Condition(const Expr &expr, State &state) {
+    for (const auto &[root, truth] : decision_facts_)
+      if (SameExpressionIgnoringLocations(expr, *root))
+        return truth;
+    if (expr.kind == Expr::Kind::Boolean)
+      return Bool(expr.text == "true" || expr.text == "True");
+    if (expr.kind == Expr::Kind::Unary && expr.text == "not")
+      return Not(Condition(expr.args[0], state));
+    if (expr.kind == Expr::Kind::Binary &&
+        (expr.text == "and" || expr.text == "or")) {
+      const auto left = Condition(expr.args[0], state);
+      return SelectPredicate(
+          left, state,
+          [&](State &branch) {
+            return expr.text == "and" ? Condition(expr.args[1], branch)
+                                      : Bool(true);
+          },
+          [&](State &branch) {
+            return expr.text == "or" ? Condition(expr.args[1], branch)
+                                     : Bool(false);
+          });
+    }
+    if (expr.kind == Expr::Kind::Conditional)
+      return SelectPredicate(
+          Condition(expr.args[0], state), state,
+          [&](State &branch) { return Condition(expr.args[1], branch); },
+          [&](State &branch) { return Condition(expr.args[2], branch); });
+    return Truth(Expression(expr, state));
+  }
+
   Value Expression(const Expr &expr, State &state) {
     using Kind = Expr::Kind;
     if (failed_)
@@ -1463,9 +1575,9 @@ private:
         return IntegerLiteral(expr.text == "-" && integer != "0" ? "-" + integer
                                                                  : integer);
       }
-      const auto value = Expression(expr.args[0], state);
       if (expr.text == "not")
-        return Boolean(Not(Truth(value)));
+        return Boolean(Not(Condition(expr.args[0], state)));
+      const auto value = Expression(expr.args[0], state);
       if (value.known == KnownKind::Floating && expr.text == "+")
         return value;
       if (value.known == KnownKind::Floating && expr.text == "-") {
@@ -1611,8 +1723,8 @@ private:
       break;
     }
     case Kind::Conditional:
-      return Choice(Truth(Expression(expr.args[0], state)), expr.args[1],
-                    expr.args[2], state);
+      return Choice(Condition(expr.args[0], state), expr.args[1], expr.args[2],
+                    state);
     case Kind::GetAttr:
       if (expr.args[0].kind == Kind::Name &&
           state.bindings.count(expr.args[0].text))
@@ -2337,6 +2449,7 @@ private:
          MacroSymbol(macro.text) + "(" + Join(arguments) + ") -> (" +
          Join(result_types) + ") {");
     ++indent_;
+    BeginFunctionOperands();
     environment_ = {"%environment", I64(2), KnownKind::Mapping};
     for (const auto &[role, value, present] : worker_parameters)
       BindWorker(role, value, present);
@@ -2373,6 +2486,7 @@ private:
     Line("func.return " + Join(values) + " : " + Join(types));
     --indent_;
     Line("}");
+    FinishFunctionOperands();
     environment_ = saved_environment;
     worker_values_ = std::move(saved_workers);
     loops_ = std::move(saved_loops);
@@ -2545,7 +2659,7 @@ private:
   }
 
   void EmitIf(const Node &node, State &state) {
-    const auto condition = Truth(Expression(node.expression, state));
+    const auto condition = Condition(node.expression, state);
     EmitIf(node, condition, state);
   }
 
@@ -2790,6 +2904,9 @@ private:
     // constructor resets. Capturing once preserves lowering and side effects.
     const State incoming = inner;
     std::set<size_t> changed;
+    // Loop lookups belong to one runtime iteration, even for an outer subject.
+    auto outer_lookups = std::move(nested_lookups_);
+    nested_lookups_.clear();
     const auto body = CaptureBranch([&] {
       const auto ordinal = Fresh();
       Line(ordinal + " = index.cast " + position + " : index to i64");
@@ -2824,7 +2941,7 @@ private:
           iteration.sequence.tuple_data || items_rows;
       std::string any_accepted;
       if (node.predicate) {
-        const auto condition = Truth(Expression(*node.predicate, inner));
+        const auto condition = Condition(*node.predicate, inner);
         iteration.filtered = true;
         loops_.push_back(iteration);
         Node branch;
@@ -2852,6 +2969,7 @@ private:
       }
       Line("scf.yield " + Join(yields) + " : " + Join(yield_types));
     });
+    nested_lookups_ = std::move(outer_lookups);
     auto merged =
         NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
     std::map<std::string, std::string> aliases;
@@ -3113,6 +3231,16 @@ private:
       macro_protected_bindings_;
   std::map<std::string, std::string> external_values_;
   const Expr *items_expression_ = nullptr;
+  std::map<std::tuple<std::string, std::string, std::string>, Value>
+      nested_lookups_;
+  struct FunctionOperands {
+    size_t insertion = 0;
+    int indent = 0;
+    std::map<int64_t, std::string> integers;
+    std::map<bool, std::string> booleans;
+    std::map<std::string, std::string> literals;
+    std::string prelude;
+  } function_operands_;
   std::ostringstream body_;
 };
 

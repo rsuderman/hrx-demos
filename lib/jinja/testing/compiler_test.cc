@@ -1103,6 +1103,169 @@ TEST_P(JinjaExecutionTest, PrunedLoopStillValidatesAndRecoversAfterFailure) {
   EXPECT_EQ(output, "9223372036854775807;9223372036854775807");
 }
 
+TEST_P(JinjaExecutionTest, CompoundConditionsKeepNativePredicates) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{% if (a and not b) or (c if pick else d) %}T{% else %}F{% endif %}",
+      "native-condition.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  const std::regex region(R"(= scf.if [^\n]* -> \(([^)]*)\))");
+  size_t predicates = 0;
+  for (auto it = std::sregex_iterator(generated.source.begin(),
+                                      generated.source.end(), region);
+       it != std::sregex_iterator(); ++it) {
+    if ((*it)[1].str() == "i1")
+      ++predicates;
+    EXPECT_NE((*it)[1].str(), "buffer, i64");
+  }
+  EXPECT_EQ(predicates, 3);
+  const std::regex truth(R"(func.call @jinja.truth\()");
+  EXPECT_EQ(std::distance(std::sregex_iterator(generated.source.begin(),
+                                               generated.source.end(), truth),
+                          std::sregex_iterator()),
+            5);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"a":true,"b":false,"pick":false,"d":false})", &output)));
+  EXPECT_EQ(output, "T");
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"a":false,"pick":true,"c":[]})", &output)));
+  EXPECT_EQ(output, "F");
+}
+
+TEST_P(JinjaExecutionTest,
+       TruthContextPreservesFalsyValuesAndReturnedOperands) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% if value and true %}T{% else %}F{% endif %}|"
+      "{% if not (value if choose else absent) %}N{% endif %}|"
+      "{{ (value or 'fallback') | tojson }}|{{ (value and 'rhs') | tojson }}",
+      GetParam(), 0));
+  for (const char *value : {"null", "false", "0", "\"\"", "[]", "{}"}) {
+    SCOPED_TRACE(value);
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate(
+        std::string("{\"choose\":true,\"value\":") + value + "}", &output)));
+    EXPECT_EQ(output, std::string("F|N|\"fallback\"|") + value);
+  }
+  std::string output;
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"choose":true,"value":[1]})", &output)));
+  EXPECT_EQ(output, "T||[1]|\"rhs\"");
+  Evaluator missing;
+  ASSERT_TRUE(
+      missing.Init("{% if absent and true %}T{% else %}F{% endif %}|"
+                   "{% if not (value if choose else absent) %}N{% endif %}",
+                   GetParam(), 0));
+  ASSERT_TRUE(Ok(missing.Evaluate(R"({"choose":false})", &output)));
+  EXPECT_EQ(output, "F|N");
+}
+
+TEST_P(JinjaExecutionTest,
+       NativeConditionsMergeLazyTransitiveNamespaceEffects) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% set state=namespace(value=1) %}{% set alias=state %}"
+      "{% macro bump() %}{% set alias.value=alias.value+1 %}E{% endmacro %}"
+      "{% macro wrapper(seed=bump()) %}{{ seed }}{% endmacro %}"
+      "{% if run and not (not wrapper()) %}T{% else %}F{% endif %}|"
+      "{% if (wrapper() if choose else false) or false %}C{% endif %}|"
+      "{{ state.value }}|"
+      "{% for item in items if item and (run or false) %}{{ item }}"
+      "{% else %}empty{% endfor %}|{{ item | default('outer') }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"run":true,"choose":true,"items":[0,1,2]})", &output)));
+  EXPECT_EQ(output, "T|C|3|12|outer");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"run":false,"choose":false,"items":[0,1,2]})", &output)));
+  EXPECT_EQ(output, "F||1|empty|outer");
+}
+
+TEST_P(JinjaExecutionTest, NativeConditionsPreserveLazyErrorsAndOutputReuse) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% if (left and raise_exception('first')) or "
+      "(right and raise_exception('second')) %}T{% else %}F{% endif %}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"left":false,"right":false})", &output)));
+  EXPECT_EQ(output, "F");
+  output = "preserved sentinel";
+  auto status = evaluator.Evaluate(R"({"left":true,"right":true})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  EXPECT_NE(StatusText(iree_status_clone(status)).find("first"),
+            std::string::npos);
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved sentinel");
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"left":false,"right":false})", &output)));
+  EXPECT_EQ(output, "F");
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(CompileTemplate("{% if false and unsupported() %}T{% endif %}",
+                               "untaken.jinja", &generated, &diagnostic));
+}
+
+TEST_P(JinjaExecutionTest, PureOperandsHaveOneDominatingDefinitionPerFunction) {
+  const std::string source =
+      "{% macro first(value='é') %}{% if choose %}{{ value }}{{ 1 }}"
+      "{% else %}{% for item in items %}{{ value }}{{ 1 }}"
+      "{% else %}{{ value }}{{ 1 }}{% endfor %}{% endif %}{% endmacro %}"
+      "{% macro second(value='é') %}{% set capture %}{{ value }}{{ 1 }}"
+      "{% endset %}{{ capture }}{% endmacro %}"
+      "{{ first() }}|{{ second() }}|{{ true | tojson }}|"
+      "{{ false | tojson }}|{{ 0 }}|{{ 1.0 }}|{{ -0.0 }}";
+  GeneratedTemplate generated, again;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "operands.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  ASSERT_TRUE(CompileTemplate(source, "operands.jinja", &again, &diagnostic));
+  EXPECT_EQ(generated.source, again.source);
+  const std::regex function(R"(func\.def[^\n]*\{\n([\s\S]*?)\n\})");
+  const std::regex operand(
+      R"(^([ ]*)%j[0-9]+ = (scalar\.constant[^\n]* : i(?:64|1)|global\.load @[^\n]*))",
+      std::regex::multiline);
+  size_t functions = 0;
+  for (auto it = std::sregex_iterator(generated.source.begin(),
+                                      generated.source.end(), function);
+       it != std::sregex_iterator(); ++it) {
+    ++functions;
+    const auto body = (*it)[1].str();
+    std::map<std::string, int> definitions;
+    size_t operands = 0;
+    for (auto op = std::sregex_iterator(body.begin(), body.end(), operand);
+         op != std::sregex_iterator(); ++op) {
+      EXPECT_EQ((*op)[1].str(), "  ");
+      EXPECT_EQ(++definitions[(*op)[2].str()], 1);
+      EXPECT_LT(static_cast<size_t>((*op).position()), body.find("func.call"));
+      ++operands;
+    }
+    EXPECT_GT(operands, 0u);
+    // Equal literal operands in different macro functions still have their
+    // own entry definitions, checked by SOURCE/BC validation below.
+    EXPECT_NE(body.find("scalar.constant 0 : i64"), std::string::npos);
+  }
+  EXPECT_EQ(functions, 3u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  for (const char *environment :
+       {R"({"choose":true,"items":[]})", R"({"choose":false,"items":[]})"}) {
+    ASSERT_TRUE(Ok(evaluator.Evaluate(environment, &output)));
+    EXPECT_EQ(output, "é1|é1|true|false|0|1.0|-0.0");
+  }
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"choose":false,"items":[1,2]})", &output)));
+  EXPECT_EQ(output, "é1é1|é1|true|false|0|1.0|-0.0");
+}
+
 TEST_P(JinjaExecutionTest, PureLazyRegionOmitsUnchangedNamespaceTransport) {
   const std::string source = "{% set state=namespace(value=7) %}"
                              "{{ 'yes' if flag else 'no' }}|{{ state.value }}";
@@ -1288,6 +1451,59 @@ func.def @test.macro_symbol_text(%unused: buffer) -> (buffer) {
   std::string output;
   ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
   EXPECT_EQ(output, "é:1;é:2;é:1;é:2;é:1;é:2;@jinja.recipe_b.macro.render");
+}
+
+TEST_P(JinjaExecutionTest, OperandFramesPreserveCanonicalMacroComposition) {
+  const std::string source =
+      "{% set state=namespace(value=0) %}"
+      "{% macro bump() %}{% set state.value=state.value+1 %}é{% endmacro %}"
+      "{% macro show(value=bump()) %}{{ value }}{{ 1 }}{% endmacro %}"
+      "{% if choose %}{{ show() }}{% else %}{{ show('é') }}{% endif %}"
+      "|{{ state.value }}";
+  auto first = MacroRecipe(source, "_a");
+  auto second = MacroRecipe(source, "_b");
+  ASSERT_EQ(first.macro_fragments.size(), 1u);
+  ASSERT_EQ(second.macro_fragments.size(), 1u);
+  EXPECT_EQ(first.macro_fragments[0].source, second.macro_fragments[0].source);
+  auto combined =
+      JoinMacroProducts({first, second}, {first.entrypoint, second.entrypoint});
+  ASSERT_EQ(combined.macro_fragments.size(), 1u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"choose":true})", &output)));
+  EXPECT_EQ(output, "é1|1é1|1");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"choose":false})", &output)));
+  EXPECT_EQ(output, "é1|0é1|0");
+}
+
+TEST_P(JinjaExecutionTest,
+       NestedLookupResultsStayWithinCanonicalMacroFunctions) {
+  const std::string source =
+      "{% macro first(obj) %}{{ obj.value }}:{{ obj.value }}{% endmacro %}"
+      "{% macro second(obj) %}{{ obj.value }}:{{ obj.value }}{% endmacro %}"
+      "{{ first(data) }};{{ second(data) }};";
+  auto first = MacroRecipe(source, "_a");
+  auto second = MacroRecipe(source, "_b");
+  ASSERT_EQ(first.macro_fragments.size(), 1u);
+  ASSERT_EQ(second.macro_fragments.size(), 1u);
+  EXPECT_EQ(first.macro_fragments[0].source, second.macro_fragments[0].source);
+  const auto &fragment = first.macro_fragments[0].source;
+  const std::string call = "func.call @jinja.get(";
+  size_t count = 0, offset = 0;
+  while ((offset = fragment.find(call, offset)) != std::string::npos) {
+    ++count;
+    offset += call.size();
+  }
+  EXPECT_EQ(count, 2u);
+  auto combined =
+      JoinMacroProducts({first, second}, {first.entrypoint, second.entrypoint});
+  ASSERT_EQ(combined.macro_fragments.size(), 1u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"data":{"value":"v"}})", &output)));
+  EXPECT_EQ(output, "v:v;v:v;v:v;v:v;");
 }
 
 TEST_P(JinjaExecutionTest, MacroSharingKeepsDifferentCaptureContractsSeparate) {
@@ -1937,6 +2153,138 @@ TEST_P(JinjaExecutionTest, ProvenListProducerErrorsPreserveOutputAndRecover) {
       EXPECT_EQ(result, expected);
     }
   }
+}
+
+size_t NestedLookupCalls(std::string_view source) {
+  constexpr std::string_view call = "func.call @jinja.get(";
+  size_t count = 0, offset = 0;
+  while ((offset = source.find(call, offset)) != std::string_view::npos) {
+    ++count;
+    offset += call.size();
+  }
+  return count;
+}
+
+TEST(JinjaCompilerTest, NestedLookupReuseRespectsRegionsAndLoopFrames) {
+  for (const auto &[source, expected] :
+       std::vector<std::pair<std::string, size_t>>{
+           {"{% set m=data %}{{ m.profile.name }}{{ m.profile.name }}", 2},
+           {"{% set m=data %}{% if flag %}{{ m.value }}{% else %}"
+            "{{ m.value }}{% endif %}{{ m.value }}",
+            3},
+           {"{% set m=data %}{% set value=m.value %}{% if flag %}"
+            "{{ m.value }}{% else %}{{ m.value }}{% endif %}{{ m.value }}",
+            1},
+           {"{% set m=data %}{{ m.value }}{% for i in items %}"
+            "{{ m.value }}{{ m.value }}{% endfor %}{{ m.value }}",
+            2},
+           {"{% set m=data %}{% for i in items %}{{ m.value }}{{ m.value }}"
+            "{% endfor %}{{ m.value }}",
+            2},
+           {"{% set m=data %}{{ m.value }}{% set m=other %}{{ m.value }}",
+            2}}) {
+    SCOPED_TRACE(source);
+    GeneratedTemplate generated, again;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CompileTemplate(source, "nested-lookups.jinja", &generated,
+                                &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(
+        CompileTemplate(source, "nested-lookups.jinja", &again, &diagnostic));
+    EXPECT_EQ(generated.source, again.source);
+    EXPECT_EQ(NestedLookupCalls(generated.source), expected);
+    EXPECT_NE(
+        generated.source.find("func.call @jinja.get_members(%environment,"),
+        std::string::npos);
+  }
+}
+
+TEST_P(JinjaExecutionTest, NestedReuseKeepsDecodedBytesKindsAndNumberLexemes) {
+  const std::string fields =
+      R"("item":1,"\u0069tem":"é\n\"\\\u0000","number":-0.00e+09,"null_value":null,"false_value":false)";
+  const std::string environment = "{\"nested\":{" + fields + "}}";
+  const std::string source =
+      "{% set m=nested %}{{ m.item|tojson }};{{ m.item|tojson }};"
+      "{{ m.number|tojson }};{{ m.number|tojson }};"
+      "{{ m.null_value is none }};{{ m.null_value is none }};"
+      "{{ m.false_value }};{{ m.false_value }};"
+      "{{ m.absent|default('M') }};{{ m.absent is undefined }}";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "nested-bytes.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(NestedLookupCalls(generated.source), 5u);
+  EXPECT_EQ(generated.external_bindings, std::vector<std::string>{"nested"});
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(environment, &output)));
+  EXPECT_EQ(
+      output,
+      R"("é\n\"\\\u0000";"é\n\"\\\u0000";-0.00e+09;-0.00e+09;True;True;False;False;M;True)");
+  for (const char *bad : {"{", "[]", "null", R"({"nested":)"}) {
+    output = "preserved";
+    auto status = evaluator.Evaluate(bad, &output);
+    EXPECT_FALSE(iree_status_is_ok(status));
+    iree_status_ignore(status);
+    EXPECT_EQ(output, "preserved");
+  }
+  ASSERT_TRUE(Ok(evaluator.Evaluate(environment, &output)));
+  EXPECT_NE(output.find("-0.00e+09;-0.00e+09"), std::string::npos);
+}
+
+TEST_P(JinjaExecutionTest, NestedReuseKeepsSiblingScopesAndIterationValues) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% set m=data %}{% if flag %}{{ m.value }}{% else %}{{ m.value }}"
+      "{% endif %}|{% for m in rows %}{{ m.value }}{{ m.value }}"
+      "{% else %}empty{% endfor %}|{{ m.value }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"flag":true,"data":{"value":"outer"},"rows":[{"value":"a"},{"value":"b"}]})",
+      &output)));
+  EXPECT_EQ(output, "outer|aabb|outer");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"flag":false,"data":{"value":"outer"},"rows":[]})", &output)));
+  EXPECT_EQ(output, "outer|empty|outer");
+  Evaluator guarded;
+  ASSERT_TRUE(guarded.Init(
+      "{% set m=data %}{% if run %}{{ m.value }}{{ m.value }}{% endif %}ok",
+      GetParam(), 0));
+  ASSERT_TRUE(Ok(guarded.Evaluate(R"({"run":false})", &output)));
+  EXPECT_EQ(output, "ok");
+}
+
+TEST_P(JinjaExecutionTest, NestedReuseKeepsNamespaceRebindingAndLazyFailures) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% set box=namespace(item=left) %}"
+      "{% macro swap(seed=right) %}{% set box.item=seed %}E{% endmacro %}"
+      "{% set m=left %}{{ m.value }}|{% set m=right %}{{ m.value }}|"
+      "{{ box.item.value }}|{{ swap() }}|{{ box.item.value }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"left":{"value":"a"},"right":{"value":"b"}})", &output)));
+  EXPECT_EQ(output, "a|b|a|E|b");
+  Evaluator ordered;
+  ASSERT_TRUE(ordered.Init(
+      "{% set m=data %}{% set first=m.value %}{% if fail %}"
+      "{{ raise_exception('ordered failure') }}{% endif %}{{ m.value }}",
+      GetParam(), 0));
+  output = "preserved";
+  auto status =
+      ordered.Evaluate(R"({"data":{"value":"v"},"fail":true})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  EXPECT_NE(StatusText(iree_status_clone(status)).find("ordered failure"),
+            std::string::npos);
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved");
+  ASSERT_TRUE(
+      Ok(ordered.Evaluate(R"({"data":{"value":"v"},"fail":false})", &output)));
+  EXPECT_EQ(output, "v");
 }
 
 TEST(JinjaCompilerTest, ReusesOnlyTheValidatedRootMemberTable) {

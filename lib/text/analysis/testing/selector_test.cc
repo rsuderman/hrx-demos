@@ -347,6 +347,7 @@ TEST(TemplateSelectorTest,
   const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
   for (const auto &predicates : std::vector<std::array<std::string, 3>>{
            {"m.a", "c is defined and c.b", "m.d"},
+           {"m.a and m.a", "c is defined and c.b and c.b", "m.d"},
            {"false", "true", "false"},
            {"c is defined", "c is defined and c.arguments + 1 > 0", "false"}}) {
     const std::string prelude =
@@ -417,6 +418,53 @@ TEST(TemplateSelectorTest,
           }
         }
       }
+    }
+  }
+}
+
+TEST(TemplateSelectorTest, CompactAdaptationReusesPriorCompoundRoot) {
+  const std::array<std::string, 3> predicates{"m.a and m.b", "m.a and m.b",
+                                              "false"};
+  const auto source = DecisionTree(predicates);
+  CompactDecisionProgram program;
+  program.selections = {0, 1, 2, 2, 4, 5, 6, 6};
+  Diagnostic diagnostic;
+  for (size_t i = 0; i < predicates.size(); ++i) {
+    Template parsed;
+    ASSERT_TRUE(
+        ParseTemplate("{{ " + predicates[i] + " }}", &parsed, &diagnostic));
+    program.predicates[i] = parsed.body.front().expression;
+  }
+  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  GeneratedTemplate generated;
+  ASSERT_TRUE(internal::CompileCompactAdaptation(source, "prior-compound.jinja",
+                                                 program, workers, &generated,
+                                                 &diagnostic))
+      << diagnostic.message;
+  // The second independently parsed compound root must reuse the first
+  // dominating result, rather than re-read either of its two leaves.
+  const std::string call = "func.call @jinja.truth(";
+  size_t count = 0, offset = 0;
+  while ((offset = generated.source.find(call, offset)) != std::string::npos) {
+    ++count;
+    offset += call.size();
+  }
+  EXPECT_EQ(count, 2);
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareSelector(generated, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    for (const auto &[message, expected] :
+         std::vector<std::pair<std::string, int64_t>>{
+             {R"({"a":true,"b":true})", 2},
+             {R"({"a":true,"b":false})", 0},
+             {R"({"a":false})", 0}}) {
+      int64_t selection = -1, mode = -1;
+      std::string error;
+      ASSERT_TRUE(prepared->SelectAdaptation("{}", message, 0, "{}", 0, false,
+                                             &selection, &mode, &error))
+          << error;
+      EXPECT_EQ(selection, expected);
+      EXPECT_EQ(mode, 0);
     }
   }
 }
