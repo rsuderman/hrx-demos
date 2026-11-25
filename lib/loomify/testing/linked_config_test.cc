@@ -400,6 +400,7 @@ protected:
   std::vector<std::string> AttentionProducts(const std::string &variant = {}) {
     return {
         Fragment("lib/architectures/qwen35", "implementation"),
+        Product("lib/platforms/amdgpu/gfx11/projection/implementation.loombc"),
         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
         variant.empty()
             ? Product(

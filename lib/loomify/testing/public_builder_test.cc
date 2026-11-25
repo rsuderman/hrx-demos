@@ -288,6 +288,18 @@ TEST(PublicGgufBuilder, RealModulesNeedNoServeCompanionsAndOwnTheirLifetime) {
       EXPECT_NE(error.find(schedule_path.string()), std::string::npos) << error;
       std::filesystem::copy_file(root / schedule_path,
                                  directory / schedule_path);
+      const auto projection_path = std::filesystem::path(
+          "lib/platforms/amdgpu/gfx11/projection/implementation.loombc");
+      std::unique_ptr<BuiltGgufModule> missing_projection;
+      EXPECT_FALSE(selected->BuildModule(context, workspace,
+                                         &missing_projection, &error));
+      EXPECT_FALSE(missing_projection);
+      EXPECT_NE(error.find(projection_path.string()), std::string::npos)
+          << error;
+      std::filesystem::create_directories(
+          (directory / projection_path).parent_path());
+      std::filesystem::copy_file(root / projection_path,
+                                 directory / projection_path);
     }
     // This sparse root has only this family product and its chosen targets;
     // Llama/Gemma neither load Qwen schedule nor require its resource.

@@ -90,6 +90,7 @@ exports_files([
         "//lib/kernels/qwen/testing/common:ffn_facts.loom",
         "attention_" + encoding + "_programs.loom",
         "//lib/architectures/qwen35:numerical_sources",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
         "//lib/platforms/amdgpu/gfx11:attention_h256_schedule",
     ],
     outs = ["layer_" + encoding + ".loombc"],

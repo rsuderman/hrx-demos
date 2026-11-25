@@ -225,6 +225,7 @@ cc_test(
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,
     deps = [

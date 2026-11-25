@@ -441,16 +441,17 @@ check.scenario @{name}.witness {{
             h.emit("    }\n  }\n  check.return\n}\n")
 
 
-def live_qwen():
-    hidden, ffn, bank = 1024, 256, 2097152
+def live_qwen(matrix=False):
+    hidden, ffn, bank = (1024, 3584, 16777216) if matrix else (1024, 256, 2097152)
     words, groups = bank // 4, bank // 4 // 256
-    pairs = ((6, 6), (8, 8), (6, 13))
+    pairs = ((12, 12),) if matrix else ((6, 6), (8, 8), (6, 13))
     for key, value in (
         ("hidden_size", hidden),
         ("ffn_size", ffn),
         ("projection_implementation", 1),
         ("ffn_row_bytes", ffn * 4),
         ("ffn_capacity_bytes", 512 * ffn * 4),
+        ("hidden_capacity_bytes", 512 * hidden * 4),
         ("hidden_q8_capacity_bytes", 512 * hidden // 128 * 144),
         ("hidden_q8_depth4_bytes", 4 * hidden // 128 * 144),
     ):
@@ -463,12 +464,16 @@ def live_qwen():
     )
     fields = [
         (ffn, ffn, ffn),
-        (6, 8, 6),
-        (6, 8, 13),
-        (14, 14, 14),
-        tuple(extent(gt, hidden, ffn) for gt, _ in pairs),
-        tuple(extent(ut, hidden, ffn) for _, ut in pairs),
-        (extent(14, ffn, hidden),) * 3,
+        (12, 12, 12) if matrix else (6, 8, 6),
+        (12, 12, 12) if matrix else (6, 8, 13),
+        (14, 12, 13) if matrix else (14, 14, 14),
+        tuple(extent(gt, hidden, ffn) for gt, _ in (pairs * 3 if matrix else pairs)),
+        tuple(extent(ut, hidden, ffn) for _, ut in (pairs * 3 if matrix else pairs)),
+        (
+            tuple(extent(tag, ffn, hidden) for tag in (14, 12, 13))
+            if matrix
+            else (extent(14, ffn, hidden),) * 3
+        ),
     ]
     for i, values in enumerate(fields):
         for j, value in enumerate(values):
@@ -527,12 +532,39 @@ def live_qwen():
             ffn,
             "%gate:buffer,%up:buffer",
             h.prefix()
-            + weight_body(gt, hidden, "gate", "gate", "g")
-            + weight_body(ut, hidden, "up", "up", "u"),
+            + (
+                h.weight_body(gt, hidden, "gate", "gate", "g")
+                if matrix
+                else weight_body(gt, hidden, "gate", "gate", "g")
+            )
+            + (
+                h.weight_body(ut, hidden, "up", "up", "u")
+                if matrix
+                else weight_body(ut, hidden, "up", "up", "u")
+            ),
         )
-        for rows in (1, 3, 16, 17, 64):
-            for active in sorted({0, 1, rows}):
+        for rows in ((16, 17, 64, 128) if matrix else (1, 3, 16, 17, 64)):
+            for active in (
+                sorted({1, rows - 1, rows})
+                if matrix and rows > 16
+                else (sorted({rows}) if matrix else sorted({0, 1, rows}))
+            ):
                 name = f"live_qwen_{gt}_{ut}_t{rows}_a{active}"
+
+                def expected_gate(row):
+                    if not matrix:
+                        return gate_up(row, hidden, gt, ut, 1, active)
+                    x = 0.9921875 * (row + 1)
+                    if rows > 16:
+                        x = h.f16(x)
+                    return [
+                        h.f32(
+                            h.f32(silu(h.f32(x * hidden * (c + 1) / 4096)))
+                            * h.f32(x * hidden * (4 - c) / 8192)
+                        )
+                        for c in range(4)
+                    ]
+
                 inactive_view = (
                     f"    %inactive = check.tensor.view %output offset({active*ffn*4}) : tensor<{512*ffn}xf32> -> tensor<{(rows-active)*ffn}xf32>\n"
                     if active < rows
@@ -561,11 +593,7 @@ def live_qwen():
                     ffn,
                     "output",
                     [
-                        (
-                            gate_up(r, hidden, gt, ut, 1, active)
-                            if r < active
-                            else [0.0] * 4
-                        )
+                        (expected_gate(r) if r < active else [0.0] * 4)
                         for r in range(rows)
                     ],
                     "answer",
@@ -603,7 +631,8 @@ command.def @{name}.actual() launch(%root:buffer,%input:buffer,%count:buffer,%ou
   %bytes = index.constant {bank} : offset
   %before = buffer.alloca<global> align(256) %bytes : buffer
   kernel.launch @live_qwen.snapshot[](%root,%before) : [](buffer,buffer)
-  command.launch @qwen38_ffn_gate_up_prefill[%T,%T,%layer,%zero,%zero](%root,%input,%count,%output) : [index,index,index,index,index](buffer,buffer,buffer,buffer)
+  %spans = index.constant {1 if matrix else 0} : index
+  command.launch @qwen38_ffn_gate_up_prefill[%T,%T,%layer,%zero,%spans](%root,%input,%count,%output) : [index,index,index,index,index](buffer,buffer,buffer,buffer)
   kernel.launch @live_qwen.unchanged[](%root,%before,%flags) : [](buffer,buffer,buffer)
   command.return
 }}
@@ -641,6 +670,148 @@ check.scenario @{name}.witness {{
 }}
 """
                 )
+
+
+def live_qwen_down():
+    hidden, ffn, bank = 1024, 3584, 16777216
+    groups = bank // 1024
+    h.emit(
+        "command.decl @qwen38_ffn_down_prefill(%T:index,%S:index,%layer:index,%depth:index,%spans:index) launch(%root:buffer,%count:buffer,%input:buffer,%output:buffer)\n"
+    )
+    for layer, tag in enumerate((14, 12, 13)):
+        wb = extent(tag, ffn, hidden)
+        h.kernel(
+            f"qwen_down.weights{layer}",
+            hidden,
+            "%weight:buffer",
+            h.prefix() + h.weight_body(tag, ffn, "down", "weight", "d"),
+        )
+        for rows, active, depth, spans in [
+            (16, 16, 0, 1),
+            (17, 1, 0, 1),
+            (17, 16, 0, 1),
+            (17, 17, 0, 1),
+            (64, 1, 0, 1),
+            (64, 63, 0, 1),
+            (64, 64, 0, 1),
+            (128, 1, 0, 1),
+            (128, 127, 0, 1),
+            (128, 128, 0, 1),
+            (17, 1, 1, 1),
+            (17, 1, 0, 0),
+        ]:
+            matrix = tag in (12, 14) and rows > 16 and depth == 0 and spans == 1
+            name = f"qwen_down_q{tag}_t{rows}_a{active}_d{depth}_s{spans}"
+            h.kernel(
+                name + ".input",
+                ffn,
+                "%input:buffer",
+                h.prefix() + h.input_body(rows, ffn, True),
+            )
+            h.reference(
+                name + ".input",
+                ffn,
+                "%input:buffer",
+                f"    func.call @{name}.input.body(%channel,%input) : (index,buffer) -> ()",
+            )
+            answers = []
+            for r in range(rows):
+                x = (-1 if r % 2 else 1) * 0.9921875 * (r + 1)
+                product_x = h.f16(x) if matrix else x
+                answers.append(
+                    [
+                        h.f32(
+                            -99.0
+                            + (
+                                product_x * ffn * (c + 1) / 4096
+                                if not matrix or r < active
+                                else 0.0
+                            )
+                        )
+                        for c in range(4)
+                    ]
+                )
+            h.kernel(
+                "test.expected." + name,
+                hidden,
+                "%output:buffer",
+                h.prefix() + h.store_pattern(rows, hidden, "output", answers, "answer"),
+            )
+            h.reference(
+                name,
+                hidden,
+                "%root:buffer,%input:buffer,%count:buffer,%output:buffer,%flags:buffer",
+                f"    func.call @test.expected.{name}.body(%channel,%output) : (index,buffer) -> ()",
+            )
+            inactive_view = (
+                f"    %inactive=check.tensor.view %output offset({active*hidden*4}) : tensor<{512*hidden}xf32> -> tensor<{(rows-active)*hidden}xf32>\n"
+                if matrix and active < rows
+                else ""
+            )
+            inactive_check = (
+                f"      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(rows-active)*hidden}xf32>\n"
+                if matrix and active < rows
+                else ""
+            )
+            h.emit(
+                f"""func.def @{name}.expected(%root:buffer,%input:buffer,%count:buffer,%output:buffer,%flags:buffer) {{
+  func.call @reference.{name}(%root,%input,%count,%output,%flags) : (buffer,buffer,buffer,buffer,buffer) -> ()
+  %origin=index.constant 0:offset
+  %zero=index.constant 0:index
+  %one=index.constant 1:index
+  %end=index.constant {groups}:index
+  %z=scalar.constant 0:i32
+  %f=buffer.view %flags[%origin] : buffer -> view<{groups}xi32>
+  scf.for %i=[%zero to %end step %one] {{ view.store %z,%f[%i] : i32,view<{groups}xi32> }}
+  func.return
+}}
+command.def @{name}.actual() launch(%root:buffer,%input:buffer,%count:buffer,%output:buffer,%flags:buffer) {{
+  %layer=index.constant {layer}:index
+  %T=index.constant {rows}:index
+  %schedule=index.constant 512:index
+  %depth=index.constant {depth}:index
+  %spans=index.constant {spans}:index
+  %wb=index.constant {wb}:index
+  %weight=command.parameter %root,"blk.{{}}.ffn_down.weight"[%layer] : view<[%wb]xi8>
+  kernel.launch @qwen_down.weights{layer}[](%weight) : [](view<[%wb]xi8>)
+  %bytes=index.constant {bank}:offset
+  %before=buffer.alloca<global> align(256) %bytes:buffer
+  kernel.launch @live_qwen.snapshot[](%root,%before) : [](buffer,buffer)
+  command.launch @qwen38_ffn_down_prefill[%T,%schedule,%layer,%depth,%spans](%root,%count,%input,%output) : [index,index,index,index,index](buffer,buffer,buffer,buffer)
+  kernel.launch @live_qwen.unchanged[](%root,%before,%flags) : [](buffer,buffer,buffer)
+  command.return
+}}
+check.scenario @{name}.witness {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %root_owner=check.generate.fill value(77) : tensor<{bank+512}xi8>
+    %root=check.tensor.view %root_owner offset(256) : tensor<{bank+512}xi8> -> tensor<{bank}xi8>
+    %root_prefix=check.tensor.view %root_owner offset(0) : tensor<{bank+512}xi8> -> tensor<256xi8>
+    %root_suffix=check.tensor.view %root_owner offset({bank+256}) : tensor<{bank+512}xi8> -> tensor<256xi8>
+    %input=check.generate.fill value(-777.0) : tensor<{rows*ffn}xf32>
+    check.generate<@reference.{name}.input>(%input) : (tensor<{rows*ffn}xf32>) -> ()
+    %count=check.generate.fill value({active}) : tensor<3xi32>
+    %owner=check.generate.fill value(-99.0) : tensor<{512*hidden+8}xf32>
+    %output=check.tensor.view %owner offset(16) : tensor<{512*hidden+8}xf32> -> tensor<{512*hidden}xf32>
+    %prefix=check.tensor.view %owner offset(0) : tensor<{512*hidden+8}xf32> -> tensor<4xf32>
+    %suffix=check.tensor.view %owner offset({(512*hidden+4)*4}) : tensor<{512*hidden+8}xf32> -> tensor<4xf32>
+    %tail=check.tensor.view %output offset({rows*hidden*4}) : tensor<{512*hidden}xf32> -> tensor<{(512-rows)*hidden}xf32>
+    %flags=check.generate.fill value(-1) : tensor<{groups}xi32>
+{inactive_view}    check.compare<@{name}.actual,@{name}.expected>(%root,%input,%count,%output,%flags) : (tensor<{bank}xi8>,tensor<{rows*ffn}xf32>,tensor<3xi32>,tensor<{512*hidden}xf32>,tensor<{groups}xi32>) -> () {{
+      check.expect.approximate actual(%owner) expected(%owner) atol(0.0001) rtol(0.0005) nan(same) : tensor<{512*hidden+8}xf32>,tensor<{512*hidden+8}xf32>
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<4xf32>
+      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<4xf32>
+      check.expect.bitwise actual(%tail) expected(%tail) : tensor<{(512-rows)*hidden}xf32>
+      check.expect.bitwise actual(%root_prefix) expected(%root_prefix) : tensor<256xi8>
+      check.expect.bitwise actual(%root_suffix) expected(%root_suffix) : tensor<256xi8>
+      check.expect.bitwise actual(%flags) expected(%flags) : tensor<{groups}xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<{rows*ffn}xf32>
+      check.expect.bitwise actual(%count) expected(%count) : tensor<3xi32>
+{inactive_check}    }}
+  }}
+  check.return
+}}
+"""
+            )
 
 
 def mixed_matrix(tiny=False):
@@ -768,8 +939,10 @@ check.scenario @{name}.witness {{
 
 if mode in ("classic", "classic_q4", "q1"):
     classic()
-elif mode == "live_qwen":
-    live_qwen()
+elif mode in ("live_qwen", "qwen_matrix"):
+    live_qwen(mode == "qwen_matrix")
+    if mode == "qwen_matrix":
+        live_qwen_down()
 elif mode in ("gated_tiny", "gated_matrix"):
     mixed_matrix(mode == "gated_tiny")
 else:

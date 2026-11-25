@@ -154,12 +154,16 @@ protected:
     auto schedule = Load(
         root +
         "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc");
+    auto projection = Load(
+        root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc");
     loomc_link_module_provider_t providers[] = {
         {config, loomc_make_cstring_view("configuration"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT},
         {implementation, loomc_make_cstring_view("implementation"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT},
         {targets.get(), loomc_make_cstring_view("platform"),
+         LOOMC_LINK_PROVIDER_ROLE_INPUT},
+        {projection.get(), loomc_make_cstring_view("projection schedule"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT},
         {schedule.get(), loomc_make_cstring_view("attention schedule"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT}};
@@ -169,7 +173,7 @@ protected:
     loomc_link_options_t options{};
     options.mode = LOOMC_LINK_MODE_LINK;
     options.module_providers = providers;
-    options.module_provider_count = 4;
+    options.module_provider_count = 5;
     options.root_symbols = symbols;
     options.root_symbol_count = both_roots ? 2 : 1;
     options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
@@ -196,6 +200,16 @@ protected:
       loomc_linker_release(linker);
     return Module(module, loomc_module_release);
   }
+  void RunPasses(loomc_module_t *module, loomc_pass_program_t *passes) {
+    loomc_result_t *result = nullptr;
+    ASSERT_TRUE(Ok(loomc_pass_program_run(passes, workspace, module, nullptr,
+                                          loomc_allocator_system(), &result)));
+    EXPECT_TRUE(result && loomc_result_succeeded(result))
+        << Diagnostics(result);
+    if (result)
+      loomc_result_release(result);
+    loomc_pass_program_release(passes);
+  }
   void Pass(loomc_module_t *module, const char *pipeline) {
     loomc_pass_program_t *passes = nullptr;
     loomc_result_t *result = nullptr;
@@ -205,14 +219,28 @@ protected:
     ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
     loomc_result_release(result);
-    result = nullptr;
-    ASSERT_TRUE(Ok(loomc_pass_program_run(passes, workspace, module, nullptr,
-                                          loomc_allocator_system(), &result)));
-    EXPECT_TRUE(result && loomc_result_succeeded(result))
+    RunPasses(module, passes);
+  }
+  void UnrollCommands(loomc_module_t *module) {
+    // Inspect model hierarchy before target lowering; matrix loop scheduling
+    // remains owned by the target pipeline, as in production materialization.
+    auto policy = Parse(R"(pass.pipeline<module> @commands pipeline {
+      for func {
+        canonicalize
+        where op(name = "command.def") { unroll-scf-for }
+        canonicalize
+      }
+    })");
+    ASSERT_TRUE(policy);
+    loomc_pass_program_t *passes = nullptr;
+    loomc_result_t *result = nullptr;
+    ASSERT_TRUE(Ok(loomc_pass_program_create_from_module_symbol(
+        policy.get(), loomc_make_cstring_view("commands"), nullptr,
+        loomc_allocator_system(), &passes, &result)));
+    ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
-    if (result)
-      loomc_result_release(result);
-    loomc_pass_program_release(passes);
+    loomc_result_release(result);
+    RunPasses(module, passes);
   }
   void InspectCalls(loomc_module_t *module, const model::ModelDescriptor &facts,
                     int64_t tokens,
@@ -639,7 +667,8 @@ protected:
         {root + "/lib/architectures/qwen35/" + provider,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
-             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc"},
+             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.qwen_epoch"}, true, &module, &error))
         << error;
     return Module(module, loomc_module_release);
@@ -774,7 +803,7 @@ TEST_F(QwenModelTest, NormalAndDecodeRootsShareOneModelBody) {
   ASSERT_TRUE(config && implementation);
   auto module = Link(config.get(), implementation.get(), true, true);
   ASSERT_TRUE(module);
-  Pass(module.get(), "canonicalize,unroll-scf-for,canonicalize");
+  UnrollCommands(module.get());
   InspectCalls(module.get(), facts, 128, "generated.qwen_epoch");
   InspectCalls(module.get(), facts, 1, "generated.qwen_decode_epoch");
 }
@@ -857,7 +886,7 @@ TEST_F(QwenModelTest, CompleteSequenceSurvivesBothProviderEncodings) {
     ASSERT_TRUE(implementation);
     auto module = Link(config.get(), implementation.get());
     ASSERT_TRUE(module);
-    Pass(module.get(), "canonicalize,unroll-scf-for,canonicalize");
+    UnrollCommands(module.get());
     InspectCalls(module.get(), facts, 4);
     InspectParameters(module.get(), facts);
     const bool f32_gates = std::any_of(
@@ -917,7 +946,7 @@ TEST_F(QwenModelTest, AlteredScalarDataReachesAllGdnConsumers) {
     auto implementation = Load(root + "/lib/architectures/qwen35/" + name);
     auto module = Link(config.get(), implementation.get());
     ASSERT_TRUE(module);
-    Pass(module.get(), "canonicalize,unroll-scf-for,canonicalize");
+    UnrollCommands(module.get());
     InspectParameters(module.get(), facts);
   }
 }
@@ -937,7 +966,7 @@ TEST_F(QwenModelTest, IndependentAlternatingGgufUsesUnchangedCompleteBlocks) {
     auto implementation = Load(root + "/lib/architectures/qwen35/" + name);
     auto module = Link(config.get(), implementation.get());
     ASSERT_TRUE(module);
-    Pass(module.get(), "canonicalize,unroll-scf-for,canonicalize");
+    UnrollCommands(module.get());
     InspectCalls(module.get(), facts, 3);
     InspectParameters(module.get(), facts, 128);
     Compile(module.get());
@@ -961,7 +990,7 @@ TEST_F(QwenModelTest, ChangedGgufFactsReachTheNormalConstructor) {
       auto implementation = Load(root + "/lib/architectures/qwen35/" + name);
       auto module = Link(config.get(), implementation.get());
       ASSERT_TRUE(module);
-      Pass(module.get(), "canonicalize,unroll-scf-for,canonicalize");
+      UnrollCommands(module.get());
       InspectCalls(module.get(), facts, 3);
       InspectParameters(module.get(), facts, 128);
       // The product path used by the public builder must actually materialize
@@ -973,7 +1002,9 @@ TEST_F(QwenModelTest, ChangedGgufFactsReachTheNormalConstructor) {
           {root + "/lib/architectures/qwen35/" + name,
            root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
            root +
-               "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc"},
+               "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+           root +
+               "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
           {"generated.qwen_epoch"}, true, &raw, &error))
           << error;
       Module constructed(raw, loomc_module_release);
@@ -1003,7 +1034,8 @@ TEST_F(QwenModelTest, UnsupportedQueryEncodingFailsBeforeNumericalPublication) {
         {root + "/lib/architectures/qwen35/" + name,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
-             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc"},
+             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.qwen_epoch"}, true, &raw, &error));
     EXPECT_EQ(raw, nullptr);
     EXPECT_FALSE(error.empty());
@@ -1033,7 +1065,8 @@ TEST_F(QwenModelTest,
         {root + "/lib/architectures/qwen35/" + name,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
-             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc"},
+             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.qwen_epoch"}, true, &raw, &error));
     EXPECT_EQ(raw, nullptr);
     EXPECT_FALSE(error.empty());
@@ -1063,7 +1096,8 @@ TEST_F(QwenModelTest, SeparatePlatformScheduleMaterializesAcrossModules) {
         configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {input, root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
-             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc"},
+             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.qwen_epoch"}, true, &raw, &error))
         << error;
     Module module(raw, loomc_module_release);
@@ -1114,7 +1148,9 @@ TEST_F(QwenModelTest, ExcludingPlatformSchedulePredicateFailsMaterialization) {
       configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
       {root + "/lib/architectures/qwen35/implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
-       root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom", path},
+       root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom",
+       root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
+       path},
       {"generated.qwen_epoch"}, true, &raw, &error));
   Module module(raw, loomc_module_release);
   EXPECT_FALSE(module);
@@ -1133,7 +1169,8 @@ TEST_F(QwenModelTest, MissingPlatformScheduleFailsFinalMaterialization) {
       configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
       {root + "/lib/architectures/qwen35/implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
-       root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom"},
+       root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom",
+       root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
       {"generated.qwen_epoch"}, true, &raw, &error));
   Module module(raw, loomc_module_release);
   EXPECT_FALSE(module);

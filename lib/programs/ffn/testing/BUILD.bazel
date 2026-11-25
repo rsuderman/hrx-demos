@@ -78,6 +78,7 @@ _LLAMA_FIXTURE = [
 _QWEN_FIXTURE = [
     "//lib/platforms/amdgpu/gfx11:targets.loom",
     "qwen_roots.loom",
+    "//lib/platforms/amdgpu/gfx11/projection:sources",
     "real_qwen_roots.loom",
     "//lib/programs/qwen35:ffn_adapter.loom",
     "//lib/programs/ffn:interface.loom",
@@ -114,6 +115,9 @@ _FFN27_SOURCES = [
     "//lib/platforms/amdgpu/gfx11:targets.loom",
     "//lib/kernels/decoder:implementation_sources",
     "ffn27_config.loom",
+    "//lib/programs/projection:matrix_sources",
+    "//lib/programs/ffn:matrix_gate_up_sources",
+    "//lib/platforms/amdgpu/gfx11/projection:sources",
     "ffn27_programs.loom",
     "//lib/programs/qwen35:ffn.loom",
     "//lib/kernels/qwen:configured_provider_sources",
@@ -301,6 +305,7 @@ genrule(
     "classic_q4",
     "q1",
     "live_qwen",
+    "qwen_matrix",
     "gated_tiny",
     "gated_matrix",
 ]]
@@ -323,13 +328,19 @@ genrule(
         "classic",
         "classic_q4",
         "q1",
-    ] else _CAPABILITY_CANONICAL + ["//lib/programs/qwen35:ffn.loom"])),
+    ] else _CAPABILITY_CANONICAL + [
+        "//lib/programs/qwen35:ffn.loom",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/ffn:matrix_gate_up_sources",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+    ])),
     output_format = format,
 ) for mode in [
     "classic",
     "classic_q4",
     "q1",
     "live_qwen",
+    "qwen_matrix",
     "gated_tiny",
     "gated_matrix",
 ] for format in [
@@ -347,6 +358,7 @@ genrule(
     "classic_q4",
     "q1",
     "live_qwen",
+    "qwen_matrix",
     "gated_tiny",
     "gated_matrix",
 ] for format in [

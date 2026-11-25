@@ -46,6 +46,8 @@ filegroup(
     name = "numerical_sources",
     srcs = _NUMERICAL_SOURCES + [
         "//lib/programs/qwen35:ffn.loom",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/programs/qwen35:dense_continuation.loom",
     ],
 )
@@ -118,6 +120,7 @@ cc_binary(
     data = [
         ":block_fixture",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
     ],
     deps = [
