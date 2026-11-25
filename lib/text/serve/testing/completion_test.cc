@@ -306,6 +306,38 @@ func.def public @test.begin(%request: buffer) -> (buffer) {
                                           &prepared_, &error))
         << error;
   }
+  // Invoke the standalone completion callback on the supplied environment;
+  // no chat_begin or prompt render runs before its qualification checks.
+  void PrepareReflow(std::string_view source) {
+    ASSERT_NO_FATAL_FAILURE(Prepare(source, ""));
+    GeneratedTemplate wrapper;
+    wrapper.entrypoint = "test.reflow";
+    wrapper.helper_requirements = {"lib/text/generated_input/host.loom"};
+    wrapper.source = hrx::loomify_gguf::EmitTerminalMarkerSource("</turn>");
+    wrapper.source += R"(
+func.decl @jinja.integer(%a0: i64) -> (buffer)
+func.def public @test.reflow(%environment: buffer) -> (buffer) {
+  %zero = scalar.constant 0 : i64
+  %state = func.call @text.completion_initial(%environment, %zero) : (buffer, i64) -> (i64)
+  %result = func.call @jinja.integer(%state) : (i64) -> (buffer)
+  func.return %result : buffer
+}
+)";
+    GeneratedTemplate combined;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CombineGeneratedTemplates(
+        {controls_, wrapper}, wrapper.entrypoint, &combined, &diagnostic))
+        << diagnostic.message;
+    const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                       Required("TEST_WORKSPACE"))
+                          .string();
+    prepared_.reset();
+    std::string error;
+    ASSERT_TRUE(PreparedTemplate::Prepare(combined, root,
+                                          Required("TEST_TMPDIR"), GetParam(),
+                                          &prepared_, &error))
+        << error;
+  }
   bool Replay(std::string_view request, std::string_view content,
               std::string_view reasoning, std::string_view calls, int candidate,
               std::string_view response, std::string *out, std::string *error) {
@@ -630,6 +662,90 @@ TEST_P(CompletionTest, InertLastConditionsPreserveCompletionCandidate) {
         Render(R"({"messages":[{"role":"assistant","content":"Prior"}]})"),
         "<assistant>Prior</turn><assistant>Hello</turn>");
   }
+}
+
+TEST(CompletionFactsTest, ReflowDropsOnlyBoundedLiteralTreesAndUnusedPureSets) {
+  const std::string source = "{% set unused='REFLOW_DEAD_BINDING' %}"
+                             "{{ 'REFLOW_LITERAL_' + ('CONCAT' ~ '_ONLY') }}"
+                             "{{ checked + 'REFLOW_CHECKED_UNKNOWN' }}" +
+                             std::string(kPlain);
+  TextFormatAnalysis analysis;
+  TextTurnControls turn;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      AnalyzeTextFormat(source, "discarded.jinja", {}, &analysis, &diagnostic))
+      << diagnostic.message;
+  ASSERT_TRUE(EmitTextTurnControls(source, "discarded.jinja", analysis, {},
+                                   &turn, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(turn.renderer.source.find(Hex("REFLOW_DEAD_BINDING")),
+            std::string::npos);
+  EXPECT_EQ(turn.renderer.source.find(Hex("REFLOW_LITERAL_")),
+            std::string::npos);
+  EXPECT_NE(turn.renderer.source.find(Hex("REFLOW_CHECKED_UNKNOWN")),
+            std::string::npos);
+}
+
+TEST_P(CompletionTest,
+       ReflowStandaloneRetainsConditionalErrorsAndUnknownExtents) {
+  const std::string source =
+      "{{ 'safe' + 'discarded' }}{% if fail %}{{ raise_exception('discard-only failure') }}{% endif %}"
+      "{{ checked + '!' }}" +
+      std::string(kPlain);
+  ASSERT_NO_FATAL_FAILURE(PrepareReflow(source));
+  ASSERT_NE(prepared_, nullptr);
+  const std::string valid =
+      R"({"messages":[{"role":"user","content":"Hi"}],"add_generation_prompt":false,"checked":"ok","fail":false})";
+  EXPECT_EQ(Render(valid), "0");
+  for (
+      const std::string bad :
+      {R"({"messages":[],"add_generation_prompt":false,"checked":"ok","fail":true})",
+       R"({"messages":[],"add_generation_prompt":false,"checked":null,"fail":false})",
+       R"({"messages":[],"add_generation_prompt":false,"fail":false})", "[]"}) {
+    std::string output = "sentinel", error;
+    EXPECT_FALSE(prepared_->Render(bad, &output, &error));
+    EXPECT_EQ(output, "sentinel");
+  }
+  EXPECT_EQ(Render(valid), "0");
+}
+
+TEST_P(CompletionTest, ReflowBranchOnlyDefinitionsKeepMissingInputFailureLazy) {
+  const std::string source =
+      "{% if flag %}{% set word='defined' %}{% endif %}{{ word + '!' }}" +
+      std::string(kPlain);
+  ASSERT_NO_FATAL_FAILURE(PrepareReflow(source));
+  EXPECT_EQ(
+      Render(R"({"messages":[],"add_generation_prompt":false,"flag":true})"),
+      "0");
+  std::string output = "sentinel", error;
+  EXPECT_FALSE(prepared_->Render(
+      R"({"messages":[],"add_generation_prompt":false,"flag":false})", &output,
+      &error));
+  EXPECT_EQ(output, "sentinel");
+  EXPECT_EQ(
+      Render(R"({"messages":[],"add_generation_prompt":false,"flag":true})"),
+      "0");
+}
+
+TEST_P(CompletionTest, ReflowKeepsLoopCarriedStateBranchJoinsAndMacroDefaults) {
+  const std::string source =
+      "{% set ns=namespace(n=0) %}{% set prefix='ok' %}"
+      "{% macro bump() %}{% set ns.n=ns.n+1 %}{{ ns.n }}{% endmacro %}"
+      "{% macro leaf(x=bump()) %}{{ x }}{% endmacro %}"
+      "{% macro transitive() %}{{ leaf() }}{% endmacro %}"
+      "{% for value in [0,1] %}{% if value %}{% set local='second' %}"
+      "{% else %}{% set local='first' %}{% endif %}"
+      "{{ transitive() }}{% if ns.n==2 and local!='second' %}"
+      "{{ raise_exception('branch join lost') }}{% endif %}{% endfor %}"
+      "{% if ns.n!=2 %}{{ raise_exception('loop carried macro state lost') }}{% endif %}"
+      "{{ prefix }}" +
+      std::string(kPlain);
+  ASSERT_NO_FATAL_FAILURE(PrepareReflow(source));
+  ASSERT_NE(prepared_, nullptr);
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"user","content":"Hi"}],"add_generation_prompt":false})"),
+      "0");
 }
 
 TEST_P(CompletionTest, ReflowSnapshotPreservesOutputMacroEffects) {

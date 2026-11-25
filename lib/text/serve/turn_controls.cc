@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -814,6 +815,84 @@ Expr TurnAsBoolean(Expr value) {
   result.args.push_back(std::move(not_value));
   return result;
 }
+// A deliberately closed total-expression set. Each original concatenation
+// prefix must fit the same signed extent checked by jinja.concat_extent. Names,
+// conversions, lookups and calls remain observable, even for discarded bytes.
+std::optional<uint64_t> TurnDiscardedStringExtent(const Expr &expression) {
+  if (expression.kind == Expr::Kind::String)
+    return expression.text.size();
+  if (expression.kind != Expr::Kind::Binary || expression.args.size() != 2 ||
+      (expression.text != "+" && expression.text != "~"))
+    return std::nullopt;
+  const auto left = TurnDiscardedStringExtent(expression.args[0]);
+  const auto right = TurnDiscardedStringExtent(expression.args[1]);
+  const auto maximum =
+      static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  if (!left || !right || *left > maximum || *right > maximum - *left)
+    return std::nullopt;
+  return *left + *right;
+}
+void TurnReflowReads(const Expr &expression, std::set<std::string> *live) {
+  VisitSyntax(expression, [&](const Expr &value) {
+    if (value.kind == Expr::Kind::Name)
+      live->insert(value.text);
+  });
+}
+void TurnReflowDependencies(const std::vector<Node> &nodes,
+                            std::set<std::string> *live) {
+  VisitSyntax(
+      nodes,
+      [&](const Node &node) {
+        if (node.kind == Node::Kind::Set || node.kind == Node::Kind::Capture ||
+            node.kind == Node::Kind::For || node.kind == Node::Kind::Macro) {
+          const auto dot = node.text.find('.');
+          const auto comma = node.text.find(',');
+          live->insert(node.text.substr(0, std::min(dot, comma)));
+          if (comma != std::string::npos)
+            live->insert(node.text.substr(comma + 1));
+        }
+      },
+      [&](const Expr &value) {
+        if (value.kind == Expr::Kind::Name)
+          live->insert(value.text);
+      });
+}
+// Unknown effects and namespace writes stay roots. Loops retain every remaining
+// statement and contribute all reads/writes to outer liveness; no one-pass
+// approximation of loop-carried definitions is attempted. Macro/default reads
+// remain live at every point because invocation may be transitive or deferred.
+std::vector<Node> TurnPruneReflow(const std::vector<Node> &nodes,
+                                  const std::set<std::string> &macro_reads,
+                                  std::set<std::string> *live) {
+  std::vector<Node> result;
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+    auto node = *it;
+    live->insert(macro_reads.begin(), macro_reads.end());
+    if (node.kind == Node::Kind::Set &&
+        node.text.find('.') == std::string::npos) {
+      if (!live->count(node.text) && TurnDiscardedStringExtent(node.expression))
+        continue;
+      live->erase(node.text);
+    }
+    if (node.kind == Node::Kind::If) {
+      auto yes = *live, no = *live;
+      node.body = TurnPruneReflow(node.body, macro_reads, &yes);
+      node.otherwise = TurnPruneReflow(node.otherwise, macro_reads, &no);
+      live->insert(yes.begin(), yes.end());
+      live->insert(no.begin(), no.end());
+      TurnReflowReads(node.expression, live);
+    } else if (node.kind == Node::Kind::Set &&
+               node.text.find('.') == std::string::npos) {
+      TurnReflowReads(node.expression, live);
+    } else {
+      TurnReflowDependencies({node}, live);
+    }
+    result.push_back(std::move(node));
+  }
+  std::reverse(result.begin(), result.end());
+  return result;
+}
+
 std::vector<Node> TurnReflowSlice(const std::vector<Node> &nodes,
                                   const std::string &flag,
                                   const std::string &discard,
@@ -830,6 +909,8 @@ std::vector<Node> TurnReflowSlice(const std::vector<Node> &nodes,
     if (node.kind == Node::Kind::Text)
       continue;
     if (node.kind == Node::Kind::Output) {
+      if (TurnDiscardedStringExtent(node.expression))
+        continue;
       // Output expressions can invoke namespace-writing macros. Evaluate each
       // once in its original scope, discarding bytes without discarding
       // effects.
@@ -920,6 +1001,15 @@ bool TurnReflow(const SourceTemplate &source,
   if (!errors.empty())
     return Fail(source.source(), source.source_name(), errors.begin()->first,
                 errors.begin()->second, diagnostic);
+  std::set<std::string> macro_reads, live;
+  VisitSyntax(
+      slice,
+      [&](const Node &node) {
+        if (node.kind == Node::Kind::Macro)
+          TurnReflowDependencies({node}, &macro_reads);
+      },
+      [](const Expr &) {});
+  slice = TurnPruneReflow(slice, macro_reads, &live);
   result.body.insert(result.body.end(), slice.begin(), slice.end());
   Node test;
   test.kind = Node::Kind::If;
