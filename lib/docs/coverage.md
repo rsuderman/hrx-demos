@@ -656,11 +656,17 @@ inputs is separate from internal whole-layer routing. The shared state helper
 selects the actual first local layer for its inclusion witness, preserving
 full pooled history for global layers. Public packages retain original template
 and tokenizer identities; component availability does not imply broad accuracy,
-performance, media, drafting or alternate-backend qualification. Laguna's
-current checkpoint qualifies numerical composition and original-template
-controls; full Serve remains unqualified because an ordinary long prompt reaches
-the pinned native tokenizer's retained-byte finalization failure. Shortening
-that request or replacing the supplied tokenizer is not qualification of it.
+performance, media, drafting or alternate-backend qualification. Numerical
+composition and original-template controls are qualified at the recorded
+checkpoint. With published HRX 0.3.0, the original short and long prompts also
+pass exact full-ID/rendered-byte and capacity checks. Generated SOURCE and
+serialized-control-bytecode packages pass bounded Serve continuation, fresh
+reset, accounting, pair parity and shutdown checks. This resolves the recorded
+retained-byte tokenizer blocker without shortening the original long prompt or
+replacing its tokenizer. All serving responses were limited to four output
+tokens and ended at the length limit; they establish operational behavior,
+not answer quality or independent full-model accuracy. These results retain
+their recorded source/runtime identities and do not qualify later source changes.
 
 Muse-Glimmer uses its [reader](../../tools/model/architectures/muse-glimmer.cc),
 [mapper](../loomify/architectures/muse-glimmer.cc) and authored
