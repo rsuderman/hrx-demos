@@ -789,23 +789,27 @@ protected:
   std::string root;
 };
 TEST_F(QwenModelTest, NormalAndDecodeRootsShareOneModelBody) {
-  const auto facts = testing::QwenModelFacts();
-  ConfigurationFacts configuration;
-  std::string error;
-  ASSERT_TRUE(DeriveConfiguration(facts, "immutable fixture", {128, 512},
-                                  &configuration, &error))
-      << error;
-  ASSERT_TRUE(configuration.specialized_decode);
-  auto config =
-      Parse(configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}));
-  auto implementation =
-      Load(root + "/lib/architectures/qwen35/implementation.loombc");
-  ASSERT_TRUE(config && implementation);
-  auto module = Link(config.get(), implementation.get(), true, true);
-  ASSERT_TRUE(module);
-  UnrollCommands(module.get());
-  InspectCalls(module.get(), facts, 128, "generated.qwen_epoch");
-  InspectCalls(module.get(), facts, 1, "generated.qwen_decode_epoch");
+  for (const bool large : {false, true}) {
+    const auto facts = testing::QwenModelFacts(large);
+    for (const uint64_t tokens : {8u, 128u, 512u}) {
+      ConfigurationFacts configuration;
+      std::string error;
+      ASSERT_TRUE(DeriveConfiguration(facts, "immutable fixture",
+                                      {tokens, 1024}, &configuration, &error))
+          << error;
+      ASSERT_TRUE(configuration.specialized_decode);
+      auto config = Parse(configuration.source +
+                          ::hrx::loomify_gguf::testing::StopFacts({}));
+      auto implementation =
+          Load(root + "/lib/architectures/qwen35/implementation.loombc");
+      ASSERT_TRUE(config && implementation);
+      auto module = Link(config.get(), implementation.get(), true, true);
+      ASSERT_TRUE(module);
+      UnrollCommands(module.get());
+      InspectCalls(module.get(), facts, tokens, "generated.qwen_epoch");
+      InspectCalls(module.get(), facts, 1, "generated.qwen_decode_epoch");
+    }
+  }
 }
 TEST_F(QwenModelTest, CompleteSequenceSurvivesBothProviderEncodings) {
   auto facts = testing::QwenModelFacts();

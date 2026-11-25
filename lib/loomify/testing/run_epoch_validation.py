@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import site
+import signal
 import struct
 import subprocess
 import sys
@@ -114,8 +115,21 @@ def gemma_window_witness(module, windows):
     interpreter or a substitute for the separate independent window math oracle.
     """
     text = module.read_text()
-    assert len(re.findall(r"kernel.launch @gemma3_attention_rows\[", text)) == len(
-        windows
+    roots = dict(
+        re.findall(
+            r"^command.def[^\n]*@(generated\.gemma3_(?:decode_)?epoch)\([^\n]*\{\n(.*?)^}",
+            text,
+            re.M | re.S,
+        )
+    )
+    assert "generated.gemma3_epoch" in roots
+    launches = {
+        name: len(re.findall(r"kernel.launch @gemma3_attention_rows\[", body))
+        for name, body in roots.items()
+    }
+    assert all(count == len(windows) for count in launches.values()), launches
+    assert len(re.findall(r"kernel.launch @gemma3_attention_rows\[", text)) == sum(
+        launches.values()
     )
     match = re.search(
         r"^kernel.def @gemma3_attention_rows\b.*?(?=^kernel.def |\Z)", text, re.M | re.S
@@ -160,7 +174,8 @@ def gemma_window_witness(module, windows):
     return {
         "module_sha256": h.digest(module.read_bytes()),
         "attention_kernel_sha256": h.digest(body.encode()),
-        "actual_attention_launches": len(windows),
+        "actual_attention_launches": sum(launches.values()),
+        "attention_launches_by_root": launches,
         "effective_windows": windows,
         "explicit_window_layers": list(range(first, last)),
         "folded_prefix_layers": list(range(first)),
@@ -169,6 +184,15 @@ def gemma_window_witness(module, windows):
 
 
 def main():
+    def interrupt(signum, _frame):
+        # subprocess.run kills and waits for its owned child when unwinding.
+        # Further cancellation must not interrupt that cleanup before lease exit.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise InterruptedError(f"epoch validation interrupted by signal {signum}")
+
+    signal.signal(signal.SIGINT, interrupt)
+    signal.signal(signal.SIGTERM, interrupt)
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("emitted", "gguf", "reflector", "observer", "output", "gpu-lock"):
         parser.add_argument("--" + name, required=True, type=Path)
@@ -209,6 +233,15 @@ def main():
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert sys.byteorder == "little"
     assert not os.environ.get("PYTHONPATH") and not os.environ.get("PYTHONHOME")
+    # Keep all dependent SOURCE/BC captures in one canonical GPU lane through
+    # owned child shutdown; a per-capture lease can split this comparison across
+    # unrelated long-running benchmark campaigns.
+    with args.gpu_lock.open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        validate(args)
+
+
+def validate(args):
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
     family = layout["family"]
@@ -261,7 +294,7 @@ def main():
                 )
             )
         )
-        assert not args.decode_root
+        assert not args.decode_root or args.decode_root == layout["decode_root"]
     hidden = layout["hidden"]
     facts = {
         key: int(value)
@@ -676,11 +709,7 @@ def main():
                 "--capture-output-root=" + str(captures.resolve()),
                 *["--capture-argument=" + str(index) for index in range(1, 7)],
             ]
-            with (
-                args.gpu_lock.open("a") as lock,
-                (case / "execution.log").open("w") as log,
-            ):
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            with (case / "execution.log").open("w") as log:
                 result = subprocess.run(
                     command,
                     env=env,
@@ -774,7 +803,8 @@ def main():
                 "nonfinite active residual",
             )
             if rejected:
-                assert actual[1][:residual_bytes] == bytes(residual_bytes), (
+                execution_bytes = hidden * 4 if specialized else residual_bytes
+                assert actual[1][:execution_bytes] == bytes(execution_bytes), (
                     form,
                     name,
                     "rejected scratch rows",
@@ -805,8 +835,11 @@ def main():
                     "qwen3vl",
                 )
                 and not rejected
+                and not specialized
             ):
-                # The ordinary gather defines every inactive logical row as zero.
+                # The ordinary gather zeroes inactive rows inside its execution
+                # extent. A singleton root has no inactive logical rows; its
+                # untouched backing suffix is checked against the poison above.
                 active_end = (active_begin + len(tokens)) * hidden * 4
                 assert actual[1][active_end:residual_bytes] == bytes(
                     residual_bytes - active_end

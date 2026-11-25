@@ -15,7 +15,9 @@ const OrdinaryPreparationCase kCase{
     28,
     1024,
     "generated.llama_epoch",
-    "<|eot_id|>"};
+    "<|eot_id|>",
+    0,
+    "generated.llama_decode_epoch"};
 
 TEST(LlamaPreparationTest, CompleteRecordsRegistrationsAndNativeImports) {
   CheckPreparationRecords(kCase, {{1, 1},

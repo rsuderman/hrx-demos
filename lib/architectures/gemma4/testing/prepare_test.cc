@@ -22,7 +22,13 @@ const OrdinaryPreparationCase kCase{
     48,
     2048,
     "generated.gemma4_epoch",
-    "<turn|>"};
+    "<turn|>",
+    0,
+    "generated.gemma4_decode_epoch"};
+TEST(Gemma4Preparation, SingletonStagesSelectOneRowExecution) {
+  CheckReturnedCommandStages(kCase);
+}
+
 TEST(Gemma4Preparation, DenseGeometriesAndPooledKVPlanes) {
   CheckPreparationRecords(kCase, {{1, 63}, {17, 512}, {512, 1089}});
   auto large = kCase;

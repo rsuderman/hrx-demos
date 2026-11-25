@@ -21,7 +21,12 @@ const OrdinaryPreparationCase kCase{
     512,
     "generated.lfm2moe_epoch",
     "<|im_end|>",
-    30 * 2 * 2048 * 4};
+    30 * 2 * 2048 * 4,
+    "generated.lfm2moe_decode_epoch"};
+TEST(Lfm2MoePreparation, SingletonStagesSelectOneRowExecution) {
+  CheckReturnedCommandStages(kCase);
+}
+
 TEST(Lfm2MoePreparation, RetainedHistoryPrecedesDisjointKvPlanes) {
   CheckPreparationRecords(
       kCase, {{1, 64}, {8, 256}, {17, 256}, {128, 512}, {1, 131072}});

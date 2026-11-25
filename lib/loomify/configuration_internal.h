@@ -237,6 +237,7 @@ struct Producer {
         Product(layers, 2, &planes) && Product(4194304, kv, &stride) &&
         Product(stride, 2, &stride) && Product(planes, stride, &arena) &&
         Sum(cache_base, arena, &end);
+    facts.specialized_decode = tokens > 1;
     Index("loomify.serving.hidden_size", hidden);
     Index("loomify.serving.layer_count", layers);
     Index("loomify.serving.kv_size", kv);

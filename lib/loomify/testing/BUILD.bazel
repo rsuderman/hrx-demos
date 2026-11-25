@@ -391,6 +391,8 @@ cc_test(
     data = [
         "//lib/architectures/inkling2_loop:implementation",
         "//lib/architectures/inkling2_loop:implementation_text",
+        "//lib/architectures/qwen3:implementation",
+        "//lib/architectures/qwen3:implementation_text",
         "//lib/architectures/qwen3:layer_fixture",
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen35:implementation_text",

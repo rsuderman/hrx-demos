@@ -21,7 +21,12 @@ const OrdinaryPreparationCase kCase{
     512,
     "generated.lfm3_epoch",
     "<|im_end|>",
-    6 * 2048 * 4};
+    6 * 2048 * 4,
+    "generated.lfm3_decode_epoch"};
+TEST(Lfm3Preparation, SingletonStagesSelectOneRowExecution) {
+  CheckReturnedCommandStages(kCase);
+}
+
 TEST(Lfm3Preparation, RetainedHistoryPrecedesDisjointKvPlanes) {
   CheckPreparationRecords(kCase, {{1, 64}, {8, 256}, {17, 256}, {128, 512}});
 }

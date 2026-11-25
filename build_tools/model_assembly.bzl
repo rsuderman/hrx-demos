@@ -35,7 +35,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, runtime_pool_keys, publisher_symbol = None, source_facts_symbol = None, specialized_decode = False):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, runtime_pool_keys, publisher_symbol = None, source_facts_symbol = None, specialized_decode = True):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,

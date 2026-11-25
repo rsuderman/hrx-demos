@@ -19,7 +19,7 @@ bool EmitDecodeFixtureDefault(const model::ModelDescriptor &,
   return true;
 }
 } // namespace internal
-TEST(OrdinaryDecodeRegistry, OptInOwnsBothRootsAndNativeAssociation) {
+TEST(OrdinaryDecodeRegistry, OrdinaryOwnsBothRootsAndNativeAssociation) {
   const auto *entry = SelectArchitecture("decode_fixture");
   ASSERT_NE(entry, nullptr);
   ASSERT_EQ(entry->roots.size(), 2);
@@ -34,7 +34,8 @@ TEST(OrdinaryDecodeRegistry, OptInOwnsBothRootsAndNativeAssociation) {
     EXPECT_EQ(facts.specialized_decode, capacity > 1);
   }
 }
-TEST(OrdinaryDecodeRegistry, DefaultKeepsSingleRootAndNoDecodeAssociation) {
+TEST(OrdinaryDecodeRegistry,
+     ExplicitOptOutKeepsSingleRootAndNoDecodeAssociation) {
   const auto *entry = SelectArchitecture("decode_fixture_default");
   ASSERT_NE(entry, nullptr);
   ASSERT_EQ(entry->roots.size(), 1);

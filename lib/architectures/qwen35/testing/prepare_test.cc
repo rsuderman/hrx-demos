@@ -254,8 +254,7 @@ protected:
     ASSERT_EQ(out.parameters.size(), out.stages.size());
     std::vector<int64_t> tags = {request.prefill, 1};
     for (size_t i = 0; i < tags.size(); ++i) {
-      const bool eligible = !large && !alternating && request.prefill == 128 &&
-                            (request.context == 512 || request.context == 2048);
+      const bool eligible = request.prefill > 1;
       const bool decode = eligible && i != 0 && tags[i] == 1;
       EXPECT_EQ(out.stages[i].root, decode ? "generated.qwen_decode_epoch"
                                            : "generated.qwen_epoch");
@@ -380,10 +379,7 @@ TEST_F(QwenPrepareTest, QualifiedDecodeKeepsItsDeclaredRoot) {
                                  &observed, &error))
           << error;
       Records(request, observed);
-      // The unqualified intermediate context retains the ordinary root.
-      const char *decode_root = capacity == 1024
-                                    ? "generated.qwen_epoch"
-                                    : "generated.qwen_decode_epoch";
+      const char *decode_root = "generated.qwen_decode_epoch";
       EXPECT_EQ(observed.stages[0].root, "generated.qwen_epoch");
       EXPECT_EQ(observed.stages[1].root, decode_root);
     }

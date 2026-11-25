@@ -218,7 +218,6 @@ bool EmitInkling2Loop(const model::ModelDescriptor &m, const std::string &asset,
   p.Lookup("loomify.config.inkling2_window", windows);
   for (const auto &[role, rows] : projections)
     p.Lookup("loomify.config.inkling2_" + role, rows);
-  p.facts.specialized_decode = s.token_capacity > 1;
   p.facts.source = p.text.str();
   *out = std::move(p.facts);
   if (error)

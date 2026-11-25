@@ -21,7 +21,12 @@ const OrdinaryPreparationCase kCase{
     1024,
     "generated.spark2_5_epoch",
     "[eos]",
-    0};
+    0,
+    "generated.spark2_5_decode_epoch"};
+TEST(Spark25Preparation, SingletonStagesSelectOneRowExecution) {
+  CheckReturnedCommandStages(kCase);
+}
+
 TEST(Spark25Preparation, FullKvPlanesWithoutTrailingState) {
   CheckPreparationRecords(kCase, {{1, 64}, {8, 256}, {17, 256}, {128, 1024}});
 }

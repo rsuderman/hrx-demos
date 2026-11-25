@@ -15,7 +15,13 @@ const OrdinaryPreparationCase kCase{
     6,
     256,
     "generated.gemma3_epoch",
-    "<end_of_turn>"};
+    "<end_of_turn>",
+    0,
+    "generated.gemma3_decode_epoch"};
+
+TEST(Gemma3PreparationTest, SingletonStagesSelectOneRowExecution) {
+  CheckReturnedCommandStages(kCase);
+}
 
 TEST(Gemma3PreparationTest, CompleteRecordsRegistrationsAndNativeImports) {
   CheckPreparationRecords(

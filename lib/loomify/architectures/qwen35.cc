@@ -25,7 +25,7 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
         error,
         "Qwen configuration requires supported layer identities and SSM facts");
   const uint64_t E = m.embedding_width, V = m.vocabulary_size;
-  const uint64_t F = m.layers.front().feed_forward_width, L = m.layers.size();
+  const uint64_t F = m.layers.front().feed_forward_width;
   const uint64_t QH = m.layers.front().query_heads,
                  KH = m.layers.front().kv_heads;
   const uint64_t G = m.ssm->value_heads, K = m.ssm->key_heads;
@@ -297,13 +297,8 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
   p.Index("qwen38.attention.cache_capacity", o.context_capacity);
   p.Index("qwen38.attention.pool_capacity", pool);
   p.Index("runner.qwen38.prefill_token_count", o.token_capacity);
-  // Experimental first qualification profile. Keep every other configuration
-  // on its existing stage routing until its state and performance gates pass.
-  p.facts.specialized_decode =
-      o.token_capacity == 128 &&
-      (o.context_capacity == 512 || o.context_capacity == 2048) && E == 1024 &&
-      F == 3584 && L == 24 && QH == 8 && KH == 2 && H == 256 && D == 128 &&
-      K == 16 && G == 16;
+  // The ordinary one-token root shares the configured persistent layout.
+  p.facts.specialized_decode = o.token_capacity > 1;
   p.Index("runner.qwen38.specialized_decode", p.facts.specialized_decode);
   p.Index("runner.qwen38.span_capacity", 1);
   p.Index("qwen38.greedy_argmax.output_capacity", V);

@@ -15,7 +15,13 @@ const OrdinaryPreparationCase kCase{
     28,
     256,
     "generated.qwen2_epoch",
-    "<|im_end|>"};
+    "<|im_end|>",
+    0,
+    "generated.qwen2_decode_epoch"};
+
+TEST(Qwen2PreparationTest, SingletonStagesSelectOneRowExecution) {
+  CheckReturnedCommandStages(kCase);
+}
 
 TEST(Qwen2PreparationTest, CompleteRecordsRegistrationsAndNativeImports) {
   CheckPreparationRecords(

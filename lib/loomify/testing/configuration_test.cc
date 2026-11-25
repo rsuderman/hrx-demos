@@ -107,7 +107,7 @@ TEST(ConfigurationFactsTest, OwnsAllNamedRangesAndNoPrograms) {
     EXPECT_EQ(f.source.find("buffer.alloc"), std::string::npos);
   }
 }
-TEST(ConfigurationFactsTest, QwenDecodePolicyIsOneBoundedDerivedFact) {
+TEST(ConfigurationFactsTest, SingletonDecodeIsSelectedAcrossAdmittedProfiles) {
   for (bool large : {false, true})
     for (uint64_t tokens : {1u, 128u, 512u})
       for (uint64_t context : {512u, 1024u, 2048u}) {
@@ -117,8 +117,7 @@ TEST(ConfigurationFactsTest, QwenDecodePolicyIsOneBoundedDerivedFact) {
                                         "immutable fixture", {tokens, context},
                                         &facts, &error))
             << error;
-        const bool eligible =
-            !large && tokens == 128 && (context == 512 || context == 2048);
+        const bool eligible = tokens > 1;
         EXPECT_EQ(facts.specialized_decode, eligible);
         EXPECT_EQ(
             Scalars(facts.source).at("runner.qwen38.specialized_decode").first,
@@ -131,7 +130,7 @@ TEST(ConfigurationFactsTest, QwenDecodePolicyIsOneBoundedDerivedFact) {
     std::string error;
     ASSERT_TRUE(DeriveConfiguration(other, "fixture", {}, &facts, &error))
         << error;
-    EXPECT_FALSE(facts.specialized_decode);
+    EXPECT_TRUE(facts.specialized_decode);
   }
 }
 TEST(ConfigurationFactsTest, SharedGeometryAtHistoryAndPoolBoundaries) {
@@ -633,14 +632,13 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
     ASSERT_NE(selected, nullptr);
     EXPECT_EQ(selected, SelectArchitecture(expected.family));
     const bool qwen = std::string(expected.family) == "qwen35";
-    ASSERT_EQ(selected->roots.size(), qwen ? 2u : 1u);
+    ASSERT_EQ(selected->roots.size(), 2u);
     EXPECT_STREQ(selected->roots[0], expected.root);
-    if (qwen) {
-      EXPECT_STREQ(selected->decode_root, "generated.qwen_decode_epoch");
-      EXPECT_STREQ(selected->roots[1], selected->decode_root);
-    } else {
-      EXPECT_EQ(selected->decode_root, nullptr);
-    }
+    const auto decode =
+        qwen ? std::string("generated.qwen_decode_epoch")
+             : std::string("generated.") + expected.family + "_decode_epoch";
+    EXPECT_STREQ(selected->decode_root, decode.c_str());
+    EXPECT_STREQ(selected->roots[1], selected->decode_root);
     EXPECT_EQ(selected->required_operations, expected.required_operations);
     EXPECT_EQ(selected->context_capacity_limit, expected.limit);
     EXPECT_NE(selected->emit_configuration, nullptr);

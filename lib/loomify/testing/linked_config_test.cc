@@ -500,6 +500,23 @@ protected:
     EXPECT_EQ(std::string(executable.symbol.data, executable.symbol.size),
               root_name);
     EXPECT_GT(executable.entry_requirement_count, 0u);
+    if (name.rfind("ordinary-singleton-", 0) == 0) {
+      std::set<std::string> selected;
+      for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
+        loomc_cmd_entry_requirement_t entry{};
+        ASSERT_TRUE(loomc_cmd_program_product_entry_requirement_at(
+            product, executable.entry_requirement_ordinals[i], &entry));
+        selected.emplace(entry.symbol.data, entry.symbol.size);
+      }
+      for (const auto &entry : selected) {
+        EXPECT_EQ(entry.find("scaled_f16"), std::string::npos) << entry;
+        EXPECT_EQ(entry.find("q1_0_cohort"), std::string::npos) << entry;
+      }
+      EXPECT_TRUE(
+          std::any_of(selected.begin(), selected.end(), [&](const auto &entry) {
+            return entry.find("ggml_linear_") != std::string::npos;
+          }));
+    }
     if (name.rfind("inkling-direct-decode-", 0) == 0) {
       std::set<std::string> selected;
       for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
@@ -702,6 +719,58 @@ TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
             name);
   }
 }
+TEST_P(LinkedConfigTest, OrdinarySingletonSelectsOneRowProjectionRequests) {
+  for (const bool q1 : {false, true}) {
+    auto descriptor = hrx::loomify_gguf::testing::Qwen3ModelFacts();
+    if (q1) {
+      auto retag = [](auto &bindings) {
+        for (auto &binding : bindings) {
+          auto &tensor = binding.tensor;
+          if (tensor.rank != 2)
+            continue;
+          tensor.storage_type = 41;
+          ASSERT_TRUE(hrx::model::EncodedTensorByteSize(
+              41, tensor.normalized_extents[0], tensor.normalized_extents[1],
+              &tensor.byte_size));
+        }
+      };
+      retag(descriptor.globals);
+      for (auto &layer : descriptor.layers)
+        retag(layer.tensors);
+    }
+    for (const uint32_t capacity : {1u, 8u, 128u, 512u}) {
+      SCOPED_TRACE(capacity);
+      SCOPED_TRACE(q1);
+      ConfigurationFacts facts;
+      std::string error;
+      ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {capacity, 1024},
+                                      &facts, &error))
+          << error;
+      EXPECT_EQ(facts.specialized_decode, capacity > 1);
+      facts.source +=
+          "\nconfig.def @qwen3.publication.end_text_id = 151643 : i32\n"
+          "config.def @qwen3.publication.end_turn_id = 151645 : i32\n"
+          "config.def @loomify.publication.terminal_id = 151645 : i32\n";
+      const std::string root = capacity == 1 ? "generated.qwen3_epoch"
+                                             : "generated.qwen3_decode_epoch";
+      loomc_module_t *raw = nullptr;
+      ASSERT_TRUE(LinkConfiguredProducts(
+          context.get(), workspace.get(), facts.source,
+          {Fragment("lib/architectures/qwen3", "implementation"),
+           Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+           Product(
+               "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
+          {root.c_str()}, true, &raw, &error))
+          << error;
+      Module module(raw, loomc_module_release);
+      Observe(module.get(),
+              "ordinary-singleton-" + std::to_string(capacity) +
+                  (q1 ? "-q1" : "-q4q6"),
+              false, {}, root);
+    }
+  }
+}
+
 TEST_P(LinkedConfigTest, InklingModelMaterializesNestedMmaProviders) {
   hrx::model::ModelDescriptor descriptor;
   std::string error;

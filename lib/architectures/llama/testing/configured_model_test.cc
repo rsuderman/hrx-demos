@@ -243,12 +243,36 @@ protected:
     EXPECT_EQ(publication_args.values[2], epoch_body->arg_ids[6]);
     const auto *model = Definition(view.module, "loomify.llama.model");
     ASSERT_TRUE(model && loom_command_def_isa(model));
-    const auto *body =
+    const auto *wrapper =
         loom_region_const_entry_block(loom_command_def_body(model));
-    ASSERT_EQ(body->arg_count, 7u);
+    ASSERT_EQ(wrapper->arg_count, 7u);
+    std::vector<const loom_op_t *> execution_calls;
+    for (const auto *op = wrapper->first_op; op; op = op->next_op)
+      if (loom_command_launch_isa(op))
+        execution_calls.push_back(op);
+    ASSERT_EQ(execution_calls.size(), 1u);
+    const auto *call = execution_calls.front();
+    EXPECT_EQ(Text(view.module,
+                   view.module->symbols
+                       .entries[loom_command_launch_callee(call).symbol_id]
+                       .name_id),
+              "loomify.llama.execute");
+    const auto execution_rows = loom_command_launch_specializations(call);
+    ASSERT_EQ(execution_rows.count, 1u);
+    const auto rows = Constant(view.module, execution_rows.values[0]);
+    EXPECT_GT(rows, 0);
+    EXPECT_LE(rows, 512);
+    const auto execution_args = loom_command_launch_bindings(call);
+    ASSERT_EQ(execution_args.count, 7u);
+    for (size_t j = 0; j < 7; ++j)
+      EXPECT_EQ(execution_args.values[j], wrapper->arg_ids[j]);
+    const auto *execute = Definition(view.module, "loomify.llama.execute");
+    ASSERT_TRUE(execute && loom_command_def_isa(execute));
+    const auto *body =
+        loom_region_const_entry_block(loom_command_def_body(execute));
+    ASSERT_EQ(body->arg_count, 8u);
     loom_value_id_t count_value = 0;
     size_t layer = 0;
-    int64_t rows = 0;
     for (const auto *op = body->first_op; op; op = op->next_op) {
       if (!loom_command_launch_isa(op))
         continue;
@@ -262,17 +286,12 @@ protected:
       EXPECT_EQ(Constant(view.module, specializations.values[0]),
                 int64_t(layer));
       EXPECT_EQ(Constant(view.module, specializations.values[1]), 0);
-      EXPECT_GT(Constant(view.module, specializations.values[2]), 0);
-      EXPECT_LE(Constant(view.module, specializations.values[2]), 512);
-      if (layer == 0)
-        rows = Constant(view.module, specializations.values[2]);
-      else
-        EXPECT_EQ(Constant(view.module, specializations.values[2]), rows);
+      EXPECT_EQ(specializations.values[2], body->arg_ids[0]);
       EXPECT_EQ(Constant(view.module, specializations.values[3]), 12);
       auto bindings = loom_command_launch_bindings(op);
       ASSERT_EQ(bindings.count, 6u);
       for (size_t j = 0; j < 5; ++j)
-        EXPECT_EQ(bindings.values[j], body->arg_ids[j]);
+        EXPECT_EQ(bindings.values[j], body->arg_ids[j + 1]);
       const auto *count_alloc =
           loom_value_def_op(loom_module_value(view.module, bindings.values[5]));
       ASSERT_TRUE(count_alloc && loom_buffer_alloca_isa(count_alloc));
