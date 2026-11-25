@@ -2,3 +2,12 @@
 //tools/...
 //build_tools/...
 //loom-pipeline/...
+
+//lib/programs/projection/testing/matrix:raw_f16_text_test
+//lib/programs/projection/testing/matrix:raw_f16_bc_test
+//lib/programs/projection/testing/matrix:raw_half_finite_text_test
+//lib/programs/projection/testing/matrix:raw_half_finite_bc_test
+//lib/programs/projection/testing/matrix:raw_half_codec_text_test
+//lib/programs/projection/testing/matrix:raw_half_codec_bc_test
+//lib/programs/projection/testing/matrix:raw_half_range_text_test
+//lib/programs/projection/testing/matrix:raw_half_range_bc_test

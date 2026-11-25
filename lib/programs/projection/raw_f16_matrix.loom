@@ -1,0 +1,58 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Explicit scaled-F16 candidate. The caller supplies a stable count in [0,C]
+// and allocates matrix_output_rows(C)*N F32 elements. Existing routes are unchanged.
+// Prepared packets must match prepare_scaled_f16: inactive half rows and both
+// factors are positive zero; active factors are the finite power-of-two pair.
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+template.decl @llm.projection.scaled_contract(%rows: index, %width: index, %columns: index, %bytes: index, %expected: index)
+
+kernel.decl @llm.projection.prepare_scaled_f16(%capacity$7: index, %padded$8: index, %width$9: index) launch(%capacity$10: index, %padded$11: index, %width$12: index, %origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+template.decl @llm.projection.raw_half_element_bytes(%tag: index) -> (index)
+
+kernel.decl @llm.platform.raw_scaled_f16_store(%tag$20: index, %rows$18: index, %width$19: index, %columns$20: index, %depth$21: index, %factor$22: index) launch(%tag$26: index, %rows$23: index, %width$24: index, %columns$25: index, %depth$26: index, %factor$27: index, %count: buffer, %prepared: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
+template.decl @llm.projection.raw_scaled_f16_prepared(%tag: index, %rows: index, %width: index, %columns: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %prepared: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.raw_scaled_f16_prepared> @llm_projection_raw_scaled_f16_prepared(%tag: index, %rows: index, %width: index, %columns: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %prepared: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%tag, 0, 30), range(%rows, 64, 512), multiple_of(%rows, 64), range(%width, 256, 32768), multiple_of(%width, 256), range(%columns, 64, 32768), multiple_of(%columns, 64), range(%depth, 1, 4), range(%factor, 1, 4)] {
+  %element_bytes = template.apply<@llm.projection.raw_half_element_bytes>(%tag) : (index) -> (index)
+  %elements = index.mul %width, %columns : index
+  %expected = index.mul %elements, %element_bytes : index
+  template.apply<@llm.projection.scaled_contract>(%rows, %width, %columns, %bytes, %expected) : (index, index, index, index, index)
+  kernel.launch @llm.platform.raw_scaled_f16_store[%tag, %rows, %width, %columns, %depth, %factor](%tag, %rows, %width, %columns, %depth, %factor, %count, %prepared, %scales, %weight, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.projection.raw_scaled_f16_matrix(%capacity: index, %width: index, %columns: index, %tag: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.raw_scaled_f16_matrix> @llm_projection_raw_scaled_f16_matrix(%capacity: index, %width: index, %columns: index, %tag: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%tag, 0, 30), range(%capacity, 17, 512), range(%width, 256, 32768), multiple_of(%width, 256), range(%columns, 64, 32768), multiple_of(%columns, 64), range(%depth, 1, 4), range(%factor, 1, 4)] {
+  %rows = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+  %two = index.constant 2 : offset
+  %eight = index.constant 8 : offset
+  %origin = index.constant 0 : offset
+  %elements = index.mul %rows, %width : index
+  %half_bytes = index.scale %elements, %two : index, offset -> offset
+  %scale_bytes = index.scale %rows, %eight : index, offset -> offset
+  %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %rows, %width](%capacity, %rows, %width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.raw_scaled_f16_prepared>(%tag, %rows, %width, %columns, %bytes, %depth, %factor, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+// Existing F16 candidate entrypoints retain their admission and ABI.
+template.decl @llm.projection.raw_f16_prepared(%tag: index, %rows: index, %width: index, %columns: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %prepared: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.raw_f16_prepared> @llm_projection_raw_f16_prepared(%tag: index, %rows: index, %width: index, %columns: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %prepared: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%tag, 1), range(%rows, 64, 512), multiple_of(%rows, 64), range(%width, 256, 32768), multiple_of(%width, 256), range(%columns, 64, 32768), multiple_of(%columns, 64), range(%depth, 1, 4), range(%factor, 1, 4)] {
+  template.apply<@llm.projection.raw_scaled_f16_prepared>(%tag, %rows, %width, %columns, %bytes, %depth, %factor, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.projection.raw_f16_matrix(%capacity: index, %width: index, %columns: index, %tag: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.raw_f16_matrix> @llm_projection_raw_f16_matrix(%capacity: index, %width: index, %columns: index, %tag: index, %bytes: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%tag, 1), range(%capacity, 17, 512), range(%width, 256, 32768), multiple_of(%width, 256), range(%columns, 64, 32768), multiple_of(%columns, 64), range(%depth, 1, 4), range(%factor, 1, 4)] {
+  template.apply<@llm.projection.raw_scaled_f16_matrix>(%capacity, %width, %columns, %tag, %bytes, %depth, %factor, %count, %input, %weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}

@@ -716,3 +716,119 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# The new policy is explicitly composed; current matrix_provider stays unchanged.
+genrule(
+    name = "raw_f16_fixtures",
+    testonly = True,
+    srcs = [
+        "raw_f16_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["raw_f16_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location raw_f16_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "raw_f16",
+    checks = [":raw_f16_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "raw_f16_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/platforms/amdgpu/gfx11/projection:raw_f16_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:raw_f16_matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+    ],
+)
+
+[loom_merge(
+    name = "raw_f16_module_" + form,
+    testonly = True,
+    srcs = [
+        ":raw_f16_provider_" + form,
+        ":raw_f16_fixtures",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "raw_f16_negative_fixtures",
+    testonly = True,
+    srcs = [
+        "raw_f16_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["raw_f16_negative_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location raw_f16_fixtures.py) $@ negatives",
+)
+
+[loom_merge(
+    name = "raw_f16_negative_module_" + form,
+    testonly = True,
+    srcs = [
+        ":raw_f16_provider_" + form,
+        ":raw_f16_negative_fixtures",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "raw_half_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        "raw_half_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["raw_half_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location raw_half_fixtures.py) $@ " + mode,
+) for mode in [
+    "finite",
+    "codec",
+    "range",
+    "negative",
+]]
+
+[loom_checks(
+    name = "raw_half_" + mode,
+    checks = [":raw_half_" + mode + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "raw_f16_provider",
+) for mode in [
+    "finite",
+    "codec",
+    "range",
+]]
+
+[loom_merge(
+    name = "raw_half_" + mode + "_module_" + form,
+    testonly = True,
+    srcs = [
+        ":raw_f16_provider_" + form,
+        ":raw_half_" + mode + "_fixtures",
+    ],
+    output_format = form,
+) for mode in [
+    "finite",
+    "codec",
+    "range",
+    "negative",
+] for form in [
+    "text",
+    "bc",
+]]

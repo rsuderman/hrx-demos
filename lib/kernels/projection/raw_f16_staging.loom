@@ -1,0 +1,72 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Raw storage adapters for F16 MMA operands.
+// F16 storage is an identity codec: no scale, bias or additional half rounding.
+// The shared provider measures row strides in complete K256 blocks.
+template.decl @ggml.qk.f16_block_bytes(%tag: index) -> (offset)
+
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@ggml.qk.f16_block_bytes> @ggml_raw_f16_block_bytes(%tag: index) -> (offset) where [eq(%tag, 1)] {
+  %bytes = index.constant 512 : offset
+  template.return %bytes : offset
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_raw_f16_values16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 1)] {
+  %two = index.constant 2 : offset
+  %column_bytes = index.scale %column, %two : index, offset -> offset
+  %origin = index.add %row_origin, %column_bytes : offset
+  %view = buffer.view %weight[%origin] : buffer -> view<16xf16>
+  %values = vector.load %view[0] : view<16xf16> -> vector<16xf16>
+  template.return %values : vector<16xf16>
+}
+
+// Storage admission belongs to the explicit raw operation, not to a tag range.
+template.decl @llm.projection.raw_half_element_bytes(%tag: index) -> (index)
+
+template.def<@llm.projection.raw_half_element_bytes> @raw_half_f16_bytes(%tag: index) -> (index) where [eq(%tag, 1)] {
+  %bytes = index.constant 2 : index
+  template.return %bytes : index
+}
+
+template.def<@llm.projection.raw_half_element_bytes> @raw_half_bf16_bytes(%tag: index) -> (index) where [eq(%tag, 30)] {
+  %bytes = index.constant 2 : index
+  template.return %bytes : index
+}
+
+template.def<@llm.projection.raw_half_element_bytes> @raw_half_f32_bytes(%tag: index) -> (index) where [eq(%tag, 0)] {
+  %bytes = index.constant 4 : index
+  template.return %bytes : index
+}
+
+template.def<@ggml.qk.f16_block_bytes> @ggml_raw_bf16_block_bytes(%tag: index) -> (offset) where [eq(%tag, 30)] {
+  %bytes = index.constant 512 : offset
+  template.return %bytes : offset
+}
+
+template.def<@ggml.qk.f16_block_bytes> @ggml_raw_f32_block_bytes(%tag: index) -> (offset) where [eq(%tag, 0)] {
+  %bytes = index.constant 1024 : offset
+  template.return %bytes : offset
+}
+
+// BF16 storage widens exactly before its sole narrowing to the MMA operand.
+template.def<@ggml.qk.f16_fma16> device @ggml_raw_bf16_values16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 30)] {
+  %two = index.constant 2 : offset
+  %column_bytes = index.scale %column, %two : index, offset -> offset
+  %origin = index.add %row_origin, %column_bytes : offset
+  %view = buffer.view %weight[%origin] : buffer -> view<16xbf16>
+  %stored = vector.load %view[0] : view<16xbf16> -> vector<16xbf16>
+  %wide = vector.extf %stored : vector<16xbf16> to vector<16xf32>
+  %half = vector.fptrunc %wide : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_raw_f32_values16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 0)] {
+  %four = index.constant 4 : offset
+  %column_bytes = index.scale %column, %four : index, offset -> offset
+  %origin = index.add %row_origin, %column_bytes : offset
+  %view = buffer.view %weight[%origin] : buffer -> view<16xf32>
+  %stored = vector.load %view[0] : view<16xf32> -> vector<16xf32>
+  %half = vector.fptrunc %stored : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}

@@ -58,3 +58,9 @@ loom_merge(
     name = "q8_implementation",
     srcs = [":q8_sources"],
 )
+
+# Explicit raw policy consumers compose this alongside the shared sources.
+filegroup(
+    name = "raw_f16_sources",
+    srcs = ["raw_f16.loom"],
+)

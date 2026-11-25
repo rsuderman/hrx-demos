@@ -97,3 +97,12 @@ filegroup(
     "bc",
     "text",
 ]]
+
+# Opt-in raw F16 policy; never included in current model/default selectors.
+filegroup(
+    name = "raw_f16_matrix_sources",
+    srcs = [
+        "raw_f16_matrix.loom",
+        "//lib/kernels/projection:raw_f16_staging.loom",
+    ],
+)
