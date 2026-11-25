@@ -898,3 +898,30 @@ filegroup(
     ],
     visibility = ["//lib/programs/ffn/testing:__pkg__"],
 )
+
+# Reusable Q5_0 staging is checked independently of any matrix schedule/model.
+genrule(
+    name = "q5_0_half_fixtures",
+    testonly = True,
+    srcs = [
+        "q5_0_half_fixtures.py",
+        "canonical_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["q5_0_half_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location q5_0_half_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "q5_0_half",
+    checks = [":q5_0_half_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "q5_0_half_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/kernels/projection:block32_sources",
+        "//lib/kernels/projection:q5_0_values.loom",
+        "//lib/kernels/projection:q5_0_f16_staging.loom",
+    ],
+)

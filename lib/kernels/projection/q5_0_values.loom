@@ -1,0 +1,28 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// A caller-owned row contains complete Q5_0 blocks. Column is 16-aligned;
+// physical addressing and signed centering stay in the shared block32 codec.
+template.decl @ggml.block32.word(%tag: index, %weight: buffer, %row_origin: offset, %block: index, %word: index) -> (vector<4xi8>, f32, f32)
+
+func.def public inline @ggml.q5_0.codes16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xi8>, f16) {
+  %tag = index.constant 6 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %thirty_two = index.constant 32 : index
+  %block = index.div %column, %thirty_two : index
+  %within = index.rem %column, %thirty_two : index
+  %word0 = index.div %within, %four : index
+  %word1 = index.add %word0, %one : index
+  %word2 = index.add %word1, %one : index
+  %word3 = index.add %word2, %one : index
+  %codes0, %scale32, %unused0 = template.apply<@ggml.block32.word>(%tag, %weight, %row_origin, %block, %word0) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %codes1, %unused1, %unused2 = template.apply<@ggml.block32.word>(%tag, %weight, %row_origin, %block, %word1) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %codes2, %unused3, %unused4 = template.apply<@ggml.block32.word>(%tag, %weight, %row_origin, %block, %word2) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %codes3, %unused5, %unused6 = template.apply<@ggml.block32.word>(%tag, %weight, %row_origin, %block, %word3) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %lo = vector.concat<0> %codes0, %codes1 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %hi = vector.concat<0> %codes2, %codes3 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %codes = vector.concat<0> %lo, %hi : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+  // The decoder only extends the stored half; finite metadata roundtrips exactly.
+  %scale = scalar.fptrunc %scale32 : f32 to f16
+  func.return %codes, %scale : vector<16xi8>, f16
+}

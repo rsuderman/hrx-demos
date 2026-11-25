@@ -1,0 +1,20 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Codes -16..15 are exactly representable in half. Multiply once in half,
+// matching F32 dequantization followed by a final half rounding for finite d.
+func.decl @ggml.q5_0.codes16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xi8>, f16)
+
+func.def public inline @ggml.q5_0.f16_values16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) {
+  %codes, %scale = func.call @ggml.q5_0.codes16(%weight, %row_origin, %column) : (buffer, offset, index) -> (vector<16xi8>, f16)
+  %float_codes = vector.sitofp %codes : vector<16xi8> to vector<16xf16>
+  %scales = vector.splat %scale : vector<16xf16>
+  %half_values = vector.mulf %float_codes, %scales : vector<16xf16>
+  func.return %half_values : vector<16xf16>
+}
+
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_q5_0_f16_fragment(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 6)] {
+  %fragment = func.call @ggml.q5_0.f16_values16(%weight, %row_origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+  template.return %fragment : vector<16xf16>
+}
