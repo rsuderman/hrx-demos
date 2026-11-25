@@ -231,6 +231,68 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(Field(result, "add_generation_prompt"), "true");
 }
 
+TEST_P(InputEnvironmentTest, RetainsFirstKeyOrderAndFoldsDecodedDuplicates) {
+  Prepare(0, false, false, R"({"g":1,"g":2})", "[]");
+  const auto result = Render(
+      R"({"messages":[],"x":1,"\u0078":2,"enable_thinking":false,"model_options":{"x":3,"z":4,"enable_thinking":true},"tools":null})");
+  EXPECT_EQ(
+      result,
+      R"({"add_generation_prompt":true,"x":3,"enable_thinking":false,"model_options":{"x":3,"z":4,"enable_thinking":true},"z":4,"messages":[],"tools":null,"g":2})");
+  RecordProperty("ordered_result", result);
+}
+
+TEST_P(InputEnvironmentTest, GlobalsAndCompletionRetainTheirFinalPrecedence) {
+  for (int operation : {0, 1}) {
+    Prepare(
+        operation, false, false,
+        R"({"messages":null,"tools":false,"add_generation_prompt":"global","g":1,"g":2})",
+        "[]");
+    const auto result =
+        Render(R"({"messages":[],"tools":[],"ordinary":-0.00e+09})");
+    const std::string flag = operation ? "false" : "\"global\"";
+    EXPECT_EQ(
+        result,
+        "{\"add_generation_prompt\":" + flag +
+            R"(,"ordinary":-0.00e+09,"messages":null,"tools":false,"g":2})");
+    RecordProperty(operation ? "completed_result" : "live_result", result);
+  }
+}
+
+TEST_P(InputEnvironmentTest, SpecialFieldsKeepLastLookupAndMergeOrder) {
+  Prepare(0, false, false, "{}", "[]");
+  EXPECT_EQ(
+      Render(
+          R"({"messages":null,"messages":[{"role":"user","content":"last"}],"model_options":{"x":"old"},"model_options":{"x":"new","enable_thinking":true,"add_generation_prompt":true},"enable_thinking":true,"enable_thinking":false,"add_generation_prompt":true,"add_generation_prompt":false,"tools":[1],"tools":null})"),
+      R"({"add_generation_prompt":true,"model_options":{"x":"new","enable_thinking":true,"add_generation_prompt":true},"enable_thinking":false,"x":"new","messages":[{"role":"user","content":"last"}],"tools":null})");
+}
+
+TEST_P(InputEnvironmentTest, OverwrittenBindingsStillFailInOriginalOrder) {
+  Prepare(0, false, false, "{}", R"(["first","second"])");
+  const std::vector<std::pair<std::string_view, std::string_view>> cases = {
+      {R"({"messages":[],"first":0,"first":1,"second":2,"model_options":{"first":3}})",
+       "request binding cannot override: first"},
+      {R"({"messages":[],"model_options":{"first":0,"first":1,"second":2}})",
+       "request binding cannot override: first"},
+      {R"({"messages":[],"model_options":{"second":0},"first":1})",
+       "request binding cannot override: first"},
+      {R"({"messages":{},"first":0})",
+       "invalid source-driven request bindings"},
+      {R"({"messages":[],"first":0,"model_options":null})",
+       "invalid source-driven request bindings"},
+  };
+  for (const auto &[request, expected] : cases) {
+    std::string output = "preserved", error;
+    EXPECT_FALSE(prepared_->Render(request, &output, &error));
+    EXPECT_EQ(output, "preserved");
+    EXPECT_NE(error.find(expected), std::string::npos) << error;
+    if (expected == "invalid source-driven request bindings")
+      EXPECT_EQ(error.find("request binding cannot override:"),
+                std::string::npos);
+  }
+  EXPECT_EQ(Render(R"({"messages":[],"ordinary":7})"),
+            R"({"add_generation_prompt":true,"ordinary":7,"messages":[]})");
+}
+
 TEST_P(InputEnvironmentTest, DistinguishesMissingNullFalseAndEmptyTools) {
   Prepare();
   auto result = Render(R"({"messages":[]})");
@@ -326,6 +388,40 @@ TEST_P(InputEnvironmentTest, AppliesActualAdaptationsAfterTheImmutableBase) {
   EXPECT_EQ(
       request,
       R"({"messages":[{"role":"user","content":"raw"}],"tools":[{"original":true}],"model_options":{"custom":false}})");
+}
+
+TEST_P(InputEnvironmentTest, AdaptationFoldsKeysAndKeepsRawToolsReplacement) {
+  for (const std::string tools :
+       {"null", "\"\\u00e9\"", " { \"x\": 1.00 } ", "not-json"}) {
+    for (bool present : {false, true}) {
+      auto program = Program(0, false, false, "{}", "[]");
+      program.source = "global.rodata.def @test.tools = bytes(\"" + Hex(tools) +
+                       "\")\n" + R"(
+func.decl @text.request_apply_adaptation(%base: buffer, %messages: buffer, %tools: buffer, %present: i1) -> (buffer)
+func.def public @test.request_environment(%request: buffer) -> (buffer) {
+  %messages = buffer.constant utf8("[]") : buffer
+  %tools = global.load @test.tools : buffer
+  %present = scalar.constant )" +
+                       std::string(present ? "true" : "false") + R"( : i1
+  %result = func.call @text.request_apply_adaptation(%request, %messages, %tools, %present) : (buffer, buffer, buffer, i1) -> (buffer)
+  func.return %result : buffer
+}
+)";
+      const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                         Required("TEST_WORKSPACE"))
+                            .string();
+      std::string error;
+      ASSERT_TRUE(PreparedTemplate::Prepare(program, root,
+                                            Required("TEST_TMPDIR"), GetParam(),
+                                            &prepared_, &error))
+          << error;
+      const auto result = Render(
+          R"({"tools":[0],"a":1,"messages":[0],"\u0061":2,"b":"\u00e9"})");
+      const auto expected = std::string(R"({"a":2,"b":"é","messages":[])") +
+                            (present ? ",\"tools\":" + tools : "") + "}";
+      EXPECT_EQ(result, expected);
+    }
+  }
 }
 
 TEST_P(InputEnvironmentTest, RejectsMalformedNativeShapesAndRecovers) {

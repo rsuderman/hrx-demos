@@ -22,6 +22,8 @@ func.decl @text.join8(%a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer
 
 func.decl @text.input_member(%source: buffer, %members: buffer, %count: i64, %ordinal: i64) -> (buffer, buffer, i64)
 
+func.decl @text.append(%output: buffer, %position: offset, %text: buffer) -> (offset)
+
 func.decl @text.input_set_member(%object: buffer, %key: buffer, %value: buffer) -> (buffer)
 
 func.decl @text.input_project_message(%message: buffer) -> (buffer)
@@ -92,9 +94,144 @@ func.def @request_env.protected(%name: buffer, %globals: buffer, %names: buffer)
   func.return %result : i1
 }
 
+// Invocation-local native member records point into one immutable backing buffer.
+// Replacement keeps the original key position and changes only its value span.
+func.def @request_env.plan_set(%storage: buffer, %plan: buffer, %capacity: index, %used: index, %key_begin: i64, %key_length: i64, %value_begin: i64, %value_length: i64, %kind: i64) -> (index) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %rows = buffer.view %plan[%origin] : buffer -> view<[%capacity]x5xi64>
+  %name = func.call @text.decode(%storage, %key_begin, %key_length) : (buffer, i64, i64) -> (buffer)
+  %slot = scf.for %i = [%zero to %used step %one](%prior = %used : index) -> (index) {
+    %at = index.assume %i [range(%i, 0, %capacity), lt(%i, %capacity)] : index
+    %begin = view.load %rows[%at, 0] : view<[%capacity]x5xi64> -> i64
+    %length = view.load %rows[%at, 1] : view<[%capacity]x5xi64> -> i64
+    %key = func.call @text.decode(%storage, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    %equal = func.call @text.equal(%key, %name) : (buffer, buffer) -> (i1)
+    %next = scf.select %equal, %i, %prior : index
+    scf.yield %next : index
+  }
+  %at = index.assume %slot [range(%slot, 0, %capacity), lt(%slot, %capacity)] : index
+  %new = index.cmp eq, %slot, %used : index
+  scf.if %new {
+    view.store %key_begin, %rows[%at, 0] : i64, view<[%capacity]x5xi64>
+    view.store %key_length, %rows[%at, 1] : i64, view<[%capacity]x5xi64>
+  }
+  view.store %value_begin, %rows[%at, 2] : i64, view<[%capacity]x5xi64>
+  view.store %value_length, %rows[%at, 3] : i64, view<[%capacity]x5xi64>
+  view.store %kind, %rows[%at, 4] : i64, view<[%capacity]x5xi64>
+  %incremented = index.add %used, %one : index
+  %result = scf.select %new, %incremented, %used : index
+  func.return %result : index
+}
+
+func.def @request_env.plan_member(%storage: buffer, %records: buffer, %count_value: i64, %ordinal: i64, %source_origin: i64, %plan: buffer, %capacity: index, %used: index) -> (index) {
+  %bounded_count = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
+  %bounded_ordinal = scalar.assume %ordinal [range(%ordinal, 0, 2147483647)] : i64
+  %count = index.cast %bounded_count : i64 to index
+  %ordinal0 = index.cast %bounded_ordinal : i64 to index
+  %at = index.assume %ordinal0 [lt(%ordinal0, %count)] : index
+  %origin = index.constant 0 : offset
+  %rows = buffer.view %records[%origin] : buffer -> view<[%count]x5xi64>
+  %kb = view.load %rows[%at, 0] : view<[%count]x5xi64> -> i64
+  %kl = view.load %rows[%at, 1] : view<[%count]x5xi64> -> i64
+  %vb = view.load %rows[%at, 2] : view<[%count]x5xi64> -> i64
+  %vl = view.load %rows[%at, 3] : view<[%count]x5xi64> -> i64
+  %kind = view.load %rows[%at, 4] : view<[%count]x5xi64> -> i64
+  %key_begin = scalar.addi %source_origin, %kb : i64
+  %value_begin = scalar.addi %source_origin, %vb : i64
+  %result = func.call @request_env.plan_set(%storage, %plan, %capacity, %used, %key_begin, %kl, %value_begin, %vl, %kind) : (buffer, buffer, index, index, i64, i64, i64, i64, i64) -> (index)
+  func.return %result : index
+}
+
+// Retain the existing last-match lookup semantics for selected history/controls.
+func.def @request_env.plan_named(%request: buffer, %records: buffer, %count_value: i64, %name: buffer, %storage: buffer, %plan: buffer, %capacity: index, %used: index) -> (index) {
+  %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
+  %count = index.cast %bounded : i64 to index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero64 = scalar.constant 0 : i64
+  %result = scf.for %i = [%zero to %count step %one](%prior = %used : index) -> (index) {
+    %ordinal = index.cast %i : index to i64
+    %key, %value, %kind = func.call @text.input_member(%request, %records, %count_value, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
+    %matches = func.call @text.equal(%key, %name) : (buffer, buffer) -> (i1)
+    %next = scf.if %matches -> (index) {
+      %updated = func.call @request_env.plan_member(%storage, %records, %count_value, %ordinal, %zero64, %plan, %capacity, %prior) : (buffer, buffer, i64, i64, i64, buffer, index, index) -> (index)
+      scf.yield %updated : index
+    } else {
+      scf.yield %prior : index
+    }
+    scf.yield %next : index
+  }
+  func.return %result : index
+}
+
+func.def @request_env.plan_piece(%storage: buffer, %plan: buffer, %capacity: index, %ordinal: index) -> (buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %at = index.assume %ordinal [range(%ordinal, 0, %capacity), lt(%ordinal, %capacity)] : index
+  %rows = buffer.view %plan[%origin] : buffer -> view<[%capacity]x5xi64>
+  %kb = view.load %rows[%at, 0] : view<[%capacity]x5xi64> -> i64
+  %kl = view.load %rows[%at, 1] : view<[%capacity]x5xi64> -> i64
+  %vb = view.load %rows[%at, 2] : view<[%capacity]x5xi64> -> i64
+  %vl = view.load %rows[%at, 3] : view<[%capacity]x5xi64> -> i64
+  %kind = view.load %rows[%at, 4] : view<[%capacity]x5xi64> -> i64
+  %decoded_key = func.call @text.decode(%storage, %kb, %kl) : (buffer, i64, i64) -> (buffer)
+  %key = func.call @text.json_quote(%decoded_key) : (buffer) -> (buffer)
+  %zero64 = scalar.constant 0 : i64
+  %string = scalar.cmpi eq, %kind, %zero64 : i64
+  %value = scf.if %string -> (buffer) {
+    %decoded = func.call @text.decode(%storage, %vb, %vl) : (buffer, i64, i64) -> (buffer)
+    %quoted = func.call @text.json_quote(%decoded) : (buffer) -> (buffer)
+    scf.yield %quoted : buffer
+  } else {
+    %raw = func.call @text.range(%storage, %vb, %vl) : (buffer, i64, i64) -> (buffer)
+    scf.yield %raw : buffer
+  }
+  func.return %key, %value : buffer, buffer
+}
+
+// Normalize individual selected members twice; never rebuild or parse the body.
+func.def @request_env.plan_finish(%storage: buffer, %plan: buffer, %capacity: index, %used: index) -> (buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero_offset = index.constant 0 : offset
+  %one_offset = index.constant 1 : offset
+  %two_offset = index.constant 2 : offset
+  %size = scf.for %i = [%zero to %used step %one](%prior = %two_offset : offset) -> (offset) {
+    %key, %value = func.call @request_env.plan_piece(%storage, %plan, %capacity, %i) : (buffer, buffer, index, index) -> (buffer, buffer)
+    %key_size = buffer.length %key
+    %value_size = buffer.length %value
+    %first = index.cmp eq, %i, %zero : index
+    %punctuation = scf.select %first, %one_offset, %two_offset : offset
+    %a = index.add %prior, %key_size : offset
+    %b = index.add %a, %value_size : offset
+    %next = index.add %b, %punctuation : offset
+    scf.yield %next : offset
+  }
+  %output = buffer.alloca<private> align(1) %size : buffer
+  %open = buffer.constant utf8("{") : buffer
+  %close = buffer.constant utf8("}") : buffer
+  %colon = buffer.constant utf8(":") : buffer
+  %comma = buffer.constant utf8(",") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %start = func.call @text.append(%output, %zero_offset, %open) : (buffer, offset, buffer) -> (offset)
+  %end = scf.for %i = [%zero to %used step %one](%prior = %start : offset) -> (offset) {
+    %key, %value = func.call @request_env.plan_piece(%storage, %plan, %capacity, %i) : (buffer, buffer, index, index) -> (buffer, buffer)
+    %first = index.cmp eq, %i, %zero : index
+    %separator = scf.select %first, %empty, %comma : buffer
+    %a = func.call @text.append(%output, %prior, %separator) : (buffer, offset, buffer) -> (offset)
+    %b = func.call @text.append(%output, %a, %key) : (buffer, offset, buffer) -> (offset)
+    %c = func.call @text.append(%output, %b, %colon) : (buffer, offset, buffer) -> (offset)
+    %next = func.call @text.append(%output, %c, %value) : (buffer, offset, buffer) -> (offset)
+    scf.yield %next : offset
+  }
+  %complete = func.call @text.append(%output, %end, %close) : (buffer, offset, buffer) -> (offset)
+  func.return %output : buffer
+}
+
 // The option layer cannot replace history or its own raw envelope. Top-level
 // history fields are legitimate inputs and are installed authoritatively later.
-func.def inline @request_env.kwargs(%source: buffer, %initial: buffer, %globals: buffer, %protected_names: buffer, %options: i1) -> (buffer) {
+func.def inline @request_env.kwargs(%source: buffer, %storage: buffer, %source_origin: i64, %plan: buffer, %capacity: index, %used: index, %globals: buffer, %protected_names: buffer, %options: i1) -> (index) {
   %records, %type, %count_value = func.call @members(%source) : (buffer) -> (buffer, i32, i64)
   %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
   %count = index.cast %bounded : i64 to index
@@ -104,7 +241,7 @@ func.def inline @request_env.kwargs(%source: buffer, %initial: buffer, %globals:
   %tools = buffer.constant utf8("tools") : buffer
   %model_options = buffer.constant utf8("model_options") : buffer
   %false = scalar.constant false : i1
-  %result = scf.for %i = [%zero to %count step %one](%prior = %initial : buffer) -> (buffer) {
+  %result = scf.for %i = [%zero to %count step %one](%prior = %used : index) -> (index) {
     %ordinal = index.cast %i : index to i64
     %name, %value, %kind = func.call @text.input_member(%source, %records, %count_value, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
     %is_messages = func.call @text.equal(%name, %messages) : (buffer, buffer) -> (i1)
@@ -124,15 +261,15 @@ func.def inline @request_env.kwargs(%source: buffer, %initial: buffer, %globals:
       scf.yield %valid : i1
     }
     func.call @request_env.check_binding(%allowed, %name) : (i1, buffer)
-    %next = scf.if %history -> (buffer) {
-      scf.yield %prior : buffer
+    %next = scf.if %history -> (index) {
+      scf.yield %prior : index
     } else {
-      %updated = func.call @text.input_set_member(%prior, %name, %value) : (buffer, buffer, buffer) -> (buffer)
-      scf.yield %updated : buffer
+      %updated = func.call @request_env.plan_member(%storage, %records, %count_value, %ordinal, %source_origin, %plan, %capacity, %prior) : (buffer, buffer, i64, i64, i64, buffer, index, index) -> (index)
+      scf.yield %updated : index
     }
-    scf.yield %next : buffer
+    scf.yield %next : index
   }
-  func.return %result : buffer
+  func.return %result : index
 }
 
 // operation is LIVE=0 or COMPLETED=1. protected_names is the actual compiler
@@ -172,47 +309,76 @@ func.def public @text.request_base_environment(%request: buffer, %globals: buffe
   } else {
     scf.yield %object : buffer
   }
-  %generation_key = buffer.constant utf8("add_generation_prompt") : buffer
-  %true_json = buffer.constant utf8("true") : buffer
-  %initial = func.call @text.input_set_member(%object, %generation_key, %true_json) : (buffer, buffer, buffer) -> (buffer)
-  %false = scalar.constant false : i1
-  %true = scalar.constant true : i1
-  %raw_kwargs = func.call @request_env.kwargs(%request, %initial, %globals, %protected_names, %false) : (buffer, buffer, buffer, buffer, i1) -> (buffer)
-  %option_kwargs = func.call @request_env.kwargs(%options, %raw_kwargs, %globals, %protected_names, %true) : (buffer, buffer, buffer, buffer, i1) -> (buffer)
-  %thinking_key = buffer.constant utf8("enable_thinking") : buffer
-  %thinking, %thinking_kind, %has_thinking = func.call @request_env.member_json(%request, %thinking_key) : (buffer, buffer) -> (buffer, i64, i1)
-  %kwargs = scf.if %has_thinking -> (buffer) {
-    %updated = func.call @text.input_set_member(%option_kwargs, %thinking_key, %thinking) : (buffer, buffer, buffer) -> (buffer)
-    scf.yield %updated : buffer
-  } else {
-    scf.yield %option_kwargs : buffer
-  }
-  %with_messages = func.call @text.input_set_member(%kwargs, %messages_key, %messages) : (buffer, buffer, buffer) -> (buffer)
-  %tools_key = buffer.constant utf8("tools") : buffer
-  %tools, %tools_kind, %has_tools = func.call @request_env.member_json(%request, %tools_key) : (buffer, buffer) -> (buffer, i64, i1)
-  %with_history = scf.if %has_tools -> (buffer) {
-    %updated = func.call @text.input_set_member(%with_messages, %tools_key, %tools) : (buffer, buffer, buffer) -> (buffer)
-    scf.yield %updated : buffer
-  } else {
-    scf.yield %with_messages : buffer
-  }
+  %options_records, %options_type, %options_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %request_bounded = scalar.assume %request_count [range(%request_count, 0, 2147483647)] : i64
+  %options_bounded = scalar.assume %options_count [range(%options_count, 0, 2147483647)] : i64
   %global_bounded = scalar.assume %global_count_value [range(%global_count_value, 0, 2147483647)] : i64
-  %global_count = index.cast %global_bounded : i64 to index
+  %three = scalar.constant 3 : i64
+  %a = scalar.addi %request_bounded, %options_bounded : i64
+  %b = scalar.addi %a, %global_bounded : i64
+  %capacity0 = scalar.addi %b, %three : i64
+  %bounded_capacity = scalar.assume %capacity0 [range(%capacity0, 3, 6442450944)] : i64
+  %capacity = index.cast %bounded_capacity : i64 to index
+  %capacity_offset = index.cast %bounded_capacity : i64 to offset
+  %forty = index.constant 40 : offset
+  %table_bytes = index.scale %capacity, %forty : index, offset -> offset
+  %plan = buffer.alloca<private> align(8) %table_bytes : buffer
+  %defaults = buffer.constant utf8("add_generation_prompttruefalse") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %storage = func.call @text.join8(%request, %options, %globals, %defaults, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %request_size = buffer.length %request
+  %options_size = buffer.length %options
+  %globals_size = buffer.length %globals
+  %globals_offset = index.add %request_size, %options_size : offset
+  %defaults_offset = index.add %globals_offset, %globals_size : offset
+  %options_origin = index.cast %request_size : offset to i64
+  %globals_origin = index.cast %globals_offset : offset to i64
+  %defaults_origin = index.cast %defaults_offset : offset to i64
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %environment = scf.for %i = [%zero to %global_count step %one](%prior = %with_history : buffer) -> (buffer) {
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %key_length = scalar.constant 21 : i64
+  %true_length = scalar.constant 4 : i64
+  %false_length = scalar.constant 5 : i64
+  %true_begin = scalar.addi %defaults_origin, %key_length : i64
+  %false_begin = scalar.addi %true_begin, %true_length : i64
+  %initial = func.call @request_env.plan_set(%storage, %plan, %capacity, %zero, %defaults_origin, %key_length, %true_begin, %true_length, %one64) : (buffer, buffer, index, index, i64, i64, i64, i64, i64) -> (index)
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %raw_kwargs = func.call @request_env.kwargs(%request, %storage, %zero64, %plan, %capacity, %initial, %globals, %protected_names, %false) : (buffer, buffer, i64, buffer, index, index, buffer, buffer, i1) -> (index)
+  %option_kwargs = func.call @request_env.kwargs(%options, %storage, %options_origin, %plan, %capacity, %raw_kwargs, %globals, %protected_names, %true) : (buffer, buffer, i64, buffer, index, index, buffer, buffer, i1) -> (index)
+  %thinking_key = buffer.constant utf8("enable_thinking") : buffer
+  %thinking, %thinking_kind, %has_thinking = func.call @request_env.member_json(%request, %thinking_key) : (buffer, buffer) -> (buffer, i64, i1)
+  %kwargs = scf.if %has_thinking -> (index) {
+    %updated = func.call @request_env.plan_named(%request, %request_records, %request_count, %thinking_key, %storage, %plan, %capacity, %option_kwargs) : (buffer, buffer, i64, buffer, buffer, buffer, index, index) -> (index)
+    scf.yield %updated : index
+  } else {
+    scf.yield %option_kwargs : index
+  }
+  %with_messages = func.call @request_env.plan_named(%request, %request_records, %request_count, %messages_key, %storage, %plan, %capacity, %kwargs) : (buffer, buffer, i64, buffer, buffer, buffer, index, index) -> (index)
+  %tools_key = buffer.constant utf8("tools") : buffer
+  %tools, %tools_kind, %has_tools = func.call @request_env.member_json(%request, %tools_key) : (buffer, buffer) -> (buffer, i64, i1)
+  %with_history = scf.if %has_tools -> (index) {
+    %updated = func.call @request_env.plan_named(%request, %request_records, %request_count, %tools_key, %storage, %plan, %capacity, %with_messages) : (buffer, buffer, i64, buffer, buffer, buffer, index, index) -> (index)
+    scf.yield %updated : index
+  } else {
+    scf.yield %with_messages : index
+  }
+  %global_count = index.cast %global_bounded : i64 to index
+  %environment = scf.for %i = [%zero to %global_count step %one](%prior = %with_history : index) -> (index) {
     %ordinal = index.cast %i : index to i64
     %name, %value, %kind = func.call @text.input_member(%globals, %global_records, %global_count_value, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
-    %updated = func.call @text.input_set_member(%prior, %name, %value) : (buffer, buffer, buffer) -> (buffer)
-    scf.yield %updated : buffer
+    %updated = func.call @request_env.plan_member(%storage, %global_records, %global_count_value, %ordinal, %globals_origin, %plan, %capacity, %prior) : (buffer, buffer, i64, i64, i64, buffer, index, index) -> (index)
+    scf.yield %updated : index
   }
-  %result = scf.if %completed -> (buffer) {
-    %false_json = buffer.constant utf8("false") : buffer
-    %updated = func.call @text.input_set_member(%environment, %generation_key, %false_json) : (buffer, buffer, buffer) -> (buffer)
-    scf.yield %updated : buffer
+  %result_count = scf.if %completed -> (index) {
+    %updated = func.call @request_env.plan_set(%storage, %plan, %capacity, %environment, %defaults_origin, %key_length, %false_begin, %false_length, %one64) : (buffer, buffer, index, index, i64, i64, i64, i64, i64) -> (index)
+    scf.yield %updated : index
   } else {
-    scf.yield %environment : buffer
+    scf.yield %environment : index
   }
+  %result = func.call @request_env.plan_finish(%storage, %plan, %capacity, %result_count) : (buffer, buffer, index, index) -> (buffer)
   func.return %result : buffer
 }
 
@@ -229,32 +395,59 @@ func.def public inline @text.request_apply_adaptation(%base: buffer, %messages: 
   func.call @request_env.check(%valid) : (i1)
   %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
   %count = index.cast %bounded : i64 to index
+  %two64 = scalar.constant 2 : i64
+  %capacity64 = scalar.addi %bounded, %two64 : i64
+  %bounded_capacity = scalar.assume %capacity64 [range(%capacity64, 2, 2147483649)] : i64
+  %capacity = index.cast %bounded_capacity : i64 to index
+  %capacity_offset = index.cast %bounded_capacity : i64 to offset
+  %forty = index.constant 40 : offset
+  %bytes = index.scale %capacity, %forty : index, offset -> offset
+  %plan = buffer.alloca<private> align(8) %bytes : buffer
+  %names = buffer.constant utf8("messagestools") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %storage = func.call @text.join8(%base, %names, %messages, %tools, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %base_size = buffer.length %base
+  %names_size = buffer.length %names
+  %messages_size = buffer.length %messages
+  %tools_size = buffer.length %tools
+  %messages_offset = index.add %base_size, %names_size : offset
+  %tools_offset = index.add %messages_offset, %messages_size : offset
+  %names_begin = index.cast %base_size : offset to i64
+  %messages_begin = index.cast %messages_offset : offset to i64
+  %tools_begin = index.cast %tools_offset : offset to i64
+  %messages_length = index.cast %messages_size : offset to i64
+  %tools_length = index.cast %tools_size : offset to i64
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %eight64 = scalar.constant 8 : i64
+  %five64 = scalar.constant 5 : i64
+  %tools_key_begin = scalar.addi %names_begin, %eight64 : i64
   %messages_key = buffer.constant utf8("messages") : buffer
   %tools_key = buffer.constant utf8("tools") : buffer
-  %object = buffer.constant utf8("{}") : buffer
-  %without_history = scf.for %i = [%zero to %count step %one](%prior = %object : buffer) -> (buffer) {
+  %without_history = scf.for %i = [%zero to %count step %one](%prior = %zero : index) -> (index) {
     %ordinal = index.cast %i : index to i64
     %name, %value, %kind = func.call @text.input_member(%base, %records, %count_value, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
     %is_messages = func.call @text.equal(%name, %messages_key) : (buffer, buffer) -> (i1)
     %is_tools = func.call @text.equal(%name, %tools_key) : (buffer, buffer) -> (i1)
     %history = scalar.ori %is_messages, %is_tools : i1
-    %next = scf.if %history -> (buffer) {
-      scf.yield %prior : buffer
+    %next = scf.if %history -> (index) {
+      scf.yield %prior : index
     } else {
-      %updated = func.call @text.input_set_member(%prior, %name, %value) : (buffer, buffer, buffer) -> (buffer)
-      scf.yield %updated : buffer
+      %updated = func.call @request_env.plan_member(%storage, %records, %count_value, %ordinal, %zero64, %plan, %capacity, %prior) : (buffer, buffer, i64, i64, i64, buffer, index, index) -> (index)
+      scf.yield %updated : index
     }
-    scf.yield %next : buffer
+    scf.yield %next : index
   }
-  %with_messages = func.call @text.input_set_member(%without_history, %messages_key, %messages) : (buffer, buffer, buffer) -> (buffer)
-  %result = scf.if %has_tools -> (buffer) {
-    %updated = func.call @text.input_set_member(%with_messages, %tools_key, %tools) : (buffer, buffer, buffer) -> (buffer)
-    scf.yield %updated : buffer
+  %with_messages = func.call @request_env.plan_set(%storage, %plan, %capacity, %without_history, %names_begin, %eight64, %messages_begin, %messages_length, %one64) : (buffer, buffer, index, index, i64, i64, i64, i64, i64) -> (index)
+  %result_count = scf.if %has_tools -> (index) {
+    %updated = func.call @request_env.plan_set(%storage, %plan, %capacity, %with_messages, %tools_key_begin, %five64, %tools_begin, %tools_length, %one64) : (buffer, buffer, index, index, i64, i64, i64, i64, i64) -> (index)
+    scf.yield %updated : index
   } else {
-    scf.yield %with_messages : buffer
+    scf.yield %with_messages : index
   }
+  %result = func.call @request_env.plan_finish(%storage, %plan, %capacity, %result_count) : (buffer, buffer, index, index) -> (buffer)
   func.return %result : buffer
 }
 
