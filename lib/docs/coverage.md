@@ -105,6 +105,18 @@ operands and allocation guards. Native materialization checks verify selection
 and fallback admission. These finite checks do not qualify every consumer or
 establish model throughput; performance evidence remains workload-specific.
 
+The [shared small-row body](../platforms/amdgpu/gfx11/projection/packed_q8_small_rows.loom)
+owns row/channel mapping, canonical reductions and guarded stores for Q4_K and
+Q6_K wrappers. The experimental pair retains count validation; canonical quads
+pass the full logical row extent. Q6_K uses the same bounded four-row selection,
+intersected with its existing K256..27648/multiple256 range. Its original provider
+retains all unsupported shapes, origins and fixed-count cases, including wider
+output domains. Q6 packet decoding and signed-dot arithmetic are shared by the
+original scalar path and the four-row adapter, preserving nested part/block sums.
+Independent [dense small-row checks](../programs/projection/testing/matrix/dense_small_row_fixtures.py)
+include signed high-bit/scaled Q6 wire anchors, row/column tails, actual Qwen2.5
+projection geometries and canonical count independence in both representations.
+
 The public builder and CLI select the recipe during generation; Serve selects
 its actual device later. Component fixtures explicitly include the maintained
 target provider. Model/configuration, codecs, arithmetic policy and other shared

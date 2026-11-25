@@ -661,6 +661,7 @@ genrule(
     srcs = [
         "dense_small_row_fixtures.py",
         "preparation_subjects_fixtures.py",
+        "wide_q6_fixtures.py",
         "canonical_fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
     ],

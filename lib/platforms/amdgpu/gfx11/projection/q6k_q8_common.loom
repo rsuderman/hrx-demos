@@ -1,0 +1,65 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.platform.projection.packed_q8.block_bytes(%tag: index) -> (offset)
+
+template.def<@llm.platform.projection.packed_q8.block_bytes> device @llm_q6q8_block_bytes(%tag: index) -> (offset) where [eq(%tag, 14)] {
+  %bytes = index.constant 210 : offset
+  template.return %bytes : offset
+}
+
+template.decl @llm.platform.projection.packed_q8.accumulate4(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32)
+
+func.decl @ggml_q6k_block_lane_packets(%weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %lane: index) -> (vector<4xi8>, vector<4xi8>, f32, f32, f32, index, index, index)
+
+func.decl @ggml_q6k_packet_dot(%codes: vector<4xi8>, %scale: f32, %d: f32, %q8: buffer, %row: offset, %block: index, %word: index) -> (f32)
+
+template.def<@llm.platform.projection.packed_q8.accumulate4> device @llm_q6q8_accumulate4(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32) where [eq(%tag, 14)] {
+  %k = index.assume %width [range(%width, 256, 27648), multiple_of(%width, 256)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %c256 = index.constant 256 : index
+  %blocks = index.div %k, %c256 : index
+  %z = scalar.constant 0.0 : f32
+  %s0, %s1, %s2, %s3 = scf.for %q6_block = [%zero to %blocks step %one](%a0 = %z : f32, %a1 = %z : f32, %a2 = %z : f32, %a3 = %z : f32) -> (f32, f32, f32, f32) {
+    %codes0, %codes1, %scale0, %scale1, %d, %block0, %block1, %word = func.call @ggml_q6k_block_lane_packets(%weight, %weight_row, %q6_block, %lane) : (buffer, offset, index, index) -> (vector<4xi8>, vector<4xi8>, f32, f32, f32, index, index, index)
+    %b0, %b1, %b2, %b3 = scf.for %part = [%zero to %two step %one](%p0 = %z : f32, %p1 = %z : f32, %p2 = %z : f32, %p3 = %z : f32) -> (f32, f32, f32, f32) unroll {
+      %first = index.cmp eq, %part, %zero : index
+      %codes, %scale, %block = scf.if %first -> (vector<4xi8>, f32, index) {
+        scf.yield %codes0, %scale0, %block0 : vector<4xi8>, f32, index
+      } else {
+        scf.yield %codes1, %scale1, %block1 : vector<4xi8>, f32, index
+      }
+      %v0 = func.call @ggml_q6k_packet_dot(%codes, %scale, %d, %q8, %row0, %block, %word) : (vector<4xi8>, f32, f32, buffer, offset, index, index) -> (f32)
+      %v1 = scf.if %live1 -> (f32) {
+        %value1 = func.call @ggml_q6k_packet_dot(%codes, %scale, %d, %q8, %row1, %block, %word) : (vector<4xi8>, f32, f32, buffer, offset, index, index) -> (f32)
+        scf.yield %value1 : f32
+      } else {
+        scf.yield %z : f32
+      }
+      %v2 = scf.if %live2 -> (f32) {
+        %value2 = func.call @ggml_q6k_packet_dot(%codes, %scale, %d, %q8, %row2, %block, %word) : (vector<4xi8>, f32, f32, buffer, offset, index, index) -> (f32)
+        scf.yield %value2 : f32
+      } else {
+        scf.yield %z : f32
+      }
+      %v3 = scf.if %live3 -> (f32) {
+        %value3 = func.call @ggml_q6k_packet_dot(%codes, %scale, %d, %q8, %row3, %block, %word) : (vector<4xi8>, f32, f32, buffer, offset, index, index) -> (f32)
+        scf.yield %value3 : f32
+      } else {
+        scf.yield %z : f32
+      }
+      %np0 = scalar.addf<reassoc|nnan|ninf|nsz> %p0, %v0 : f32
+      %np1 = scalar.addf<reassoc|nnan|ninf|nsz> %p1, %v1 : f32
+      %np2 = scalar.addf<reassoc|nnan|ninf|nsz> %p2, %v2 : f32
+      %np3 = scalar.addf<reassoc|nnan|ninf|nsz> %p3, %v3 : f32
+      scf.yield %np0, %np1, %np2, %np3 : f32, f32, f32, f32
+    }
+    %na0 = scalar.addf<reassoc|nnan|ninf|nsz> %a0, %b0 : f32
+    %na1 = scalar.addf<reassoc|nnan|ninf|nsz> %a1, %b1 : f32
+    %na2 = scalar.addf<reassoc|nnan|ninf|nsz> %a2, %b2 : f32
+    %na3 = scalar.addf<reassoc|nnan|ninf|nsz> %a3, %b3 : f32
+    scf.yield %na0, %na1, %na2, %na3 : f32, f32, f32, f32
+  }
+  template.return %s0, %s1, %s2, %s3 : f32, f32, f32, f32
+}

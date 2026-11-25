@@ -29,3 +29,84 @@ func.def inline @llm.q4q8.half_dot(%q4: vector<16xi8>, %d: f32, %minimum: f32, %
   %dot = template.apply<@ggml.qk.unsigned_q8_1_dot>(%q4, %d, %minimum, %values, %qd, %qs) : (vector<16xi8>, f32, f32, vector<16xi8>, f32, f32) -> (f32)
   func.return %dot : f32
 }
+
+func.decl @ggml_q4k_chunk(%weight: buffer, %row_byte_base: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
+
+func.def inline @llm.q4q8.quad_lane(%width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32) {
+  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %c256 = index.constant 256 : index
+  %subgroup = target.subgroup.size : index
+  %values_per_iteration = index.mul %subgroup, %sixteen : index
+  %last = index.sub %values_per_iteration, %one : index
+  %rounded = index.add %width, %last : index
+  %iterations = index.div %rounded, %values_per_iteration : index
+  %blocks = index.div %width, %c256 : index
+  %blocks_per_iteration = index.div %subgroup, %sixteen : index
+  %groups_per_iteration = index.div %subgroup, %eight : index
+  %lane_block = index.div %lane, %sixteen : index
+  %lane_group = index.div %lane, %eight : index
+  %half = index.rem %lane, %two : index
+  %group0 = index.div %lane, %two : index
+  %group = index.rem %group0, %eight : index
+  %inner = index.rem %group0, %four : index
+  %z = scalar.constant 0.0 : f32
+  %sum0, %sum1, %sum2, %sum3 = scf.for %iteration = [%zero to %iterations step %one](%acc0 = %z : f32, %acc1 = %z : f32, %acc2 = %z : f32, %acc3 = %z : f32) -> (f32, f32, f32, f32) {
+    %block_start = index.mul %iteration, %blocks_per_iteration : index
+    %block0 = index.add %block_start, %lane_block : index
+    %valid = index.cmp ult, %block0, %blocks : index
+    %dot0, %dot1, %dot2, %dot3 = scf.if %valid -> (f32, f32, f32, f32) {
+      %block = index.assume %block0 [lt(%block0, %blocks)] : index
+      %group_start = index.mul %iteration, %groups_per_iteration : index
+      %q8_group = index.add %group_start, %lane_group : index
+      %codes, %d, %minimum = func.call @ggml_q4k_chunk(%weight, %weight_row, %block, %group, %half) : (buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+      %first = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row0, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
+      %second = scf.if %second_live -> (f32) {
+        %value = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row1, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
+        scf.yield %value : f32
+      } else {
+        scf.yield %z : f32
+      }
+      %third = scf.if %third_live -> (f32) {
+        %value = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row2, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
+        scf.yield %value : f32
+      } else {
+        scf.yield %z : f32
+      }
+      %fourth = scf.if %fourth_live -> (f32) {
+        %value = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row3, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
+        scf.yield %value : f32
+      } else {
+        scf.yield %z : f32
+      }
+      scf.yield %first, %second, %third, %fourth : f32, f32, f32, f32
+    } else {
+      scf.yield %z, %z, %z, %z : f32, f32, f32, f32
+    }
+    %next0 = scalar.addf<reassoc|nnan|ninf|nsz> %acc0, %dot0 : f32
+    %next1 = scalar.addf<reassoc|nnan|ninf|nsz> %acc1, %dot1 : f32
+    %next2 = scalar.addf<reassoc|nnan|ninf|nsz> %acc2, %dot2 : f32
+    %next3 = scalar.addf<reassoc|nnan|ninf|nsz> %acc3, %dot3 : f32
+    scf.yield %next0, %next1, %next2, %next3 : f32, f32, f32, f32
+  }
+  func.return %sum0, %sum1, %sum2, %sum3 : f32, f32, f32, f32
+}
+
+template.decl @llm.platform.projection.packed_q8.block_bytes(%tag: index) -> (offset)
+
+template.def<@llm.platform.projection.packed_q8.block_bytes> device @llm_q4q8_block_bytes(%tag: index) -> (offset) where [eq(%tag, 12)] {
+  %bytes = index.constant 144 : offset
+  template.return %bytes : offset
+}
+
+template.decl @llm.platform.projection.packed_q8.accumulate4(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32)
+
+template.def<@llm.platform.projection.packed_q8.accumulate4> device @llm_q4q8_accumulate4(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32) where [eq(%tag, 12)] {
+  %a, %b, %c, %d = func.call @llm.q4q8.quad_lane(%width, %weight, %weight_row, %q8, %row0, %row1, %row2, %row3, %live1, %live2, %live3, %lane) : (index, buffer, offset, buffer, offset, offset, offset, offset, i1, i1, i1, index) -> (f32, f32, f32, f32)
+  template.return %a, %b, %c, %d : f32, f32, f32, f32
+}

@@ -103,7 +103,12 @@ kernel.decl @llm.projection.q4k_q8_pair(%rows: index, %width: index, %columns: i
   %off = index.constant 0 : offset
   %ct = buffer.view %count[%off] : buffer -> view<3xi32>
   %a32 = view.load %ct[0] : view<3xi32> -> i32
-  %active = index.cast %a32 : i32 to index
+  %raw_active = index.cast %a32 : i32 to index
+  %zero_count = scalar.constant 0 : i32
+  %nonnegative = scalar.cmpi sge, %a32, %zero_count : i32
+  %fits = index.cmp ule, %raw_active, %R : index
+  %valid = scalar.andi %nonnegative, %fits : i1
+  %active = scf.select %valid, %raw_active, %z : index
   %x = buffer.view %input[%off] : buffer -> view<{rows}x{k}xf32>
   %source = global.load @paired.input : buffer
   %src = buffer.view %source[%off] : buffer -> view<{8*row_bytes}xi8>
@@ -201,7 +206,12 @@ kernel.decl @llm.projection.q4k_q8_pair(%rows: index, %width: index, %columns: i
   %gold = buffer.view %q[%off] : buffer -> view<8x4xf32>
   %ct = buffer.view %count[%off] : buffer -> view<3xi32>
   %a32 = view.load %ct[0] : view<3xi32> -> i32
-  %a = index.cast %a32 : i32 to index
+  %raw_active = index.cast %a32 : i32 to index
+  %zero_count = scalar.constant 0 : i32
+  %nonnegative = scalar.cmpi sge, %a32, %zero_count : i32
+  %fits = index.cmp ule, %raw_active, %R : index
+  %valid = scalar.andi %nonnegative, %fits : i1
+  %a = scf.select %valid, %raw_active, %z : index
   %y = buffer.view %output[%off] : buffer -> view<{rows}x{n}xf32>
   %zero = scalar.constant 0.0 : f32
   scf.for %r = [%z to %R step %o] {{
@@ -217,8 +227,12 @@ kernel.decl @llm.projection.q4k_q8_pair(%rows: index, %width: index, %columns: i
 }}
 """)
     for boundary in ("prepared", "complete"):
-        for rows, active in [(8, a) for a in (0, 1, 3, 7, 8)] + [(7, 7), (1, 1)]:
-            case = f"{boundary}_m{rows}_a{active}"
+        cases = [(8, a) for a in (0, 1, 3, 7, 8)] + [(7, 7), (1, 1)]
+        if boundary == "prepared":
+            cases += [(8, -1), (8, 9)]
+        for rows, active in cases:
+            case = f"{boundary}_m{rows}_a{str(active).replace('-', 'neg')}"
+            expected_active = active if 0 <= active <= rows else 0
             types = f"tensor<{rows*k}xf32>,tensor<{rows*row_bytes}xi8>,tensor<{wb}xi8>,tensor<3xi32>,tensor<{rows*n}xf32>"
             out.append(f"""check.scenario @{case} {{
   check.trial[1](%trial: index, %entropy: check.entropy) {{
@@ -232,18 +246,18 @@ kernel.decl @llm.projection.q4k_q8_pair(%rows: index, %width: index, %columns: i
     %suffix_guard = check.tensor.view %owner offset({4*(rows*n+4)}) : tensor<{rows*n+8}xf32> -> tensor<4xf32>
     check.generate<@paired.init_m{rows}>({common}) : ({types}) -> ()
 """)
-            if active < rows:
+            if expected_active < rows:
                 out.append(
-                    f"    %inactive = check.tensor.view %output offset({4*active*n}) : tensor<{rows*n}xf32> -> tensor<{(rows-active)*n}xf32>\n"
+                    f"    %inactive = check.tensor.view %output offset({4*expected_active*n}) : tensor<{rows*n}xf32> -> tensor<{(rows-expected_active)*n}xf32>\n"
                 )
             out.append(
                 f"""    check.compare<@paired.{boundary}_m{rows}, @paired.expected_m{rows}>({common}) : ({types}) -> () {{
       check.expect.approximate actual(%output) expected(%output) atol(0.0001) rtol(0.0005) nan(same) : tensor<{rows*n}xf32>, tensor<{rows*n}xf32>
 """
             )
-            if active < rows:
+            if expected_active < rows:
                 out.append(
-                    f"      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(rows-active)*n}xf32>\n"
+                    f"      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(rows-expected_active)*n}xf32>\n"
                 )
             for name, typ in [
                 ("prefix_guard", "tensor<4xf32>"),

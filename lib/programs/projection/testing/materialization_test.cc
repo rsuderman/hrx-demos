@@ -446,31 +446,38 @@ std::vector<Input> Inputs() {
     v.bytes = 4718592;
     cases.push_back(v);
   }
-  for (int rows : {1, 3, 4, 5, 7, 8, 15, 16, 17}) {
-    Input v;
-    v.name = "q4_row_reuse_" + std::to_string(rows);
-    v.rows = v.capacity = rows;
-    v.fixed_count = -1;
-    cases.push_back(v);
-  }
-  for (int variant = 0; variant < 5; ++variant) {
-    Input v;
-    v.name = "q4_row_reuse_fallback_" + std::to_string(variant);
-    v.rows = v.capacity = 8;
-    v.fixed_count = -1;
-    if (variant == 0)
-      v.row_origin = 1;
-    if (variant == 1)
-      v.count_origin = 4;
-    if (variant == 2)
-      v.fixed_count = 1;
-    if (variant == 3)
-      v.rows = 4;
-    if (variant == 4) {
-      v.columns = 32769;
-      v.bytes = v.columns * (v.width / 256) * 144;
+  for (int tag : {12, 14}) {
+    const std::string format = tag == 12 ? "q4" : "q6";
+    const int block_bytes = tag == 12 ? 144 : 210;
+    for (int rows : {1, 3, 4, 5, 7, 8, 15, 16, 17}) {
+      Input v;
+      v.name = format + "_row_reuse_" + std::to_string(rows);
+      v.tag = tag;
+      v.bytes = v.columns * (v.width / 256) * block_bytes;
+      v.rows = v.capacity = rows;
+      v.fixed_count = -1;
+      cases.push_back(v);
     }
-    cases.push_back(v);
+    for (int variant = 0; variant < 5; ++variant) {
+      Input v;
+      v.name = format + "_row_reuse_fallback_" + std::to_string(variant);
+      v.tag = tag;
+      v.rows = v.capacity = 8;
+      v.fixed_count = -1;
+      if (variant == 0)
+        v.row_origin = 1;
+      if (variant == 1)
+        v.count_origin = 4;
+      if (variant == 2)
+        v.fixed_count = 1;
+      if (variant == 3)
+        v.rows = 4;
+      if (variant == 4) {
+        v.columns = 32769;
+      }
+      v.bytes = v.columns * (v.width / 256) * block_bytes;
+      cases.push_back(v);
+    }
   }
   return cases;
 }
@@ -595,7 +602,8 @@ TEST_P(ProjectionMaterializationTest,
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
   EXPECT_EQ(succeeded, input.expected) << error;
-  if (succeeded && input.name.find("q4_row_reuse_") == 0) {
+  if (succeeded && (input.name.find("q4_row_reuse_") == 0 ||
+                    input.name.find("q6_row_reuse_") == 0)) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(
         module.get(), nullptr, loomc_allocator_system(), &raw_text);
@@ -609,11 +617,12 @@ TEST_P(ProjectionMaterializationTest,
                        input.rows == input.capacity && input.row_origin == 0 &&
                        input.count_origin == 0 && input.fixed_count == -1 &&
                        input.columns <= 32768;
-    EXPECT_EQ(text.find("kernel.launch @llm.projection.q4k_q8_quad[") !=
-                  std::string::npos,
+    const std::string format = input.tag == 12 ? "q4k" : "q6k";
+    EXPECT_EQ(text.find("kernel.launch @llm.projection." + format +
+                        "_q8_quad[") != std::string::npos,
               reuse)
         << text;
-    EXPECT_EQ(text.find("kernel.launch @ggml_linear_q4k_q8_1_x4[") !=
+    EXPECT_EQ(text.find("kernel.launch @ggml_linear_" + format + "_q8_1_x4[") !=
                   std::string::npos,
               !reuse)
         << text;

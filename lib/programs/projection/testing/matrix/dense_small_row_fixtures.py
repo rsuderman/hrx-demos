@@ -12,8 +12,10 @@ import math
 from pathlib import Path
 import struct
 import sys
+from types import SimpleNamespace
 
 import preparation_subjects_fixtures as prep
+import wide_q6_fixtures
 
 HEADER = prep.HEADER + """
 template.decl @llm.ffn.swiglu_packed(%policy:index,%rows:index,%capacity:index,%width:index,%columns:index,%gt:index,%ut:index,%gb:index,%ub:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%output:buffer)
@@ -21,6 +23,7 @@ template.decl @llm.projection.scaled_f16_swiglu(%rows:index,%width:index,%column
 template.decl @llm.projection.matrix(%rows:index,%width:index,%columns:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 template.decl @llm.projection.gated_matrix(%rows:index,%width:index,%columns:index,%gt:index,%ut:index,%gb:index,%ub:index,%count:buffer,%input:buffer,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%output:buffer)
 template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%width:index,%columns:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
+kernel.decl @llm.projection.q6k_q8_quad(%rows:index,%width:index,%columns:index) launch(%rows:index,%width:index,%columns:index,%packed:buffer,%weight:buffer,%output:buffer)
 """
 
 
@@ -104,7 +107,7 @@ def case(
     kind = "gate" if gated else "ordinary"
     name = f"dense_{kind}_p{policy}_q{'_'.join(map(str,tags))}_c{capacity}_a{active}_k{width}_n{columns}_{cut}_{caller}"
     padded = (capacity + 63) // 64 * 64 if policy == 2 else capacity
-    public = caller != "explicit"
+    public = caller not in ("explicit", "quad")
     buffers = [("input", "f32", capacity * width, -777.0), ("count", "i32", 3, -19)]
     inputs = {"count": prep.bytes_of([active, 7, 11], "i")}
     outputs = {}
@@ -209,6 +212,8 @@ def case(
             command += "  template.apply<@llm.projection.scaled_f16_swiglu>(%P,%K,%N,%weight_bytes,%up_bytes,%count,%prepared,%scales,%weight_view,%up_view,%product) : (index,index,index,index,index,buffer,buffer,buffer,view<[%weight_bytes]xi8>,view<[%up_bytes]xi8>,buffer)\n"
         else:
             command += "  template.apply<@llm.ffn.swiglu_packed>(%policy,%C,%C,%K,%N,%weight_tag,%up_tag,%weight_bytes,%up_bytes,%zero,%fixed,%origin,%count,%packed,%weight_view,%up_view,%product) : (index,index,index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%weight_bytes]xi8>,view<[%up_bytes]xi8>,buffer)\n"
+    elif caller == "quad":
+        command += "  kernel.launch @llm.projection.q6k_q8_quad[%C,%K,%N](%C,%K,%N,%packed,%weight,%product) : [index,index,index](index,index,index,buffer,buffer,buffer)\n"
     elif policy == 2:
         command += "  template.apply<@llm.projection.scaled_f16_store>(%weight_tag,%P,%K,%N,%weight_bytes,%count,%prepared,%scales,%weight_view,%product) : (index,index,index,index,index,buffer,buffer,buffer,view<[%weight_bytes]xi8>,buffer)\n"
     else:
@@ -269,10 +274,71 @@ def catalog():
         (2, 17, 17, (12, 12)),
     ):
         add(p, c, a, tags, cut="prepared")
+    for capacity in (4, 5, 8, 15, 16):
+        add(1, capacity, capacity - 1, (14,), width=768, columns=13, caller="quad")
+    for width, columns in ((8960, 1536), (1536, 256)):
+        add(1, 8, 8, (14,), width=width, columns=columns, caller="quad", cut="prepared")
     assert len(cases) == len(
         {tuple(sorted((k, str(v)) for k, v in row.items())) for row in cases}
     )
     return cases
+
+
+def rich_q6_case(capacity, width, columns, public_count=None):
+    """Independent signed/high-bit wire anchors, not the production decoder."""
+    name = f"q6_quad_rich_c{capacity}_k{width}_n{columns}"
+    if public_count is not None:
+        name += "_public_count_" + str(public_count).replace("-", "neg")
+    wire, logical = wide_q6_fixtures.weights(
+        SimpleNamespace(f16=half, f32=prep.f32), width, columns
+    )
+    packed, products = bytearray(), []
+    for row in range(capacity):
+        values, codes = input_row(row, width)
+        packed.extend(prep.packet_bytes(values, codes, False))
+        rounded = []
+        for begin in range(0, width, 32):
+            scale = half(max(map(abs, values[begin : begin + 32])) / 127)
+            rounded.extend(code * scale for code in codes[begin : begin + 32])
+        products.extend(
+            prep.f32(math.fsum(a * b for a, b in zip(weight, rounded)))
+            for weight in logical
+        )
+    command = f"""  %C = index.constant {capacity} : index
+  %K = index.constant {width} : index
+  %N = index.constant {columns} : index
+  kernel.launch @llm.projection.q6k_q8_quad[%C,%K,%N](%C,%K,%N,%packed,%weight,%product) : [index,index,index](index,index,index,buffer,buffer,buffer)
+"""
+    buffers = [
+        ("packed", "i8", len(packed), 91),
+        ("weight", "i8", len(wire), 83),
+        ("product", "f32", capacity * columns, -991.0),
+    ]
+    inputs = {"packed": bytes(packed), "weight": bytes(wire)}
+    if public_count is not None:
+        buffers.append(("count", "i32", 3, -19))
+        inputs["count"] = prep.bytes_of([public_count, 7, 11], "i")
+        command = f"""  %C = index.constant {capacity} : index
+  %K = index.constant {width} : index
+  %N = index.constant {columns} : index
+  %B = index.constant {len(wire)} : index
+  %policy = index.constant 1 : index
+  %tag = index.constant 14 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %fixed = scalar.constant -1 : i32
+  %view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.project_packed>(%policy,%tag,%C,%C,%K,%N,%B,%zero,%fixed,%origin,%count,%packed,%view,%product) : (index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%B]xi8>,buffer)
+"""
+    return prep.scenario(
+        name,
+        buffers,
+        inputs,
+        {"product": prep.bytes_of(products, "f")},
+        command,
+        benchmark=True,
+        approximate=("product",),
+    )
 
 
 def emit():
@@ -280,6 +346,8 @@ def emit():
         HEADER
         + prep.fixture_config(tokens=512, groups=4096)
         + "".join(case(**row) for row in catalog())
+        + "".join(rich_q6_case(c, 512 if c % 2 else 768, 13) for c in (4, 5, 8, 15, 16))
+        + "".join(rich_q6_case(5, 512, 13, count) for count in (0, 1, 4, 5, -1, 6))
     )
 
 
