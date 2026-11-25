@@ -6116,6 +6116,172 @@ TEST(TextFormatAnalysisTest,
   }
 }
 
+std::string AlternatingValidation() {
+  return "{% set ns=namespace(n=0) %}"
+         "{% for x in messages %}"
+         "{% if x.role=='user' or (x.role=='assistant' and (x.tool_calls is undefined or x.tool_calls|length==0)) %}"
+         "{% if (x.role=='user') != (ns.n%2==0) %}{{ raise_exception('alternate') }}{% endif %}"
+         "{% set ns.n=ns.n+1 %}{% endif %}{% endfor %}";
+}
+
+TEST(TextFormatAnalysisTest,
+     ValidationOnlyScanRetainsOriginalCounterAndErrors) {
+  const auto source = AlternatingValidation() + Frame("{{ m.content }}");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "validation-scan.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    auto selector =
+        PrepareSelection(source, analysis.selector_template, bytecode);
+    ASSERT_NE(selector, nullptr);
+    const std::string valid =
+        R"({"messages":[{"role":"user","content":"Q"},{"role":"assistant","content":"A"}],"add_generation_prompt":false})";
+    int64_t id = -1, mode = -1;
+    ASSERT_TRUE(Select(*selector, valid, &id, &mode));
+    for (
+        const auto history :
+        {R"([{"role":"assistant","content":"A"}])",
+         R"([{"role":"user","content":"Q"},{"role":"user","content":"Q"},{"role":"assistant","content":"A"}])"}) {
+      std::string error;
+      id = -123;
+      mode = -456;
+      EXPECT_FALSE(
+          selector->SelectFormat(std::string("{\"messages\":") + history +
+                                     ",\"add_generation_prompt\":false}",
+                                 &id, &mode, &error));
+      EXPECT_EQ(id, -123);
+      EXPECT_EQ(mode, -456);
+      EXPECT_NE(error.find("alternate"), std::string::npos) << error;
+    }
+    const auto tools =
+        R"({"messages":[{"role":"user","content":"Q"},{"role":"assistant","content":"","tool_calls":[{}]},{"role":"tool","content":"result"},{"role":"assistant","content":"A"}],"add_generation_prompt":false})";
+    ASSERT_TRUE(Select(*selector, tools, &id, &mode));
+    EXPECT_TRUE(Select(*selector, valid, &id, &mode));
+  }
+}
+
+TEST(TextFormatAnalysisTest, ValidationScansRetainOrderedSourceErrors) {
+  const auto source =
+      std::string("{% set ns=namespace(n=0) %}{% for x in messages %}") +
+      "{% if bad_first %}{{ raise_exception('first validation') }}{% endif %}"
+      "{% set ns.n=ns.n+1 %}{% endfor %}"
+      "{% for x in messages %}{% if bad_second %}{{ raise_exception('second validation') }}{% endif %}{% endfor %}" +
+      Frame("{{ m.content }}");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "ordered-validations.jinja", {},
+                                &analysis, &diagnostic))
+      << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    auto selector =
+        PrepareSelection(source, analysis.selector_template, bytecode);
+    ASSERT_NE(selector, nullptr);
+    for (bool first : {false, true}) {
+      auto request =
+          std::string(
+              R"({"messages":[{"role":"assistant","content":"A"}],"add_generation_prompt":false,"bad_first":)") +
+          (first ? "true" : "false") + ",\"bad_second\":true}";
+      int64_t id = -1, mode = -1;
+      std::string error;
+      EXPECT_FALSE(selector->SelectFormat(request, &id, &mode, &error));
+      EXPECT_NE(error.find(first ? "first validation" : "second validation"),
+                std::string::npos)
+          << error;
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, ValidationScansRetainEnclosingControlProducers) {
+  const auto source = std::string("{% set enabled=flag %}{% if enabled %}") +
+                      AlternatingValidation() + "{% endif %}" +
+                      Frame("{{ m.content }}");
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "conditional-validation.jinja", {},
+                                &analysis, &diagnostic))
+      << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    auto selector =
+        PrepareSelection(source, analysis.selector_template, bytecode);
+    ASSERT_NE(selector, nullptr);
+    for (bool enabled : {false, true}) {
+      int64_t id = -1, mode = -1;
+      std::string error;
+      const auto request =
+          std::string(
+              R"({"messages":[{"role":"assistant","content":"A"}],"add_generation_prompt":false,"flag":)") +
+          (enabled ? "true" : "false") + "}";
+      EXPECT_EQ(selector->SelectFormat(request, &id, &mode, &error), !enabled)
+          << error;
+      if (enabled)
+        EXPECT_NE(error.find("alternate"), std::string::npos) << error;
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     ValidationUserContinuationKeepsExistingHistoryFreeScope) {
+  const auto source =
+      AlternatingValidation() +
+      "{% for m in messages %}{% if m.role=='user' %}{{ '<u>' }}{{ m.content }}{{ '</u>' }}{% elif m.role=='assistant' %}{{ '<a>' }}{{ m.content }}{{ '</a>' }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<a>' }}{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "history-validation.jinja", {},
+                                &analysis, &diagnostic))
+      << diagnostic.message;
+  TextUserContinuation continuation;
+  ASSERT_TRUE(AnalyzeUserContinuation(source, "history-validation.jinja", {},
+                                      analysis, &continuation, &diagnostic))
+      << diagnostic.message;
+  hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
+  Template recipe;
+  std::string error;
+  ASSERT_TRUE(builder.BuildContinuation(continuation, &recipe, &error))
+      << error;
+  GeneratedTemplate generated;
+  ASSERT_TRUE(CompileTemplateRenderer(source, "continued-validation.jinja",
+                                      recipe, &generated, &diagnostic))
+      << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareProduct(generated, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    std::string fragment;
+    ASSERT_TRUE(prepared->Render("{" + Quote(continuation.text_binding) +
+                                     ":\"payload\"}",
+                                 &fragment, &error))
+        << error;
+    EXPECT_EQ(fragment, "<u>payload</u><a>");
+  }
+}
+
+TEST(TextFormatAnalysisTest,
+     ValidationScanCannotHideFramingEffectsOrShadowedCalls) {
+  for (const auto &source : {
+           AlternatingValidation() + Frame("{{ ns.n }}{{ m.content }}"),
+           std::string("{% set ns=namespace(n=0) %}{% set alias=ns %}") +
+               AlternatingValidation().substr(
+                   std::string("{% set ns=namespace(n=0) %}").size()) +
+               Frame("{{ alias.n }}{{ m.content }}"),
+           std::string(
+               "{% macro raise_exception(message) %}leaked{% endmacro %}") +
+               AlternatingValidation() + Frame("{{ m.content }}"),
+           std::string("{% set raise_exception=external %}") +
+               AlternatingValidation() + Frame("{{ m.content }}"),
+       }) {
+    SCOPED_TRACE(source);
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    analysis.alternatives.emplace_back().assistant_header = "preserved";
+    EXPECT_FALSE(AnalyzeTextFormat(source, "unsafe-validation.jinja", {},
+                                   &analysis, &diagnostic));
+    ASSERT_EQ(analysis.alternatives.size(), 1u);
+    EXPECT_EQ(analysis.alternatives[0].assistant_header, "preserved");
+    EXPECT_FALSE(diagnostic.message.empty());
+  }
+}
+
 TEST(TextFormatAnalysisTest, RecursiveArgumentSeparatorCannotEscapeAnIf) {
   for (const char *observation :
        {"{{ state.first }}", "{% set escaped=state %}{{ escaped.first }}"}) {

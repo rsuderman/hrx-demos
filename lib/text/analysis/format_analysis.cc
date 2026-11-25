@@ -1399,6 +1399,26 @@ public:
 
   bool Run(TextFormatAnalysis *out) {
     const auto &ast = ast_;
+    validation_raise_builtin_ = !macros_.count("raise_exception") &&
+                                !globals_.strings.count("raise_exception");
+    jinja::VisitSyntax(
+        ast.body,
+        [&](const Node &node) {
+          const auto comma = node.text.find(',');
+          const bool loop_binding =
+              node.text.substr(0, comma) == "raise_exception" ||
+              (comma != std::string::npos &&
+               node.text.substr(comma + 1) == "raise_exception");
+          if (((node.kind == Node::Kind::Set ||
+                node.kind == Node::Kind::Capture) &&
+               node.text == "raise_exception") ||
+              (node.kind == Node::Kind::For && loop_binding) ||
+              (node.kind == Node::Kind::Macro &&
+               std::find(node.parameters.begin(), node.parameters.end(),
+                         "raise_exception") != node.parameters.end()))
+            validation_raise_builtin_ = false;
+        },
+        [](const Expr &) {});
     GatherDependencies(ast.body, {});
     CloseNamespaceAliasDependencies(ast.body);
     GatherHistorySearches(ast.body);
@@ -2582,6 +2602,50 @@ private:
                                 std::string_view message) const {
     return RoleGuard(expression, Name(std::string(message)));
   }
+  bool ValidationScan(const Node &loop) const {
+    // A continued USER has no full request history. Leave its existing source
+    // qualification path unchanged rather than retaining a history scan there.
+    if (continuation_mode_ || !validation_raise_builtin_ ||
+        loop.kind != Node::Kind::For || loop.predicate ||
+        (!Raises(loop.body) && !Raises(loop.otherwise)))
+      return false;
+    const auto allowed_calls = [](const Expr &expression) {
+      bool allowed = true;
+      jinja::VisitSyntax(expression, [&](const Expr &expr) {
+        if (expr.kind == Expr::Kind::Call &&
+            (expr.args.empty() || expr.args[0].kind != Expr::Kind::Name ||
+             expr.args[0].text != "raise_exception"))
+          allowed = false;
+      });
+      return allowed;
+    };
+    if (!allowed_calls(loop.expression))
+      return false;
+    const auto silent = [&](auto &&self,
+                            const std::vector<Node> &nodes) -> bool {
+      for (const auto &node : nodes) {
+        if (!allowed_calls(node.expression))
+          return false;
+        if (node.kind == Node::Kind::Text) {
+          if (!node.text.empty())
+            return false;
+        } else if (node.kind == Node::Kind::Output) {
+          const auto &expr = node.expression;
+          if (expr.kind != Expr::Kind::Call || expr.args.size() != 2 ||
+              expr.args[0].kind != Expr::Kind::Name ||
+              expr.args[0].text != "raise_exception")
+            return false;
+        } else if (node.kind != Node::Kind::Set &&
+                   node.kind != Node::Kind::If && node.kind != Node::Kind::For)
+          return false;
+        if (node.predicate || !self(self, node.body) ||
+            !self(self, node.otherwise))
+          return false;
+      }
+      return true;
+    };
+    return silent(silent, loop.body) && silent(silent, loop.otherwise);
+  }
   void OutputRoots(const std::vector<Node> &nodes, std::set<std::string> *out,
                    std::string_view message = {},
                    std::set<std::string> *literals = nullptr) const {
@@ -2712,7 +2776,7 @@ private:
         auto &loop = definitions_["loop"];
         References(node.expression, &loop);
       }
-      if (message_loop ||
+      if ((message_loop && !ValidationScan(node)) ||
           (node.kind == Node::Kind::If && MentionsGeneration(node.expression) &&
            (HasOutput(node.body) || HasOutput(node.otherwise)))) {
         OutputRoots(node.body, &analysis_roots_, message_loop ? node.text : "",
@@ -2755,6 +2819,12 @@ private:
     for (const auto &node : nodes) {
       if (node.kind == Node::Kind::Macro)
         continue;
+      if (!adaptation && validation_scans_.count(node.offset)) {
+        std::set<std::string> locals, inputs;
+        CaptureInputs({node}, &locals, &inputs);
+        roots->insert(inputs.begin(), inputs.end());
+        roots->insert(controls.begin(), controls.end());
+      }
       if ((node.kind == Node::Kind::Capture &&
            (!adaptation || Relevant(node.text, needed))) ||
           (node.predicate && !adaptation)) {
@@ -8176,7 +8246,10 @@ private:
               generations_.push_back(std::move(item));
         }
       } else if (node.kind == Node::Kind::For) {
-        if (!projection_mode_ && !HasOutput(node.body)) {
+        if (projection_mode_ && validation_scans_.count(node.offset))
+          continue;
+        const bool validation = ValidationScan(node);
+        if (!projection_mode_ && (!HasOutput(node.body) || validation)) {
           auto needed_effect = [&](auto &&self,
                                    const std::vector<Node> &body) -> bool {
             for (const auto &statement : body) {
@@ -8200,8 +8273,12 @@ private:
             }
             return false;
           };
-          if (!needed_effect(needed_effect, node.body))
+          if (!needed_effect(needed_effect, node.body) &&
+              !needed_effect(needed_effect, node.otherwise)) {
+            if (validation)
+              validation_scans_.insert(node.offset);
             continue;
+          }
           // Existing strict-history searches already prove their writes cannot
           // select the appended assistant. Keep their original source snapshot.
           std::set<std::string> historical_fields;
@@ -8408,6 +8485,18 @@ private:
                     bool adaptation = false) {
     for (const auto &node : nodes) {
       EmitCountDefinitions(node.offset, false, false, out);
+      if (validation_scans_.count(node.offset)) {
+        if (!adaptation) {
+          Node capture;
+          capture.kind = Node::Kind::Capture;
+          capture.text = FreshCountName("__text_validation_scan");
+          capture.offset = node.offset;
+          capture.end = node.end;
+          capture.body = {node};
+          out->push_back(std::move(capture));
+        }
+        continue;
+      }
       if (node.kind == Node::Kind::Output) {
         if (selector_effect_outputs_.count(node.offset)) {
           auto evaluate = node;
@@ -9552,6 +9641,8 @@ private:
   std::set<std::string> literal_needed_;
   std::set<std::string> selector_needed_;
   std::set<size_t> selector_effect_outputs_;
+  bool validation_raise_builtin_ = false;
+  std::set<size_t> validation_scans_;
   bool resolving_last_ = false;
   size_t resolve_depth_ = 0;
   std::set<size_t> completion_message_loops_;
