@@ -178,9 +178,9 @@ template.def<@llm.projection.project_packed> @llm_projection_canonical_q6k(%poli
   %rows_limit = config.get @ggml.linear_q6k_q8_1_x4.token_capacity : index
   %width_limit = config.get @ggml.linear_q6k_q8_1_x4.output_capacity : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %row_capacity, %rows_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  %reuse = template.apply<@llm.projection.canonical_quad_eligible>(%launch_rows, %row_capacity, %output_width, %row_origin, %fixed_count, %count_origin) : (index, index, index, index, i32, offset) -> (i1)
+  %reuse = template.apply<@llm.projection.canonical_quad_domain>(%launch_rows, %row_capacity, %output_width, %row_origin, %fixed_count, %count_origin) : (index, index, index, index, i32, offset) -> (i1)
   scf.if %reuse {
-    kernel.launch @llm.projection.q6k_q8_quad[%launch_rows, %input_width, %output_width](%row_capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+    kernel.launch @llm.projection.q6k_q8_quad[%launch_rows, %input_width, %output_width](%launch_rows, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
   } else {
     kernel.launch @ggml_linear_q6k_q8_1_x4[%launch_rows, %input_width, %output_width](%row_capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
   }

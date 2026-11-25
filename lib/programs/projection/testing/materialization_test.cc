@@ -449,7 +449,7 @@ std::vector<Input> Inputs() {
   for (int tag : {12, 13, 14}) {
     const std::string format = tag == 12 ? "q4" : tag == 13 ? "q5" : "q6";
     const int block_bytes = tag == 12 ? 144 : tag == 13 ? 176 : 210;
-    for (int rows : {1, 3, 4, 5, 7, 8, 15, 16, 17}) {
+    for (int rows : {1, 2, 3, 4, 5, 7, 8, 15, 16, 17}) {
       Input v;
       v.name = format + "_row_reuse_" + std::to_string(rows);
       v.tag = tag;
@@ -479,38 +479,54 @@ std::vector<Input> Inputs() {
       cases.push_back(v);
     }
   }
-  for (int capacity : {64, 512, 2048}) {
-    Input v;
-    v.name = "q5_row_reuse_prefix_" + std::to_string(capacity);
-    v.tag = 13;
-    v.rows = 8;
-    v.capacity = capacity;
-    v.fixed_count = -1;
-    v.bytes = v.columns * (v.width / 256) * 176;
-    cases.push_back(v);
-    v.name += "_prepacked";
-    v.prepacked_rows = true;
-    // The higher-level prepared-rows API independently limits storage to 512.
-    v.expected = capacity <= 512;
-    cases.push_back(v);
+  for (int tag : {13, 14}) {
+    const std::string format = tag == 13 ? "q5" : "q6";
+    const int block_bytes = tag == 13 ? 176 : 210;
+    for (int capacity : {64, 512, 2048}) {
+      Input v;
+      v.name = format + "_row_reuse_prefix_" + std::to_string(capacity);
+      v.tag = tag;
+      v.rows = 8;
+      v.capacity = capacity;
+      v.fixed_count = -1;
+      v.bytes = v.columns * (v.width / 256) * block_bytes;
+      cases.push_back(v);
+      v.name += "_prepacked";
+      v.prepacked_rows = true;
+      // The higher-level prepared-rows API independently limits storage to 512.
+      v.expected = capacity <= 512;
+      cases.push_back(v);
+    }
+    for (int variant : {0, 1, 2, 3}) {
+      Input v;
+      v.name = format + "_prefix_rejected_" + std::to_string(variant);
+      v.tag = tag;
+      v.rows = 8;
+      v.capacity = 512;
+      v.fixed_count = -1;
+      v.bytes = v.columns * (v.width / 256) * block_bytes;
+      v.expected = false;
+      if (variant == 0)
+        --v.bytes;
+      if (variant == 1)
+        ++v.bytes;
+      if (variant == 2)
+        v.capacity = 2049;
+      if (variant == 3)
+        v.capacity = 7;
+      cases.push_back(v);
+    }
   }
-  for (int variant : {0, 1, 2, 3}) {
+  {
     Input v;
-    v.name = "q5_prefix_rejected_" + std::to_string(variant);
-    v.tag = 13;
+    v.name = "q6_row_reuse_large_head_fallback";
+    v.tag = 14;
     v.rows = 8;
     v.capacity = 512;
+    v.width = 1024;
+    v.columns = 248320;
+    v.bytes = v.columns * (v.width / 256) * 210;
     v.fixed_count = -1;
-    v.bytes = v.columns * (v.width / 256) * 176;
-    v.expected = false;
-    if (variant == 0)
-      --v.bytes;
-    if (variant == 1)
-      ++v.bytes;
-    if (variant == 2)
-      v.capacity = 2049;
-    if (variant == 3)
-      v.capacity = 7;
     cases.push_back(v);
   }
   return cases;
@@ -649,7 +665,7 @@ TEST_P(ProjectionMaterializationTest,
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
     const bool reuse = input.rows >= 4 && input.rows <= 16 &&
-                       (input.tag == 13 || input.rows == input.capacity) &&
+                       (input.tag != 12 || input.rows == input.capacity) &&
                        input.row_origin == 0 && input.count_origin == 0 &&
                        input.fixed_count == -1 && input.columns <= 32768;
     const std::string format = input.tag == 12   ? "q4k"

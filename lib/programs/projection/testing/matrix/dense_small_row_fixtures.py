@@ -300,11 +300,27 @@ def catalog():
     return cases
 
 
-def rich_q6_case(capacity, width, columns, public_count=None):
+def rich_q6_case(
+    capacity,
+    width,
+    columns,
+    public_count=None,
+    *,
+    physical_capacity=None,
+    complete=False,
+):
     """Independent signed/high-bit wire anchors, not the production decoder."""
     name = f"q6_quad_rich_c{capacity}_k{width}_n{columns}"
     if public_count is not None:
         name += "_public_count_" + str(public_count).replace("-", "neg")
+    physical = capacity if physical_capacity is None else physical_capacity
+    assert physical >= capacity
+    if physical_capacity is not None:
+        assert public_count is not None
+        name += f"_storage_{physical}"
+    if complete:
+        assert public_count == capacity
+        name += "_complete"
     wire, logical = wide_q6_fixtures.weights(
         SimpleNamespace(f16=half, f32=prep.f32), width, columns
     )
@@ -320,6 +336,8 @@ def rich_q6_case(capacity, width, columns, public_count=None):
             prep.f32(math.fsum(a * b for a, b in zip(weight, rounded)))
             for weight in logical
         )
+    packed.extend(bytes([91]) * ((physical - capacity) * (width // 128) * 144))
+    products.extend([-991.0] * ((physical - capacity) * columns))
     command = f"""  %C = index.constant {capacity} : index
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
@@ -328,13 +346,14 @@ def rich_q6_case(capacity, width, columns, public_count=None):
     buffers = [
         ("packed", "i8", len(packed), 91),
         ("weight", "i8", len(wire), 83),
-        ("product", "f32", capacity * columns, -991.0),
+        ("product", "f32", physical * columns, -991.0),
     ]
     inputs = {"packed": bytes(packed), "weight": bytes(wire)}
     if public_count is not None:
         buffers.append(("count", "i32", 3, -19))
         inputs["count"] = prep.bytes_of([public_count, 7, 11], "i")
         command = f"""  %C = index.constant {capacity} : index
+  %physical = index.constant {physical} : index
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
   %B = index.constant {len(wire)} : index
@@ -344,16 +363,38 @@ def rich_q6_case(capacity, width, columns, public_count=None):
   %origin = index.constant 0 : offset
   %fixed = scalar.constant -1 : i32
   %view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
-  template.apply<@llm.projection.project_packed>(%policy,%tag,%C,%C,%K,%N,%B,%zero,%fixed,%origin,%count,%packed,%view,%product) : (index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%B]xi8>,buffer)
+  template.apply<@llm.projection.project_packed>(%policy,%tag,%C,%physical,%K,%N,%B,%zero,%fixed,%origin,%count,%packed,%view,%product) : (index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%B]xi8>,buffer)
 """
+    outputs = {"product": prep.bytes_of(products, "f")}
+    if complete:
+        raw = [x for row in range(capacity) for x in input_row(row, width)[0]]
+        raw.extend([math.nan] * ((physical - capacity) * width))
+        prefix = raw[: capacity * width] + [-991.0] * ((physical - capacity) * width)
+        buffers += [
+            ("input", "f32", physical * width, -777.0),
+            ("prefix", "f32", physical * width, -991.0),
+        ]
+        inputs["input"] = prep.bytes_of(raw, "f")
+        del inputs["packed"]
+        outputs["prefix"] = prep.bytes_of(prefix, "f")
+        outputs["packed"] = bytes(packed)
+        split = command.index("  template.apply<@llm.projection.project_packed>")
+        command = (
+            command[:split]
+            + """  kernel.launch @llm.projection.prepare_f32_prefix[%C,%K](%C,%K,%count,%input,%prefix) : [index,index](index,index,buffer,buffer,buffer)
+  template.apply<@llm.projection.pack_input>(%policy,%C,%physical,%K,%zero,%fixed,%origin,%count,%prefix,%packed) : (index,index,index,index,index,i32,offset,buffer,buffer,buffer)
+"""
+            + command[split:]
+        )
     return prep.scenario(
         name,
         buffers,
         inputs,
-        {"product": prep.bytes_of(products, "f")},
+        outputs,
         command,
         benchmark=True,
         approximate=("product",),
+        inactive=(physical - capacity) * columns,
     )
 
 
@@ -468,11 +509,22 @@ def emit():
     return (
         HEADER
         + prep.fixture_config(
-            tokens=512, groups=4096, overrides={"q5k": (2048, 262144)}
+            tokens=512,
+            groups=4096,
+            overrides={"q5k": (2048, 262144), "q6k": (2048, 262144)},
         )
         + "".join(case(**row) for row in catalog())
         + "".join(rich_q6_case(c, 512 if c % 2 else 768, 13) for c in (4, 5, 8, 15, 16))
         + "".join(rich_q6_case(5, 512, 13, count) for count in (0, 1, 4, 5, -1, 6))
+        + "".join(
+            rich_q6_case(r, 512 if r % 2 else 768, 13, r - 1, physical_capacity=c)
+            for r, c in ((4, 64), (5, 64), (8, 512), (15, 512), (16, 2048))
+        )
+        + "".join(
+            rich_q6_case(8, 512, 13, count, physical_capacity=512)
+            for count in (0, 1, 8, -1, 9)
+        )
+        + rich_q6_case(8, 1024, 13, 8, physical_capacity=512, complete=True)
         + "".join(
             rich_q5_case(r, c, 512 if r % 2 else 768, 13, r - 1)
             for r, c in ((4, 4), (5, 64), (8, 512), (15, 512), (16, 2048))

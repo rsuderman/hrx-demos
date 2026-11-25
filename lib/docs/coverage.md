@@ -1487,3 +1487,11 @@ ordinals, counts, combined tensor counts and names are checked; secondary
 metadata, file offsets and extents remain its own. The test-only tensor-facts CLI
 can emit these per-file facts with primary provenance, without concatenating
 weights or claiming whole-model split loading.
+
+Canonical Q6 short prefixes reuse the existing four-row schedule for 4–16 launched
+rows within retained storage up to 2048 rows. Exact physical-capacity and encoded
+weight checks precede selection; origins, fixed counts, larger launches and output
+widths above 32768 retain scalar routing. The quad receives the logical launch
+extent, leaving unlaunched packed/output tails untouched. Q4 full-span and Q5
+prefix selection are unchanged. SOURCE/bytecode materialization and dense-small-row
+fixtures cover prefix admission, signed/high-bit weights and retained tails.
