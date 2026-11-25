@@ -17,7 +17,7 @@ kernel.decl @llm.attention.combine_context_h128(%rows: index, %heads: index) lau
 func.def readonly inline @llm.decoder.h128_context_counts(%capacity: index, %qh: index, %kh: index, %control_origin: offset, %epoch: buffer) -> (index, index) {
   %zero = index.constant 0 : index
   %one32 = scalar.constant 1 : i32
-  %minimum_base = scalar.constant 511 : i32
+  %minimum_base = scalar.constant 127 : i32
   %limit32 = index.cast %capacity : index to i32
   %words = buffer.view %epoch[%control_origin] : buffer -> view<5xi32>
   %n = view.load %words[0] : view<5xi32> -> i32

@@ -18,6 +18,16 @@ SCALE = struct.unpack("<f", struct.pack("<f", 1 / math.sqrt(128)))[0]
 NEGATIVE = -3.4028234663852886e38
 # tag, capacity, physical pool (0=dense), position, count, KV heads, dirty reuse
 CASES = [
+    ("small127", 8192, 8192, 126, 1, 8, False),
+    ("small128", 8192, 8192, 127, 1, 8, False),
+    ("small129", 8192, 8192, 128, 1, 8, False),
+    ("small255", 8192, 8192, 254, 1, 8, False),
+    ("small256", 8192, 8192, 255, 1, 8, False),
+    ("small257", 8192, 8192, 256, 1, 8, False),
+    ("dirty_small128", 8192, 8192, 126, 1, 8, True),
+    ("dirty_small256", 8192, 8192, 254, 1, 8, True),
+    ("small128_pool", 2048, 4096, 127, 1, 8, False),
+    ("small256_dense", 2048, 0, 255, 1, 8, False),
     ("threshold_before", 8192, 8192, 510, 1, 8, False),
     ("threshold_at", 8192, 8192, 511, 1, 8, False),
     ("threshold_after", 8192, 8192, 512, 1, 8, False),
@@ -121,7 +131,7 @@ def anchors(length, kh):
                 f32(numerator + denom * (lane % 7) / 32) for lane in range(128)
             )
         maxima_differ |= bool(maxima and max(maxima) - min(maxima) > 0.0001)
-    if length in (512, 513, 1353, 1354, 8192):
+    if length in (128, 129, 256, 257, 512, 513, 1353, 1354, 8192):
         assert maxima_differ, "Data must exercise unequal partition maxima"
     return output, workspace, empty
 
@@ -162,6 +172,8 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
                 {
                     "dirty_context": [(1352, 1), (1353, 1), (0, 0), (1354, 1)],
                     "dirty_threshold": [(510, 1), (511, 1), (0, 0), (512, 1)],
+                    "dirty_small128": [(126, 1), (127, 1), (0, 0), (128, 1)],
+                    "dirty_small256": [(254, 1), (255, 1), (0, 0), (256, 1)],
                 }.get(tag, [(63, 1), (64, 1), (0, 0), (0, 1)])
             )
             if dirty
@@ -380,7 +392,7 @@ kernel.def @{n}.snapshot() {{
                 if stage:
                     base, active = stages[stage]
                     lines.append(
-                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
+                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
                 if arm == "wave32":
                     lines.append(
@@ -425,7 +437,7 @@ kernel.def @{n}.snapshot() {{
             if dirty:
                 for stage, (base, active) in enumerate(stages[1:], 1):
                     lines.append(
-                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold') and stage==3) else 'false'} : i1\n  func.call @{n}.step(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
+                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256') and stage==3) else 'false'} : i1\n  func.call @{n}.step(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
             lines.append("  func.return\n}\n")
             lines.append(f"""check.scenario @{n}.{arm}.case {{
@@ -503,6 +515,8 @@ kernel.def @{n}.snapshot() {{
                 "route_at",
                 "route_long",
                 "threshold_at",
+                "small128",
+                "small256",
             ):
                 lines.append(f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}\n")
     lines.append("""
@@ -524,7 +538,7 @@ kernel.def @context.selector_probe() {
 """)
     for tag, C, P, base, count, kh, dirty in CASES:
         n = "context_" + tag
-        selected = count == 1 and 511 <= base < C
+        selected = count == 1 and 127 <= base < C
         lines.append(f"""
 func.def @{n}.probe_init(%epoch:buffer) {{
   %base = index.constant {base} : index

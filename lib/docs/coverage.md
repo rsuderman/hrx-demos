@@ -59,7 +59,7 @@ consumers without the selected product keep the original H128 default; H64
 selection is unchanged. SOURCE/bytecode operation checks cover direct fallback,
 eligible selection, missing reachable bodies and strict production requirements.
 For singleton QH16/KH8 with capacity at least1354, a valid count1 descriptor with
-at least512 visible keys instead selects eight context partitions per query
+at least128 visible keys instead selects eight context partitions per query
 head and a stable max-rescaled merge. Other contexts retain wave32 through
 complementary device-derived launch counts. The operation owns call-local
 66,560B partial storage; every selected slot is overwritten before merge, with
