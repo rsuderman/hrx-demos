@@ -1223,6 +1223,20 @@ TEST_P(CompletionTest, GuardedCallLengthObservesPresenceNotCardinality) {
   }
 }
 
+TEST(CompletionFactsTest, MalformedCallTestsFailBeforeCompletionFolding) {
+  for (const char *test : {"iterable", "mapping", "defined"}) {
+    SCOPED_TRACE(test);
+    GeneratedTemplate generated{"preserved", "preserved", {}};
+    Diagnostic diagnostic;
+    EXPECT_FALSE(
+        CompileTemplate(std::string("{{ calls is ") + test + "(true) }}",
+                        "malformed-call-test.jinja", &generated, &diagnostic));
+    EXPECT_EQ(generated.source, "preserved");
+    EXPECT_NE(diagnostic.message.find("does not accept arguments"),
+              std::string::npos);
+  }
+}
+
 TEST(CompletionFactsTest, PresenceAdmissionDoesNotExposeCallCounts) {
   const std::string guard = "{% if m.tool_calls %}";
   for (const auto *condition :

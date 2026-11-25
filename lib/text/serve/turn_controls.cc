@@ -88,25 +88,9 @@ Expr TurnSimplify(Expr e, const TextFormatAnalysis &analysis,
            it->second == TextCapture::CallsValue;
   };
   // Native completion introduces either no call member or an actual list.
-  // These tests are invariant over that semantic domain; they do not observe
-  // the temporary fragment STRING used solely for presence below.
-  if (e.kind == Expr::Kind::Test && e.args.size() == 1 && is_calls(e.args[0])) {
-    if (e.text == "iterable" || e.text == "sequence")
-      return MakeBoolean(true);
-    if (e.text == "mapping" || e.text == "none" || e.text == "string" ||
-        e.text == "number" || e.text == "boolean" || e.text == "true" ||
-        e.text == "false")
-      return MakeBoolean(false);
-  }
-  if (calls) {
-    if (e.kind == Expr::Kind::Filter && e.text == "length" &&
-        e.args.size() == 1 && is_calls(e.args[0]))
-      return TurnInt(*calls);
-    if (e.kind == Expr::Kind::Test && !e.args.empty() && is_calls(e.args[0])) {
-      if (e.text == "defined")
-        return MakeBoolean(*calls != 0);
-      if (e.text == "undefined")
-        return MakeBoolean(*calls == 0);
+  // Preserve the wider legacy folding domain only when a call count is known.
+  if (e.kind == Expr::Kind::Test && !e.args.empty() && is_calls(e.args[0])) {
+    if (e.args.size() == 1 || calls) {
       if (e.text == "iterable" || e.text == "sequence")
         return MakeBoolean(true);
       if (e.text == "mapping" || e.text == "none" || e.text == "string" ||
@@ -114,6 +98,17 @@ Expr TurnSimplify(Expr e, const TextFormatAnalysis &analysis,
           e.text == "false")
         return MakeBoolean(false);
     }
+    if (calls) {
+      if (e.text == "defined")
+        return MakeBoolean(*calls != 0);
+      if (e.text == "undefined")
+        return MakeBoolean(*calls == 0);
+    }
+  }
+  if (calls) {
+    if (e.kind == Expr::Kind::Filter && e.text == "length" &&
+        e.args.size() == 1 && is_calls(e.args[0]))
+      return TurnInt(*calls);
     if (is_calls(e))
       return MakeBoolean(*calls != 0);
   }
@@ -637,18 +632,10 @@ bool TurnFactorSingleton(TurnParts *parts, const TextFormatAnalysis &analysis,
   }
   return true;
 }
-bool TurnNeedsMapping(const TurnParts &parts) {
+bool TurnContainsCapture(const TurnParts &parts, TextCapture capture) {
   for (const auto &part : parts)
-    if (part.capture == TextCapture::RepeatArguments ||
-        TurnNeedsMapping(part.body) || TurnNeedsMapping(part.otherwise))
-      return true;
-  return false;
-}
-bool TurnHasArgumentOutput(const TurnParts &parts) {
-  for (const auto &part : parts)
-    if (part.capture == TextCapture::Arguments ||
-        TurnHasArgumentOutput(part.body) ||
-        TurnHasArgumentOutput(part.otherwise))
+    if (part.capture == capture || TurnContainsCapture(part.body, capture) ||
+        TurnContainsCapture(part.otherwise, capture))
       return true;
   return false;
 }
@@ -672,7 +659,8 @@ bool TurnObservesArgumentString(const TurnParts &parts,
           it != analysis.predicate_bindings.end() &&
           it->second == TextCapture::Arguments &&
           !(negated ? part.HasOtherwiseError() : part.HasBodyError()) &&
-          TurnHasArgumentOutput(negated ? part.otherwise : part.body))
+          TurnContainsCapture(negated ? part.otherwise : part.body,
+                              TextCapture::Arguments))
         return true;
     }
     if (TurnObservesArgumentString(part.body, analysis) ||
@@ -1399,7 +1387,8 @@ bool internal::EmitTextTurnControls(
                          diagnostic))
         return false;
       const bool mapping =
-          TurnNeedsMapping(body) && !TurnObservesArgumentString(body, analysis);
+          TurnContainsCapture(body, TextCapture::RepeatArguments) &&
+          !TurnObservesArgumentString(body, analysis);
       candidates.push_back({std::move(call), std::move(call_ast), mapping, id,
                             factored_singleton});
     }

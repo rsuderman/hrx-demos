@@ -756,38 +756,30 @@ func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %ph
     source += "  %is" + n + " = scalar.cmpi eq, %format, %id" + n + " : i64\n";
     source += "  %k" + n + ", %b" + n + ", %e" + n + ", %s" + n +
               " = scf.if %is" + n + " -> (i64, i64, i64, i64) {\n";
-    if (analysis.alternatives[i].messages) {
-      for (const auto *key :
-           {"header", "content", "reasoning", "close", "terminal"})
-        source += "    %" + std::string(key) + n +
-                  " = global.load @generated_output." + n + ".message_" + key +
-                  " : buffer\n";
-      source +=
-          "    %k, %b, %e, %s = func.call @text.output_scan_messages(%response, %previous, %state, %phase, %header" +
-          n + ", %content" + n + ", %reasoning" + n + ", %close" + n +
-          ", %terminal" + n +
-          ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
-    } else {
-      const auto &f = analysis.alternatives[i];
-      const std::vector<std::string_view> keys =
-          f.reasoning_message
-              ? std::vector<std::string_view>{"open", "close", "tool", "header",
-                                              "content_entry"}
-              : std::vector<std::string_view>{"open", "close", "tool",
-                                              "after_open", "after_close"};
-      for (const auto key : keys)
-        source += "    %" + std::string(key) + n +
-                  " = global.load @generated_output." + n + "." +
-                  std::string(key) + " : buffer\n";
-      source += "    %k, %b, %e, %s = func.call @text." +
-                std::string(f.reasoning_message ? "output_scan_message"
-                                                : "output_scan") +
-                "(%response, %previous, %state, %phase";
-      for (const auto key : keys)
-        source += ", %" + std::string(key) + n;
-      source +=
-          ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
-    }
+    const auto &f = analysis.alternatives[i];
+    const std::vector<std::string_view> keys =
+        f.messages
+            ? std::vector<std::string_view>{"header", "content", "reasoning",
+                                            "close", "terminal"}
+        : f.reasoning_message
+            ? std::vector<std::string_view>{"open", "close", "tool", "header",
+                                            "content_entry"}
+            : std::vector<std::string_view>{"open", "close", "tool",
+                                            "after_open", "after_close"};
+    for (const auto key : keys)
+      source += "    %" + std::string(key) + n +
+                " = global.load @generated_output." + n + "." +
+                (f.messages ? "message_" : "") + std::string(key) +
+                " : buffer\n";
+    const auto scanner = f.messages            ? "output_scan_messages"
+                         : f.reasoning_message ? "output_scan_message"
+                                               : "output_scan";
+    source += "    %k, %b, %e, %s = func.call @text." + std::string(scanner) +
+              "(%response, %previous, %state, %phase";
+    for (const auto key : keys)
+      source += ", %" + std::string(key) + n;
+    source +=
+        ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
     source += "    scf.yield %k, %b, %e, %s : i64, i64, i64, i64\n  } else {\n";
   }
   source +=
