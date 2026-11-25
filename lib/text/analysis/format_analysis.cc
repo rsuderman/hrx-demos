@@ -8141,6 +8141,47 @@ private:
            node.body.size() == 1 && node.otherwise.empty() &&
            node.body.front().kind == Node::Kind::Output && Raises(node.body);
   }
+  std::optional<bool> PrimitiveTruth(const Expr &expression) const {
+    if (expression.kind == Expr::Kind::None)
+      return false;
+    if (expression.kind == Expr::Kind::Boolean)
+      return expression.text == "true" || expression.text == "True";
+    if (expression.kind == Expr::Kind::String)
+      return !expression.text.empty();
+    if (const auto value = GuardInteger(expression))
+      return *value != 0;
+    return std::nullopt;
+  }
+  // A hypothetical count needs the value of a predicate, not another execution
+  // of eager arguments whose values a builtin default provably discards.
+  Expr CounterfactualValue(Expr expression) const {
+    for (auto &argument : expression.args)
+      argument = CounterfactualValue(std::move(argument));
+    if (expression.kind != Expr::Kind::Filter ||
+        (expression.text != "default" && expression.text != "d"))
+      return expression;
+    jinja::internal::DefaultFilterArguments arguments;
+    Diagnostic diagnostic;
+    if (!jinja::internal::BindDefaultFilter(expression, &arguments,
+                                            &diagnostic))
+      return expression;
+    const auto truth = PrimitiveTruth(expression.args[0]);
+    if (!truth)
+      return expression;
+    if (*truth)
+      return expression.args[0];
+    const auto enabled = arguments.boolean ? PrimitiveTruth(*arguments.boolean)
+                                           : std::optional<bool>(false);
+    if (!enabled)
+      return expression;
+    if (!*enabled)
+      return expression.args[0];
+    if (!arguments.fallback)
+      return MakeString("");
+    if (PrimitiveTruth(*arguments.fallback))
+      return *arguments.fallback;
+    return expression;
+  }
   std::string BranchSnapshot(const Node &node, const Expr &condition,
                              bool invariant) {
     auto found = branch_snapshots_.find(node.offset);
@@ -8164,9 +8205,18 @@ private:
           FreshCountName("__text_target_branch_" + std::to_string(node.offset));
       count_targets_[name] = target;
       count_target_names_.insert(target);
-      const auto expression = TargetCounts(condition);
+      auto projected = CounterfactualValue(condition);
+      // Do not add an ordinary evaluation while leaving a second opaque call
+      // in the target expression. Unknown effects retain their existing path.
+      if (!CompactExpression(projected))
+        projected = condition;
+      const auto expression = TargetCounts(projected);
       selector_binding_expressions_[target] = expression;
       References(expression, &definitions_[target]);
+      if (!SameExpressionIgnoringLocations(projected, condition))
+        // Keep every original eager input and lazy control dependency at its
+        // source position, even when neither branch retains output.
+        definitions_[target].insert(name);
       branch_target_snapshots_[node.offset] = {target, expression};
     }
     branch_snapshots_[node.offset] = name;

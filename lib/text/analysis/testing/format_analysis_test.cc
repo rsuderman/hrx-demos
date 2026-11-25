@@ -4602,6 +4602,176 @@ TEST(TextFormatAnalysisTest, DefaultFactsCannotEraseEagerEffects) {
   }
 }
 
+TEST(TextFormatAnalysisTest, PairedCountPredicatesPreserveOriginalEffects) {
+  struct Case {
+    std::string expression;
+    int calls;
+  };
+  for (const auto &example : {
+           Case{"none|default(touch())", 1},
+           Case{"none|d(default_value=touch(),boolean=false)", 1},
+           Case{"(none|default(touch())) is none", 1},
+           Case{"('fixed'|default(touch(),touch())) == 'fixed'", 2},
+           Case{"false|default(touch(),false)", 1},
+           Case{"0|default(touch())", 1},
+           Case{"(7|d(touch())) == 7", 1},
+           Case{"(none|default(9,true)) == 9", 0},
+       }) {
+    SCOPED_TRACE(example.expression);
+    for (const int threshold : {0, 1}) {
+      SCOPED_TRACE(threshold);
+      const std::string source =
+          "{% set ns=namespace(n=0) %}"
+          "{% macro touch() %}{% set ns.n=ns.n+1 %}unused{% endmacro %}"
+          "{% if (messages|length>" +
+          std::to_string(threshold) + ") and (" + example.expression +
+          ") %}"
+          "{% for m in messages %}{% if m.role=='assistant' %}<A>{{ m.content }}</A>"
+          "{% else %}<U>{{ m.content }}</U>{% endif %}{% endfor %}"
+          "{% else %}"
+          "{% for m in messages %}{% if m.role=='assistant' %}<A>{{ m.content }}</A>"
+          "{% else %}<U>{{ m.content }}</U>{% endif %}{% endfor %}"
+          "{% endif %}{% if add_generation_prompt and ns.n==want %}<A>{% endif %}";
+      TextFormatAnalysis analysis;
+      Diagnostic diagnostic;
+      ASSERT_TRUE(AnalyzeTextFormat(source, "paired-effects.jinja", {},
+                                    &analysis, &diagnostic))
+          << diagnostic.message;
+      GeneratedTemplate product;
+      ASSERT_TRUE(CompileTemplate(source, "paired-effects.jinja", &product,
+                                  &diagnostic))
+          << diagnostic.message;
+      for (const bool bytecode : {false, true}) {
+        SCOPED_TRACE(bytecode);
+        auto renderer = PrepareProduct(product, bytecode);
+        auto selector =
+            PrepareSelection(source, analysis.selector_template, bytecode);
+        ASSERT_NE(renderer, nullptr);
+        ASSERT_NE(selector, nullptr);
+        for (const int want : {0, 1, 2}) {
+          SCOPED_TRACE(want);
+          const std::string environment =
+              R"({"messages":[{"role":"user","content":"kept"}],"add_generation_prompt":true,"want":)" +
+              std::to_string(want) + "}";
+          const std::string expected_prefix =
+              want == (threshold == 0 ? example.calls : 0) ? "<A>" : "";
+          std::string rendered, error;
+          ASSERT_TRUE(renderer->Render(environment, &rendered, &error))
+              << error;
+          EXPECT_EQ(rendered, "<U>kept</U>" + expected_prefix);
+          int64_t id = -1, mode = -1;
+          ASSERT_TRUE(Select(*selector, environment, &id, &mode));
+          ASSERT_GE(id, 0);
+          ASSERT_LT(static_cast<size_t>(id), analysis.alternatives.size());
+          EXPECT_EQ(analysis.alternatives[id].generation_prefix,
+                    expected_prefix);
+        }
+      }
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, PairedCountPredicatesPreserveOriginalErrors) {
+  for (const std::string argument : {"bad()", "missing.value"}) {
+    SCOPED_TRACE(argument);
+    for (const int threshold : {0, 1}) {
+      SCOPED_TRACE(threshold);
+      const std::string turns =
+          "{% for m in messages %}{% if m.role=='assistant' %}<A>{{ m.content }}</A>"
+          "{% else %}<U>{{ m.content }}</U>{% endif %}{% endfor %}";
+      const auto source =
+          "{% macro bad() %}{{ raise_exception('eager failure') }}{% endmacro %}"
+          "{% if (messages|length>" +
+          std::to_string(threshold) + ") and (none|default(" + argument +
+          ")) %}" + turns + "{% else %}" + turns +
+          "{% endif %}"
+          "{% if add_generation_prompt %}<A>{% endif %}";
+      TextFormatAnalysis analysis;
+      Diagnostic diagnostic;
+      ASSERT_TRUE(AnalyzeTextFormat(source, "paired-errors.jinja", {},
+                                    &analysis, &diagnostic))
+          << diagnostic.message;
+      GeneratedTemplate product;
+      ASSERT_TRUE(
+          CompileTemplate(source, "paired-errors.jinja", &product, &diagnostic))
+          << diagnostic.message;
+      for (const bool bytecode : {false, true}) {
+        auto renderer = PrepareProduct(product, bytecode);
+        auto selector =
+            PrepareSelection(source, analysis.selector_template, bytecode);
+        ASSERT_NE(renderer, nullptr);
+        ASSERT_NE(selector, nullptr);
+        std::string rendered, render_error, select_error;
+        const bool rendered_ok =
+            renderer->Render(Environment(), &rendered, &render_error);
+        int64_t id = -1, mode = -1;
+        const bool selected_ok =
+            selector->SelectFormat(Environment(), &id, &mode, &select_error);
+        EXPECT_EQ(rendered_ok, threshold == 1) << render_error;
+        EXPECT_EQ(selected_ok, rendered_ok) << select_error;
+        if (rendered_ok) {
+          EXPECT_EQ(rendered, "<U>question</U><A>");
+          ASSERT_GE(id, 0);
+          ASSERT_LT(static_cast<size_t>(id), analysis.alternatives.size());
+          EXPECT_EQ(analysis.alternatives[id].generation_prefix, "<A>");
+        } else {
+          EXPECT_FALSE(render_error.empty());
+          EXPECT_FALSE(select_error.empty());
+        }
+      }
+    }
+  }
+}
+
+TEST(TextFormatAnalysisTest, PairedCountOpaqueCallsKeepOriginalAdmission) {
+  for (const auto &[expression, calls] : {
+           std::pair<std::string, int>{"wrap(none|default(touch()))", 2},
+           std::pair<std::string, int>{"given|default(touch())", 1},
+       }) {
+    SCOPED_TRACE(expression);
+    const std::string turns =
+        "{% for item in messages %}{% if item.role=='assistant' %}<bot>{{ item.content }}</bot>"
+        "{% else %}<user>{{ item.content }}</user>{% endif %}{% endfor %}";
+    const auto source =
+        "{% set counter=namespace(n=0) %}"
+        "{% macro touch() %}{% set counter.n=counter.n+1 %}unused{% endmacro %}"
+        "{% macro wrap(value) %}{% set counter.n=counter.n+1 %}{{ value }}{% endmacro %}"
+        "{% if (messages|length>0) and (" +
+        expression + ") %}" + turns + "{% else %}" + turns +
+        "{% endif %}"
+        "{% if add_generation_prompt and counter.n==want %}<bot>{% endif %}";
+    TextFormatAnalysis analysis;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "opaque-effects.jinja", {}, &analysis,
+                                  &diagnostic))
+        << diagnostic.message;
+    GeneratedTemplate product;
+    ASSERT_TRUE(
+        CompileTemplate(source, "opaque-effects.jinja", &product, &diagnostic))
+        << diagnostic.message;
+    for (const bool bytecode : {false, true}) {
+      auto renderer = PrepareProduct(product, bytecode);
+      auto selector =
+          PrepareSelection(source, analysis.selector_template, bytecode);
+      ASSERT_NE(renderer, nullptr);
+      ASSERT_NE(selector, nullptr);
+      for (const int want : {0, 1, 2, 3}) {
+        const auto environment =
+            Environment(",\"given\":true,\"want\":" + std::to_string(want));
+        const std::string prefix = want == calls ? "<bot>" : "";
+        std::string rendered, error;
+        ASSERT_TRUE(renderer->Render(environment, &rendered, &error)) << error;
+        EXPECT_EQ(rendered, "<user>question</user>" + prefix);
+        int64_t id = -1, mode = -1;
+        ASSERT_TRUE(Select(*selector, environment, &id, &mode));
+        ASSERT_GE(id, 0);
+        ASSERT_LT(static_cast<size_t>(id), analysis.alternatives.size());
+        EXPECT_EQ(analysis.alternatives[id].generation_prefix, prefix);
+      }
+    }
+  }
+}
+
 TEST(TextFormatAnalysisTest, ForwardLowerPreservesHistoryAndContinuedUser) {
   for (const bool macro : {false, true}) {
     SCOPED_TRACE(macro ? "macro condition" : "direct condition");
