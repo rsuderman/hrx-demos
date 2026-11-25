@@ -397,6 +397,7 @@ cc_test(
         "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
         "//lib/platforms/amdgpu/gfx11:attention_h128_implementation_text",
         "//lib/programs/decoder:attention_gqa2.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen35:implementation_text",
         "//lib/platforms/amdgpu/gfx11:targets",

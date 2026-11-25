@@ -1,0 +1,41 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@",
+)
+
+[loom_merge(
+    name = "module_" + form,
+    testonly = True,
+    srcs = [
+        ":fixtures",
+        "//lib/programs/decoder:attention_gqa2.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "context_" + form + "_test",
+    srcs = [":module_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]

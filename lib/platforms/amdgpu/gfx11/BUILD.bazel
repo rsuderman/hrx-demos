@@ -44,6 +44,7 @@ loom_merge(
     name = "attention_h128_implementation" + ("_text" if form == "text" else ""),
     srcs = [
         "attention_h128_rows.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
     ],
     output_format = form,

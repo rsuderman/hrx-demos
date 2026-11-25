@@ -51,13 +51,26 @@ numerical product retains the declaration and wrapper, with the implementation
 provided only by the selected platform product.
 
 Qwen3 also requires the separate gfx11 `attention_h128_implementation` product.
-Its operation-owned adapter selects the H128/global/ungated GQA2 schedule for
+Its operation-owned adapter selects the baseline H128/global/ungated GQA2 schedule for
 exactly two query heads per KV head, with one wave per head and two heads per
 64-thread workgroup. The existing F32 query/output, F16 cache, scale order,
 causal descriptor and paged-cache contracts remain. Other head groups and raw
 consumers without the selected product keep the original H128 default; H64
 selection is unchanged. SOURCE/bytecode operation checks cover direct fallback,
 eligible selection, missing reachable bodies and strict production requirements.
+For singleton QH16/KH8 with capacity at least1354, a valid count1 descriptor with
+at least1354 visible keys instead selects eight context partitions per query
+head and a stable max-rescaled merge. Other contexts retain wave32 through
+complementary device-derived launch counts. The operation owns call-local
+66,560B partial storage; every selected slot is overwritten before merge, with
+no persistent state or required external clear. This keeps F32 Q/output, F16 KV,
+scale/reduction policies and logical-versus-physical cache bounds unchanged.
+[Independent SOURCE/BC checks](../kernels/attention/testing/split_context/BUILD.bazel)
+cover selector boundaries, signed-invalid descriptors, unequal maxima, dense and
+unequal pooled capacity, dirty append/reset transitions, inputs and guards.
+Complete-operation measurements include count production and skipped-launch
+costs; long-context component gains do not imply a model throughput gain.
+
 Independent numerical fixtures include full/tail rows, the shared-epoch active1
 case, nonzero origins, unequal physical pools, guards and append/reset state.
 

@@ -12,7 +12,7 @@ func.decl @llm_attention_online_softmax_update(%m: f32, %s: f32, %a: f32, %score
 
 kernel.def target(@llm.platform.attention.h128_gqa2.wave32) export("llm.platform.attention.h128_gqa2_rows") @llm.platform.attention.h128_gqa2_rows(%rows0: index, %kvheads0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %kvheads = index.assume %kvheads0 [range(%kvheads0, 1, 64)] : index
+  %kvheads = index.assume %kvheads0 [range(%kvheads0, 0, 64)] : index
   %one = index.constant 1 : index
   %threads = index.constant 64 : index
   kernel.launch.config workgroups(%kvheads, %rows, %one) workgroup_size(%threads, %one, %one) : index

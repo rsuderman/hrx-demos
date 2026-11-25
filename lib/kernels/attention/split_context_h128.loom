@@ -1,0 +1,187 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One active row, H128. Up to eight disjoint approximately 32-key partitions retain
+// the scalar core's QK reduction/update; a stable max/sum/acc combine follows.
+// The caller owns disjoint workspace [query_heads,8,130]xf32 and full output.
+// Count is 0 or 1; positive query_heads must be divisible by key_heads.
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
+
+func.decl @llm_attention_online_softmax_update(%old_max: f32, %old_sum: f32, %old_acc: f32, %score: f32, %value: f32) -> (f32, f32, f32)
+
+kernel.def @llm.attention.split_context_h128(%rows0: index, %heads0: index) {
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
+  %splits = index.constant 8 : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %splits, %one) workgroup_size(%h, %one, %one) : index
+} launch(%rows0: index, %kv_heads0: index, %layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads0 = kernel.workgroup.count<x> : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %kv_heads = index.assume %kv_heads0 [range(%kv_heads0, 1, 128)] : index
+  %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layers)] : index
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
+  %pool = index.assume %pool0 [range(%pool0, 0, 4194304), multiple_of(%pool0, 64)] : index
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %split0 = kernel.workgroup.id<y> : index
+  %split = index.assume %split0 [range(%split0, 0, 7)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %h = index.constant 128 : index
+  %chunk = index.constant 32 : index
+  %chunk_bias = index.constant 31 : index
+  %max_splits = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %negative = scalar.constant -3.4028234663852886e+38 : f32
+  %zero_value = scalar.constant 0.0 : f32
+  %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x8x130xf32>
+  %valid, %position0 = func.call @llm.decoder.position(%zero, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  // Every slot is written even for empty partitions or an invalid/reset row.
+  %maximum, %denominator, %accumulator = scf.if %valid -> (f32, f32, f32) {
+    %position = index.assume %position0 [range(%position0, 0, 262143), lt(%position0, %capacity)] : index
+    %visible = index.add %position, %one : index
+    %split_padded = index.add %visible, %chunk_bias : index
+    %requested_splits = index.div %split_padded, %chunk : index
+    %split_count0 = index.min %requested_splits, %max_splits : index
+    %split_count = index.assume %split_count0 [range(%split_count0, 1, 8)] : index
+    %less = index.sub %split_count, %one : index
+    %padded = index.add %visible, %less : index
+    %per = index.div %padded, %split_count : index
+    %start = index.mul %split, %per : index
+    %end0 = index.add %start, %per : index
+    %end = index.min %end0, %visible : index
+    %nonempty = index.cmp ult, %start, %end : index
+    %m, %l, %acc = scf.if %nonempty -> (f32, f32, f32) {
+      %gqa0 = index.div %heads, %kv_heads : index
+      %gqa = index.assume %gqa0 [range(%gqa0, 1, 128)] : index
+      %kv_head = index.div %head, %gqa : index
+      %qwidth = index.mul %heads, %h : index
+      %kvwidth = index.mul %kv_heads, %h : index
+      %head_base = index.mul %head, %h : index
+      %qcolumn0 = index.add %head_base, %lane : index
+      %qcolumn = index.assume %qcolumn0 [range(%qcolumn0, 0, 16383), lt(%qcolumn0, %qwidth)] : index
+      %kv_base = index.mul %kv_head, %h : index
+      %kvcolumn0 = index.add %kv_base, %lane : index
+      %kvcolumn = index.assume %kvcolumn0 [range(%kvcolumn0, 0, 16383), lt(%kvcolumn0, %kvwidth)] : index
+      %qview = buffer.view %query[%origin] : buffer -> view<[%qwidth]xf32>
+      %q = view.load %qview[%qcolumn] : view<[%qwidth]xf32> -> f32
+      %pooled = index.cmp ne, %pool, %zero : index
+      %physical0 = scf.select %pooled, %pool, %capacity : index
+      %physical = index.assume %physical0 [range(%physical0, 1, 4194304)] : index
+      %half_bytes = index.constant 2 : offset
+      %row_bytes = index.scale %kvwidth, %half_bytes : index, offset -> offset
+      %stride = index.scale %physical, %row_bytes : index, offset -> offset
+      %key_plane = index.mul %layer, %two : index
+      %value_plane = index.add %key_plane, %one : index
+      %key_add = index.scale %key_plane, %stride : index, offset -> offset
+      %value_add = index.scale %value_plane, %stride : index, offset -> offset
+      %key_origin = index.add %cache_base, %key_add : offset
+      %value_origin = index.add %cache_base, %value_add : offset
+      %keys = buffer.view %cache[%key_origin] : buffer -> view<[%physical]x[%kvwidth]xf16>
+      %values = buffer.view %cache[%value_origin] : buffer -> view<[%physical]x[%kvwidth]xf16>
+      %final_m, %final_l, %final_acc = scf.for %token = [%start to %end step %one](%old_m = %negative : f32, %old_l = %zero_value : f32, %old_acc = %zero_value : f32) -> (f32, f32, f32) {
+        %logical = index.assume %token [range(%token, 0, 262143), lt(%token, %capacity)] : index
+        %mapped0 = scf.if %pooled -> (index) {
+          %mapped = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
+          scf.yield %mapped : index
+        } else {
+          scf.yield %logical : index
+        }
+        %mapped = index.assume %mapped0 [range(%mapped0, 0, 4194303), lt(%mapped0, %physical)] : index
+        %key16 = view.load %keys[%mapped, %kvcolumn] : view<[%physical]x[%kvwidth]xf16> -> f16
+        %value16 = view.load %values[%mapped, %kvcolumn] : view<[%physical]x[%kvwidth]xf16> -> f16
+        %key = scalar.extf %key16 : f16 to f32
+        %value = scalar.extf %value16 : f16 to f32
+        %dot0 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %q, %key : f32
+        %dot = scalar.mulf<reassoc|nnan|ninf|nsz> %dot0, %scale : f32
+        %score = kernel.workgroup.reduce<addf> %dot : f32
+        %next_m, %next_l, %next_acc = func.call @llm_attention_online_softmax_update(%old_m, %old_l, %old_acc, %score, %value) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+        scf.yield %next_m, %next_l, %next_acc : f32, f32, f32
+      }
+      scf.yield %final_m, %final_l, %final_acc : f32, f32, f32
+    } else {
+      scf.yield %negative, %zero_value, %zero_value : f32, f32, f32
+    }
+    scf.yield %m, %l, %acc : f32, f32, f32
+  } else {
+    scf.yield %negative, %zero_value, %zero_value : f32, f32, f32
+  }
+  %acc_column = index.add %lane, %two : index
+  view.store %accumulator, %parts[%head, %split, %acc_column] : f32, view<[%heads]x8x130xf32>
+  %first_lane = index.cmp eq, %lane, %zero : index
+  scf.if %first_lane {
+    view.store %maximum, %parts[%head, %split, 0] : f32, view<[%heads]x8x130xf32>
+    view.store %denominator, %parts[%head, %split, 1] : f32, view<[%heads]x8x130xf32>
+  }
+  kernel.return
+}
+
+// Same physical output as the original wrapper. Inactive rows only clear;
+// they read neither Q/K/V nor partial state. Active row uses stable rescaling.
+kernel.def @llm.attention.combine_context_h128(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%capacity0: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer) {
+  %rows0 = kernel.workgroup.count<y> : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads0 = kernel.workgroup.count<x> : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %eight = index.constant 8 : index
+  %h = index.constant 128 : index
+  %origin = index.constant 0 : offset
+  %negative = scalar.constant -3.4028234663852886e+38 : f32
+  %zero_value = scalar.constant 0.0 : f32
+  %qwidth = index.mul %heads, %h : index
+  %head_base = index.mul %head, %h : index
+  %column0 = index.add %head_base, %lane : index
+  %column = index.assume %column0 [range(%column0, 0, 16383), lt(%column0, %qwidth)] : index
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%qwidth]xf32>
+  %valid0, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  %first_row = index.cmp eq, %row, %zero : index
+  %valid = scalar.andi %valid0, %first_row : i1
+  scf.if %valid {
+    %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x8x130xf32>
+    %maximum = scf.for %split = [%zero to %eight step %one](%old_m = %negative : f32) -> (f32) {
+      %m = view.load %parts[%head, %split, 0] : view<[%heads]x8x130xf32> -> f32
+      %next_m = scalar.maxnumf %old_m, %m : f32
+      scf.yield %next_m : f32
+    }
+    %acc_column = index.add %lane, %two : index
+    %denominator, %accumulator = scf.for %split = [%zero to %eight step %one](%old_l = %zero_value : f32, %old_acc = %zero_value : f32) -> (f32, f32) {
+      %m = view.load %parts[%head, %split, 0] : view<[%heads]x8x130xf32> -> f32
+      %l = view.load %parts[%head, %split, 1] : view<[%heads]x8x130xf32> -> f32
+      %acc = view.load %parts[%head, %split, %acc_column] : view<[%heads]x8x130xf32> -> f32
+      %shift = scalar.subf %m, %maximum : f32
+      %weight = scalar.expf<afn> %shift : f32
+      %weighted_l = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %l : f32
+      %weighted_acc = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %acc : f32
+      %next_l = scalar.addf<reassoc|nnan|ninf|nsz> %old_l, %weighted_l : f32
+      %next_acc = scalar.addf<reassoc|nnan|ninf|nsz> %old_acc, %weighted_acc : f32
+      scf.yield %next_l, %next_acc : f32, f32
+    }
+    %value = scalar.divf<nnan|ninf|nsz|arcp> %accumulator, %denominator : f32
+    view.store %value, %out[%row, %column] : f32, view<[%rows]x[%qwidth]xf32>
+  } else {
+    view.store %zero_value, %out[%row, %column] : f32, view<[%rows]x[%qwidth]xf32>
+  }
+  kernel.return
+}

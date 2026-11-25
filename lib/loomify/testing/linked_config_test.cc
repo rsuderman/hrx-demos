@@ -376,7 +376,7 @@ protected:
     s << "command.return\n}\n";
     return s.str();
   }
-  std::string H128Root(int rows, int qh, int kh) {
+  std::string H128Root(int rows, int qh, int kh, int capacity = 4096) {
     std::ostringstream s;
     s << "template.decl @llm.decoder.attend_h128(%R:index,%Q:index,%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
       << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {\n"
@@ -384,7 +384,8 @@ protected:
       << "%Q = index.constant " << qh << " : index\n"
       << "%K = index.constant " << kh << " : index\n"
       << "%layer = index.constant 1 : index\n%layers = index.constant 2 : index\n"
-      << "%C = index.constant 4096 : index\n%P = index.constant 8192 : index\n"
+      << "%C = index.constant " << capacity
+      << " : index\n%P = index.constant 8192 : index\n"
       << "%scale = scalar.constant 0.088388346135616302 : f32\n"
       << "%cb = index.constant 1284 : offset\n%co = index.constant 12 : offset\n%mo = index.constant 2048 : offset\n"
       << "template.apply<@llm.decoder.attend_h128>(%R,%Q,%K,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
@@ -787,8 +788,33 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         EXPECT_EQ(text.find(gqa2 ? generic : wave), std::string::npos);
         const auto launch = text.find("kernel.launch @");
         ASSERT_NE(launch, std::string::npos);
-        EXPECT_EQ(text.find("kernel.launch @", launch + 1), std::string::npos);
+        const bool context_split =
+            gqa2 && rows == 1 && heads.first == 16 && heads.second == 8;
+        const auto partial =
+            text.find("kernel.launch @llm.attention.split_context_h128[");
+        const auto combine =
+            text.find("kernel.launch @llm.attention.combine_context_h128[");
+        EXPECT_EQ(partial != std::string::npos, context_split);
+        EXPECT_EQ(combine != std::string::npos, context_split);
+        size_t count = 0;
+        for (size_t pos = 0;
+             (pos = text.find("kernel.launch @", pos)) != std::string::npos;
+             ++pos)
+          ++count;
+        EXPECT_EQ(count, context_split ? 3u : 1u);
       }
+}
+TEST_P(LinkedConfigTest, H128SplitCapacityGatePreservesSmallCapacityWave32) {
+  for (const int capacity : {1353, 1354}) {
+    auto module = Link(H128Root(1, 16, 8, capacity), H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(text.find("kernel.launch @llm.attention.split_context_h128[") !=
+                  std::string::npos,
+              capacity >= 1354);
+    EXPECT_EQ(text.find("buffer.alloca<global>") != std::string::npos,
+              capacity >= 1354);
+  }
 }
 TEST_P(LinkedConfigTest, H128SelectedProductRequiresItsConcreteBody) {
   auto products = H128Products(false);
@@ -804,6 +830,13 @@ TEST_P(LinkedConfigTest, H128SelectedProductRequiresItsConcreteBody) {
   // raw consumers omit it altogether and retain the tested default above.
   Link(H128Root(128, 32, 8), products, false,
        "llm.platform.attention.h128_gqa2_rows");
+}
+TEST_P(LinkedConfigTest, H128SelectedProductRequiresContextSplitBodies) {
+  auto products = H128Products(false);
+  products.push_back(Product("lib/programs/decoder/attention_gqa2.loom"));
+  products.push_back(
+      Product("lib/platforms/amdgpu/gfx11/attention_h128_rows.loom"));
+  Link(H128Root(1, 16, 8), products, false, "llm.attention.");
 }
 TEST_P(LinkedConfigTest, H128ProductionRequirementRejectsMissingAndDuplicates) {
   const auto *actual_arch = SelectArchitecture("qwen3");
