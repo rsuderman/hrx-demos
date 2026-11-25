@@ -33,6 +33,8 @@ exports_files([
     srcs = [
         "programs.loom",
         "//lib/programs/decoder:padded_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
     output_format = format,
 ) for format in [
@@ -198,6 +200,7 @@ SPLIT_SUBJECTS = [
     testonly = True,
     srcs = [
         "//lib/programs/decoder:padded_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/programs/projection:matrix_sources",
         "//lib/kernels/epoch:count.loom",
         "//lib/programs/projection:packed_sources",

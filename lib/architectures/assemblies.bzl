@@ -54,7 +54,7 @@ ASSEMBLIES = [
         source_facts_symbol = "ReadGemma4SourceFacts",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
+        required_operations = ["kScaledF16ProjectionV1", "kAttentionPrefillH512V1"],
         unsupported = "Gemma4 requires a checked dense or routed profile and actual frequency source facts",
         architecture_srcs = [
             "//lib/architectures/gemma4:model.loom",

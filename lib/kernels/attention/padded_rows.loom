@@ -200,3 +200,22 @@ kernel.def @llm.attention.attend_padded_h512(%C: index, %heads: index) {
   func.call @llm.attention.attend_padded_body(%C, %heads, %H, %kh, %capacity, %window, %pool, %stride, %key_origin, %value_origin, %map_origin, %control_origin, %query_origin, %output_origin, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
+
+kernel.def @llm.attention.attend_padded_h512_small(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  // The paired bulk provider is a no-op for this exact signed-count domain.
+  %descriptor = buffer.view %control[%control_origin] : buffer -> view<5xi32>
+  %count = view.load %descriptor[0] : view<5xi32> -> i32
+  %sixteen = scalar.constant 16 : i32
+  %small = scalar.cmpi sle, %count, %sixteen : i32
+  scf.if %small {
+    %H = index.constant 512 : index
+    func.call @llm.attention.attend_padded_body(%C, %heads, %H, %kh, %capacity, %window, %pool, %stride, %key_origin, %value_origin, %map_origin, %control_origin, %query_origin, %output_origin, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}

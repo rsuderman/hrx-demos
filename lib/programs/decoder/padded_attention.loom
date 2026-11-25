@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Finite mixed-width attention. Native setup validates plane origins/full arena
 // and live page ownership; this operation preserves those native cache planes.
+// Singleton decode retains split evaluation. Larger prefill launch extents use
+// the platform providers with their signed runtime-count guards.
 kernel.decl @llm.attention.prepare_qk_padded_h256(%C$0: index, %heads$1: index) launch(%C$2: index, %heads$3: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 kernel.decl @llm.attention.publish_kv_padded_h256(%C$15: index, %heads$16: index) launch(%C$17: index, %heads$18: index, %capacity: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %input_origin: offset, %epsilon: f32, %control: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
@@ -15,6 +17,10 @@ kernel.decl @llm.attention.publish_kv_padded_h512(%C$68: index, %heads$69: index
 kernel.decl @llm.attention.attend_padded_h512(%C$86: index, %heads$87: index) launch(%C$88: index, %heads$89: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 template.decl @llm.attention.padded_evaluate_h512(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %control: view<5xi32>, %map: view<[%map_count]xi32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
+
+kernel.decl @llm.attention.attend_padded_h512_bulk(%C$86: index, %heads$87: index) launch(%C$88: index, %heads$89: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.attention.attend_padded_h512_small(%C$86: index, %heads$87: index) launch(%C$88: index, %heads$89: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 template.decl @llm.attention.padded_profile(%H: index, %QH: index, %KH: index, %M: index)
 
@@ -141,7 +147,14 @@ template.def<@llm.attention.padded> @llm_attention_padded_512(%C: index, %H: ind
   kernel.launch @llm.attention.prepare_qk_padded_h512[%C, %QH](%C, %QH, %capacity, %pairs, %step, %epsilon, %origin, %origin, %origin, %control, %q, %q_gamma, %query) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, view<5xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>)
   kernel.launch @llm.attention.prepare_qk_padded_h512[%C, %KH](%C, %KH, %capacity, %pairs, %step, %epsilon, %origin, %origin, %origin, %control, %k, %k_gamma, %key) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, view<5xi32>, view<[%C]x[%KH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>)
   kernel.launch @llm.attention.publish_kv_padded_h512[%C, %KH](%C, %KH, %capacity, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %epsilon, %control, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, offset, f32, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%KH]x[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>, view<[%cache_bytes]xi8>)
-  template.apply<@llm.attention.padded_evaluate_h512>(%C, %H, %QH, %KH, %M, %capacity, %pool, %map_count, %cache_bytes, %key_origin, %value_origin, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, index, index, index, index, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  %small_rows = index.constant 16 : index
+  %bulk = index.cmp ugt, %C, %small_rows : index
+  scf.if %bulk {
+    kernel.launch @llm.attention.attend_padded_h512_small[%C, %QH](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+    kernel.launch @llm.attention.attend_padded_h512_bulk[%C, %QH](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  } else {
+    template.apply<@llm.attention.padded_evaluate_h512>(%C, %H, %QH, %KH, %M, %capacity, %pool, %map_count, %cache_bytes, %key_origin, %value_origin, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, index, index, index, index, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  }
   template.return
 }
 
@@ -207,6 +220,13 @@ template.def<@llm.attention.padded_read> @llm_attention_padded_read_512(%C: inde
   %half_bytes = index.constant 2 : offset
   %stride = index.scale %M, %half_bytes : index, offset -> offset
   kernel.launch @llm.attention.prepare_qk_padded_h512[%C, %QH](%C, %QH, %capacity, %pairs, %step, %epsilon, %origin, %origin, %origin, %control, %q, %q_gamma, %query) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, view<5xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>)
-  template.apply<@llm.attention.padded_evaluate_h512>(%C, %H, %QH, %KH, %M, %capacity, %pool, %map_count, %cache_bytes, %key_origin, %value_origin, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, index, index, index, index, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  %small_rows = index.constant 16 : index
+  %bulk = index.cmp ugt, %C, %small_rows : index
+  scf.if %bulk {
+    kernel.launch @llm.attention.attend_padded_h512_small[%C, %QH](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+    kernel.launch @llm.attention.attend_padded_h512_bulk[%C, %QH](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  } else {
+    template.apply<@llm.attention.padded_evaluate_h512>(%C, %H, %QH, %KH, %M, %capacity, %pool, %map_count, %cache_bytes, %key_origin, %value_origin, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, index, index, index, index, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+  }
   template.return
 }

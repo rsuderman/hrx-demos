@@ -32,6 +32,7 @@ cc_binary(
     data = [
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     deps = [
@@ -51,6 +52,7 @@ cc_test(
     data = [
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,

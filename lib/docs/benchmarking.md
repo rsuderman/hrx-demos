@@ -382,3 +382,18 @@ operation and are outside this cut. With one binding ring, label the comparison
 cache-hot; it is not full-model residency or GPU-only time. The threshold,
 invalid/multirow, unequal-max, empty-merge and changing-control replay fixtures
 are correctness controls, and the 16:1 fixture proves component reuse only.
+
+## Tiled padded H512 attention
+
+`//lib/kernels/attention/testing/h512_tiled:benchmark_anchors_text_test`
+contains matched `bench_h512_c128_kh1_base{0,1024}_{baseline,tiled}`
+subjects. Each evaluates all128 query rows for GQA8:1/H512 against a2048-token
+pool. The tiled subject includes the scalar-small no-op and guarded bulk
+dispatch, including every required K/V LDS stage and output store. The scalar
+subject uses the original single dispatch. Use the native checked comparison
+flags above; binding-ring1 deliberately measures cache-hot prepared Q/cache.
+No normalization or cache publication is required by either subject; those
+unchanged costs are included in the separate generated served-model comparison.
+The independent uniform-score oracle and rounding allowance are documented
+[next to the fixtures](../kernels/attention/testing/h512_tiled/README.md).
+Do not infer a model gain or decode nonregression from these operation numbers.

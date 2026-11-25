@@ -138,6 +138,9 @@ int main(int argc, char **argv) {
             "lib/platforms/amdgpu/gfx11/targets.loombc")
                .string(),
            (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc")
+               .string(),
+           (std::filesystem::path(argv[1]) /
             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
                .string()},
           roots, true, &module, &error)) {

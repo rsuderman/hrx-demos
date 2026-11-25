@@ -105,6 +105,9 @@ TEST(Gemma4Materialization,
                    .string(),
                (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
                (root /
+                "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc")
+                   .string(),
+               (root /
                 "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
                    .string()},
               roots, true, &module, &error, nullptr, nullptr,

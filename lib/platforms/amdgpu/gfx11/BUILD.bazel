@@ -30,3 +30,10 @@ loom_merge(
         "attention_h256_schedule.loom",
     ],
 )
+
+exports_files(["attention_h512.loom"])
+
+loom_merge(
+    name = "attention_h512_implementation",
+    srcs = ["attention_h512.loom"],
+)

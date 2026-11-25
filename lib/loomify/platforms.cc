@@ -10,7 +10,9 @@ const PlatformFiles *SelectPlatform(std::string_view selector) {
                                    {{RequiredOperation::kScaledF16ProjectionV1,
                                      resources::kGfx11ScaledF16Projection},
                                     {RequiredOperation::kAttentionPrefillH256V1,
-                                     resources::kGfx11AttentionH256Schedule}}};
+                                     resources::kGfx11AttentionH256Schedule},
+                                    {RequiredOperation::kAttentionPrefillH512V1,
+                                     resources::kGfx11AttentionH512Schedule}}};
   return selector == gfx11.selector ? &gfx11 : nullptr;
 }
 } // namespace hrx::loomify_gguf

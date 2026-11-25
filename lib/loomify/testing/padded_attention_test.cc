@@ -401,7 +401,10 @@ TEST(H512Native, TypedProductionAdmission) {
                              "valid_bolt_local",
                              "valid_bolt_global",
                              "bad_bolt_window",
+                             "valid_c16",
                              "valid_c17",
+                             "valid_split_c1",
+                             "valid_split_c17",
                              "valid_c512",
                              "short_cache",
                              "overlap",
@@ -471,8 +474,18 @@ TEST(H512Native, TypedProductionAdmission) {
         vo = ko + capacity * 2 * M;
         bytes = vo + capacity * 2 * M;
       }
+      if (k == "valid_c16")
+        C = 16;
       if (k == "valid_c17")
         C = 17;
+      if (k == "valid_split_c1" || k == "valid_split_c17") {
+        C = k == "valid_split_c1" ? 1 : 17;
+        KH = 2;
+        capacity = pool = 1024;
+        maps = 16;
+        vo = ko + pool * 2 * M;
+        bytes = vo + pool * 2 * M;
+      }
       if (k == "valid_c512") {
         C = capacity = pool = 512;
         maps = 8;
@@ -596,12 +609,59 @@ TEST(H512Native, TypedProductionAdmission) {
       bool ok = LinkConfiguredProducts(
           context.get(), ws.get(), source.str(),
           {Runfile(bc ? "lib/programs/decoder/padded_attention.loombc"
-                      : "lib/programs/decoder/padded_attention_text.loom")},
+                      : "lib/programs/decoder/padded_attention_text.loom"),
+           Runfile(
+               "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc"),
+           Runfile("lib/platforms/amdgpu/gfx11/targets.loombc")},
           {"probe"}, true, &raw, &error);
       Owner<loomc_module_t, loomc_module_release> result(raw,
                                                          loomc_module_release);
       const bool expected = k.rfind("valid", 0) == 0;
       EXPECT_EQ(ok, expected) << error;
+      if (ok && H == 512) {
+        loomc_module_serialize_options_t serialization{};
+        serialization.format = LOOMC_SOURCE_FORMAT_TEXT;
+        loomc_source_t *text = nullptr;
+        ASSERT_TRUE(loomc_status_is_ok(loomc_module_serialize_to_source(
+            result.get(), &serialization, loomc_allocator_system(), &text)));
+        const auto contents = loomc_source_contents(text);
+        std::string emitted(reinterpret_cast<const char *>(contents.data),
+                            contents.data_length);
+        loomc_source_release(text);
+        const auto probe = emitted.find("command.def");
+        ASSERT_NE(probe, std::string::npos);
+        const auto body = emitted.substr(probe);
+        const bool split = C == 1 && QH == 16 && KH == 2 && capacity >= 1024;
+        EXPECT_EQ(
+            body.find(
+                "kernel.launch @llm.attention.attend_padded_split4_h512[") !=
+                std::string::npos,
+            split)
+            << k;
+        EXPECT_EQ(
+            body.find(
+                "kernel.launch @llm.attention.merge_padded_split4_h512[") !=
+                std::string::npos,
+            split)
+            << k;
+        EXPECT_EQ(
+            body.find(
+                "kernel.launch @llm.attention.attend_padded_h512_bulk[") !=
+                std::string::npos,
+            C > 16)
+            << k;
+        EXPECT_EQ(
+            body.find(
+                "kernel.launch @llm.attention.attend_padded_h512_small[") !=
+                std::string::npos,
+            C > 16)
+            << k;
+        EXPECT_EQ(
+            body.find("kernel.launch @llm.attention.attend_padded_h512[") !=
+                std::string::npos,
+            C <= 16 && !split)
+            << k;
+      }
       if (!expected) {
         EXPECT_EQ(raw, nullptr);
         EXPECT_FALSE(error.empty());

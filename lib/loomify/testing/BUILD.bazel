@@ -451,6 +451,8 @@ cc_test(
     srcs = ["padded_attention_test.cc"],
     copts = ["-std=c++17"],
     data = [
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
+        "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/serving:ordinary_prepare.loom",
         "//lib/programs/decoder:padded_attention.loom",
         "//lib/programs/decoder:padded_attention",
