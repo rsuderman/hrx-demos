@@ -12,6 +12,7 @@ exports_files([
     "matrix.loom",
     "prepared_rows.loom",
     "q8_matrix.loom",
+    "q5k_matrix.loom",
 ])
 
 # Definition-owning fragments. Dependencies are supplied once by the final
@@ -69,7 +70,9 @@ filegroup(
     name = "matrix_sources",
     srcs = [
         "matrix.loom",
+        "q5k_matrix.loom",
         "//lib/kernels/projection:f16_staging.loom",
+        "//lib/kernels/projection:q5k_f16_staging.loom",
     ],
 )
 

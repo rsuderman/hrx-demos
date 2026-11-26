@@ -1,0 +1,33 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Raw Q5_K decoding with the shared scaled-half metadata/FMA policy.
+template.decl @ggml.q5k.chunk(%weight: buffer, %row_origin: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
+
+template.decl @ggml.qk.f16_block_bytes(%tag: index) -> (offset)
+
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@ggml.qk.f16_block_bytes> device @ggml_q5k_f16_block_bytes(%tag: index) -> (offset) where [eq(%tag, 13)] {
+  %bytes = index.constant 176 : offset
+  template.return %bytes : offset
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_q5k_f16_fragment(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 13)] {
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c256 = index.constant 256 : index
+  %block = index.div %column, %c256 : index
+  %within = index.rem %column, %c256 : index
+  %group = index.div %within, %c32 : index
+  %in_group = index.rem %within, %c32 : index
+  %half = index.div %in_group, %c16 : index
+  %codes, %scale, %minimum = template.apply<@ggml.q5k.chunk>(%weight, %row_origin, %block, %group, %half) : (buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+  %half_codes = vector.uitofp %codes : vector<16xi8> to vector<16xf16>
+  %half_scale = scalar.fptrunc %scale : f32 to f16
+  %negative_minimum = scalar.negf %minimum : f32
+  %half_minimum = scalar.fptrunc %negative_minimum : f32 to f16
+  %scales = vector.splat %half_scale : vector<16xf16>
+  %minima = vector.splat %half_minimum : vector<16xf16>
+  %values = vector.fmaf %half_codes, %scales, %minima : vector<16xf16>
+  template.return %values : vector<16xf16>
+}

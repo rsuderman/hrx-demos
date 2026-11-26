@@ -9,6 +9,39 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks"
 
 package(default_visibility = ["//visibility:private"])
 
+genrule(
+    name = "q5k_half_fixtures",
+    testonly = True,
+    srcs = [
+        "q5k_half_fixtures.py",
+        "canonical_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["q5k_half_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location q5k_half_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "q5k_half",
+    checks = [":q5k_half_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+)
+
+[loom_merge(
+    name = "q5k_half_module_" + form,
+    testonly = True,
+    srcs = [
+        ":matrix_provider_" + form,
+        ":q5k_half_fixtures",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
 # These families have the same ordered provider closure. Keep the legacy
 # labels and basenames as copies for consumers that resolve their runfiles.
 genrule(

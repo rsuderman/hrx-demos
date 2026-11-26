@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "config.loom",
     "q4k.loom",
+    "q5k.loom",
     "scaled_f16.loom",
     "scaled_f16_tiles.loom",
     "q4k_q8_pair.loom",
@@ -28,6 +29,7 @@ filegroup(
     srcs = [
         "config.loom",
         "q4k.loom",
+        "q5k.loom",
         "scaled_f16.loom",
         "scaled_f16_tiles.loom",
         "q6k.loom",
