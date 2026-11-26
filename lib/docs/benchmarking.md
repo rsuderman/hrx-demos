@@ -505,3 +505,42 @@ composition consumer; shared ordinary-attention leaves and similarly named
 MiniCPM-V/OCR packages do not establish another compatible model or reference.
 There is no checkpoint fidelity, reference-parity, model-resident throughput or
 optimization-gain claim from these subjects.
+
+### Gemma4 per-layer input composition
+
+`//lib/architectures/gemma4/testing:ple_subject_{e2_c1,e2_c17,e4_c17}_{text,bc}_test`
+checks synthetic prepare/inject/composition subjects at selected E2B E1536/L35
+and E4B E2560/L42 geometries, P256 and V262144. Their actual role formats are
+BF16 model projection, Q5_K per-layer token embedding and F32 injection gate,
+output projection, gamma and layer scale. Current raw projections consume
+original F32 activations at both capacities; the selected reference's large-row
+F16 staging is a separate source policy, not adopted or qualified here. No new
+raw matrix primitive or forced Q8 preparation is used.
+
+Each variant has nine scenarios: prepare; actual first/last injection wrappers
+with outer layer scale; middle injection with required reset; prepare+middle
+injection+scale with reset; observed prepare and middle-injection stages; and
+complete count0/overflow. Independent scalar equations start from exact
+BF16/F32/Q5 bytes, retaining per-layer RMS/model scale, embedding/gamma/combine,
+selected layer slice, tanh-GeGLU, projection, postnorm and residual/outer scale.
+Layer0/middle/last slices and scales differ. C17 uses token begin2 at descriptor
+origin12; C1 uses begin0. Guards, unchanged inputs and residual poison are exact;
+defined inactive zeros and unmodified raw physical output tails are checked
+separately. Parameter offsets are reflected independently for every root.
+Full physical Q5 tables are synthetic sparse banks, not checkpoint payloads.
+
+At C17, each geometry exposes three native subjects with identical `_control`
+aliases: `bench_ple_{e2,e4}_c17_{prepare,inject,complete}_a3`. `prepare` includes
+projection, embedding decode and normalized combination. `inject` includes
+snapshot/reset, gate/slice/GeGLU/projection/postnorm/residual using independently
+prepared PLE; its pure injection boundary excludes outer layer scale. `complete`
+includes snapshot/reset and actual prepare+middle inject+outer scale, without
+unrelated attention or FFN. Every required residual reset is inside measured
+work. The distinct cuts are not optimization comparisons against one another.
+
+Checked SOURCE/BC provider execution, observed stages, actual layer-root callers
+and native compiled entries establish these synthetic subjects only. Neither
+geometry is newly integrated/measured model adoption. Existing Gemma model
+bringup, numerical investigations and memory-reservation failures retain their
+own status; these subjects do not retry or qualify those workloads. Reference
+parity, model throughput and optimization gains remain separate evidence.

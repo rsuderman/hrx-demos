@@ -1,5 +1,6 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
 package(default_visibility = ["//visibility:public"])
@@ -67,3 +68,97 @@ exports_files([
     "materialization_test.cc",
     "prepare_test.cc",
 ])
+
+_PLE_VARIANTS = [
+    "e2_c1",
+    "e2_c17",
+    "e4_c17",
+]
+
+_PLE_HELPERS = [
+    "//lib/programs/projection/testing/matrix:scenario_helpers",
+    "//lib/programs/projection/testing/matrix:composition_oracle_helpers",
+    "//lib/programs/ffn/testing/routed:real_weight_generator",
+]
+
+_PLE_COMMON = [
+    "ple_composition_roots.loom",
+    "layer_roots.loom",
+    "//lib/programs/gemma4:ple.loom",
+    "//lib/programs/gemma4:elementwise.loom",
+    "//lib/kernels/elementwise:geglu_row.loom",
+    "//lib/kernels/decoder:implementation_sources",
+    "//lib/kernels/epoch:count.loom",
+    "//lib/kernels/embedding:ordinary_f32_sources",
+    "//lib/programs/projection:matrix_sources",
+    "//lib/programs/projection:packed_sources",
+    "//lib/programs/projection:prepared_rows_sources",
+    "//lib/platforms/amdgpu/gfx11:targets.loom",
+    "//lib/platforms/amdgpu/gfx11/projection:sources",
+]
+
+_PLE_ROOTS = [
+    ("prepare", "validated.gemma4.ple_prepare"),
+    ("first", "validated.gemma4.ple_inject0"),
+    ("last", "validated.gemma4.ple_last"),
+    ("inject", "subject.gemma4.ple_inject"),
+    ("complete", "subject.gemma4.ple_complete"),
+    ("observe_prepare", "subject.gemma4.ple_observe_prepare"),
+    ("observe_inject", "subject.gemma4.ple_observe_inject"),
+]
+
+[genrule(
+    name = "ple_" + variant + "_config",
+    testonly = True,
+    srcs = ["ple_subjects.py"] + _PLE_HELPERS,
+    outs = ["ple_" + variant + "_config.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location ple_subjects.py) config " + variant + " $@ " + " ".join(["$(locations " + label + ")" for label in _PLE_HELPERS]),
+) for variant in _PLE_VARIANTS]
+
+[loom_merge(
+    name = "ple_" + variant + "_reflection_provider",
+    testonly = True,
+    srcs = [":ple_" + variant + "_config"] + _PLE_COMMON,
+    output_format = "text",
+) for variant in _PLE_VARIANTS]
+
+[genrule(
+    name = "ple_" + variant + "_" + cut + "_bindings",
+    testonly = True,
+    srcs = [":ple_" + variant + "_reflection_provider"],
+    outs = [
+        "ple_" + variant + "_" + cut + "_bindings.tsv",
+        "ple_" + variant + "_" + cut + "_roots.txt",
+    ],
+    cmd = "$(location //lib/loomify:reflect_parameters) " + root + " $(location :ple_" + variant + "_reflection_provider) > $(location ple_" + variant + "_" + cut + "_bindings.tsv) 2> $(location ple_" + variant + "_" + cut + "_roots.txt)",
+    tools = ["//lib/loomify:reflect_parameters"],
+) for variant in _PLE_VARIANTS for cut, root in _PLE_ROOTS]
+
+[genrule(
+    name = "ple_" + variant + "_selected_provider",
+    testonly = True,
+    srcs = [":ple_" + variant + "_reflection_provider"],
+    outs = ["ple_" + variant + "_selected_provider.loom"],
+    cmd = "$(location @hrx_system//loom/src/loom/tools/loom-link) $(location :ple_" + variant + "_reflection_provider) --mode=link " + " ".join(["--root=@" + root for _, root in _PLE_ROOTS]) + " --to=text --output=$@",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-link"],
+) for variant in _PLE_VARIANTS]
+
+[genrule(
+    name = "ple_" + variant + "_fixtures",
+    testonly = True,
+    srcs = ["ple_subjects.py"] + [":ple_" + variant + "_" + cut + "_bindings" for cut, _ in _PLE_ROOTS] + _PLE_HELPERS,
+    outs = [
+        "ple_" + variant + "_checks.loom",
+        "ple_" + variant + "_cpu.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location ple_subjects.py) checks " + variant + " $(location ple_" + variant + "_checks.loom) " + " ".join(["$(locations " + label + ")" for label in _PLE_HELPERS + [":ple_" + variant + "_" + cut + "_bindings" for cut, _ in _PLE_ROOTS]]) + " && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location ple_" + variant + "_checks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for variant in _PLE_VARIANTS]
+
+[loom_provider_checks(
+    name = "ple_subject_" + variant,
+    checks = ["ple_" + variant + "_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "ple_" + variant + "_provider",
+    provider_srcs = [":ple_" + variant + "_selected_provider"],
+) for variant in _PLE_VARIANTS]
