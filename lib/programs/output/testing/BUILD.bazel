@@ -31,3 +31,38 @@ loom_provider_checks(
         "//lib/kernels/normalization:rmsnorm_row.loom",
     ],
 )
+
+# Real explicit head extents, synthetic independent sparse encoded banks.
+[genrule(
+    name = "head_" + family + "_fixtures",
+    testonly = True,
+    srcs = [
+        "head_subjects.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["head_" + family + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_subjects.py) $(locations //lib/programs/projection/testing/matrix:scenario_helpers) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ " + family,
+) for family in [
+    "qwen2_q6",
+    "mellum_q8",
+]]
+
+[loom_provider_checks(
+    name = "head_" + family,
+    checks = [":head_" + family + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "head_" + family + "_provider",
+    provider_srcs = [
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/selection:greedy_argmax.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/output:last_greedy.loom",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows.loom",
+        "//lib/programs/" + architecture + ":output.loom",
+    ],
+) for family, architecture in [
+    ("qwen2_q6", "qwen2"),
+    ("mellum_q8", "mellum"),
+]]

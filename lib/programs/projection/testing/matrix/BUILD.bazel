@@ -967,5 +967,8 @@ filegroup(
         "canonical_fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
     ],
-    visibility = ["//lib/kernels/experts/testing:__pkg__"],
+    visibility = [
+        "//lib/kernels/experts/testing:__pkg__",
+        "//lib/programs/output/testing:__pkg__",
+    ],
 )

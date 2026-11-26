@@ -431,3 +431,38 @@ bias ranking, probabilities, inactive zeros, input preservation and guarded
 output subviews. Keep the original tolerances and separate denominator-clamp
 correctness fixture. Ring 1 is explicitly synthetic cache-hot reuse, not model
 residency, and these operation scores establish no model throughput gain.
+
+## Selected explicit output-head contractions
+
+`//lib/programs/output/testing:head_{qwen2_q6,mellum_q8}_{text,bc}_test_module`
+exposes `bench_head_FAMILY_prepared` and `bench_head_FAMILY_complete`, each
+with an identical `_control` alias for diagnostic A/A replay. These are two
+explicit `output.weight` role geometries, not inferred tied embedding banks:
+
+| Fixture family | Head storage | K | Vocabulary | Current head input policy |
+| --- | --- | ---: | ---: | --- |
+| `qwen2_q6` | Q6_K | 3584 | 152064 | Compatible Q8, profile 0 |
+| `mellum_q8` | Q8_0 | 2304 | 98304 | Canonical Q8, profile 0 |
+
+The prepared cut reads an independently authored normalized F32 row and exact
+Q8 packet, then calls shared `project_prepared`. The complete cut calls the
+actual family `norm_last` hook, required `pack_input`, and the same projection.
+It preserves each family's F32 normalization/epsilon and pack policy. Vocabulary
+extents use the head provider bounds; they are not matrix column limits.
+Setup, scalar references, checks and readback remain outside native timing.
+
+Banks are synthetic and sparse at the full physical head extent, with nonzero
+encoded rows at 0, 4095, 4096 and the final vocabulary row. Original model weight
+values are not used. Whole-owner checks cover immutable inputs/weights, exact
+encoded packets and nonzero subview guards. Poisoned history rows, a nonzero
+begin/control origin and invalid counts exercise last-active normalization.
+An untimed `head_FAMILY_full_head` scenario calls existing `last_greedy` and
+checks its cross-partition/tail tie at ID 4096; it adds no argmax implementation.
+Existing raw-head and standalone RMS/greedy checks remain separate controls.
+
+Use the checked native comparison options above with `--sample=0`. Both timed
+cuts overwrite all outputs from immutable input, so no reset is required. Ring 1
+is synthetic repeated-bank reuse; these witnesses establish neither real-weight
+model fidelity nor model-resident throughput or optimization gains. Other head
+roles, missing/tied bindings and raw-format geometry eligibility remain explicit
+unqualified cases rather than inferred coverage.
