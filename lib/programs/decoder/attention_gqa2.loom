@@ -32,6 +32,45 @@ func.def readonly inline @llm.decoder.h128_context_counts(%capacity: index, %qh:
   func.return %wave_kh, %split_qh : index, index
 }
 
+// Same existing numerical contract, with more independent key partitions for
+// singleton H128/GQA2 commands. Other geometries retain the fixed-eight route.
+kernel.decl @llm.attention.split_context_h128_adaptive(%rows0: index, %heads0: index, %parts0: index) launch(%rows: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer)
+
+kernel.decl @llm.attention.combine_context_h128_adaptive(%rows0: index, %heads0: index) launch(%capacity: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer)
+
+func.def readonly inline @llm.decoder.h128_adaptive_counts(%capacity: index, %qh: index, %kh: index, %control_origin: offset, %epoch: buffer) -> (index, index, index) {
+  %wave_kh, %split_qh = func.call readonly @llm.decoder.h128_context_counts(%capacity, %qh, %kh, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (index, index)
+  %zero = index.constant 0 : index
+  %zero32 = scalar.constant 0 : i32
+  %one = index.constant 1 : index
+  %bias = index.constant 31 : index
+  %grain = index.constant 32 : index
+  %minimum = index.constant 8 : index
+  %maximum = index.constant 64 : index
+  %selected = index.cmp ne, %split_qh, %zero : index
+  %words = buffer.view %epoch[%control_origin] : buffer -> view<2xi32>
+  %base = view.load %words[1] : view<2xi32> -> i32
+  %safe_base = scf.select %selected, %base, %zero32 : i32
+  %position = index.cast %safe_base : i32 to index
+  %visible = index.add %position, %one : index
+  %rounded = index.add %visible, %bias : index
+  %requested = index.div %rounded, %grain : index
+  %capped = index.min %requested, %maximum : index
+  %bounded = index.max %capped, %minimum : index
+  %parts = scf.select %selected, %bounded, %zero : index
+  func.return %wave_kh, %split_qh, %parts : index, index, index
+}
+
+template.def<@llm.decoder.attend_h128> priority(21) @llm_decoder_attend_h128_gqa2_adaptive(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%rows, 1), eq(%qh, 16), eq(%kh, 8), range(%capacity, 2048, 262144)] {
+  %wave_kh, %split_qh, %parts = func.call readonly @llm.decoder.h128_adaptive_counts(%capacity, %qh, %kh, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (index, index, index)
+  %bytes = index.constant 532480 : offset
+  %workspace = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.platform.attention.h128_gqa2_rows[%rows, %wave_kh](%layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.attention.split_context_h128_adaptive[%rows, %split_qh, %parts](%rows, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace) : [index, index, index](index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.attention.combine_context_h128_adaptive[%rows, %split_qh](%capacity, %control_origin, %epoch, %workspace, %output) : [index, index](index, offset, buffer, buffer, buffer)
+  template.return
+}
+
 template.def<@llm.decoder.attend_h128> priority(20) @llm_decoder_attend_h128_gqa2(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [range(%rows, 1, 512), range(%qh, 1, 128), range(%kh, 1, 64)] {
   %two = index.constant 2 : index
   %twice_kh = index.mul %kh, %two : index

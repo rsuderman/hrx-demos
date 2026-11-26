@@ -794,8 +794,14 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
             text.find("kernel.launch @llm.attention.split_context_h128[");
         const auto combine =
             text.find("kernel.launch @llm.attention.combine_context_h128[");
-        EXPECT_EQ(partial != std::string::npos, context_split);
-        EXPECT_EQ(combine != std::string::npos, context_split);
+        const auto adaptive_partial = text.find(
+            "kernel.launch @llm.attention.split_context_h128_adaptive[");
+        const auto adaptive_combine = text.find(
+            "kernel.launch @llm.attention.combine_context_h128_adaptive[");
+        EXPECT_EQ(partial, std::string::npos);
+        EXPECT_EQ(combine, std::string::npos);
+        EXPECT_EQ(adaptive_partial != std::string::npos, context_split);
+        EXPECT_EQ(adaptive_combine != std::string::npos, context_split);
         size_t count = 0;
         for (size_t pos = 0;
              (pos = text.find("kernel.launch @", pos)) != std::string::npos;
@@ -805,13 +811,26 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
       }
 }
 TEST_P(LinkedConfigTest, H128SplitCapacityGatePreservesSmallCapacityWave32) {
-  for (const int capacity : {1353, 1354}) {
+  for (const int capacity : {1353, 1354, 2047, 2048}) {
     auto module = Link(H128Root(1, 16, 8, capacity), H128Products(true));
     ASSERT_NE(module, nullptr);
     const auto text = Text(module.get());
     EXPECT_EQ(text.find("kernel.launch @llm.attention.split_context_h128[") !=
                   std::string::npos,
-              capacity >= 1354);
+              capacity >= 1354 && capacity < 2048);
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.attention.split_context_h128_adaptive[") !=
+            std::string::npos,
+        capacity >= 2048);
+    EXPECT_EQ(text.find("kernel.launch @llm.attention.combine_context_h128[") !=
+                  std::string::npos,
+              capacity >= 1354 && capacity < 2048);
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.attention.combine_context_h128_adaptive[") !=
+            std::string::npos,
+        capacity >= 2048);
     EXPECT_EQ(text.find("buffer.alloca<global>") != std::string::npos,
               capacity >= 1354);
   }
@@ -837,6 +856,30 @@ TEST_P(LinkedConfigTest, H128SelectedProductRequiresContextSplitBodies) {
   products.push_back(
       Product("lib/platforms/amdgpu/gfx11/attention_h128_rows.loom"));
   Link(H128Root(1, 16, 8), products, false, "llm.attention.");
+}
+TEST_P(LinkedConfigTest, H128SelectedProductRequiresAdaptiveBodies) {
+  const auto adapter = Read(root / "lib/programs/decoder/attention_gqa2.loom");
+  for (const std::string name :
+       {"split_context_h128_adaptive", "combine_context_h128_adaptive"}) {
+    SCOPED_TRACE(name);
+    auto text = Read(Product(
+        "lib/platforms/amdgpu/gfx11/attention_h128_implementation_text.loom"));
+    const std::string symbol = "@llm.attention." + name;
+    const auto definition = text.find("kernel.def " + symbol + "(");
+    ASSERT_NE(definition, std::string::npos);
+    text.insert(definition + std::string("kernel.def ").size() + symbol.size(),
+                "_absent");
+    const auto declaration = adapter.find("kernel.decl " + symbol + "(");
+    ASSERT_NE(declaration, std::string::npos);
+    const auto end = adapter.find('\n', declaration);
+    ASSERT_NE(end, std::string::npos);
+    text = adapter.substr(declaration, end - declaration + 1) + text;
+    auto products = H128Products(false);
+    const auto variant = SaveVariant(text, "h128-missing-" + name);
+    ASSERT_FALSE(variant.empty());
+    products.push_back(variant);
+    Link(H128Root(1, 16, 8), products, false, symbol.c_str());
+  }
 }
 TEST_P(LinkedConfigTest, H128ProductionRequirementRejectsMissingAndDuplicates) {
   const auto *actual_arch = SelectArchitecture("qwen3");

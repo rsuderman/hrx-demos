@@ -59,15 +59,20 @@ consumers without the selected product keep the original H128 default; H64
 selection is unchanged. SOURCE/bytecode operation checks cover direct fallback,
 eligible selection, missing reachable bodies and strict production requirements.
 For singleton QH16/KH8 with capacity at least1354, a valid count1 descriptor with
-at least128 visible keys instead selects eight context partitions per query
-head and a stable max-rescaled merge. Other contexts retain wave32 through
-complementary device-derived launch counts. The operation owns call-local
-66,560B partial storage; every selected slot is overwritten before merge, with
-no persistent state or required external clear. This keeps F32 Q/output, F16 KV,
+at least128 visible keys instead selects context partitions per query head and
+a stable max-rescaled merge. At capacities at least2048, the selected operation
+uses `max(8,min(ceil(visible/32),64))` packed slots per head, reserving532,480B
+of call-local partial storage. Its eight-slot path preserves the original
+partition intervals and addressing; the fixed-eight entry points and66,560B
+provider remain available for smaller capacities and other consumers. Other
+contexts retain wave32 through complementary device-derived launch counts.
+Every consumed partial slot is overwritten before merge, with no persistent
+state or required external clear. This keeps F32 Q/output, F16 KV,
 scale/reduction policies and logical-versus-physical cache bounds unchanged.
 [Independent SOURCE/BC checks](../kernels/attention/testing/split_context/BUILD.bazel)
 cover selector boundaries, signed-invalid descriptors, unequal maxima, dense and
-unequal pooled capacity, dirty append/reset transitions, inputs and guards.
+unequal pooled capacity, adaptive partition boundaries and packed-stride reuse,
+dirty append/reset transitions, inputs and guards.
 Complete-operation measurements include count production and skipped-launch
 costs; long-context component gains do not imply a model throughput gain.
 

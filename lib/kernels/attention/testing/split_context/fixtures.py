@@ -81,6 +81,22 @@ CASES = [
     ("excess_count", 128, 256, 0, 2, 8, False),
     ("capacity_tail", 128, 256, 128, 1, 8, False),
     ("dirty_append_reset", 128, 256, 63, 1, 8, True),
+    ("adaptive_short32", 4096, 4096, 31, 1, 8, False),
+    ("adaptive_control256", 4096, 4096, 255, 1, 8, False),
+    ("adaptive_parts9", 4096, 4096, 256, 1, 8, False),
+    ("adaptive_parts63", 4096, 4096, 2015, 1, 8, False),
+    ("adaptive_parts64", 4096, 4096, 2016, 1, 8, False),
+    ("adaptive_empty64", 4096, 4096, 2048, 1, 8, False),
+    ("adaptive_target2176", 4096, 4096, 2175, 1, 8, False),
+    ("adaptive_tail", 4096, 4096, 4095, 1, 8, False),
+    ("adaptive_dense", 4096, 0, 2175, 1, 8, False),
+    ("adaptive_pool", 4096, 8192, 2175, 1, 8, False),
+    ("adaptive_zero", 4096, 4096, 0, 0, 8, False),
+    ("adaptive_negative_count", 4096, 4096, 0, -1, 8, False),
+    ("adaptive_negative_base", 4096, 4096, -1, 1, 8, False),
+    ("adaptive_excess_count", 4096, 4096, 0, 2, 8, False),
+    ("adaptive_invalid_base", 4096, 4096, 4096, 1, 8, False),
+    ("adaptive_dirty", 4096, 4096, 255, 1, 8, True),
 ]
 
 
@@ -103,10 +119,11 @@ def common_value(token, head):
 
 
 @lru_cache(maxsize=None)
-def anchors(length, kh, gqa=2):
+def anchors(length, kh, gqa=2, maximum_parts=8):
     """F64 full and independent max-rescaled partition anchors."""
     output, workspace, empty = [], [], []
-    requested = min(8, (length + 31) // 32) if length else 1
+    requested = min(maximum_parts, (length + 31) // 32) if length else 1
+    slots = 8 if maximum_parts == 8 else max(8, requested)
     per = (length + requested - 1) // requested
     maxima_differ = False
     for head in range(kh * gqa):
@@ -133,11 +150,11 @@ def anchors(length, kh, gqa=2):
         else:
             output.extend([0.0] * 128)
         maxima = []
-        for part in range(8):
+        for part in range(slots):
             start, end = part * per, min((part + 1) * per, length)
             if start >= end:
                 workspace.extend([NEGATIVE, 0.0] + [0.0] * 128)
-                empty.append((head * 8 + part) * 130)
+                empty.append((head * slots + part) * 130)
                 continue
             maximum = max(scores[start:end])
             maxima.append(maximum)
@@ -186,6 +203,9 @@ func.decl readonly @llm.decoder.h128_context_counts(%capacity:index,%qh:index,%k
 kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.decoder.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.attention.split_context_h128(%R:index,%QH:index) launch(%R:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%workspace:buffer)
+kernel.decl @llm.attention.split_context_h128_adaptive(%R:index,%QH:index,%slots:index) launch(%R:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%workspace:buffer)
+kernel.decl @llm.attention.combine_context_h128_adaptive(%R:index,%QH:index) launch(%C:index,%co:offset,%epoch:buffer,%workspace:buffer,%out:buffer)
+func.decl readonly @llm.decoder.h128_adaptive_counts(%capacity:index,%qh:index,%kh:index,%origin:offset,%epoch:buffer) -> (index,index,index)
 kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:index,%co:offset,%epoch:buffer,%workspace:buffer,%out:buffer)
 """,
     ]
@@ -193,6 +213,8 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
         tag, C, P, position, count, kh, dirty = case[:7]
         gqa = case[7] if len(case) == 8 else 2
         n = "context_" + tag
+        adaptive = tag.startswith("adaptive_")
+        maximum_parts = 64 if adaptive else 8
         qh = gqa * kh
         width = qh * 128
         kvwidth = kh * 128
@@ -201,10 +223,11 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
         cb = 1284
         cachehalves = cb // 2 + 4 * physical * kvwidth + 8
         maps = mo // 4 + (C + 63) // 64 + 4
-        scratch = qh * 8 * 130
+        scratch = qh * maximum_parts * 130
         stages = (
             (
                 {
+                    "adaptive_dirty": [(255, 1), (256, 1), (0, 0), (2175, 1)],
                     "dirty_context": [(1352, 1), (1353, 1), (0, 0), (1354, 1)],
                     "dirty_threshold": [(510, 1), (511, 1), (0, 0), (512, 1)],
                     "dirty_small128": [(126, 1), (127, 1), (0, 0), (128, 1)],
@@ -217,10 +240,25 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
             else [(position, count)]
         )
         ordered = stages[-1:] + stages[:-1] if dirty else stages
+        # This case tests scratch packing across a large descriptor jump. All
+        # referenced cache tokens are initialized; existing dirty cases retain
+        # their separate one-token publication/reset checks.
+        initial_length = (
+            max(base + 1 for base, active in stages if active == 1)
+            if tag == "adaptive_dirty"
+            else position + 1 if count == 1 and 0 <= position < C else 0
+        )
         outs, partials, empties = [], [], []
-        for base, active in ordered:
+        carried = [math.nan] * scratch
+        snapshots = []
+        for base, active in stages:
             length = base + 1 if active == 1 and 0 <= base < C else 0
-            out, work, empty = anchors(length, kh, gqa)
+            out, work, empty = anchors(length, kh, gqa, maximum_parts)
+            carried[: len(work)] = work
+            snapshots.append((out, carried.copy(), empty))
+        if dirty:
+            snapshots = snapshots[-1:] + snapshots[:-1]
+        for out, work, empty in snapshots:
             outs.extend(out)
             partials.extend(work)
             empties.append(empty)
@@ -355,7 +393,7 @@ func.def @{n}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
     %p32 = index.cast %p : index to i32
     view.store %p32,%pages[%page] : i32,view<{(C+63)//64}xi32>
   }}
-  %length = index.constant {position+1 if count==1 and 0<=position<C else 0} : index
+  %length = index.constant {initial_length} : index
   scf.for %token = [%zero to %length step %one] {{
     func.call @{n}.fill_token(%token,%cache) : (index,buffer)
   }}
@@ -414,6 +452,8 @@ kernel.def @{n}.snapshot() {{
         types = f"tensor<10xi32>,tensor<{maps}xi32>,tensor<{width}xf32>,tensor<{cachehalves}xf16>,tensor<{worksize}xf32>,tensor<{outsize}xf32>"
         baseline = "wave32" if gqa == 2 else "scalar"
         arms = [baseline, "split", "selected"]
+        if adaptive:
+            arms.append("fixed8")
         if gqa == 3 and C == 4096 and P == 4096 and (position >= 256 or count != 1):
             arms.append("llama")
         for arm in arms:
@@ -447,8 +487,28 @@ kernel.def @{n}.snapshot() {{
                         "  kernel.launch @llm.platform.attention.h128_gqa2_rows[%R,%KH](%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index](index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 elif arm == "split":
+                    if adaptive:
+                        base, active = stages[stage]
+                        used = (
+                            max(8, min(64, (base + 32) // 32))
+                            if active == 1 and 0 <= base < C
+                            else 8
+                        )
+                        lines.append(
+                            f"  %slots{stage} = index.constant {used} : index\n"
+                        )
+                        lines.append(
+                            f"  kernel.launch @llm.attention.split_context_h128_adaptive[%R,%QH,%slots{stage}](%R,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%workspace) : [index,index,index](index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n  kernel.launch @llm.attention.combine_context_h128_adaptive[%R,%QH](%C,%co,%epoch,%workspace,%out) : [index,index](index,offset,buffer,buffer,buffer)\n"
+                        )
+                    else:
+                        lines.append(
+                            "  kernel.launch @llm.attention.split_context_h128[%R,%QH](%R,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%workspace) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n  kernel.launch @llm.attention.combine_context_h128[%R,%QH](%C,%co,%epoch,%workspace,%out) : [index,index](index,offset,buffer,buffer,buffer)\n"
+                        )
+                elif arm == "fixed8":
+                    # Exact fixed-eight closed schedule, retaining its count,
+                    # no-work fallback launches and private scratch allocation.
                     lines.append(
-                        "  kernel.launch @llm.attention.split_context_h128[%R,%QH](%R,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%workspace) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n  kernel.launch @llm.attention.combine_context_h128[%R,%QH](%C,%co,%epoch,%workspace,%out) : [index,index](index,offset,buffer,buffer,buffer)\n"
+                        f"  %wave{stage},%heads{stage} = func.call readonly @llm.decoder.h128_context_counts(%C,%QH,%KH,%co,%epoch) : (index,index,index,offset,buffer) -> (index,index)\n  %bytes{stage} = index.constant 66560 : offset\n  %fixed{stage} = buffer.alloca<global> align(256) %bytes{stage} : buffer\n  kernel.launch @llm.platform.attention.h128_gqa2_rows[%R,%wave{stage}](%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index](index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n  kernel.launch @llm.attention.split_context_h128[%R,%heads{stage}](%R,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%fixed{stage}) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n  kernel.launch @llm.attention.combine_context_h128[%R,%heads{stage}](%C,%co,%epoch,%fixed{stage},%out) : [index,index](index,offset,buffer,buffer,buffer)\n"
                     )
                 elif arm == "llama":
                     lines.append(
@@ -557,6 +617,9 @@ kernel.def @{n}.snapshot() {{
                         )
             lines.append("    }\n  }\n  check.return\n}\n")
             if (tag.startswith("parity_") and tag.endswith("_2k")) or tag in (
+                "adaptive_short32",
+                "adaptive_control256",
+                "adaptive_target2176",
                 "short",
                 "long",
                 "cross32",
@@ -633,6 +696,7 @@ check.scenario @{n}.counts.case {{
 }}
 """)
     lines.append(route_controls())
+    lines.append(adaptive_counts())
     return "".join(lines)
 
 
@@ -799,6 +863,74 @@ check.scenario @{name}.case {{
       check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<1xf32>
       check.expect.bitwise actual(%fprefix) expected(%fprefix) : tensor<1xi32>
       check.expect.bitwise actual(%fsuffix) expected(%fsuffix) : tensor<1xi32>
+    }}
+  }}
+  check.return
+}}
+""")
+    return "".join(lines)
+
+
+def adaptive_counts():
+    lines = ["""
+kernel.def @context.adaptive_probe() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%one,%one,%one) : index
+} launch(%C:index,%epoch:buffer,%out:buffer) {
+  %qh = index.constant 16 : index
+  %kh = index.constant 8 : index
+  %origin = index.constant 12 : offset
+  %zero = index.constant 0 : offset
+  %wave,%heads,%parts = func.call readonly @llm.decoder.h128_adaptive_counts(%C,%qh,%kh,%origin,%epoch) : (index,index,index,offset,buffer) -> (index,index,index)
+  %w = index.cast %wave : index to i32
+  %h = index.cast %heads : index to i32
+  %p = index.cast %parts : index to i32
+  %v = buffer.view %out[%zero] : buffer -> view<3xi32>
+  view.store %w,%v[0] : i32,view<3xi32>
+  view.store %h,%v[1] : i32,view<3xi32>
+  view.store %p,%v[2] : i32,view<3xi32>
+  kernel.return
+}
+"""]
+    for tag, capacity, _, base, count, _, _ in [
+        c for c in CASES if c[0].startswith("adaptive_")
+    ]:
+        name = "context_" + tag
+        selected = count == 1 and 127 <= base < capacity
+        parts = max(8, min(64, (base + 32) // 32)) if selected else 0
+        lines.append(f"""
+func.def @{name}.adaptive_init(%epoch:buffer) {{
+  %base = index.constant {base} : index
+  %count = scalar.constant {count} : i32
+  func.call @{name}.epoch(%base,%count,%epoch) : (index,i32,buffer)
+  func.return
+}}
+command.def @{name}.adaptive_actual() launch(%epoch:buffer,%out:buffer) {{
+  %C = index.constant {capacity} : index
+  kernel.launch @context.adaptive_probe(%C,%epoch,%out) : (index,buffer,buffer)
+  command.return
+}}
+func.def @{name}.adaptive_expected(%epoch:buffer,%out:buffer) {{
+  %zero = index.constant 0 : offset
+  %w = scalar.constant {0 if selected else 8} : i32
+  %h = scalar.constant {16 if selected else 0} : i32
+  %p = scalar.constant {parts} : i32
+  %v = buffer.view %out[%zero] : buffer -> view<3xi32>
+  view.store %w,%v[0] : i32,view<3xi32>
+  view.store %h,%v[1] : i32,view<3xi32>
+  view.store %p,%v[2] : i32,view<3xi32>
+  func.return
+}}
+check.scenario @{name}.adaptive_counts.case {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %eowner = check.generate.fill value(-77) : tensor<12xi32>
+    %epoch = check.tensor.view %eowner offset(4) : tensor<12xi32> -> tensor<10xi32>
+    %owner = check.generate.fill value(-99) : tensor<5xi32>
+    %out = check.tensor.view %owner offset(4) : tensor<5xi32> -> tensor<3xi32>
+    check.generate<@{name}.adaptive_init>(%epoch) : (tensor<10xi32>) -> ()
+    check.compare<@{name}.adaptive_actual,@{name}.adaptive_expected>(%epoch,%out) : (tensor<10xi32>,tensor<3xi32>) -> () {{
+      check.expect.bitwise actual(%owner) expected(%owner) : tensor<5xi32>
+      check.expect.bitwise actual(%eowner) expected(%eowner) : tensor<12xi32>
     }}
   }}
   check.return
