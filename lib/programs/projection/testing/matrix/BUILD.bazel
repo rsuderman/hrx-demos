@@ -970,5 +970,17 @@ filegroup(
     visibility = [
         "//lib/kernels/experts/testing:__pkg__",
         "//lib/programs/output/testing:__pkg__",
+        "//lib/architectures/minicpm3/testing:__pkg__",
     ],
+)
+
+filegroup(
+    name = "composition_oracle_helpers",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "goldens.py",
+        "wide_q6_fixtures.py",
+    ],
+    visibility = ["//lib/architectures/minicpm3/testing:__pkg__"],
 )

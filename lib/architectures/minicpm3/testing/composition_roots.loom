@@ -1,0 +1,188 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Observe the production low-rank attention sequence without new arithmetic.
+// The body preserves production call order/operands; only its scratch owners
+// become explicit test outputs. Independent host equations supply expectations.
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @minicpm3.model.hidden_size : index
+
+config.decl @minicpm3.model.layer_count : index
+
+config.decl @minicpm3.model.rms_epsilon : f32
+
+config.decl @minicpm3.model.rope_log_step : f32
+
+config.decl @minicpm3.model.attention_scale : f32
+
+config.decl @minicpm3.model.residual_scale : f32
+
+config.decl @minicpm3.attention.cache_capacity : index
+
+config.decl @minicpm3.attention.pool_capacity : index
+
+config.decl @minicpm3.attention.cache_base : offset
+
+config.decl @minicpm3.attention.map_origin : offset
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width$30: index) launch(%width$31: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @llm.decoder.publish_kv_h128(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
+
+kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %heads: index, %key_heads$74: index) launch(%key_heads$75: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows$68: index, %width$69: index) launch(%rows$70: index, %width$71: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @minicpm3.split_latent(%rows: index) launch(%count: buffer, %input: buffer, %latent: buffer, %positional: buffer)
+
+kernel.decl @minicpm3.pad_value(%rows: index) launch(%count: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @minicpm3.compact_value(%rows: index) launch(%count: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @minicpm3.prepare_query(%rows: index) launch(%capacity: index, %step: f32, %origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @minicpm3.prepare_key(%rows: index) launch(%capacity: index, %step: f32, %origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer)
+
+func.decl pure @loomify.config.minicpm3_attention(%layer: index) -> (index, index, index, index, index, index, index, index, index, index)
+
+config.decl @runner.minicpm3.prefill_token_count : index
+
+kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
+
+// Test-only cuts curated from the maintained seam/actual roots; no numerical body.
+command.def public @subject.minicpm3.lowrank() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %qa: buffer, %qn: buffer, %qb: buffer, %ka: buffer, %latent: buffer, %kn: buffer, %kb: buffer, %query: buffer, %key: buffer, %value: buffer) {
+  %layer = index.constant 0 : index
+  %phase = index.constant 0 : index
+  %rows = config.get @runner.minicpm3.prefill_token_count : index
+  %control_origin = index.constant 12 : offset
+  %count_bytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %count_bytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%phase, %control_origin, %epoch, %count) : (index, offset, buffer, buffer)
+  %pre_hidden = config.get @minicpm3.model.hidden_size : index
+  %pre_epsilon = config.get @minicpm3.model.rms_epsilon : f32
+  %pre_gamma = command.parameter %parameters, "blk.0.attn_norm.weight" : view<[%pre_hidden]xf32>
+  %pre_word = index.constant 4 : offset
+  %pre_elements = index.mul %rows, %pre_hidden : index
+  %pre_bytes = index.scale %pre_elements, %pre_word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %pre_bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %pre_hidden](%rows, %pre_hidden, %pre_epsilon, %count, %residual, %pre_gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%pre_hidden]xf32>, buffer)
+  %hidden = config.get @minicpm3.model.hidden_size : index
+  %layers = config.get @minicpm3.model.layer_count : index
+  %epsilon = config.get @minicpm3.model.rms_epsilon : f32
+  %step = config.get @minicpm3.model.rope_log_step : f32
+  %scale = config.get @minicpm3.model.attention_scale : f32
+  %res_scale = config.get @minicpm3.model.residual_scale : f32
+  %capacity = config.get @minicpm3.attention.cache_capacity : index
+  %pool = config.get @minicpm3.attention.pool_capacity : index
+  %cache_base = config.get @minicpm3.attention.cache_base : offset
+  %map_origin = config.get @minicpm3.attention.map_origin : offset
+  %heads = index.constant 40 : index
+  %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %qa_t, %qa_b, %qb_t, %qb_b, %ka_t, %ka_b, %kb_t, %kb_b, %o_t, %o_b = func.call pure @loomify.config.minicpm3_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index, index, index)
+  %qa_width = index.constant 768 : index
+  %qa_n = index.mul %physical_rows, %qa_width : index
+  %qa_bytes = index.scale %qa_n, %word : index, offset -> offset
+  %qn_width = index.constant 768 : index
+  %qn_n = index.mul %rows, %qn_width : index
+  %qn_bytes = index.scale %qn_n, %word : index, offset -> offset
+  %qb_width = index.constant 3840 : index
+  %qb_n = index.mul %physical_rows, %qb_width : index
+  %qb_bytes = index.scale %qb_n, %word : index, offset -> offset
+  %ka_width = index.constant 288 : index
+  %ka_n = index.mul %physical_rows, %ka_width : index
+  %ka_bytes = index.scale %ka_n, %word : index, offset -> offset
+  %latent_width = index.constant 256 : index
+  %latent_n = index.mul %rows, %latent_width : index
+  %latent_bytes = index.scale %latent_n, %word : index, offset -> offset
+  %kn_width = index.constant 256 : index
+  %kn_n = index.mul %rows, %kn_width : index
+  %kn_bytes = index.scale %kn_n, %word : index, offset -> offset
+  %positional_width = index.constant 32 : index
+  %positional_n = index.mul %rows, %positional_width : index
+  %positional_bytes = index.scale %positional_n, %word : index, offset -> offset
+  %positional = buffer.alloca<global> align(256) %positional_bytes : buffer
+  %kb_width = index.constant 5120 : index
+  %kb_n = index.mul %physical_rows, %kb_width : index
+  %kb_bytes = index.scale %kb_n, %word : index, offset -> offset
+  %query_width = index.constant 5120 : index
+  %query_n = index.mul %rows, %query_width : index
+  %query_bytes = index.scale %query_n, %word : index, offset -> offset
+  %key_width = index.constant 5120 : index
+  %key_n = index.mul %rows, %key_width : index
+  %key_bytes = index.scale %key_n, %word : index, offset -> offset
+  %value_width = index.constant 5120 : index
+  %value_n = index.mul %rows, %value_width : index
+  %value_bytes = index.scale %value_n, %word : index, offset -> offset
+  %attended_width = index.constant 5120 : index
+  %attended_n = index.mul %rows, %attended_width : index
+  %attended_bytes = index.scale %attended_n, %word : index, offset -> offset
+  %compact_width = index.constant 2560 : index
+  %compact_n = index.mul %rows, %compact_width : index
+  %compact_bytes = index.scale %compact_n, %word : index, offset -> offset
+  %projected_width = index.constant 2560 : index
+  %projected_n = index.mul %physical_rows, %projected_width : index
+  %projected_bytes = index.scale %projected_n, %word : index, offset -> offset
+  %qa_w = command.parameter %parameters, "blk.{}.attn_q_a.weight"[%layer] : view<[%qa_b]xi8>
+  %qb_w = command.parameter %parameters, "blk.{}.attn_q_b.weight"[%layer] : view<[%qb_b]xi8>
+  %ka_w = command.parameter %parameters, "blk.{}.attn_kv_a_mqa.weight"[%layer] : view<[%ka_b]xi8>
+  %kb_w = command.parameter %parameters, "blk.{}.attn_kv_b.weight"[%layer] : view<[%kb_b]xi8>
+  %o_w = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%o_b]xi8>
+  %qgamma = command.parameter %parameters, "blk.{}.attn_q_a_norm.weight"[%layer] : view<768xf32>
+  %kgamma = command.parameter %parameters, "blk.{}.attn_kv_a_norm.weight"[%layer] : view<256xf32>
+  %factors = command.parameter %parameters, "rope_factors_short.weight" : view<16xf32>
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %qa_width, %qa_t, %qa_b, %count, %normalized, %qa_w, %qa) : (index, index, index, index, index, buffer, buffer, view<[%qa_b]xi8>, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %qa_width](%rows, %qa_width, %epsilon, %count, %qa, %qgamma, %qn) : [index, index](index, index, f32, buffer, buffer, view<768xf32>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %qa_width, %qb_width, %qb_t, %qb_b, %count, %qn, %qb_w, %qb) : (index, index, index, index, index, buffer, buffer, view<[%qb_b]xi8>, buffer)
+  // Original KV-a has288 outputs: use the existing canonical operation;
+  // the scaled-F16 tile requires columns multiple64, not a fake320 tensor.
+  %canonical = index.constant 1 : index
+  template.apply<@llm.projection.policy_rows>(%canonical, %rows, %hidden, %ka_width, %ka_t, %ka_b, %count, %normalized, %ka_w, %ka) : (index, index, index, index, index, index, buffer, buffer, view<[%ka_b]xi8>, buffer)
+  kernel.launch @minicpm3.split_latent[%rows](%count, %ka, %latent, %positional) : [index](buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %latent_width](%rows, %latent_width, %epsilon, %count, %latent, %kgamma, %kn) : [index, index](index, index, f32, buffer, buffer, view<256xf32>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %latent_width, %kb_width, %kb_t, %kb_b, %count, %kn, %kb_w, %kb) : (index, index, index, index, index, buffer, buffer, view<[%kb_b]xi8>, buffer)
+  kernel.launch @minicpm3.prepare_query[%rows](%capacity, %step, %control_origin, %epoch, %qb, %positional, %factors, %query) : [index](index, f32, offset, buffer, buffer, buffer, view<16xf32>, buffer)
+  kernel.launch @minicpm3.prepare_key[%rows](%capacity, %step, %control_origin, %epoch, %kb, %positional, %factors, %key) : [index](index, f32, offset, buffer, buffer, buffer, view<16xf32>, buffer)
+  kernel.launch @minicpm3.pad_value[%rows](%count, %kb, %value) : [index](buffer, buffer, buffer)
+  command.return
+}
+
+command.decl @validated.minicpm3.attention0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+kernel.decl @llm.projection.prepare_f32_prefix(%rows$237: index, %width$238: index) launch(%rows$239: index, %width$240: index, %count: buffer, %input: buffer, %output: buffer)
+
+command.def public @subject.minicpm3.complete() launch(%parameters: buffer, %seed: buffer, %reset_count: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %rows = config.get @runner.minicpm3.prefill_token_count : index
+  %hidden = config.get @minicpm3.model.hidden_size : index
+  kernel.launch @llm.projection.prepare_f32_prefix[%rows, %hidden](%rows, %hidden, %reset_count, %seed, %residual) : [index, index](index, index, buffer, buffer, buffer)
+  command.launch @validated.minicpm3.attention0(%parameters, %residual, %epoch, %map, %cache) : (buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @subject.minicpm3.attention() launch(%epoch: buffer, %map: buffer, %cache: buffer, %query: buffer, %key: buffer, %value: buffer, %attended: buffer, %compact: buffer) {
+  %rows = config.get @runner.minicpm3.prefill_token_count : index
+  %layers = config.get @minicpm3.model.layer_count : index
+  %capacity = config.get @minicpm3.attention.cache_capacity : index
+  %pool = config.get @minicpm3.attention.pool_capacity : index
+  %cache_base = config.get @minicpm3.attention.cache_base : offset
+  %map_origin = config.get @minicpm3.attention.map_origin : offset
+  %scale = config.get @minicpm3.model.attention_scale : f32
+  %origin = index.constant 12 : offset
+  %zero = index.constant 0 : index
+  %heads = index.constant 40 : index
+  %count_bytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %count_bytes : buffer
+  kernel.launch @llm.epoch.snapshot_count(%zero, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  kernel.launch @llm.decoder.publish_kv_h128[%rows, %heads](%zero, %layers, %capacity, %pool, %cache_base, %origin, %map_origin, %epoch, %map, %key, %value, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.attention_rows_h128[%rows, %heads, %heads](%heads, %zero, %layers, %capacity, %pool, %scale, %cache_base, %origin, %map_origin, %epoch, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @minicpm3.compact_value[%rows](%count, %attended, %compact) : [index](buffer, buffer, buffer)
+  command.return
+}

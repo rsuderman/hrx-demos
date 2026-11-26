@@ -466,3 +466,42 @@ is synthetic repeated-bank reuse; these witnesses establish neither real-weight
 model fidelity nor model-resident throughput or optimization gains. Other head
 roles, missing/tied bindings and raw-format geometry eligibility remain explicit
 unqualified cases rather than inferred coverage.
+
+### MiniCPM3 latent composition
+
+`//lib/architectures/minicpm3/testing:composition_{text,bc}_test` checks
+synthetic low-rank composition through maintained MiniCPM3 and shared providers.
+Its configured C17 uses actual 64-row matrix output storage: Q-a2560→768,
+Q-b768→3840, KV-b256→5120 and output2560→2560 use the existing scaled-F16
+route; original KV-a2560→288 retains canonical Q8/Q4_K, including separate
+half-rounded sum metadata. No 320-column tensor or new numerical ABI is added.
+The independently decoded sparse Q4_K banks occupy complete physical extents;
+they are synthetic, not checkpoint payloads.
+
+Nine guarded scenarios cover three cuts at active3/position63 and
+active1/position66, all13 exposed seams at active3, and complete count0/18.
+The singleton's preceding positions63..65 are independently authored state,
+not a captured continuation. Nonzero descriptor/map/cache origins and swapped
+64-token pages retain logical QK96/V64 versus physical128. Scalar staged-half,
+canonical sum correction, RMS, factor-NeoX, F16 cache, causal softmax, compact64
+and residual expectations check mathematical stages and the production attention
+root. Defined inactive/physical tails have zero-error checks; unselected cache
+bytes, padded channels, guards and immutable inputs are exact. Parameter banks
+use separately reflected current layouts for each root.
+
+Three native subjects (each with an identical `_control` alias) are
+`bench_latent_{lowrank,attention,complete}_c17_a3_p63`. `lowrank` includes count
+snapshot, prenorm, projections, normalization, latent split and Q/K/V preparation.
+`attention` starts with independent prepared QKV and includes snapshot,
+publication, causal attention and value compaction. `complete` includes an
+explicit residual reset using the existing F32-prefix provider and calls the
+actual production attention wrapper through output projection/scaling/residual.
+Fixed-position cache writes are idempotent; no reset is hidden outside timing.
+These cuts do different work and are not speed comparisons against one another.
+
+Checked SOURCE/BC numerical and state results and native compiled-entry/launch
+association qualify these synthetic subjects only. MiniCPM3 is the current exact
+composition consumer; shared ordinary-attention leaves and similarly named
+MiniCPM-V/OCR packages do not establish another compatible model or reference.
+There is no checkpoint fidelity, reference-parity, model-resident throughput or
+optimization-gain claim from these subjects.

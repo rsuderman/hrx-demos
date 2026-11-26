@@ -1,5 +1,6 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
 package(default_visibility = ["//visibility:public"])
@@ -28,3 +29,96 @@ exports_files(["layer_roots.loom"])
 exports_files(["stage_roots.loom"])
 
 exports_files(["seam_roots.loom"])
+
+_COMPOSITION_HELPERS = [
+    "//lib/programs/projection/testing/matrix:scenario_helpers",
+    "//lib/programs/projection/testing/matrix:composition_oracle_helpers",
+    "//lib/programs/ffn/testing/routed:real_weight_generator",
+]
+
+_COMPOSITION_COMMON = [
+    ":composition_config",
+    "composition_roots.loom",
+    "layer_roots.loom",
+    "seam_roots.loom",
+    "//lib/programs/minicpm3:adapters.loom",
+    "//lib/programs/minicpm3:attention.loom",
+    "//lib/kernels/decoder:implementation_sources",
+    "//lib/kernels/epoch:count.loom",
+    "//lib/programs/projection:matrix_sources",
+    "//lib/programs/projection:packed_sources",
+    "//lib/programs/projection:prepared_rows_sources",
+    "//lib/platforms/amdgpu/gfx11:targets.loom",
+    "//lib/platforms/amdgpu/gfx11/projection:sources",
+]
+
+genrule(
+    name = "composition_config",
+    testonly = True,
+    srcs = ["composition_fixtures.py"] + _COMPOSITION_HELPERS,
+    outs = ["composition_config.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location composition_fixtures.py) config $@ " + " ".join(["$(locations " + label + ")" for label in _COMPOSITION_HELPERS]),
+)
+
+loom_merge(
+    name = "composition_reflection_provider",
+    testonly = True,
+    srcs = _COMPOSITION_COMMON,
+    output_format = "text",
+)
+
+[genrule(
+    name = "composition_" + cut + "_bindings",
+    testonly = True,
+    srcs = [":composition_reflection_provider"],
+    outs = [
+        "composition_" + cut + "_bindings.tsv",
+        "composition_" + cut + "_roots.txt",
+    ],
+    cmd = "$(location //lib/loomify:reflect_parameters) " + root + " $(location :composition_reflection_provider) > $(location composition_" + cut + "_bindings.tsv) 2> $(location composition_" + cut + "_roots.txt)",
+    tools = ["//lib/loomify:reflect_parameters"],
+) for cut, root in [
+    ("lowrank", "subject.minicpm3.lowrank"),
+    ("complete", "subject.minicpm3.complete"),
+    ("seams", "validated.minicpm3.seams0"),
+]]
+
+genrule(
+    name = "composition_fixtures",
+    testonly = True,
+    srcs = [
+        "composition_fixtures.py",
+        ":composition_lowrank_bindings",
+        ":composition_complete_bindings",
+        ":composition_seams_bindings",
+    ] + _COMPOSITION_HELPERS,
+    outs = [
+        "composition_checks.loom",
+        "composition_cpu.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location composition_fixtures.py) checks $(location composition_checks.loom) " + " ".join(["$(locations " + label + ")" for label in _COMPOSITION_HELPERS + [
+        ":composition_lowrank_bindings",
+        ":composition_complete_bindings",
+        ":composition_seams_bindings",
+    ]]) + " && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location composition_checks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+)
+
+# Select only the existing bounded roots before strict check-library imports;
+# unrelated layer/FFN validation roots are not part of this subject closure.
+genrule(
+    name = "composition_selected_provider",
+    testonly = True,
+    srcs = [":composition_reflection_provider"],
+    outs = ["composition_selected_provider.loom"],
+    cmd = "$(location @hrx_system//loom/src/loom/tools/loom-link) $(location :composition_reflection_provider) --mode=link --root=@subject.minicpm3.lowrank --root=@subject.minicpm3.attention --root=@subject.minicpm3.complete --root=@validated.minicpm3.seams0 --to=text --output=$@",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-link"],
+)
+
+loom_provider_checks(
+    name = "composition",
+    checks = ["composition_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "composition_provider",
+    provider_srcs = [":composition_selected_provider"],
+)
