@@ -833,6 +833,9 @@ TEST_P(LinkedConfigTest, H128SplitCapacityGatePreservesSmallCapacityWave32) {
         capacity >= 2048);
     EXPECT_EQ(text.find("buffer.alloca<global>") != std::string::npos,
               capacity >= 1354);
+    if (capacity >= 1354)
+      EXPECT_EQ(FirstAllocation(module.get()),
+                capacity >= 2048 ? 532480 : 66560);
   }
 }
 TEST_P(LinkedConfigTest, H128SelectedProductRequiresItsConcreteBody) {

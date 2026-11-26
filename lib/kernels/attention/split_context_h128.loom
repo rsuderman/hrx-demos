@@ -11,6 +11,35 @@ func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %
 
 func.decl @llm_attention_online_softmax_update(%old_max: f32, %old_sum: f32, %old_acc: f32, %score: f32, %value: f32) -> (f32, f32, f32)
 
+// Shared packed-partial contract: maximum, denominator and 128 accumulators.
+func.def pure inline @llm.attention.h128_partial_values() -> (index) {
+  %values = index.constant 130 : index
+  func.return %values : index
+}
+
+func.def pure inline @llm.attention.h128_partial_bytes(%heads: index, %slots: index) -> (offset) {
+  %values = func.call pure @llm.attention.h128_partial_values() : () -> (index)
+  %records = index.mul %heads, %slots : index
+  %elements = index.mul %records, %values : index
+  %f32_bytes = index.constant 4 : offset
+  %bytes = index.scale %elements, %f32_bytes : index, offset -> offset
+  func.return %bytes : offset
+}
+
+// One policy determines both launch count and packed workspace interpretation.
+// Callers handle descriptor validity; zero visible keys retain eight neutral slots.
+func.def pure inline @llm.attention.h128_partition_count(%visible: index) -> (index) {
+  %bias = index.constant 31 : index
+  %grain = index.constant 32 : index
+  %minimum = index.constant 8 : index
+  %maximum = index.constant 64 : index
+  %rounded = index.add %visible, %bias : index
+  %requested = index.div %rounded, %grain : index
+  %capped = index.min %requested, %maximum : index
+  %parts = index.max %capped, %minimum : index
+  func.return %parts : index
+}
+
 // Singleton n/base descriptors select one output owner. Invalid or short
 // requests retain the original row kernel; skipped launches read no scratch.
 func.def public readonly inline @llm.attention.h128_split_counts(%capacity: index, %rows: index, %heads: index, %minimum_visible: index, %origin: offset, %epoch: buffer) -> (index, index) {
@@ -39,6 +68,7 @@ template.decl @llm.attention.h128_split_body(%rows0: index, %kv_heads0: index, %
 
 template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%rows0: index, %kv_heads0: index, %layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer, %heads0: index, %head0: index, %split0: index, %lane0: index, %slots0: index) {
   %slots = index.assume %slots0 [range(%slots0, 8, 64)] : index
+  %partial_values = func.call pure @llm.attention.h128_partial_values() : () -> (index)
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
   %kv_heads = index.assume %kv_heads0 [range(%kv_heads0, 1, 128)] : index
@@ -57,7 +87,7 @@ template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%row
   %origin = index.constant 0 : offset
   %negative = scalar.constant -3.4028234663852886e+38 : f32
   %zero_value = scalar.constant 0.0 : f32
-  %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x[%slots]x130xf32>
+  %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x[%slots]x[%partial_values]xf32>
   %valid, %position0 = func.call @llm.decoder.position(%zero, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   // Every slot is written even for empty partitions or an invalid/reset row.
   %maximum, %denominator, %accumulator = scf.if %valid -> (f32, f32, f32) {
@@ -130,11 +160,11 @@ template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%row
     scf.yield %negative, %zero_value, %zero_value : f32, f32, f32
   }
   %acc_column = index.add %lane, %two : index
-  view.store %accumulator, %parts[%head, %split, %acc_column] : f32, view<[%heads]x[%slots]x130xf32>
+  view.store %accumulator, %parts[%head, %split, %acc_column] : f32, view<[%heads]x[%slots]x[%partial_values]xf32>
   %first_lane = index.cmp eq, %lane, %zero : index
   scf.if %first_lane {
-    view.store %maximum, %parts[%head, %split, 0] : f32, view<[%heads]x[%slots]x130xf32>
-    view.store %denominator, %parts[%head, %split, 1] : f32, view<[%heads]x[%slots]x130xf32>
+    view.store %maximum, %parts[%head, %split, 0] : f32, view<[%heads]x[%slots]x[%partial_values]xf32>
+    view.store %denominator, %parts[%head, %split, 1] : f32, view<[%heads]x[%slots]x[%partial_values]xf32>
   }
   template.return
 }
@@ -143,6 +173,7 @@ template.decl @llm.attention.h128_combine_body(%capacity0: index, %control_origi
 
 template.def<@llm.attention.h128_combine_body> @llm_attention_h128_combine_body(%capacity0: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer, %rows0: index, %heads0: index, %head0: index, %row0: index, %lane0: index, %slots0: index) {
   %slots = index.assume %slots0 [range(%slots0, 8, 64)] : index
+  %partial_values = func.call pure @llm.attention.h128_partial_values() : () -> (index)
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
   %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
@@ -165,17 +196,17 @@ template.def<@llm.attention.h128_combine_body> @llm_attention_h128_combine_body(
   %first_row = index.cmp eq, %row, %zero : index
   %valid = scalar.andi %valid0, %first_row : i1
   scf.if %valid {
-    %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x[%slots]x130xf32>
+    %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x[%slots]x[%partial_values]xf32>
     %maximum = scf.for %split = [%zero to %slots step %one](%old_m = %negative : f32) -> (f32) {
-      %m = view.load %parts[%head, %split, 0] : view<[%heads]x[%slots]x130xf32> -> f32
+      %m = view.load %parts[%head, %split, 0] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
       %next_m = scalar.maxnumf %old_m, %m : f32
       scf.yield %next_m : f32
     }
     %acc_column = index.add %lane, %two : index
     %denominator, %accumulator = scf.for %split = [%zero to %slots step %one](%old_l = %zero_value : f32, %old_acc = %zero_value : f32) -> (f32, f32) {
-      %m = view.load %parts[%head, %split, 0] : view<[%heads]x[%slots]x130xf32> -> f32
-      %l = view.load %parts[%head, %split, 1] : view<[%heads]x[%slots]x130xf32> -> f32
-      %acc = view.load %parts[%head, %split, %acc_column] : view<[%heads]x[%slots]x130xf32> -> f32
+      %m = view.load %parts[%head, %split, 0] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
+      %l = view.load %parts[%head, %split, 1] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
+      %acc = view.load %parts[%head, %split, %acc_column] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
       %shift = scalar.subf %m, %maximum : f32
       %weight = scalar.expf<afn> %shift : f32
       %weighted_l = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %l : f32
@@ -263,14 +294,8 @@ kernel.def @llm.attention.combine_context_h128_adaptive(%rows0: index, %heads0: 
   %valid, %position = func.call @llm.decoder.position(%row0, %rows0, %capacity0, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %slots = scf.if %valid -> (index) {
     %one = index.constant 1 : index
-    %bias = index.constant 31 : index
-    %grain = index.constant 32 : index
-    %limit = index.constant 64 : index
     %visible = index.add %position, %one : index
-    %rounded = index.add %visible, %bias : index
-    %requested = index.div %rounded, %grain : index
-    %capped = index.min %requested, %limit : index
-    %count = index.max %capped, %eight : index
+    %count = func.call pure @llm.attention.h128_partition_count(%visible) : (index) -> (index)
     scf.yield %count : index
   } else {
     scf.yield %eight : index

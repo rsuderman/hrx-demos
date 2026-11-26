@@ -69,6 +69,12 @@ contexts retain wave32 through complementary device-derived launch counts.
 Every consumed partial slot is overwritten before merge, with no persistent
 state or required external clear. This keeps F32 Q/output, F16 KV,
 scale/reduction policies and logical-versus-physical cache bounds unchanged.
+The pure partition-count query is shared by launch preparation and merge. A
+single packed-record query describes its maximum, denominator and128 accumulators;
+fixed and adaptive Qwen/Llama wrappers derive their scratch extents from that
+layout. These queries fold inline, leaving the existing launch schedule and
+constant-eight specialization intact.
+
 [Independent SOURCE/BC checks](../kernels/attention/testing/split_context/BUILD.bazel)
 cover selector boundaries, signed-invalid descriptors, unequal maxima, dense and
 unequal pooled capacity, adaptive partition boundaries and packed-stride reuse,

@@ -17,6 +17,8 @@ config.decl @llama.attention.pool_capacity : %value: index where [range(%value, 
 
 kernel.decl @llama32_attention_rows(%token_capacity0: index) launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
+func.decl pure @llm.attention.h128_partial_bytes(%heads: index, %slots: index) -> (offset)
+
 func.decl readonly @llm.attention.h128_split_counts(%capacity: index, %rows: index, %heads: index, %minimum_visible: index, %origin: offset, %epoch: buffer) -> (index, index)
 
 kernel.decl @llm.attention.split_context_h128(%rows$27: index, %heads: index) launch(%rows$29: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer)
@@ -52,7 +54,8 @@ template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: inde
     %layers = config.get @llama.model.layer_count : index
     %scale = config.get @llama.model.attention_scale : f32
     %scalar_rows, %split_heads = func.call readonly @llm.attention.h128_split_counts(%capacity, %rows, %q_heads, %minimum, %control_origin, %control) : (index, index, index, index, offset, buffer) -> (index, index)
-    %scratch_bytes = index.constant 99840 : offset
+    %eight = index.constant 8 : index
+    %scratch_bytes = func.call pure @llm.attention.h128_partial_bytes(%q_heads, %eight) : (index, index) -> (offset)
     %workspace = buffer.alloca<global> align(256) %scratch_bytes : buffer
     kernel.launch @llama32_attention_rows[%scalar_rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)
     kernel.launch @llm.attention.split_context_h128[%rows, %split_heads](%rows, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %control, %map, %query, %cache, %workspace) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
