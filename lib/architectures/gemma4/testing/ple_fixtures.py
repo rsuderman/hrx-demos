@@ -115,6 +115,49 @@ for C in (1, 17):
             {"combined", "slice", "activated"},
             approx={k: (1e-5, 1e-4) for k in ("combined", "slice", "activated")},
         )
+# The dense FFN's 2112-wide tail is outside the shared row wrapper's multiple256
+# domain. Exercise its value policy without changing Gemma4's zero-row contract.
+for active in (-1, 0, 1, 3, 4):
+    C, F = 3, 2112
+    name = f"geglu_f{F}_c{C}_a{'negative' if active < 0 else active}"
+    tensors = [
+        ("count", 3, "i32", 0),
+        ("gate", C * F, "f32", 0.0),
+        ("up", C * F, "f32", 0.0),
+        ("output", C * F, "f32", 123.5),
+    ]
+    args = [t[0] for t in tensors]
+    gate = [h.F(((i * 13) % 127 - 63) / 8) for i in range(C * F)]
+    up = [h.F(((i * 17) % 71 - 35) / 16) for i in range(C * F)]
+    expected = [0.0] * (C * F)
+    if 0 <= active <= C:
+        for i in range(active * F):
+            x = gate[i]
+            expected[i] = h.F(
+                0.5
+                * x
+                * (1 + math.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)))
+                * up[i]
+            )
+    for key, values in (("gate", gate), ("up", up), ("output", expected)):
+        bank(name + ".bank_" + key, values)
+    out.func(name + ".init", args)
+    h.count_init(out, active)
+    for key in ("gate", "up"):
+        out.add(f"  func.call @{name}.bank_{key}(%{key}) : (buffer)")
+    out.end()
+    out.func(name + ".expected", args)
+    out.add(f"  func.call @{name}.bank_output(%output) : (buffer)")
+    out.end()
+    out.command(
+        name + ".actual",
+        args,
+        f"""  %C = index.constant {C} : index
+  %F = index.constant {F} : index
+  kernel.launch @gemma4_geglu[%C,%F](%C,%F,%count,%gate,%up,%output) : [index,index](index,index,buffer,buffer,buffer,buffer)""",
+    )
+    out.scenario(name, tensors, {"output"}, approx={"output": (1e-5, 1e-4)})
+
 # Query-only shared-cache consumers must leave the complete producer bank,
 # including padded lanes and reserved rows, bitwise unchanged.
 for H, window in ((256, 512), (512, 0)):

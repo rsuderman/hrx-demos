@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: MIT
 // Tanh-GELU(gate) * up. The native operation owns the approximation.
 
+func.def public inline @llm.geglu_tanh_f32.value(%gate: f32, %up: f32) -> (f32) {
+  // AMDGPU's tanh-GELU recipe requires approximate transcendental permission.
+  %activated = scalar.geluf<tanh, afn> %gate : f32
+  %result = scalar.mulf<nnan|ninf|nsz> %activated, %up : f32
+  func.return %result : f32
+}
+
 template.decl @llm.geglu_tanh_f32.row(%ffn_size0: index, %row_count0: index, %row0: index, %gate: buffer, %up: buffer, %output: buffer)
 
 template.def<@llm.geglu_tanh_f32.row> device @llm_geglu_tanh_f32_row(%ffn_size0: index, %row_count0: index, %row0: index, %gate: buffer, %up: buffer, %output: buffer) {
@@ -19,9 +26,7 @@ template.def<@llm.geglu_tanh_f32.row> device @llm_geglu_tanh_f32_row(%ffn_size0:
   %output_view = buffer.view %output[%c0_offset] : buffer -> view<[%row_count]x[%ffn_size]xf32>
   %gate_value = view.load %gate_view[%row, %element] : view<[%row_count]x[%ffn_size]xf32> -> f32
   %up_value = view.load %up_view[%row, %element] : view<[%row_count]x[%ffn_size]xf32> -> f32
-  // AMDGPU's tanh-GELU recipe requires approximate transcendental permission.
-  %activated_gate = scalar.geluf<tanh, afn> %gate_value : f32
-  %result = scalar.mulf<nnan|ninf|nsz> %activated_gate, %up_value : f32
+  %result = func.call @llm.geglu_tanh_f32.value(%gate_value, %up_value) : (f32, f32) -> (f32)
   view.store %result, %output_view[%row, %element] : f32, view<[%row_count]x[%ffn_size]xf32>
   template.return
 }

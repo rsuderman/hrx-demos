@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
 
+func.decl @llm.geglu_tanh_f32.value(%gate: f32, %up: f32) -> (f32)
+
 kernel.def @gemma4_geglu(%C: index, %F: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
@@ -30,8 +32,7 @@ kernel.def @gemma4_geglu(%C: index, %F: index) {
       %uv = buffer.view %up[%origin] : buffer -> view<[%C]x[%F]xf32>
       %g = view.load %gv[%r, %col] : view<[%C]x[%F]xf32> -> f32
       %u = view.load %uv[%r, %col] : view<[%C]x[%F]xf32> -> f32
-      %act = scalar.geluf<tanh, afn> %g : f32
-      %v = scalar.mulf<nnan|ninf|nsz> %act, %u : f32
+      %v = func.call @llm.geglu_tanh_f32.value(%g, %u) : (f32, f32) -> (f32)
       scf.yield %v : f32
     } else {
       %z = scalar.constant 0.0 : f32

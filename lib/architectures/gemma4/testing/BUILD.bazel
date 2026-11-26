@@ -56,6 +56,7 @@ loom_provider_checks(
     provider_name = "ple_provider",
     provider_srcs = [
         "//lib/programs/gemma4:elementwise.loom",
+        "//lib/kernels/elementwise:geglu_row.loom",
         "//lib/programs/decoder:padded_attention_sources",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
