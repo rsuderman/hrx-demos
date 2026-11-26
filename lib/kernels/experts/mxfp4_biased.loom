@@ -5,6 +5,8 @@
 // Active-count wrappers define inactive rows without reading IDs or weights.
 target.decl @llm.platform.experts.wave32
 
+func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
+
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
 func.decl @llm.experts.store_row(%y: buffer, %tokens: index, %n: index, %token: index, %row: index, %value: f32, %accumulate: i32)
@@ -28,13 +30,7 @@ func.def public inline @llm.experts.oai_swiglu(%gate: f32, %up: f32) -> (f32) {
   func.return %value : f32
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up(%n: index, %tokens: index) {
-  %c1 = index.constant 1 : index
-  %lanes = index.constant 96 : index
-  %rows_per = index.constant 8 : index
-  %row_groups = index.div %n, %rows_per : index
-  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
-} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer) {
+func.def inline @llm.experts.mxfp4_gate_up.body(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer) {
   %n = index.assume %n_arg [range(%n_arg, 8, 2880), multiple_of(%n_arg, 8)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 2048), multiple_of(%tokens_arg, 4)] : index
   %group_id = kernel.workgroup.id<y> : index
@@ -161,16 +157,38 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up(%n: i
       func.call @llm.experts.store_row(%y, %tokens, %n, %a, %column, %zero_f, %c0_i32) : (buffer, index, index, index, index, f32, i32)
     }
   }
-  kernel.return
+  func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_down(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 8 : index
   %row_groups = index.div %n, %rows_per : index
   kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
-} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer) {
+  func.call @llm.experts.mxfp4_gate_up.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %w2, %bg, %bu, %y) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 8 : index
+  %row_groups = index.div %n, %rows_per : index
+  %selection_fanout = index.constant 4 : index
+  %selection_M = index.div %tokens, %selection_fanout : index
+  %selection_large = scalar.constant false : i1
+  %selection_active = view.load %control[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%tokens, %selection_M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer) {
+  func.call @llm.experts.mxfp4_gate_up.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %w2, %bg, %bu, %y) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def inline @llm.experts.mxfp4_down.body(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
   %n = index.assume %n_arg [range(%n_arg, 8, 2880), multiple_of(%n_arg, 8)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 2048), multiple_of(%tokens_arg, 4)] : index
   %group_id = kernel.workgroup.id<y> : index
@@ -275,5 +293,33 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_down(%n: inde
       func.call @llm.experts.store_row(%y, %tokens, %n, %a, %column, %zero_f, %c0_i32) : (buffer, index, index, index, index, f32, i32)
     }
   }
+  func.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_down(%n: index, %tokens: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 8 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
+  func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_down_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 8 : index
+  %row_groups = index.div %n, %rows_per : index
+  %selection_fanout = index.constant 4 : index
+  %selection_M = index.div %tokens, %selection_fanout : index
+  %selection_large = scalar.constant false : i1
+  %selection_active = view.load %control[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%tokens, %selection_M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
+  func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

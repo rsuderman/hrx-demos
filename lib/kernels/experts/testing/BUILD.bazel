@@ -165,6 +165,7 @@ genrule(
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/kernels/experts:assignment_grouping.loom",
+        "//lib/kernels/experts:common.loom",
     ],
     output_format = format,
 ) for format in [
@@ -294,16 +295,21 @@ loom_checks(
 genrule(
     name = "grouped_preparation_fixtures",
     testonly = True,
-    srcs = ["grouped_preparation_fixtures.py"],
+    srcs = [
+        "grouped_preparation_fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
     outs = ["grouped_preparation_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location grouped_preparation_fixtures.py) $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_preparation_fixtures.py) $(locations //lib/programs/projection/testing/matrix:scenario_helpers) $@",
 )
 
 [loom_merge(
     name = "grouped_preparation_provider_" + format,
     testonly = True,
     srcs = [
+        "//lib/kernels/experts:common.loom",
         "//lib/kernels/experts:grouped_scaled_f16.loom",
+        "//lib/kernels/experts:assignment_grouping.loom",
         "//lib/kernels/projection:scaled_f16_policy.loom",
     ],
     output_format = format,
@@ -630,4 +636,142 @@ loom_checks(
     checks = [":inkling_controller_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "inkling_controller_provider",
+)
+
+genrule(
+    name = "grouped_half_fixtures",
+    testonly = True,
+    srcs = [
+        "grouped_half_fixtures.py",
+        "baseline_fixtures.py",
+        "mxfp4_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["grouped_half_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_half_fixtures.py) $(SRCS) $@",
+)
+
+[loom_merge(
+    name = "grouped_half_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
+        "//lib/programs/ffn:grouped_half_experts_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "grouped_half",
+    checks = [":grouped_half_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "grouped_half_provider",
+)
+
+genrule(
+    name = "grouped_half_composition_fixtures",
+    testonly = True,
+    srcs = [
+        "grouped_half_composition_fixtures.py",
+        "grouped_half_fixtures.py",
+        "baseline_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["grouped_half_composition_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_half_composition_fixtures.py) $(SRCS) $@",
+)
+
+[loom_merge(
+    name = "grouped_half_composition_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/experts:common.loom",
+        "//lib/kernels/routing:weighted_top8.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
+        "//lib/programs/ffn:grouped_half_experts_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "grouped_half_composition",
+    checks = [":grouped_half_composition_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "grouped_half_composition_provider",
+)
+
+genrule(
+    name = "grouped_half_selection_fixtures",
+    testonly = True,
+    srcs = [
+        "grouped_half_selection_fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["grouped_half_selection_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_half_selection_fixtures.py) $(SRCS) $@",
+)
+
+[loom_merge(
+    name = "grouped_half_selection_provider_" + format,
+    testonly = True,
+    srcs = ["//lib/kernels/experts:common.loom"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "grouped_half_selection",
+    checks = [":grouped_half_selection_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "grouped_half_selection_provider",
+)
+
+genrule(
+    name = "grouped_half_adoption_fixtures",
+    testonly = True,
+    srcs = [
+        "grouped_half_adoption_fixtures.py",
+        "grouped_half_composition_fixtures.py",
+        "grouped_half_fixtures.py",
+        "baseline_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["grouped_half_adoption_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_half_adoption_fixtures.py) $(SRCS) $@",
+)
+
+[loom_merge(
+    name = "grouped_half_adoption_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/routing:weighted_top8.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
+        "//lib/programs/ffn:grouped_half_selection_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "grouped_half_adoption",
+    checks = [":grouped_half_adoption_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "grouped_half_adoption_provider",
 )

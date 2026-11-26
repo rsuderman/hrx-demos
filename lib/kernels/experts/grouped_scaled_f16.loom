@@ -80,3 +80,191 @@ kernel.def @llm.experts.prepare_grouped_scaled_f16(%tokens: index, %rows: index,
   }
   kernel.return
 }
+
+// Finite group64 profiles use token banks for gate/up and grouped banks for
+// down. This body never gathers a token a second time through the inverse map.
+func.decl @llm.experts.group_active_assignments_for(%tokens: index, %fanout: index, %count: buffer) -> (index)
+
+template.decl @llm.experts.prepare_half.body(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+template.def<@llm.experts.prepare_half.body> device @llm_prepare_half_body(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
+  %R = index.assume %R_arg [range(%R_arg, 1, 12160)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %R)] : index
+  %tid0 = kernel.workitem.id<x> : index
+  %tid = index.assume %tid0 [range(%tid0, 0, 255)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %step = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %zero32 = scalar.constant 0 : i32
+  %zero_f32 = scalar.constant 0.0 : f32
+  %zero_f16 = scalar.constant 0.0 : f16
+  %one_f32 = scalar.constant 1.0 : f32
+  %active = func.call @llm.experts.group_active_assignments_for(%M, %T, %count) : (index, index, buffer) -> (index)
+  %live = scf.if %grouped -> (i1) {
+    %inverse = buffer.view %map[%origin] : buffer -> view<[%R]xi32>
+    %a32 = view.load %inverse[%row] : view<[%R]xi32> -> i32
+    %nonnegative = scalar.cmpi sge, %a32, %zero32 : i32
+    %a = index.cast %a32 : i32 to index
+    %in_active = index.cmp ult, %a, %active : index
+    %valid = scalar.andi %nonnegative, %in_active : i1
+    scf.yield %valid : i1
+  } else {
+    %tokens = index.div %active, %T : index
+    %valid = index.cmp ult, %row, %tokens : index
+    scf.yield %valid : i1
+  }
+  %source = buffer.view %input[%origin] : buffer -> view<[%R]x[%K]xf32>
+  %destination = buffer.view %output[%origin] : buffer -> view<[%R]x[%K]xf16>
+  %metadata = buffer.view %scales[%origin] : buffer -> view<[%R]x2xf32>
+  scf.if %live {
+    %local = scf.for %column = [%tid to %K step %step](%maximum = %zero_f32 : f32) -> (f32) {
+      %c = index.assume %column [lt(%column, %K)] : index
+      %v = view.load %source[%row, %c] : view<[%R]x[%K]xf32> -> f32
+      %magnitude = scalar.absf %v : f32
+      %next = scalar.maxnumf %maximum, %magnitude : f32
+      scf.yield %next : f32
+    }
+    %maximum = kernel.workgroup.reduce<maxnumf> %local : f32
+    %scale, %inverse_scale = func.call @llm.projection.scaled_f16_factors(%maximum) : (f32) -> (f32, f32)
+    scf.for %column = [%tid to %K step %step] {
+      %c = index.assume %column [lt(%column, %K)] : index
+      %v = view.load %source[%row, %c] : view<[%R]x[%K]xf32> -> f32
+      %scaled = scalar.mulf %v, %scale : f32
+      %half = scalar.fptrunc %scaled : f32 to f16
+      view.store %half, %destination[%row, %c] : f16, view<[%R]x[%K]xf16>
+    }
+    %writer = index.cmp eq, %tid, %zero : index
+    scf.if %writer {
+      view.store %scale, %metadata[%row, %zero] : f32, view<[%R]x2xf32>
+      view.store %inverse_scale, %metadata[%row, %one] : f32, view<[%R]x2xf32>
+    }
+  } else {
+    scf.for %column = [%tid to %K step %step] {
+      %c = index.assume %column [lt(%column, %K)] : index
+      view.store %zero_f16, %destination[%row, %c] : f16, view<[%R]x[%K]xf16>
+    }
+    %writer = index.cmp eq, %tid, %zero : index
+    scf.if %writer {
+      view.store %one_f32, %metadata[%row, %zero] : f32, view<[%R]x2xf32>
+      view.store %one_f32, %metadata[%row, %one] : f32, view<[%R]x2xf32>
+    }
+  }
+  template.return
+}
+
+kernel.def @llm.experts.prepare_half_tokens_2880(%M: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%M, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 2880 : index
+  %T = index.constant 4 : index
+  %grouped = scalar.constant false : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %M_arg, %K, %T, %grouped, %count, %count, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.prepare_half_tokens_2816(%M: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%M, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 2816 : index
+  %T = index.constant 8 : index
+  %grouped = scalar.constant false : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %M_arg, %K, %T, %grouped, %count, %count, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.prepare_half_down_2880(%M: index, %G: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%G, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 2880 : index
+  %T = index.constant 4 : index
+  %grouped = scalar.constant true : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %G_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.prepare_half_down_704(%M: index, %G: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%G, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 704 : index
+  %T = index.constant 8 : index
+  %grouped = scalar.constant true : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %G_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
+
+kernel.def @llm.experts.prepare_half_tokens_2880_large(%M: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%M, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 2880 : index
+  %T = index.constant 4 : index
+  %grouped = scalar.constant false : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %M_arg, %K, %T, %grouped, %count, %count, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.prepare_half_tokens_2816_large(%M: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%M, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 2816 : index
+  %T = index.constant 8 : index
+  %grouped = scalar.constant false : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %M_arg, %K, %T, %grouped, %count, %count, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.prepare_half_down_2880_large(%M: index, %G: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%G, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 2880 : index
+  %T = index.constant 4 : index
+  %grouped = scalar.constant true : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %G_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.prepare_half_down_704_large(%M: index, %G: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%G, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %K = index.constant 704 : index
+  %T = index.constant 8 : index
+  %grouped = scalar.constant true : i1
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %G_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

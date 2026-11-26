@@ -34,3 +34,29 @@ loom_merge(
     name = "decode_implementation",
     srcs = [":decode_sources"],
 )
+
+exports_files(["grouped_matrix.loom"])
+
+filegroup(
+    name = "grouped_half_sources",
+    srcs = [
+        "grouped_matrix.loom",
+        "//lib/kernels/experts:common.loom",
+        "//lib/kernels/experts:grouped_half_epilogue.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:sources",
+        "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
+    ],
+)
+
+loom_merge(
+    name = "grouped_half_implementation",
+    srcs = [":grouped_half_sources"],
+    inline_callables = True,
+)
+
+loom_merge(
+    name = "grouped_half_implementation_text",
+    srcs = [":grouped_half_sources"],
+    inline_callables = True,
+    output_format = "text",
+)

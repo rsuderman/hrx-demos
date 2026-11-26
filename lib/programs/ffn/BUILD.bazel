@@ -134,6 +134,7 @@ filegroup(
     name = "scaled_situ_experts_sources",
     srcs = [
         "scaled_situ_experts.loom",
+        "//lib/kernels/experts:common.loom",
         "//lib/kernels/experts:assignment_grouping.loom",
         "//lib/kernels/experts:compressed_f16.loom",
         "//lib/kernels/experts:grouped_scaled_f16.loom",
@@ -167,3 +168,58 @@ filegroup(
         "//lib/kernels/routing:softmax_top10.loom",
     ],
 )
+
+exports_files(["grouped_half_experts.loom"])
+
+filegroup(
+    name = "grouped_half_experts_sources",
+    srcs = [
+        "grouped_half_experts.loom",
+        "//lib/kernels/experts:common.loom",
+        "//lib/kernels/experts:assignment_grouping.loom",
+        "//lib/kernels/experts:grouped_scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
+        "//lib/kernels/experts:grouped_half.loom",
+        "//lib/kernels/experts:mxfp4.loom",
+        "//lib/kernels/projection:f16_staging.loom",
+        "//lib/kernels/projection:qk_common.loom",
+        "//lib/kernels/projection:q8_f16_staging.loom",
+        "//lib/kernels/projection:q8_values.loom",
+        "//lib/kernels/projection:q5_0_f16_staging.loom",
+        "//lib/kernels/projection:q5_0_values.loom",
+        "//lib/kernels/projection:block32_sources",
+    ],
+)
+
+loom_merge(
+    name = "grouped_half_experts",
+    srcs = [":grouped_half_experts_sources"],
+)
+
+loom_merge(
+    name = "grouped_half_experts_text",
+    srcs = [":grouped_half_experts_sources"],
+    output_format = "text",
+)
+
+exports_files(["grouped_half_selection.loom"])
+
+filegroup(
+    name = "grouped_half_selection_sources",
+    srcs = [
+        "grouped_half_selection.loom",
+        ":grouped_half_experts_sources",
+        ":mxfp4_biased_experts_sources",
+        "//lib/kernels/experts:gemma4_routed.loom",
+        "//lib/kernels/experts:formats.loom",
+    ],
+)
+
+[loom_merge(
+    name = "grouped_half_selection" + ("_text" if format == "text" else ""),
+    srcs = [":grouped_half_selection_sources"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]

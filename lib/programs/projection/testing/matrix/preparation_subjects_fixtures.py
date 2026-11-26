@@ -41,12 +41,14 @@ def scenario(
     inactive=0,
     inactive_numeric_zero=False,
     tolerances=None,
+    initializers="",
 ):
     """Build checks with disjoint nonzero-origin views and whole-owner assertions.
 
     buffers: (name, element type, size, initial fill). Input and expected output
     banks are authored on the host, never captured from the subject.
     tolerances optionally maps approximate output roles to (atol, rtol).
+    initializers adds setup calls for compact generated banks.
     """
     text = []
     init, expected = "", ""
@@ -61,7 +63,9 @@ def scenario(
     args = ",".join(f"%{r}:buffer" for r, _, _, _ in buffers)
     types = ",".join(f"tensor<{n}x{k}>" for _, k, n, _ in buffers)
     operands = ",".join("%" + r for r, _, _, _ in buffers)
-    text.append(f"func.def @{name}.init({args}) {{\n{init}  func.return\n}}\n")
+    text.append(
+        f"func.def @{name}.init({args}) {{\n{init}{initializers}  func.return\n}}\n"
+    )
     text.append(f"func.def @{name}.expected({args}) {{\n{expected}  func.return\n}}\n")
     text.append(
         f"command.def @{name}.actual() launch({args}) {{\n{command}  command.return\n}}\n"

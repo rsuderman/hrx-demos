@@ -1,0 +1,48 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Half-policy adapters; physical decoders remain with their encoding owners.
+func.decl @llm.experts.mxfp4_values(%weight: buffer, %origin: offset) -> (vector<32xf32>)
+
+template.decl @ggml.q4k.f16_fma16(%weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>)
+
+func.decl @ggml.q8_0.f16_values16(%weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>)
+
+template.decl @llm.experts.grouped_half.values16(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@llm.experts.grouped_half.values16> device @llm_grouped_mxfp4_half(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 39)] {
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %bytes = index.constant 17 : offset
+  %block = index.div %column, %c32 : index
+  %within = index.rem %column, %c32 : index
+  %relative = index.scale %block, %bytes : index, offset -> offset
+  %at = index.add %origin, %relative : offset
+  %values = func.call @llm.experts.mxfp4_values(%weight, %at) : (buffer, offset) -> (vector<32xf32>)
+  %upper = index.cmp uge, %within, %c16 : index
+  %part = scf.if %upper -> (vector<16xf32>) {
+    %v = vector.slice %values[16] : vector<32xf32> -> vector<16xf32>
+    scf.yield %v : vector<16xf32>
+  } else {
+    %v = vector.slice %values[0] : vector<32xf32> -> vector<16xf32>
+    scf.yield %v : vector<16xf32>
+  }
+  %half = vector.fptrunc %part : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}
+
+template.def<@llm.experts.grouped_half.values16> device @llm_grouped_q4_half(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 12)] {
+  %v = template.apply<@ggml.q4k.f16_fma16>(%weight, %origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+  template.return %v : vector<16xf16>
+}
+
+template.def<@llm.experts.grouped_half.values16> device @llm_grouped_q8_half(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 8)] {
+  %v = func.call @ggml.q8_0.f16_values16(%weight, %origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+  template.return %v : vector<16xf16>
+}
+
+func.decl @ggml.q5_0.f16_values16(%weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@llm.experts.grouped_half.values16> device @llm_grouped_q5_half(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 6)] {
+  %v = func.call @ggml.q5_0.f16_values16(%weight, %origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
+  template.return %v : vector<16xf16>
+}

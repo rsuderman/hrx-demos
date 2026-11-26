@@ -687,6 +687,10 @@ cc_test(
     copts = ["-std=c++17"],
     data = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:grouped_half_experts",
+        "//lib/programs/ffn:grouped_half_experts_text",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_implementation",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_implementation_text",
         "//lib/programs/ffn:mxfp4_biased_experts",
         "//lib/programs/ffn:mxfp4_biased_experts_text",
     ],

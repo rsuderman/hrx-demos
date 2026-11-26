@@ -1,0 +1,97 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Actual-count selection is expressed through storage-backed launch grids.
+// Static small capacities retain only raw execution; no host readback.
+
+template.decl @llm.ffn.grouped_half.mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+
+template.decl @llm.ffn.grouped_half.q4_experts_body(%M: index, %minimum: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>)
+
+kernel.decl @llm.experts.mxfp4_gate_up_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer)
+
+kernel.decl @llm.experts.mxfp4_down_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer)
+
+kernel.decl @gemma4_expert_geglu_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %y: buffer)
+
+kernel.decl @gemma4_expert_down_q5_0_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %y: buffer)
+
+kernel.decl @gemma4_expert_down_q8_0_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %y: buffer)
+
+template.decl @llm.ffn.grouped_half.equal(%actual: index, %expected: index)
+
+template.decl @llm.ffn.grouped_half.q4_selected_body(%M: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q4_selected_body> @llm_grouped_q4_selected_body(%M: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
+  %threshold = index.constant 64 : index
+  %zero = index.constant 0 : index
+  %large_capacity = index.cmp uge, %M, %threshold : index
+  %minimum = scf.select %large_capacity, %threshold, %zero : index
+  scf.if %large_capacity {
+    template.apply<@llm.ffn.grouped_half.q4_experts_body>(%M, %minimum, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<[%DB]xi8>, view<[%M]x8x2816xf32>)
+  }
+  %fanout = index.constant 8 : index
+  %hidden = index.constant 704 : index
+  %width = index.constant 2816 : index
+  %A = index.mul %M, %fanout : index
+  %elements = index.mul %A, %hidden : index
+  %word = index.constant 4 : offset
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %activated = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @gemma4_expert_geglu_small[%hidden, %A, %minimum, %count](%hidden, %A, %count, %ids, %input, %gate, %gate, %activated) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<285474816xi8>, buffer)
+  scf.if %q8 {
+    %expected = index.constant 269615104 : index
+    template.apply<@llm.ffn.grouped_half.equal>(%DB, %expected) : (index, index)
+    kernel.launch @gemma4_expert_down_q8_0_small[%width, %A, %minimum, %count](%width, %A, %count, %ids, %activated, %down, %output) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x8xi32>, buffer, view<[%DB]xi8>, view<[%M]x8x2816xf32>)
+  } else {
+    %expected = index.constant 174456832 : index
+    template.apply<@llm.ffn.grouped_half.equal>(%DB, %expected) : (index, index)
+    kernel.launch @gemma4_expert_down_q5_0_small[%width, %A, %minimum, %count](%width, %A, %count, %ids, %activated, %down, %output) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x8xi32>, buffer, view<[%DB]xi8>, view<[%M]x8x2816xf32>)
+  }
+  template.return
+}
+
+template.decl @llm.ffn.grouped_half.mxfp4_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+
+template.def<@llm.ffn.grouped_half.mxfp4_experts_selected> @llm_grouped_mxfp4_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+
+  %threshold = index.constant 64 : index
+  %zero = index.constant 0 : index
+  %large_capacity = index.cmp uge, %M, %threshold : index
+  %minimum = scf.select %large_capacity, %threshold, %zero : index
+  scf.if %large_capacity {
+    template.apply<@llm.ffn.grouped_half.mxfp4_experts_body>(%M, %minimum, %count, %ids, %input, %gate, %up, %down, %bg, %bu, %bd, %output) : (index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
+  }
+  %fanout = index.constant 4 : index
+  %width = index.constant 2880 : index
+  %A = index.mul %M, %fanout : index
+  %elements = index.mul %A, %width : index
+  %word = index.constant 4 : offset
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %activated = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.experts.mxfp4_gate_up_small[%width, %A, %minimum, %count](%width, %A, %count, %ids, %input, %gate, %up, %bg, %bu, %activated) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, buffer)
+  kernel.launch @llm.experts.mxfp4_down_small[%width, %A, %minimum, %count](%width, %A, %count, %ids, %activated, %down, %bd, %output) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, buffer, view<141004800xi8>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
+
+  template.return
+}
+
+template.decl @llm.ffn.grouped_half.q4_q8_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<269615104xi8>, %output: view<[%M]x8x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q4_q8_experts_selected> @llm_grouped_q4_q8_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<269615104xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
+
+  %q8 = scalar.constant true : i1
+  %DB = index.constant 269615104 : index
+  template.apply<@llm.ffn.grouped_half.q4_selected_body>(%M, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<269615104xi8>, view<[%M]x8x2816xf32>)
+
+  template.return
+}
+
+template.decl @llm.ffn.grouped_half.q4_q5_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<174456832xi8>, %output: view<[%M]x8x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q4_q5_experts_selected> @llm_grouped_q4_q5_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<174456832xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
+
+  %q8 = scalar.constant false : i1
+  %DB = index.constant 174456832 : index
+  template.apply<@llm.ffn.grouped_half.q4_selected_body>(%M, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<174456832xi8>, view<[%M]x8x2816xf32>)
+
+  template.return
+}

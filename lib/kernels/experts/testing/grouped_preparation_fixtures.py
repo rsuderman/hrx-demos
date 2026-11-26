@@ -5,6 +5,9 @@
 
 from pathlib import Path
 import sys
+import math
+import struct
+import importlib.util
 
 
 def emit():
@@ -148,5 +151,100 @@ check.scenario @{name} {{
     return "".join(text)
 
 
+def emit_group64(paths):
+    path = Path(paths["preparation_subjects_fixtures.py"])
+    sys.path.insert(0, str(path.parent))
+    spec = importlib.util.spec_from_file_location("group64_prep", path)
+    prep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prep)
+    text = []
+    for mode, width, fanout in (
+        ("tokens", 2880, 4),
+        ("tokens", 2816, 8),
+        ("down", 2880, 4),
+        ("down", 704, 8),
+    ):
+        grouped = mode == "down"
+        rows, tokens = (128 if grouped else 4), 4
+        ctor = "%M:index,%G:index" if grouped else "%M:index"
+        launch = (
+            "%M:index,%G:index,%count:buffer,%map:buffer,%input:buffer,%scales:buffer,%output:buffer"
+            if grouped
+            else "%M:index,%count:buffer,%input:buffer,%scales:buffer,%output:buffer"
+        )
+        text.append(
+            f"kernel.decl @llm.experts.prepare_half_{mode}_{width}({ctor}) launch({launch})\n"
+        )
+        for active in (0, 1, 4, -1, 5):
+            name = f"prepare_half_{mode}_{width}_a{active}".replace("-", "neg")
+            assignments = [-1] * rows
+            if grouped:
+                assignments[0], assignments[1], assignments[2] = 0, tokens * fanout, -2
+                assignments[63], assignments[64] = fanout, 4 * fanout - 1
+            source = [math.nan] * (rows * width)
+            result = [0.0] * (rows * width)
+            factors = [1.0] * (rows * 2)
+            for row in range(rows):
+                live = 0 <= active <= tokens and (
+                    0 <= assignments[row] < active * fanout if grouped else row < active
+                )
+                if not live:
+                    continue
+                values = [
+                    ((c % 7) - 3) * 32768.0 * 2 ** (row % 3) for c in range(width)
+                ]
+                values[-1] = 1048576.0 * 2 ** (row % 3)
+                if row == 0:
+                    values = [0.0] * width
+                if row == 3:
+                    values[-1] = math.inf
+                source[row * width : (row + 1) * width] = values
+                maximum = max(map(abs, values))
+                exponent = (
+                    100
+                    if math.isinf(maximum)
+                    else (
+                        min(100, max(0, math.floor(math.log2(maximum)) - 13))
+                        if maximum
+                        else 0
+                    )
+                )
+                scale, inverse = 2.0**-exponent, 2.0**exponent
+                factors[row * 2 : row * 2 + 2] = [scale, inverse]
+                result[row * width : (row + 1) * width] = [
+                    struct.unpack("<e", struct.pack("<e", v * scale))[0] for v in values
+                ]
+            buffers = [("count", "i32", 3, -99)]
+            inputs = {"count": prep.bytes_of([active, 17, 23], "i")}
+            if grouped:
+                buffers.append(("map", "i32", rows, -99))
+                inputs["map"] = prep.bytes_of(assignments, "i")
+            buffers += [
+                ("input", "f32", rows * width, -777.0),
+                ("scales", "f32", rows * 2, -991.0),
+                ("output", "f16", rows * width, -991.0),
+            ]
+            inputs["input"] = prep.bytes_of(source, "f")
+            outputs = {
+                "scales": prep.bytes_of(factors, "f"),
+                "output": prep.bytes_of(result, "e"),
+            }
+            args = (
+                "%M,%G,%count,%map,%input,%scales,%output"
+                if grouped
+                else "%M,%count,%input,%scales,%output"
+            )
+            shape = "index,index" if grouped else "index"
+            types = (
+                "index,index,buffer,buffer,buffer,buffer,buffer"
+                if grouped
+                else "index,buffer,buffer,buffer,buffer"
+            )
+            command = f"  %M=index.constant {tokens}:index\n %G=index.constant {rows}:index\n kernel.launch @llm.experts.prepare_half_{mode}_{width}[{shape.replace('index','%M',1).replace('index','%G',1)}]({args}):[{shape}]({types})\n"
+            text.append(prep.scenario(name, buffers, inputs, outputs, command))
+    return "\n".join(text)
+
+
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_text(emit())
+    paths = {Path(p).name: p for p in sys.argv[1:-1]}
+    Path(sys.argv[-1]).write_text(emit() + emit_group64(paths))

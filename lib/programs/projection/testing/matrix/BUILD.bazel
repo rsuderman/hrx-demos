@@ -958,3 +958,14 @@ loom_provider_checks(
         "//lib/kernels/projection:q5_0_f16_staging.loom",
     ],
 )
+
+filegroup(
+    name = "scenario_helpers",
+    testonly = True,
+    srcs = [
+        "preparation_subjects_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    visibility = ["//lib/kernels/experts/testing:__pkg__"],
+)

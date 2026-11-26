@@ -28,13 +28,7 @@ kernel.decl @llm.routing.softmax_top8(%C: index, %X: index, %E: index) launch(%C
 
 kernel.decl @llm.routing.weighted_topk(%C: index, %E: index, %T: index) launch(%C0: index, %E0: index, %T0: index, %count: buffer, %ys: buffer, %weights: buffer, %output: buffer)
 
-kernel.decl @gemma4_expert_geglu(%F: index, %A: index) launch(%F0: index, %A0: index, %count: buffer, %ids: buffer, %input: buffer, %gate: buffer, %up: buffer, %output: buffer)
-
-kernel.decl @gemma4_expert_down_q8_0(%E: index, %A: index) launch(%E0: index, %A0: index, %count: buffer, %ids: buffer, %input: buffer, %weight: buffer, %output: buffer)
-
 kernel.decl @gemma4_dense_down_q8_0(%E: index, %C: index) launch(%E0: index, %C0: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
-
-kernel.decl @gemma4_expert_down_q5_0(%E: index, %A: index) launch(%E0: index, %A0: index, %count: buffer, %ids: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 kernel.decl @gemma4_dense_down_q5_0(%E: index, %C: index) launch(%E0: index, %C0: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -80,10 +74,7 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
     }
     %X = index.constant 128 : index
     %T = index.constant 8 : index
-    %EF = index.constant 704 : index
     %A = index.mul %C, %T : index
-    %aw = index.mul %A, %EF : index
-    %abytes = index.scale %aw, %word : index, offset -> offset
     %yw = index.mul %A, %E : index
     %ybytes = index.scale %yw, %word : index, offset -> offset
     %idbytes = index.scale %A, %word : index, offset -> offset
@@ -91,7 +82,6 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
     %hr = buffer.alloca<global> align(256) %nb : buffer
     %ids = buffer.alloca<global> align(256) %idbytes : buffer
     %wts = buffer.alloca<global> align(256) %idbytes : buffer
-    %eact = buffer.alloca<global> align(256) %abytes : buffer
     %eys = buffer.alloca<global> align(256) %ybytes : buffer
     %moe = buffer.alloca<global> align(256) %nb : buffer
     %dense_norm = buffer.alloca<global> align(256) %nb : buffer
@@ -108,12 +98,16 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
     kernel.launch @gemma4_moe_inputs[%C](%C, %epsilon, %count, %residual, %epre, %rscale, %h2, %hr) : [index](index, f32, buffer, buffer, view<[%E]xf32>, view<[%E]xf32>, buffer, buffer)
     kernel.launch @llm.routing.softmax_top8[%C, %X, %E](%C, %X, %E, %hr, %router, %count, %ids, %wts) : [index, index, index](index, index, index, buffer, view<128x[%E]xf32>, buffer, buffer, buffer)
     kernel.launch @gemma4_moe_wscale[%C](%C, %count, %ids, %wts, %escale) : [index](index, buffer, buffer, buffer, view<128xf32>)
-    kernel.launch @gemma4_expert_geglu[%EF, %A](%EF, %A, %count, %ids, %h2, %gu, %gu, %eact) : [index, index](index, index, buffer, buffer, buffer, view<[%gub]xi8>, view<[%gub]xi8>, buffer)
+    %control_origin = index.constant 0 : offset
+    %count_view = buffer.view %count[%control_origin] : buffer -> view<3xi32>
+    %ids_view = buffer.view %ids[%control_origin] : buffer -> view<[%C]x8xi32>
+    %input_view = buffer.view %h2[%control_origin] : buffer -> view<[%C]x2816xf32>
+    %products_view = buffer.view %eys[%control_origin] : buffer -> view<[%C]x8x2816xf32>
     %expert_q8 = index.cmp eq, %edt, %q8 : index
     scf.if %expert_q8 {
-      kernel.launch @gemma4_expert_down_q8_0[%E, %A](%E, %A, %count, %ids, %eact, %ed, %eys) : [index, index](index, index, buffer, buffer, buffer, view<[%edb]xi8>, buffer)
+      template.apply<@llm.ffn.grouped_half.q4_q8_experts_selected>(%C, %count_view, %ids_view, %input_view, %gu, %ed, %products_view) : (index, view<3xi32>, view<[%C]x8xi32>, view<[%C]x2816xf32>, view<[%gub]xi8>, view<[%edb]xi8>, view<[%C]x8x2816xf32>)
     } else {
-      kernel.launch @gemma4_expert_down_q5_0[%E, %A](%E, %A, %count, %ids, %eact, %ed, %eys) : [index, index](index, index, buffer, buffer, buffer, view<[%edb]xi8>, buffer)
+      template.apply<@llm.ffn.grouped_half.q4_q5_experts_selected>(%C, %count_view, %ids_view, %input_view, %gu, %ed, %products_view) : (index, view<3xi32>, view<[%C]x8xi32>, view<[%C]x2816xf32>, view<[%gub]xi8>, view<[%edb]xi8>, view<[%C]x8x2816xf32>)
     }
     kernel.launch @llm.routing.weighted_topk[%C, %E, %T](%C, %E, %T, %count, %eys, %wts, %moe) : [index, index, index](index, index, index, buffer, buffer, buffer, buffer)
     kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %down, %dng, %dense_norm) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
@@ -128,3 +122,7 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
   }
   command.return
 }
+
+template.decl @llm.ffn.grouped_half.q4_q8_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<269615104xi8>, %output: view<[%M]x8x2816xf32>)
+
+template.decl @llm.ffn.grouped_half.q4_q5_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<174456832xi8>, %output: view<[%M]x8x2816xf32>)

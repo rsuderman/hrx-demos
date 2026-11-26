@@ -1,0 +1,50 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// kind0: down; kind1: biased down; kind2: biased OAI; kind3: GeGLU.
+// Restore is performed by the schedule before these operations, in F32.
+func.def public pure inline @llm.experts.grouped_half.epilogue(%kind: index, %gate: vector<8xf32>, %up: vector<8xf32>, %gate_bias: vector<8xf32>, %up_bias: vector<8xf32>) -> (vector<8xf32>) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %biased_down = index.cmp eq, %kind, %one : index
+  %oai = index.cmp eq, %kind, %two : index
+  %geglu = index.cmp eq, %kind, %three : index
+  %result = scf.if %oai -> (vector<8xf32>) {
+    %g = vector.addf %gate, %gate_bias : vector<8xf32>
+    %u = vector.addf %up, %up_bias : vector<8xf32>
+    %limit = vector.splatf 7.0 : vector<8xf32>
+    %negative = vector.splatf -7.0 : vector<8xf32>
+    %alpha = vector.splatf 1.702 : vector<8xf32>
+    %unit = vector.splatf 1.0 : vector<8xf32>
+    %x = vector.minnumf %g, %limit : vector<8xf32>
+    %y0 = vector.minnumf %u, %limit : vector<8xf32>
+    %y = vector.maxnumf %y0, %negative : vector<8xf32>
+    %ax = vector.mulf %x, %alpha : vector<8xf32>
+    %sigmoid = vector.logisticf<afn> %ax : vector<8xf32>
+    %glu = vector.mulf %x, %sigmoid : vector<8xf32>
+    %y1 = vector.addf %y, %unit : vector<8xf32>
+    %v = vector.mulf %glu, %y1 : vector<8xf32>
+    scf.yield %v : vector<8xf32>
+  } else {
+    %v = scf.if %geglu -> (vector<8xf32>) {
+      %x2 = vector.mulf %gate, %gate : vector<8xf32>
+      %x3 = vector.mulf %x2, %gate : vector<8xf32>
+      %ca = vector.splatf 0.044714999999999998 : vector<8xf32>
+      %cb = vector.splatf -1.5957691216057308 : vector<8xf32>
+      %in = vector.fmaf %x3, %ca, %gate : vector<8xf32>
+      %arg = vector.mulf %in, %cb : vector<8xf32>
+      %ex = vector.expf<afn> %arg : vector<8xf32>
+      %unit = vector.splatf 1.0 : vector<8xf32>
+      %denominator = vector.addf %ex, %unit : vector<8xf32>
+      %activation = vector.divf %gate, %denominator : vector<8xf32>
+      %product = vector.mulf %activation, %up : vector<8xf32>
+      scf.yield %product : vector<8xf32>
+    } else {
+      %with_bias = vector.addf %gate, %gate_bias : vector<8xf32>
+      %down = scf.select %biased_down, %with_bias, %gate : vector<8xf32>
+      scf.yield %down : vector<8xf32>
+    }
+    scf.yield %v : vector<8xf32>
+  }
+  func.return %result : vector<8xf32>
+}

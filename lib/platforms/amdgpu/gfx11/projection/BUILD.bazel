@@ -35,6 +35,7 @@ filegroup(
         "q6k.loom",
         "gated_q4k.loom",
         "paired_scaled_f16.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
         "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
     ],
@@ -43,6 +44,7 @@ filegroup(
 loom_merge(
     name = "implementation",
     srcs = [":sources"],
+    inline_callables = True,
 )
 
 loom_merge(

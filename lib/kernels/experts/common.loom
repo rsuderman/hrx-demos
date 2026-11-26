@@ -184,3 +184,30 @@ func.def public inline @llm.experts.metadata(%header: vector<4xi32>, %group: ind
   %minimum_scaled = scalar.mulf %dmin, %minimum_float : f32
   func.return %scaled, %minimum_scaled : f32, f32
 }
+
+// Gate only the dispatch grid. Threshold0 preserves unconditional callers;
+// storage-backed conditions lower to ordered indirect-count producers.
+func.def public pure inline @llm.experts.selected_launch_count(%groups_arg: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index) {
+  %groups = index.assume %groups_arg [range(%groups_arg, 0, 65535)] : index
+  %zero = index.constant 0 : index
+  %unconditional = index.cmp eq, %minimum, %zero : index
+  %result = scf.if %unconditional -> (index) {
+    scf.yield %groups : index
+  } else {
+    %zero32 = scalar.constant 0 : i32
+    %capacity32 = index.cast %M : index to i32
+    %minimum32 = index.cast %minimum : index to i32
+    %nonnegative = scalar.cmpi sge, %active, %zero32 : i32
+    %bounded = scalar.cmpi sle, %active, %capacity32 : i32
+    %enough = scalar.cmpi sge, %active, %minimum32 : i32
+    %valid = scalar.andi %nonnegative, %bounded : i1
+    %big = scalar.andi %valid, %enough : i1
+    %true = scalar.constant true : i1
+    %small = scalar.xori %big, %true : i1
+    %selected = scf.select %large, %big, %small : i1
+    %x = scf.select %selected, %groups, %zero : index
+    scf.yield %x : index
+  }
+  %bounded_result = index.assume %result [range(%result, 0, 65535)] : index
+  func.return %bounded_result : index
+}

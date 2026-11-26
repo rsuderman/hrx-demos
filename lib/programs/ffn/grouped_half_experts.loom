@@ -1,0 +1,291 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Finite prepared group64 operations. Producers own map association and grouping.
+// Valid assignments are a=token*T+slot; holes are -1. Factors restore the already
+// prepared half bank. Outputs must be disjoint from immutable operands; gate/up
+// panels may share their complete immutable fused weight buffer.
+template.decl @llm.ffn.grouped_half.equal(%actual: index, %expected: index)
+
+template.def<@llm.ffn.grouped_half.equal> @llm_grouped_half_equal(%actual: index, %expected: index) where [eq(%actual, %expected)] {
+  template.return
+}
+
+kernel.decl @llm.platform.experts.grouped_half.mxfp4_gate_up(%G: index, %M: index) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+template.decl @llm.ffn.grouped_half.mxfp4_gate_up(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%M]x2880xf16>, %factors: view<[%M]x2xf32>, %weight: view<141004800xi8>, %up: view<141004800xi8>, %bias: view<32x2880xf32>, %up_bias: view<32x2880xf32>, %output: view<[%G]x2880xf32>)
+
+template.def<@llm.ffn.grouped_half.mxfp4_gate_up> @llm_grouped_half_mxfp4_gate_up(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%M]x2880xf16>, %factors: view<[%M]x2xf32>, %weight: view<141004800xi8>, %up: view<141004800xi8>, %bias: view<32x2880xf32>, %up_bias: view<32x2880xf32>, %output: view<[%G]x2880xf32>) where [range(%G, 64, 4096), multiple_of(%G, 64), range(%M, 1, 512), range(%tile_count, 1, 64)] {
+  %c64 = index.constant 64 : index
+  %expected = index.mul %tile_count, %c64 : index
+  template.apply<@llm.ffn.grouped_half.equal>(%G, %expected) : (index, index)
+  kernel.launch @llm.platform.experts.grouped_half.mxfp4_gate_up[%G, %M](%G, %M, %tiles, %map, %input, %factors, %weight, %up, %bias, %up_bias, %output) : [index, index](index, index, view<[%tile_count]xi32>, view<[%G]xi32>, view<[%M]x2880xf16>, view<[%M]x2xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<[%G]x2880xf32>)
+  template.return
+}
+
+kernel.decl @llm.platform.experts.grouped_half.mxfp4_down(%G: index, %M: index) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+template.decl @llm.ffn.grouped_half.mxfp4_down(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%G]x2880xf16>, %factors: view<[%G]x2xf32>, %weight: view<141004800xi8>, %bias: view<32x2880xf32>, %output: view<[%G]x2880xf32>)
+
+template.def<@llm.ffn.grouped_half.mxfp4_down> @llm_grouped_half_mxfp4_down(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%G]x2880xf16>, %factors: view<[%G]x2xf32>, %weight: view<141004800xi8>, %bias: view<32x2880xf32>, %output: view<[%G]x2880xf32>) where [range(%G, 64, 4096), multiple_of(%G, 64), range(%M, 1, 512), range(%tile_count, 1, 64)] {
+  %c64 = index.constant 64 : index
+  %expected = index.mul %tile_count, %c64 : index
+  template.apply<@llm.ffn.grouped_half.equal>(%G, %expected) : (index, index)
+  kernel.launch @llm.platform.experts.grouped_half.mxfp4_down[%G, %M](%G, %M, %tiles, %map, %input, %factors, %weight, %weight, %bias, %bias, %output) : [index, index](index, index, view<[%tile_count]xi32>, view<[%G]xi32>, view<[%G]x2880xf16>, view<[%G]x2xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<[%G]x2880xf32>)
+  template.return
+}
+
+kernel.decl @llm.platform.experts.grouped_half.q4_geglu(%G: index, %M: index) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+template.decl @llm.ffn.grouped_half.q4_geglu(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%M]x2816xf16>, %factors: view<[%M]x2xf32>, %weight: view<285474816xi8>, %output: view<[%G]x704xf32>)
+
+template.def<@llm.ffn.grouped_half.q4_geglu> @llm_grouped_half_q4_geglu(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%M]x2816xf16>, %factors: view<[%M]x2xf32>, %weight: view<285474816xi8>, %output: view<[%G]x704xf32>) where [range(%G, 64, 12160), multiple_of(%G, 64), range(%M, 1, 512), range(%tile_count, 1, 190)] {
+  %c64 = index.constant 64 : index
+  %expected = index.mul %tile_count, %c64 : index
+  template.apply<@llm.ffn.grouped_half.equal>(%G, %expected) : (index, index)
+  kernel.launch @llm.platform.experts.grouped_half.q4_geglu[%G, %M](%G, %M, %tiles, %map, %input, %factors, %weight, %weight, %tiles, %tiles, %output) : [index, index](index, index, view<[%tile_count]xi32>, view<[%G]xi32>, view<[%M]x2816xf16>, view<[%M]x2xf32>, view<285474816xi8>, view<285474816xi8>, view<[%tile_count]xi32>, view<[%tile_count]xi32>, view<[%G]x704xf32>)
+  template.return
+}
+
+kernel.decl @llm.platform.experts.grouped_half.q8_down(%G: index, %M: index) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+template.decl @llm.ffn.grouped_half.q8_down(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%G]x704xf16>, %factors: view<[%G]x2xf32>, %weight: view<269615104xi8>, %output: view<[%G]x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q8_down> @llm_grouped_half_q8_down(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%G]x704xf16>, %factors: view<[%G]x2xf32>, %weight: view<269615104xi8>, %output: view<[%G]x2816xf32>) where [range(%G, 64, 12160), multiple_of(%G, 64), range(%M, 1, 512), range(%tile_count, 1, 190)] {
+  %c64 = index.constant 64 : index
+  %expected = index.mul %tile_count, %c64 : index
+  template.apply<@llm.ffn.grouped_half.equal>(%G, %expected) : (index, index)
+  kernel.launch @llm.platform.experts.grouped_half.q8_down[%G, %M](%G, %M, %tiles, %map, %input, %factors, %weight, %weight, %tiles, %tiles, %output) : [index, index](index, index, view<[%tile_count]xi32>, view<[%G]xi32>, view<[%G]x704xf16>, view<[%G]x2xf32>, view<269615104xi8>, view<269615104xi8>, view<[%tile_count]xi32>, view<[%tile_count]xi32>, view<[%G]x2816xf32>)
+  template.return
+}
+
+kernel.decl @llm.platform.experts.grouped_half.q5_down(%G: index, %M: index) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+template.decl @llm.ffn.grouped_half.q5_down(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%G]x704xf16>, %factors: view<[%G]x2xf32>, %weight: view<174456832xi8>, %output: view<[%G]x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q5_down> @llm_grouped_half_q5_down(%G: index, %M: index, %tile_count: index, %tiles: view<[%tile_count]xi32>, %map: view<[%G]xi32>, %input: view<[%G]x704xf16>, %factors: view<[%G]x2xf32>, %weight: view<174456832xi8>, %output: view<[%G]x2816xf32>) where [range(%G, 64, 12160), multiple_of(%G, 64), range(%M, 1, 512), range(%tile_count, 1, 190)] {
+  %c64 = index.constant 64 : index
+  %expected = index.mul %tile_count, %c64 : index
+  template.apply<@llm.ffn.grouped_half.equal>(%G, %expected) : (index, index)
+  kernel.launch @llm.platform.experts.grouped_half.q5_down[%G, %M](%G, %M, %tiles, %map, %input, %factors, %weight, %weight, %tiles, %tiles, %output) : [index, index](index, index, view<[%tile_count]xi32>, view<[%G]xi32>, view<[%G]x704xf16>, view<[%G]x2xf32>, view<174456832xi8>, view<174456832xi8>, view<[%tile_count]xi32>, view<[%tile_count]xi32>, view<[%G]x2816xf32>)
+  template.return
+}
+
+func.decl pure @llm.experts.group_capacity_for(%M: index, %X: index, %T: index, %B: index) -> (index)
+
+kernel.decl @llm.experts.group64_scatter(%M$149: index, %G$150: index, %N$151: index, %T$152: index) launch(%M$153: index, %G$154: index, %N$155: index, %T$156: index, %count: buffer, %forward: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.experts.group_counts_g64_x32_t4(%M$161: index) launch(%M$162: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+kernel.decl @llm.experts.group_offsets_g64_x32_t4(%M$166: index, %G$167: index) launch(%M$168: index, %G$169: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer)
+
+kernel.decl @llm.experts.group_pack_g64_x32_t4(%M$176: index, %G$177: index) launch(%M$178: index, %G$179: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.experts.group_counts_g64_x128_t8(%M$187: index) launch(%M$188: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+kernel.decl @llm.experts.group_offsets_g64_x128_t8(%M$192: index, %G$193: index) launch(%M$194: index, %G$195: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer)
+
+kernel.decl @llm.experts.group_pack_g64_x128_t8(%M$202: index, %G$203: index) launch(%M$204: index, %G$205: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.experts.prepare_half_tokens_2880(%M$213: index) launch(%M$214: index, %count: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.experts.prepare_half_tokens_2816(%M$219: index) launch(%M$220: index, %count: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.experts.prepare_half_down_2880(%M$225: index, %G$226: index) launch(%M$227: index, %G$228: index, %count: buffer, %map: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.experts.prepare_half_down_704(%M$234: index, %G$235: index) launch(%M$236: index, %G$237: index, %count: buffer, %map: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+// Slot products retain original assignment order; the caller's existing weighted
+// combine preserves routing weights, expert scale placement and residual order.
+template.decl @llm.ffn.grouped_half.mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+
+template.def<@llm.ffn.grouped_half.mxfp4_experts_body> @llm_grouped_half_mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+  %X = index.constant 32 : index
+  %T = index.constant 4 : index
+  %K = index.constant 2880 : index
+  %N = index.constant 2880 : index
+  %B = index.constant 64 : index
+  %G = func.call pure @llm.experts.group_capacity_for(%M, %X, %T, %B) : (index, index, index, index) -> (index)
+  %Q = index.div %G, %B : index
+  %A = index.mul %M, %T : index
+  %two = index.constant 2 : index
+  %origin = index.constant 0 : offset
+  %i32_bytes = index.constant 4 : offset
+  %half_bytes = index.constant 2 : offset
+  %counts_bytes = index.scale %X, %i32_bytes : index, offset -> offset
+  %counts = buffer.alloca<global> align(16) %counts_bytes : buffer
+  %offsets_bytes = index.scale %X, %i32_bytes : index, offset -> offset
+  %offsets = buffer.alloca<global> align(16) %offsets_bytes : buffer
+  %inverse_bytes = index.scale %G, %i32_bytes : index, offset -> offset
+  %inverse = buffer.alloca<global> align(16) %inverse_bytes : buffer
+  %forward_bytes = index.scale %A, %i32_bytes : index, offset -> offset
+  %forward = buffer.alloca<global> align(16) %forward_bytes : buffer
+  %tiles_bytes = index.scale %Q, %i32_bytes : index, offset -> offset
+  %tiles = buffer.alloca<global> align(16) %tiles_bytes : buffer
+  %occupied_bytes = index.constant 4 : offset
+  %occupied = buffer.alloca<global> align(16) %occupied_bytes : buffer
+  %token_half_elements = index.mul %M, %K : index
+  %token_half_bytes = index.scale %token_half_elements, %half_bytes : index, offset -> offset
+  %token_half = buffer.alloca<global> align(16) %token_half_bytes : buffer
+  %token_factors_elements = index.mul %M, %two : index
+  %token_factors_bytes = index.scale %token_factors_elements, %i32_bytes : index, offset -> offset
+  %token_factors = buffer.alloca<global> align(16) %token_factors_bytes : buffer
+  %activated_elements = index.mul %G, %N : index
+  %activated_bytes = index.scale %activated_elements, %i32_bytes : index, offset -> offset
+  %activated = buffer.alloca<global> align(16) %activated_bytes : buffer
+  %down_half_elements = index.mul %G, %N : index
+  %down_half_bytes = index.scale %down_half_elements, %half_bytes : index, offset -> offset
+  %down_half = buffer.alloca<global> align(16) %down_half_bytes : buffer
+  %down_factors_elements = index.mul %G, %two : index
+  %down_factors_bytes = index.scale %down_factors_elements, %i32_bytes : index, offset -> offset
+  %down_factors = buffer.alloca<global> align(16) %down_factors_bytes : buffer
+  %down_products_elements = index.mul %G, %K : index
+  %down_products_bytes = index.scale %down_products_elements, %i32_bytes : index, offset -> offset
+  %down_products = buffer.alloca<global> align(16) %down_products_bytes : buffer
+  kernel.launch @llm.experts.group_counts_g64_x32_t4_large[%M, %minimum, %count](%M, %count, %ids, %counts) : [index, index, view<3xi32>](index, view<3xi32>, view<[%M]x4xi32>, buffer)
+  kernel.launch @llm.experts.group_offsets_g64_x32_t4_large[%M, %G, %minimum, %count](%M, %G, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index, index, view<3xi32>](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.group_pack_g64_x32_t4_large[%M, %G, %minimum, %count](%M, %G, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.prepare_half_tokens_2880_large[%M, %minimum, %count](%M, %count, %input, %token_factors, %token_half) : [index, index, view<3xi32>](index, view<3xi32>, view<[%M]x2880xf32>, buffer, buffer)
+  %tiles_view = buffer.view %tiles[%origin] : buffer -> view<[%Q]xi32>
+  %map_view = buffer.view %inverse[%origin] : buffer -> view<[%G]xi32>
+  %token_view = buffer.view %token_half[%origin] : buffer -> view<[%M]x2880xf16>
+  %factors_view = buffer.view %token_factors[%origin] : buffer -> view<[%M]x2xf32>
+  %activation_view = buffer.view %activated[%origin] : buffer -> view<[%G]x2880xf32>
+  kernel.launch @llm.platform.experts.grouped_half.mxfp4_gate_up_large[%G, %M, %minimum, %count](%G, %M, %tiles_view, %map_view, %token_view, %factors_view, %gate, %up, %bg, %bu, %activation_view) : [index, index, index, view<3xi32>](index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%M]x2880xf16>, view<[%M]x2xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<[%G]x2880xf32>)
+  kernel.launch @llm.experts.prepare_half_down_2880_large[%M, %G, %minimum, %count](%M, %G, %count, %inverse, %activated, %down_factors, %down_half) : [index, index, index, view<3xi32>](index, index, view<3xi32>, buffer, buffer, buffer, buffer)
+  %down_input_view = buffer.view %down_half[%origin] : buffer -> view<[%G]x2880xf16>
+  %down_factors_view = buffer.view %down_factors[%origin] : buffer -> view<[%G]x2xf32>
+  %down_output_view = buffer.view %down_products[%origin] : buffer -> view<[%G]x2880xf32>
+  kernel.launch @llm.platform.experts.grouped_half.mxfp4_down_large[%G, %M, %minimum, %count](%G, %M, %tiles_view, %map_view, %down_input_view, %down_factors_view, %down, %down, %bd, %bd, %down_output_view) : [index, index, index, view<3xi32>](index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%G]x2880xf16>, view<[%G]x2xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<[%G]x2880xf32>)
+  kernel.launch @llm.experts.group64_scatter_large[%M, %G, %K, %T, %minimum, %count](%M, %G, %K, %T, %count, %forward, %down_products, %output) : [index, index, index, index, index, view<3xi32>](index, index, index, index, view<3xi32>, buffer, buffer, view<[%M]x4x2880xf32>)
+  template.return
+}
+
+// Slot products retain original assignment order; the caller's existing weighted
+// combine preserves routing weights, expert scale placement and residual order.
+template.decl @llm.ffn.grouped_half.q4_experts_body(%M: index, %minimum: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q4_experts_body> @llm_grouped_half_q4_experts_body(%M: index, %minimum: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
+  %X = index.constant 128 : index
+  %T = index.constant 8 : index
+  %K = index.constant 2816 : index
+  %N = index.constant 704 : index
+  %B = index.constant 64 : index
+  %G = func.call pure @llm.experts.group_capacity_for(%M, %X, %T, %B) : (index, index, index, index) -> (index)
+  %Q = index.div %G, %B : index
+  %A = index.mul %M, %T : index
+  %two = index.constant 2 : index
+  %origin = index.constant 0 : offset
+  %i32_bytes = index.constant 4 : offset
+  %half_bytes = index.constant 2 : offset
+  %counts_bytes = index.scale %X, %i32_bytes : index, offset -> offset
+  %counts = buffer.alloca<global> align(16) %counts_bytes : buffer
+  %offsets_bytes = index.scale %X, %i32_bytes : index, offset -> offset
+  %offsets = buffer.alloca<global> align(16) %offsets_bytes : buffer
+  %inverse_bytes = index.scale %G, %i32_bytes : index, offset -> offset
+  %inverse = buffer.alloca<global> align(16) %inverse_bytes : buffer
+  %forward_bytes = index.scale %A, %i32_bytes : index, offset -> offset
+  %forward = buffer.alloca<global> align(16) %forward_bytes : buffer
+  %tiles_bytes = index.scale %Q, %i32_bytes : index, offset -> offset
+  %tiles = buffer.alloca<global> align(16) %tiles_bytes : buffer
+  %occupied_bytes = index.constant 4 : offset
+  %occupied = buffer.alloca<global> align(16) %occupied_bytes : buffer
+  %token_half_elements = index.mul %M, %K : index
+  %token_half_bytes = index.scale %token_half_elements, %half_bytes : index, offset -> offset
+  %token_half = buffer.alloca<global> align(16) %token_half_bytes : buffer
+  %token_factors_elements = index.mul %M, %two : index
+  %token_factors_bytes = index.scale %token_factors_elements, %i32_bytes : index, offset -> offset
+  %token_factors = buffer.alloca<global> align(16) %token_factors_bytes : buffer
+  %activated_elements = index.mul %G, %N : index
+  %activated_bytes = index.scale %activated_elements, %i32_bytes : index, offset -> offset
+  %activated = buffer.alloca<global> align(16) %activated_bytes : buffer
+  %down_half_elements = index.mul %G, %N : index
+  %down_half_bytes = index.scale %down_half_elements, %half_bytes : index, offset -> offset
+  %down_half = buffer.alloca<global> align(16) %down_half_bytes : buffer
+  %down_factors_elements = index.mul %G, %two : index
+  %down_factors_bytes = index.scale %down_factors_elements, %i32_bytes : index, offset -> offset
+  %down_factors = buffer.alloca<global> align(16) %down_factors_bytes : buffer
+  %down_products_elements = index.mul %G, %K : index
+  %down_products_bytes = index.scale %down_products_elements, %i32_bytes : index, offset -> offset
+  %down_products = buffer.alloca<global> align(16) %down_products_bytes : buffer
+  kernel.launch @llm.experts.group_counts_g64_x128_t8_large[%M, %minimum, %count](%M, %count, %ids, %counts) : [index, index, view<3xi32>](index, view<3xi32>, view<[%M]x8xi32>, buffer)
+  kernel.launch @llm.experts.group_offsets_g64_x128_t8_large[%M, %G, %minimum, %count](%M, %G, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index, index, view<3xi32>](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.group_pack_g64_x128_t8_large[%M, %G, %minimum, %count](%M, %G, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x8xi32>, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.prepare_half_tokens_2816_large[%M, %minimum, %count](%M, %count, %input, %token_factors, %token_half) : [index, index, view<3xi32>](index, view<3xi32>, view<[%M]x2816xf32>, buffer, buffer)
+  %tiles_view = buffer.view %tiles[%origin] : buffer -> view<[%Q]xi32>
+  %map_view = buffer.view %inverse[%origin] : buffer -> view<[%G]xi32>
+  %token_view = buffer.view %token_half[%origin] : buffer -> view<[%M]x2816xf16>
+  %factors_view = buffer.view %token_factors[%origin] : buffer -> view<[%M]x2xf32>
+  %activation_view = buffer.view %activated[%origin] : buffer -> view<[%G]x704xf32>
+  kernel.launch @llm.platform.experts.grouped_half.q4_geglu_large[%G, %M, %minimum, %count](%G, %M, %tiles_view, %map_view, %token_view, %factors_view, %gate, %gate, %tiles_view, %tiles_view, %activation_view) : [index, index, index, view<3xi32>](index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%M]x2816xf16>, view<[%M]x2xf32>, view<285474816xi8>, view<285474816xi8>, view<[%Q]xi32>, view<[%Q]xi32>, view<[%G]x704xf32>)
+  kernel.launch @llm.experts.prepare_half_down_704_large[%M, %G, %minimum, %count](%M, %G, %count, %inverse, %activated, %down_factors, %down_half) : [index, index, index, view<3xi32>](index, index, view<3xi32>, buffer, buffer, buffer, buffer)
+  %down_input_view = buffer.view %down_half[%origin] : buffer -> view<[%G]x704xf16>
+  %down_factors_view = buffer.view %down_factors[%origin] : buffer -> view<[%G]x2xf32>
+  %down_output_view = buffer.view %down_products[%origin] : buffer -> view<[%G]x2816xf32>
+  scf.if %q8 {
+    kernel.launch @llm.platform.experts.grouped_half.q8_down_large[%G, %M, %minimum, %count](%G, %M, %tiles_view, %map_view, %down_input_view, %down_factors_view, %down, %down, %tiles_view, %tiles_view, %down_output_view) : [index, index, index, view<3xi32>](index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%G]x704xf16>, view<[%G]x2xf32>, view<[%DB]xi8>, view<[%DB]xi8>, view<[%Q]xi32>, view<[%Q]xi32>, view<[%G]x2816xf32>)
+  } else {
+    kernel.launch @llm.platform.experts.grouped_half.q5_down_large[%G, %M, %minimum, %count](%G, %M, %tiles_view, %map_view, %down_input_view, %down_factors_view, %down, %down, %tiles_view, %tiles_view, %down_output_view) : [index, index, index, view<3xi32>](index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%G]x704xf16>, view<[%G]x2xf32>, view<[%DB]xi8>, view<[%DB]xi8>, view<[%Q]xi32>, view<[%Q]xi32>, view<[%G]x2816xf32>)
+  }
+  kernel.launch @llm.experts.group64_scatter_large[%M, %G, %K, %T, %minimum, %count](%M, %G, %K, %T, %count, %forward, %down_products, %output) : [index, index, index, index, index, view<3xi32>](index, index, index, index, view<3xi32>, buffer, buffer, view<[%M]x8x2816xf32>)
+  template.return
+}
+
+template.decl @llm.ffn.grouped_half.q4_q8_experts(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<269615104xi8>, %output: view<[%M]x8x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q4_q8_experts> @llm_grouped_half_q4_q8_experts(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<269615104xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
+  %minimum = index.constant 0 : index
+  %q8 = scalar.constant true : i1
+  %DB = index.constant 269615104 : index
+  template.apply<@llm.ffn.grouped_half.q4_experts_body>(%M, %minimum, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<269615104xi8>, view<[%M]x8x2816xf32>)
+  template.return
+}
+
+template.decl @llm.ffn.grouped_half.q4_q5_experts(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<174456832xi8>, %output: view<[%M]x8x2816xf32>)
+
+template.def<@llm.ffn.grouped_half.q4_q5_experts> @llm_grouped_half_q4_q5_experts(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<174456832xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
+  %minimum = index.constant 0 : index
+  %q8 = scalar.constant false : i1
+  %DB = index.constant 174456832 : index
+  template.apply<@llm.ffn.grouped_half.q4_experts_body>(%M, %minimum, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<174456832xi8>, view<[%M]x8x2816xf32>)
+  template.return
+}
+
+template.decl @llm.ffn.grouped_half.mxfp4_experts(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+
+template.def<@llm.ffn.grouped_half.mxfp4_experts> @llm_grouped_half_mxfp4_experts(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+  %minimum = index.constant 0 : index
+  template.apply<@llm.ffn.grouped_half.mxfp4_experts_body>(%M, %minimum, %count, %ids, %input, %gate, %up, %down, %bg, %bu, %bd, %output) : (index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
+  template.return
+}
+
+kernel.decl @llm.platform.experts.grouped_half.mxfp4_gate_up_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+kernel.decl @llm.platform.experts.grouped_half.mxfp4_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+kernel.decl @llm.platform.experts.grouped_half.q4_geglu_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+kernel.decl @llm.platform.experts.grouped_half.q8_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+kernel.decl @llm.platform.experts.grouped_half.q5_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) launch(%G_arg: index, %M_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+
+kernel.decl @llm.experts.group64_scatter_large(%M$149: index, %G$150: index, %N$151: index, %T$152: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$153: index, %G$154: index, %N$155: index, %T$156: index, %count: buffer, %forward: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.experts.group_counts_g64_x32_t4_large(%M$161: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$162: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+kernel.decl @llm.experts.group_offsets_g64_x32_t4_large(%M$166: index, %G$167: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$168: index, %G$169: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer)
+
+kernel.decl @llm.experts.group_pack_g64_x32_t4_large(%M$176: index, %G$177: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$178: index, %G$179: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.experts.group_counts_g64_x128_t8_large(%M$187: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$188: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+kernel.decl @llm.experts.group_offsets_g64_x128_t8_large(%M$192: index, %G$193: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$194: index, %G$195: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer)
+
+kernel.decl @llm.experts.group_pack_g64_x128_t8_large(%M$202: index, %G$203: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$204: index, %G$205: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.experts.prepare_half_tokens_2880_large(%M$213: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$214: index, %count: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.experts.prepare_half_tokens_2816_large(%M$219: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$220: index, %count: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.experts.prepare_half_down_2880_large(%M$225: index, %G$226: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$227: index, %G$228: index, %count: buffer, %map: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.experts.prepare_half_down_704_large(%M$234: index, %G$235: index, %minimum: index, %selection_count: view<3xi32>) launch(%M$236: index, %G$237: index, %count: buffer, %map: buffer, %input: buffer, %factors: buffer, %output: buffer)
