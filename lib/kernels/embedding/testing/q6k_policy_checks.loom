@@ -1,0 +1,118 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Independent code0, scale9, delta anchor: raw -95.9765625, half-rounded -96.
+template.decl @llm.token_embedding_q6k_f32.row(%H: index, %row_bytes: index, %token: i32, %origin: offset, %weight: buffer, %output: buffer)
+
+template.decl @llm.token_embedding_q6k_f16.row(%H: index, %row_bytes: index, %token: i32, %origin: offset, %weight: buffer, %output: buffer)
+
+func.def @q6_policy.seed(%weight: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %blocks = index.constant 36 : index
+  %scales = index.constant 16 : index
+  %block_bytes = index.constant 210 : offset
+  %scale_add = index.constant 192 : offset
+  %delta_add = index.constant 208 : offset
+  %scale = scalar.constant 9 : i8
+  %delta = scalar.constant 0.333251953125 : f16
+  scf.for %block = [%zero to %blocks step %one] {
+    %base = index.scale %block, %block_bytes : index, offset -> offset
+    %scale_base = index.add %base, %scale_add : offset
+    %delta_base = index.add %base, %delta_add : offset
+    %scale_view = buffer.view %weight[%scale_base] : buffer -> view<16xi8>
+    %delta_view = buffer.view %weight[%delta_base] : buffer -> view<1xf16>
+    scf.for %i = [%zero to %scales step %one] {
+      view.store %scale, %scale_view[%i] : i8, view<16xi8>
+    }
+    view.store %delta, %delta_view[0] : f16, view<1xf16>
+  }
+  func.return
+}
+
+kernel.def @q6_policy.direct() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%weight: buffer, %output: buffer) {
+  %H = index.constant 3072 : index
+  %row_bytes = index.constant 2520 : index
+  %token = scalar.constant 2 : i32
+  %origin = index.constant 32 : offset
+  template.apply<@llm.token_embedding_q6k_f32.row>(%H, %row_bytes, %token, %origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+  kernel.return
+}
+
+command.def @q6_policy.direct_actual() launch(%weight: buffer, %output: buffer) {
+  kernel.launch @q6_policy.direct(%weight, %output) : (buffer, buffer)
+  command.return
+}
+
+func.def @q6_policy.direct_expected(%weight: buffer, %output: buffer) {
+  %origin = index.constant 32 : offset
+  %out = buffer.view %output[%origin] : buffer -> view<3072xf32>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %H = index.constant 3072 : index
+  %value = scalar.constant -95.9765625 : f32
+  scf.for %i = [%zero to %H step %one] {
+    view.store %value, %out[%i] : f32, view<3072xf32>
+  }
+  func.return
+}
+
+check.scenario @q6_policy.direct_offset_readonly_guard {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %weight = check.generate.fill value(0) : tensor<7560xi8>
+    %owner = check.generate.fill value(83.0) : tensor<3088xf32>
+    check.generate<@q6_policy.seed>(%weight) : (tensor<7560xi8>) -> ()
+    check.compare<@q6_policy.direct_actual, @q6_policy.direct_expected>(%weight, %owner) : (tensor<7560xi8>, tensor<3088xf32>) -> () {
+      check.expect.bitwise actual(%owner) expected(%owner) : tensor<3088xf32>
+      check.expect.bitwise actual(%weight) expected(%weight) : tensor<7560xi8>
+    }
+  }
+  check.return
+}
+
+kernel.def @q6_policy.rounded() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%weight: buffer, %output: buffer) {
+  %H = index.constant 3072 : index
+  %row_bytes = index.constant 2520 : index
+  %token = scalar.constant 2 : i32
+  %origin = index.constant 32 : offset
+  template.apply<@llm.token_embedding_q6k_f16.row>(%H, %row_bytes, %token, %origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
+  kernel.return
+}
+
+command.def @q6_policy.rounded_actual() launch(%weight: buffer, %output: buffer) {
+  kernel.launch @q6_policy.rounded(%weight, %output) : (buffer, buffer)
+  command.return
+}
+
+func.def @q6_policy.rounded_expected(%weight: buffer, %output: buffer) {
+  %origin = index.constant 32 : offset
+  %out = buffer.view %output[%origin] : buffer -> view<3072xf32>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %H = index.constant 3072 : index
+  %value = scalar.constant -96.0 : f32
+  scf.for %i = [%zero to %H step %one] {
+    view.store %value, %out[%i] : f32, view<3072xf32>
+  }
+  func.return
+}
+
+check.scenario @q6_policy.rounded_offset_readonly_guard {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %weight = check.generate.fill value(0) : tensor<7560xi8>
+    %owner = check.generate.fill value(83.0) : tensor<3088xf32>
+    check.generate<@q6_policy.seed>(%weight) : (tensor<7560xi8>) -> ()
+    check.compare<@q6_policy.rounded_actual, @q6_policy.rounded_expected>(%weight, %owner) : (tensor<7560xi8>, tensor<3088xf32>) -> () {
+      check.expect.bitwise actual(%owner) expected(%owner) : tensor<3088xf32>
+      check.expect.bitwise actual(%weight) expected(%weight) : tensor<7560xi8>
+    }
+  }
+  check.return
+}

@@ -198,3 +198,15 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "contract_provider",
 )
+
+# Distinguish the two existing Q6 row policies, including F32 destination guards.
+loom_provider_checks(
+    name = "q6k_policy",
+    checks = ["q6k_policy_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "q6k_policy_provider",
+    provider_srcs = [
+        "//lib/kernels/embedding:q6k_rows.loom",
+        "//lib/kernels/qwen:output/embedding.loom",
+    ],
+)

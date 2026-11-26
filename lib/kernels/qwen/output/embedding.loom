@@ -21,28 +21,20 @@ template.def<@ggml.q6k.f16_vector4> device @ggml_q6k_f16_vector4(%weight: buffer
   template.return %values : vector<4xf16>
 }
 
+// Historical F16 policy rounds packets through half, then stores F32.
+template.decl @llm.embedding.q6k.row(%policy: index, %hidden_size: index, %embedding_row_bytes: index, %token_id_i32: i32, %output_byte_offset: offset, %weight: buffer, %output: buffer)
+
+template.decl @llm.embedding.q6k.row_packet(%policy: index, %weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %q6_group: index, %packet: index) -> (vector<4xf32>)
+
+template.def<@llm.embedding.q6k.row_packet> device @llm_embedding_q6k_half_packet(%policy: index, %weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %q6_group: index, %packet: index) -> (vector<4xf32>) where [eq(%policy, 1)] {
+  %values_f16 = template.apply<@ggml.q6k.f16_vector4>(%weight, %weight_row_byte_base, %q6_block, %q6_group, %packet) : (buffer, offset, index, index, index) -> (vector<4xf16>)
+  %values = vector.extf %values_f16 : vector<4xf16> to vector<4xf32>
+  template.return %values : vector<4xf32>
+}
+
 template.def<@llm.token_embedding_q6k_f16.row> device @llm_token_embedding_q6k_f16_row(%hidden_size: index, %embedding_row_bytes: index, %token_id_i32: i32, %output_byte_offset: offset, %weight: buffer, %output: buffer) {
-  %workitem = kernel.workitem.id<x> : index
-  %c4 = index.constant 4 : index
-  %c8 = index.constant 8 : index
-  %c64 = index.constant 64 : index
-  %c256 = index.constant 256 : index
-  %packets = index.div %hidden_size, %c4 : index
-  %row_bytes = index.cast %embedding_row_bytes : index to offset
-  %token_id = index.cast %token_id_i32 : i32 to index
-  %row_byte_base = index.scale %token_id, %row_bytes : index, offset -> offset
-  %weight_noalias, %output_noalias = buffer.assume.noalias %weight, %output : buffer, buffer
-  %output_view = buffer.view %output_noalias[%output_byte_offset] : buffer -> view<[%hidden_size]xf32>
-  scf.for %chunk = [%workitem to %packets step %c256] {
-    %block = index.div %chunk, %c64 : index
-    %block_packet = index.rem %chunk, %c64 : index
-    %group = index.div %block_packet, %c8 : index
-    %packet = index.rem %block_packet, %c8 : index
-    %values_f16 = template.apply<@ggml.q6k.f16_vector4>(%weight_noalias, %row_byte_base, %block, %group, %packet) : (buffer, offset, index, index, index) -> (vector<4xf16>)
-    %values = vector.extf %values_f16 : vector<4xf16> to vector<4xf32>
-    %element_base = index.mul %chunk, %c4 : index
-    vector.store %values, %output_view[%element_base] : vector<4xf32>, view<[%hidden_size]xf32>
-  }
+  %policy = index.constant 1 : index
+  template.apply<@llm.embedding.q6k.row>(%policy, %hidden_size, %embedding_row_bytes, %token_id_i32, %output_byte_offset, %weight, %output) : (index, index, index, i32, offset, buffer, buffer)
   template.return
 }
 

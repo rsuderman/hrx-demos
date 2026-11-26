@@ -69,7 +69,17 @@ template.def<@ggml.q6k.f32_vector4> device @ggml_q6k_f32_vector4(%weight: buffer
   template.return %values_f32 : vector<4xf32>
 }
 
-template.def<@llm.token_embedding_q6k_f32.row> device @llm_token_embedding_q6k_f32_row(%hidden_size: index, %embedding_row_bytes: index, %token_id_i32: i32, %output_byte_offset: offset, %weight: buffer, %output: buffer) {
+// Finite static packet policies share address traversal and F32 stores.
+template.decl @llm.embedding.q6k.row(%policy: index, %hidden_size: index, %embedding_row_bytes: index, %token_id_i32: i32, %output_byte_offset: offset, %weight: buffer, %output: buffer)
+
+template.decl @llm.embedding.q6k.row_packet(%policy: index, %weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %q6_group: index, %packet: index) -> (vector<4xf32>)
+
+template.def<@llm.embedding.q6k.row_packet> device @llm_embedding_q6k_direct_packet(%policy: index, %weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %q6_group: index, %packet: index) -> (vector<4xf32>) where [eq(%policy, 0)] {
+  %values = template.apply<@ggml.q6k.f32_vector4>(%weight, %weight_row_byte_base, %q6_block, %q6_group, %packet) : (buffer, offset, index, index, index) -> (vector<4xf32>)
+  template.return %values : vector<4xf32>
+}
+
+template.def<@llm.embedding.q6k.row> device @llm_embedding_q6k_row(%policy: index, %hidden_size: index, %embedding_row_bytes: index, %token_id_i32: i32, %output_byte_offset: offset, %weight: buffer, %output: buffer) {
   %workitem = kernel.workitem.id<x> : index
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
@@ -86,9 +96,15 @@ template.def<@llm.token_embedding_q6k_f32.row> device @llm_token_embedding_q6k_f
     %block_packet = index.rem %chunk, %c64 : index
     %group = index.div %block_packet, %c8 : index
     %packet = index.rem %block_packet, %c8 : index
-    %values = template.apply<@ggml.q6k.f32_vector4>(%weight_noalias, %row_byte_base, %block, %group, %packet) : (buffer, offset, index, index, index) -> (vector<4xf32>)
+    %values = template.apply<@llm.embedding.q6k.row_packet>(%policy, %weight_noalias, %row_byte_base, %block, %group, %packet) : (index, buffer, offset, index, index, index) -> (vector<4xf32>)
     %element_base = index.mul %chunk, %c4 : index
     vector.store %values, %output_view[%element_base] : vector<4xf32>, view<[%hidden_size]xf32>
   }
+  template.return
+}
+
+template.def<@llm.token_embedding_q6k_f32.row> device @llm_token_embedding_q6k_f32_row(%hidden_size: index, %embedding_row_bytes: index, %token_id_i32: i32, %output_byte_offset: offset, %weight: buffer, %output: buffer) {
+  %policy = index.constant 0 : index
+  template.apply<@llm.embedding.q6k.row>(%policy, %hidden_size, %embedding_row_bytes, %token_id_i32, %output_byte_offset, %weight, %output) : (index, index, index, i32, offset, buffer, buffer)
   template.return
 }
