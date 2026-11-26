@@ -1,0 +1,19 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Sequential unnormalized partial-state merge with explicit FMA and afn exp.
+// This unguarded vector8 policy preserves the finite-minimum/zero empty state;
+// guarded scalar merges and global-max two-pass combines are different policies.
+func.def public pure inline @llm.attention.merge_partial_v8_fma_f32(%old_maximum: f32, %old_denominator: f32, %old_accumulated: vector<8xf32>, %part_maximum: f32, %part_denominator: f32, %part_accumulated: vector<8xf32>) -> (f32, f32, vector<8xf32>) {
+  %next_maximum = scalar.maxnumf %old_maximum, %part_maximum : f32
+  %old_delta = scalar.subf %old_maximum, %next_maximum : f32
+  %part_delta = scalar.subf %part_maximum, %next_maximum : f32
+  %old_scale = scalar.expf<afn> %old_delta : f32
+  %part_scale = scalar.expf<afn> %part_delta : f32
+  %old_weight = scalar.mulf %old_denominator, %old_scale : f32
+  %next_denominator = scalar.fmaf %part_denominator, %part_scale, %old_weight : f32
+  %old_scale_vector = vector.splat %old_scale : vector<8xf32>
+  %part_scale_vector = vector.splat %part_scale : vector<8xf32>
+  %previous = vector.mulf %old_accumulated, %old_scale_vector : vector<8xf32>
+  %next_accumulated = vector.fmaf %part_accumulated, %part_scale_vector, %previous : vector<8xf32>
+  func.return %next_maximum, %next_denominator, %next_accumulated : f32, f32, vector<8xf32>
+}

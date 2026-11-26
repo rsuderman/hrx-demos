@@ -6,5 +6,5 @@ exports_files(glob(["*.loom"]))
 
 filegroup(
     name = "sources",
-    srcs = glob(["*.loom"]),
+    srcs = glob(["*.loom"]) + ["//lib/kernels/attention:partial_state.loom"],
 )

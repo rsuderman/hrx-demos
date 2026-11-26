@@ -13,6 +13,8 @@ func.decl @qwen4exp_qsa_physical_token(%rows: buffer, %row: index, %position: in
 
 func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: offset) -> (offset)
 
+func.decl pure @llm.attention.merge_partial_v8_fma_f32(%old_maximum: f32, %old_denominator: f32, %old_accumulated: vector<8xf32>, %part_maximum: f32, %part_denominator: f32, %part_accumulated: vector<8xf32>) -> (f32, f32, vector<8xf32>)
+
 amdgpu.target<gfx11-generic> @qwen4exp_qsa_split_wave32 {subgroup_size = 32}
 
 kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_partial(%query_count: index) {
@@ -207,17 +209,7 @@ kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_partial(%q
         %part_maximum = view.load %statistics[%part, 0] : view<[%partitions]x2xf32> -> f32
         %part_denominator = view.load %statistics[%part, 1] : view<[%partitions]x2xf32> -> f32
         %part_accumulated = vector.load %partials[%part, %channel] : view<[%partitions]x256xf32> -> vector<8xf32>
-        %next_maximum = scalar.maxnumf %old_maximum, %part_maximum : f32
-        %old_delta = scalar.subf %old_maximum, %next_maximum : f32
-        %part_delta = scalar.subf %part_maximum, %next_maximum : f32
-        %old_scale = scalar.expf<afn> %old_delta : f32
-        %part_scale = scalar.expf<afn> %part_delta : f32
-        %old_weight = scalar.mulf %old_denominator, %old_scale : f32
-        %next_denominator = scalar.fmaf %part_denominator, %part_scale, %old_weight : f32
-        %old_scale_vector = vector.splat %old_scale : vector<8xf32>
-        %part_scale_vector = vector.splat %part_scale : vector<8xf32>
-        %previous = vector.mulf %old_accumulated, %old_scale_vector : vector<8xf32>
-        %next_accumulated = vector.fmaf %part_accumulated, %part_scale_vector, %previous : vector<8xf32>
+        %next_maximum, %next_denominator, %next_accumulated = func.call pure @llm.attention.merge_partial_v8_fma_f32(%old_maximum, %old_denominator, %old_accumulated, %part_maximum, %part_denominator, %part_accumulated) : (f32, f32, vector<8xf32>, f32, f32, vector<8xf32>) -> (f32, f32, vector<8xf32>)
         scf.yield %next_maximum, %next_denominator, %next_accumulated : f32, f32, vector<8xf32>
       }
       vector.store %merged_accumulated, %output_view[%token, %head, %split, %channel] : vector<8xf32>, view<[%partial_rows]x24x8x258xf32>
@@ -262,17 +254,7 @@ kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_merge(%que
       %part_maximum = view.load %partials[%token, %head, %part, 256] : view<[%partial_rows]x24x8x258xf32> -> f32
       %part_denominator = view.load %partials[%token, %head, %part, 257] : view<[%partial_rows]x24x8x258xf32> -> f32
       %part_accumulated = vector.load %partials[%token, %head, %part, %channel] : view<[%partial_rows]x24x8x258xf32> -> vector<8xf32>
-      %next_maximum = scalar.maxnumf %old_maximum, %part_maximum : f32
-      %old_delta = scalar.subf %old_maximum, %next_maximum : f32
-      %part_delta = scalar.subf %part_maximum, %next_maximum : f32
-      %old_scale = scalar.expf<afn> %old_delta : f32
-      %part_scale = scalar.expf<afn> %part_delta : f32
-      %old_weight = scalar.mulf %old_denominator, %old_scale : f32
-      %next_denominator = scalar.fmaf %part_denominator, %part_scale, %old_weight : f32
-      %old_scale_vector = vector.splat %old_scale : vector<8xf32>
-      %part_scale_vector = vector.splat %part_scale : vector<8xf32>
-      %previous = vector.mulf %old_accumulated, %old_scale_vector : vector<8xf32>
-      %next_accumulated = vector.fmaf %part_accumulated, %part_scale_vector, %previous : vector<8xf32>
+      %next_maximum, %next_denominator, %next_accumulated = func.call pure @llm.attention.merge_partial_v8_fma_f32(%old_maximum, %old_denominator, %old_accumulated, %part_maximum, %part_denominator, %part_accumulated) : (f32, f32, vector<8xf32>, f32, f32, vector<8xf32>) -> (f32, f32, vector<8xf32>)
       scf.yield %next_maximum, %next_denominator, %next_accumulated : f32, f32, vector<8xf32>
     }
     %merged_denominators = vector.splat %merged_denominator : vector<8xf32>
