@@ -32,6 +32,9 @@ def main():
         h.emit_formats_composition(out, 12, 12, 8, c=c, selected=True)
     elif stage == "down":
         h.emit_formats_down(out, 8, c=c)
+    elif stage == "router":
+        h.CAPACITIES = (c,)
+        h.emit_router(out, subject=True)
     else:
         raise ValueError(stage)
     Path(destination).write_text("".join(out.lines))

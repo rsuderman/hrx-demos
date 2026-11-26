@@ -19,6 +19,7 @@ package(default_visibility = ["//visibility:public"])
 ) for stage in [
     "selected",
     "down",
+    "router",
 ] for capacity in [
     1,
     17,
@@ -32,6 +33,7 @@ package(default_visibility = ["//visibility:public"])
 ) for stage in [
     "selected",
     "down",
+    "router",
 ] for capacity in [
     1,
     17,

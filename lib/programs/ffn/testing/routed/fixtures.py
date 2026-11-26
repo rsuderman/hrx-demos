@@ -334,7 +334,7 @@ def count_init(out, active):
     out.put("count", 0, active, 3, "i32")
 
 
-def emit_router(out, experts=128):
+def emit_router(out, experts=128, subject=False):
     model_width = out.model_width
     out.add(
         "kernel.decl @routed.route_sums(%C: index, %X: index) launch(%C0: index, %X0: index, %probabilities: buffer, %weights: buffer, %sums: buffer, %flags: buffer)"
@@ -342,6 +342,10 @@ def emit_router(out, experts=128):
     out.add(
         "kernel.decl @routed.observe_route(%C: index, %X: index, %D: index) launch(%C0: index, %X0: index, %D0: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %weights: buffer, %logits: buffer, %probabilities: buffer)"
     )
+    if subject:
+        out.add(
+            "kernel.decl @llm.routing.softmax_top8(%C:index,%X:index,%D:index) launch(%C:index,%X:index,%D:index,%x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer)"
+        )
     for c in CAPACITIES:
         for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
             for mode in (0, 1, 2):
@@ -357,6 +361,8 @@ def emit_router(out, experts=128):
                     "sums",
                     "flags",
                 ]
+                if subject:
+                    args = args[:5]
                 out.func(name + ".init", args)
                 count_init(out, a)
                 out.zero("x", c * model_width)
@@ -387,32 +393,44 @@ def emit_router(out, experts=128):
                 out.command(
                     name + ".actual",
                     args,
-                    f"""  %C = index.constant {c} : index
+                    (
+                        f"""  %C = index.constant {c} : index
+  kernel.launch @llm.routing.softmax_top8[%C,%profile_X,%profile_D](%C,%profile_X,%profile_D,%x,%router,%count,%ids,%weights) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)"""
+                        if subject
+                        else f"""  %C = index.constant {c} : index
   kernel.launch @routed.observe_route[%C, %profile_X, %profile_D](%C, %profile_X, %profile_D, %x, %router, %count, %ids, %weights, %logits, %probabilities) : [index, index, index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @routed.route_sums[%C, %profile_X](%C, %profile_X, %probabilities, %weights, %sums, %flags) : [index, index](index, index, buffer, buffer, buffer, buffer)""",
+  kernel.launch @routed.route_sums[%C, %profile_X](%C, %profile_X, %probabilities, %weights, %sums, %flags) : [index, index](index, index, buffer, buffer, buffer, buffer)"""
+                    ),
                 )
                 out.func(name + ".expected", args)
-                out.view("sums", c * 2)
-                out.view("flags", c, "i32")
-                for t in range(c):
-                    out.put("flags", t, 1, c, "i32")
-                    for k in range(2):
-                        out.put("sums", t * 2 + k, 1 if 0 <= t < a <= c else 0, c * 2)
+                if not subject:
+                    out.view("sums", c * 2)
+                    out.view("flags", c, "i32")
+                    for t in range(c):
+                        out.put("flags", t, 1, c, "i32")
+                        for k in range(2):
+                            out.put(
+                                "sums", t * 2 + k, 1 if 0 <= t < a <= c else 0, c * 2
+                            )
                 for key, sz, typ in [
                     ("ids", c * 8, "i32"),
                     ("weights", c * 8, "f32"),
                     ("logits", c * experts, "f32"),
                     ("probabilities", c * experts, "f32"),
                 ]:
-                    out.zero(key, sz, typ)
+                    if key in args:
+                        out.zero(key, sz, typ)
                 for t in range(max(0, a) if 0 <= a <= c else 0):
                     logits, probs, ids, weights = route(t, mode, experts)
                     for k, (eid, weight) in enumerate(zip(ids, weights)):
                         out.put("ids", t * 8 + k, eid, c * 8, "i32")
                         out.put("weights", t * 8 + k, weight, c * 8)
-                    for e in range(experts):
-                        out.put("logits", t * experts + e, logits[e], c * experts)
-                        out.put("probabilities", t * experts + e, probs[e], c * experts)
+                    if not subject:
+                        for e in range(experts):
+                            out.put("logits", t * experts + e, logits[e], c * experts)
+                            out.put(
+                                "probabilities", t * experts + e, probs[e], c * experts
+                            )
                 out.end()
                 out.scenario(
                     name,
@@ -426,8 +444,19 @@ def emit_router(out, experts=128):
                         ("probabilities", c * experts, "f32", "99.0"),
                         ("sums", c * 2, "f32", "99.0"),
                         ("flags", c, "i32", 99),
-                    ],
-                    ["ids", "weights", "logits", "probabilities", "sums", "flags"],
+                    ][: 5 if subject else 9],
+                    (
+                        ["ids", "weights"]
+                        if subject
+                        else [
+                            "ids",
+                            "weights",
+                            "logits",
+                            "probabilities",
+                            "sums",
+                            "flags",
+                        ]
+                    ),
                     approx={
                         "weights": (2e-5, 1e-4),
                         "probabilities": (2e-5, 1e-4),
@@ -435,6 +464,10 @@ def emit_router(out, experts=128):
                     },
                     repeat=3 if c > 1 and a == c and mode == 1 else 1,
                 )
+                if subject and a == c and mode == 1:
+                    benchmark_aliases(
+                        out, name, f"router_softmax8_c{c}_d{model_width}_x{experts}"
+                    )
 
 
 def emit_pack(out, hidden=768):
@@ -524,6 +557,12 @@ def selected_slot_weight(slot, fanout):
         if fanout == 8
         else F((0.5, -0.25, 0.0, 0.375, 0.125, -0.125)[slot])
     )
+
+
+def benchmark_aliases(out, scenario, label):
+    """Expose a checked scenario and an identical diagnostic A/A control."""
+    for suffix in ("", "_control"):
+        out.add(f"check.benchmark<@{scenario}> @bench_{label}{suffix}")
 
 
 def emit_combine(out, seeded=False):
@@ -626,6 +665,24 @@ def emit_combine(out, seeded=False):
                 ],
                 ["out"],
             )
+            if (
+                c in (1, 17)
+                and a == c
+                and (model_width, fanout, seeded)
+                in (
+                    (2880, 4, False),
+                    (2048, 6, False),
+                    (2048, 8, False),
+                    (2048, 4, True),
+                    (2048, 6, True),
+                    (2048, 8, True),
+                )
+            ):
+                benchmark_aliases(
+                    out,
+                    name,
+                    f"ordered_combine_c{c}_d{model_width}_t{fanout}_{'seeded' if seeded else 'zero'}",
+                )
 
 
 def emit_activation(out):

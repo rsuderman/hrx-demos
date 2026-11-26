@@ -101,6 +101,8 @@ def main():
             ["ids", "weights"],
             approx={"weights": (1e-10, 2e-5)},
         )
+        if case in ("ties", "biased"):
+            h.benchmark_aliases(out, name, f"inkling_router_c{capacity}_a{active}")
     Path(sys.argv[-1]).write_text("".join(out.lines))
 
 

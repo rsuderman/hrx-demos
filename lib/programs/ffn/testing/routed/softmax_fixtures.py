@@ -204,6 +204,8 @@ def emit(h, raw, destination, mode, C, facts=None, layer=0):
                 approx={"weights": (2e-5, 1e-4)},
                 repeat=3 if C == 17 else 1,
             )
+            if mode == "fixed" and A == C and pattern == 1:
+                h.benchmark_aliases(out, name, f"softmax4_from_logits_c{C}")
     Path(destination).write_text("".join(out.lines))
     Path(str(destination) + ".receipt.json").write_text(
         json.dumps(receipt, indent=2) + "\n"

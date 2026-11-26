@@ -397,3 +397,37 @@ unchanged costs are included in the separate generated served-model comparison.
 The independent uniform-score oracle and rounding allowance are documented
 [next to the fixtures](../kernels/attention/testing/h512_tiled/README.md).
 Do not infer a model gain or decode nonregression from these operation numbers.
+
+## Routing and ordered combine subjects
+
+The existing routed fixtures expose `bench_<label>` and identical
+`bench_<label>_control` aliases. Use the checked native comparison options above
+with `--sample=0`; these controls establish replay plumbing, not an optimization.
+C is 1 or 17 unless the selected case explicitly names its active count.
+
+| Target under `//lib/programs/ffn/testing/routed` | Label | Timed work |
+| --- | --- | --- |
+| `sigmoid_{lfm,flint,laguna}_fixed_cC_{text,bc}_test_module` | `sigmoid_observed_POLICY_cC` | Existing from-logits staging/selection adapter, including probability/score observation and its repeated score work |
+| `softmax_fixed_cC_{text,bc}_test_module` | `softmax4_from_logits_cC` | Global-to-LDS staging, barrier and production selected-logit softmax4 |
+| `subject_router_cC_{text,bc}_test_module` | `router_softmax8_cC_d2048_x128` | Production F32 router projection plus full-softmax8 selection; no observation/sum-check dispatches |
+| `combine_gptoss_{text,bc}_test_module` | `ordered_combine_cC_d2880_t4_zero` | Ordered weighted FMA slots from zero |
+| `routed_g2b_top6_combine_cC_{text,bc}_test_module` | `ordered_combine_cC_d2048_t6_zero` | Ordered weighted FMA slots from zero |
+| `routed_combine_cC_{text,bc}_test_module` | `ordered_combine_cC_d2048_t8_zero` | Ordered weighted FMA slots from zero |
+| `seeded_combine_tT_cC_{text,bc}_test_module` | `ordered_combine_cC_d2048_tT_seeded` | Ordered weighted FMA slots starting with immutable shared contribution, T=4/6/8 |
+
+`//lib/kernels/experts/testing:inkling_routing_{text,bc}_test_module`
+additionally exposes `inkling_router_c1_a1` and `inkling_router_c17_a16`.
+These include production F32 projection and the distinct biased sigmoid policy
+with scale 8 and `sum + 1e-20` normalization. They are separate from the three
+observed from-logits policies and their clamped denominator. Existing F32/BF16
+projected sigmoid correctness fixtures retain their separate typed caller ABIs.
+
+All setup/scalar references are outside timing. Combine witnesses have sparse
+contribution channels with nonuniform signed weights and cancellation; they
+preserve sequential FMA/seed order and are not representative dense expert FFNs.
+Every cut overwrites its outputs from immutable inputs, so replay requires no
+reset. The independent scenarios check invalid/partial active counts, ties,
+bias ranking, probabilities, inactive zeros, input preservation and guarded
+output subviews. Keep the original tolerances and separate denominator-clamp
+correctness fixture. Ring 1 is explicitly synthetic cache-hot reuse, not model
+residency, and these operation scores establish no model throughput gain.

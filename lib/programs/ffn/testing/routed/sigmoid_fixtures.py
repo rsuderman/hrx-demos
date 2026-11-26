@@ -372,6 +372,8 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None, encoded_bf16=
                 ),
                 repeat=3 if C == 17 else 1,
             )
+            if mode == "fixed" and C in (1, 17) and A == C and pattern == 1:
+                h.benchmark_aliases(out, name, f"sigmoid_observed_{policy}_c{C}")
     Path(destination).write_text("".join(out.lines))
 
 
