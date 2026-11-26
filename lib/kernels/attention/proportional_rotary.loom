@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Proportional NeoX keeps H/2 partner separation and denominator H.
 // Caller supplies normalized scratch after a complete-head workgroup barrier.
+template.decl @llm.attention.rope_phase_sincos(%phase: f32) -> (f32, f32)
+
 template.decl @llm.attention.yarn_frequency_phase(%pair: index, %step: f32, %position: i32, %factor: f32, %low: f32, %high: f32) -> (f32, f32)
 
 template.decl @llm.attention.rope_proportional_value(%H: index, %pairs: index, %step: f32, %position: i32, %lane: index, %input: buffer) -> (f32)
@@ -31,20 +33,7 @@ template.def<@llm.attention.rope_proportional_value> device @llm_attention_rope_
     %frequency, %phase = template.apply<@llm.attention.yarn_frequency_phase>(%pair, %step, %position, %one, %zero, %one) : (index, f32, i32, f32, f32, f32) -> (f32, f32)
     // The unwrapped phase remains observable and staged as specified. The
     // target recipe requires bounded argument reduction for native trig.
-    // Reduce radians before native approximate trig, as in adjacent RoPE.
-    // Split 2*pi and fused subtraction preserve the phase at large positions.
-    %inv_two_pi = scalar.constant 0.15915494309189535 : f32
-    %two_pi_high = scalar.constant 6.28125 : f32
-    %two_pi_mid = scalar.constant 0.001934051513671875 : f32
-    %two_pi_low = scalar.constant 1.2556659144769252e-06 : f32
-    %turns0 = scalar.mulf %phase, %inv_two_pi : f32
-    %turns = scalar.roundf %turns0 : f32
-    %negative_turns = scalar.negf %turns : f32
-    %after_high = scalar.fmaf %negative_turns, %two_pi_high, %phase : f32
-    %after_mid = scalar.fmaf %negative_turns, %two_pi_mid, %after_high : f32
-    %reduced_angle = scalar.fmaf %negative_turns, %two_pi_low, %after_mid : f32
-    %sine0 = scalar.sinf<afn> %reduced_angle : f32
-    %cosine0 = scalar.cosf<afn> %reduced_angle : f32
+    %sine0, %cosine0 = template.apply<@llm.attention.rope_phase_sincos>(%phase) : (f32) -> (f32, f32)
     %a = scalar.mulf %own, %cosine0 : f32
     %b = scalar.mulf %other, %sine0 : f32
     %result = scf.if %low_half -> (f32) {
