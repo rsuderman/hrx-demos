@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <charconv>
 #include "iree/base/api.h"
 #include "loomc/module.h"
 #include "loomc/link.h"
@@ -86,6 +87,33 @@ int main(int argc, char **argv) {
   o.type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_MODULE_OPTIONS;
   o.root_symbols = &root;
   o.root_symbol_count = 1;
+  loomc_target_profile_t *profile = nullptr;
+  if (const char *target = std::getenv("PARAMETER_TARGET")) {
+    Check(loomc_target_profile_select(env, loomc_make_cstring_view(target), a,
+                                      &profile));
+    uint32_t units = 0;
+    if (const char *text = std::getenv("PARAMETER_EXECUTION_UNITS")) {
+      const auto end = text + std::strlen(text);
+      const auto parsed = std::from_chars(text, end, units);
+      if (parsed.ec != std::errc() || parsed.ptr != end || units == 0)
+        return 12;
+      loomc_target_profile_t *refined = nullptr;
+      Check(loomc_target_profile_refine_execution_unit_count(profile, units, a,
+                                                             &refined));
+      loomc_target_profile_release(profile);
+      profile = refined;
+    }
+    std::fprintf(stderr, "TARGET %s execution_units=%u\n", target, units);
+    o.target_profile = profile;
+  } else if (std::getenv("PARAMETER_EXECUTION_UNITS")) {
+    return 12;
+  }
+  // Storage-backed launch counts publish helper requests while constructing
+  // the command metadata. Reflection does not compile or execute those helpers.
+  o.request_sink.publish = [](void *, loomc_request_t *request) {
+    loomc_request_release(request);
+    return loomc_ok_status();
+  };
   loomc_product_t *product = nullptr;
   Check(loomc_cmd_program_product_build_module(w, linked, &o, a, &product, &r));
   Result(r);
@@ -139,6 +167,29 @@ int main(int argc, char **argv) {
     if (std::memcmp(header, "\x93NUMPY", 6) != 0 || header[6] != 1)
       return 9;
     packed_header = 10 + header[8] + 256u * header[9];
+  }
+  // Existing fixture consumers require ROOT-only diagnostics by default.
+  // Explicit target reflection also reports native execution requirements.
+  if (profile) {
+    std::fprintf(
+        stderr,
+        "TRANSIENT length=%llu alignment=%llu fixed_buffers=%u "
+        "launch_count_binding=%u\n",
+        (unsigned long long)native.requirements.transient.required_byte_length,
+        (unsigned long long)native.requirements.transient.minimum_alignment,
+        native.requirements.fixed_buffer_count,
+        native.requirements.launch_counts.binding_index);
+    uint32_t dispatch_count = 0;
+    for (uint32_t i = 0; i < native.commands.count; ++i) {
+      const auto command = loom_cmd_program_command_at(&native, i);
+      const auto kind = loom_cmd_program_command_kind_base(command.kind);
+      if (kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_DIRECT ||
+          kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_STATIC ||
+          kind == LOOM_CMD_PROGRAM_COMMAND_KIND_DISPATCH_INDIRECT_DYNAMIC)
+        ++dispatch_count;
+    }
+    std::fprintf(stderr, "COMMANDS total=%u dispatches=%u\n",
+                 native.commands.count, dispatch_count);
   }
   for (uint32_t i = 0; i < native.parameter_roots.count; ++i) {
     auto x = loom_cmd_program_parameter_root_at(&native, i);
@@ -200,5 +251,6 @@ int main(int argc, char **argv) {
     loomc_module_release(m);
   loomc_workspace_release(w);
   loomc_context_release(c);
+  loomc_target_profile_release(profile);
   loomc_target_environment_release(env);
 }
