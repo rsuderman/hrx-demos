@@ -768,7 +768,9 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
   const std::string generic = "kernel.launch @llm.decoder.attention_rows_h128[";
   const std::string wave =
       "kernel.launch @llm.platform.attention.h128_gqa2_rows[";
-  for (const int rows : {1, 128, 512})
+  const std::string paired =
+      "kernel.launch @llm.platform.attention.h128_gqa2_rows_pair[";
+  for (const int rows : {1, 2, 3, 127, 128, 512})
     for (const auto heads : {std::pair<int, int>{8, 8},
                              {16, 8},
                              {32, 8},
@@ -784,8 +786,12 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         ASSERT_NE(module, nullptr);
         const auto text = Text(module.get());
         const bool gqa2 = selected && heads.first == 2 * heads.second;
-        EXPECT_NE(text.find(gqa2 ? wave : generic), std::string::npos);
+        EXPECT_NE(text.find(gqa2 ? (rows > 1 ? paired : wave) : generic),
+                  std::string::npos);
         EXPECT_EQ(text.find(gqa2 ? generic : wave), std::string::npos);
+        EXPECT_EQ(text.find(paired) != std::string::npos, gqa2 && rows > 1);
+        if (gqa2 && rows > 1)
+          EXPECT_EQ(text.find(wave), std::string::npos);
         const auto launch = text.find("kernel.launch @");
         ASSERT_NE(launch, std::string::npos);
         const bool context_split =

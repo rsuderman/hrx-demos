@@ -53,7 +53,11 @@ provided only by the selected platform product.
 Qwen3 also requires the separate gfx11 `attention_h128_implementation` product.
 Its operation-owned adapter selects the baseline H128/global/ungated GQA2 schedule for
 exactly two query heads per KV head, with one wave per head and two heads per
-64-thread workgroup. The existing F32 query/output, F16 cache, scale order,
+64-thread workgroup. Multirow commands use a fixed two-query register tile per
+wave, sharing each common-prefix K/V load across independent query states without
+LDS or barriers. The original one-query entry and the two-query entry use one
+shared traversal; singleton command selection and split/merge topology remain.
+The existing F32 query/output, F16 cache, scale order,
 causal descriptor and paged-cache contracts remain. Other head groups and raw
 consumers without the selected product keep the original H128 default; H64
 selection is unchanged. SOURCE/bytecode operation checks cover direct fallback,

@@ -28,13 +28,26 @@ CASES = [
     ("second_gqa2", 3, 128, 256, 63, 2, 4, False),
     ("append_reset", 3, 128, 256, 63, 1, 8, True),
 ]
+CASES += [
+    ("cancellation", 2, 2, 0, 0, 2, 1, False),
+    ("pair2", 2, 128, 256, 0, 2, 8, False),
+    ("pair3", 3, 128, 256, 62, 3, 8, False),
+    ("pair127", 127, 256, 384, 64, 127, 8, False),
+    ("pair128_odd_active", 128, 256, 384, 64, 127, 8, False),
+    ("pair63", 3, 128, 256, 60, 3, 8, False),
+    ("pair64", 3, 128, 256, 61, 3, 8, False),
+    ("pair65", 3, 128, 256, 62, 3, 8, False),
+    ("invalid_base", 3, 128, 256, 128, 3, 8, False),
+    ("op_initial", 128, 4096, 4096, 0, 128, 8, False),
+    ("op_long", 128, 4096, 4096, 1920, 128, 8, False),
+]
 
 
 def coefficients(head, row):
     return [f32(((head + 1) * (j + 2) + row % 5 - 7) / 64) for j in range(8)]
 
 
-def oracle(rows, context, base, count, kh):
+def oracle(rows, context, base, count, kh, kind=""):
     """F64 stable softmax and F64 value mean; Q/K are independently staged."""
     means, mask = [], []
     memo = {}
@@ -46,6 +59,16 @@ def oracle(rows, context, base, count, kh):
                 means.append(0.0)
                 continue
             position = base + row
+            if kind == "cancellation":
+                score = (f32(2.0001) - 2.0) * 32768 * SCALE
+                means.append(
+                    f32(
+                        1.0
+                        if position == 0
+                        else math.exp(score) / (math.exp(score) + 1)
+                    )
+                )
+                continue
             key = (head, row % 5, position)
             if key not in memo:
                 q = coefficients(head, row)
@@ -76,6 +99,8 @@ def emit(path):
     o = ["""// Generated independent prepared H128/GQA2 fixtures.
 kernel.decl @llm.decoder.attention_rows_h128(%R:index,%Q:index,%K:index) launch(%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+kernel.decl @llm.platform.attention.h128_gqa2_rows_pair(%R:index,%K:index) launch(%R:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 """]
     for tag, R, C, P, base, active, kh, state in CASES:
         qh = 2 * kh
@@ -90,7 +115,7 @@ kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%la
         means = []
         mask = []
         for b, n in (stages[-1:] + stages[:-1] if state else stages):
-            m, k = oracle(R, C, b, n, kh)
+            m, k = oracle(R, C, b, n, kh, tag)
             means += m
             mask += k
         encoded = b"".join(struct.pack("<f", v) for v in means).hex()
@@ -100,6 +125,20 @@ kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%la
         o.append(
             f'global.rodata.def @{name}.means = bytes("{encoded}")\nglobal.rodata.def @{name}.mask = bytes("{maskhex}")\n'
         )
+        cancellation = ""
+        key_arg, value_arg = "%key", "%value"
+        if tag == "cancellation":
+            cancellation = """      %first = index.cmp eq,%logical,%zero : index
+      %key_lane = index.cmp ule,%lane,%one : index
+      %both = scalar.andi %first,%key_lane : i1
+      %large = scalar.constant 32768.0 : f32
+      %z = scalar.constant 0.0 : f32
+      %unit = scalar.constant 1.0 : f32
+      %cancel_key = scf.select %both,%large,%z : f32
+      %token_value = scf.select %first,%unit,%z : f32
+      %cancel_value = scalar.addf %token_value,%lp : f32
+"""
+            key_arg, value_arg = "%cancel_key", "%cancel_value"
         o.append(f"""func.def @{name}.physical(%logical:index) -> (index) {{
   %C = index.constant {C} : index
   %P = index.constant {P} : index
@@ -169,8 +208,8 @@ func.def @{name}.fill_token(%logical:index,%cache:buffer) {{
       %lf = scalar.uitofp %li : i32 to f32
       %lp = scalar.mulf %lf,%s32 : f32
       %value = scalar.addf %common,%lp : f32
-      %k16 = scalar.fptrunc %key : f32 to f16
-      %v16 = scalar.fptrunc %value : f32 to f16
+{cancellation}      %k16 = scalar.fptrunc {key_arg} : f32 to f16
+      %v16 = scalar.fptrunc {value_arg} : f32 to f16
       %col = index.add %hb,%lane : index
       view.store %k16,%keys[%p,%col] : f16,view<{physical}x{K}xf16>
       view.store %v16,%values[%p,%col] : f16,view<{physical}x{K}xf16>
@@ -243,6 +282,9 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
 """)
         prev = "%zf"
         for j, col in enumerate(COLUMNS):
+            coef = f"%coef{j} = scalar.mulf %float{j},%s64 : f32"
+            if tag == "cancellation":
+                coef = f"%coef{j} = scalar.constant {f32(2.0001) if j == 0 else -2.0 if j == 1 else 0.0} : f32"
             o.append(f"""        %lane{j} = index.constant {col} : index
         %match{j} = index.cmp eq,%lane,%lane{j} : index
         %factor{j} = scalar.constant {j+2} : i32
@@ -250,7 +292,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
         %sum{j} = scalar.addi %product{j},%ri : i32
         %shift{j} = scalar.subi %sum{j},%seven_i : i32
         %float{j} = scalar.sitofp %shift{j} : i32 to f32
-        %coef{j} = scalar.mulf %float{j},%s64 : f32
+        {coef}
         %sel{j} = scf.select %match{j},%coef{j},{prev} : f32
 """)
             prev = f"%sel{j}"
@@ -298,7 +340,7 @@ kernel.def @{name}.advance() {{
   kernel.return
 }}
 """)
-        for arm in ("baseline", "candidate"):
+        for arm in ("baseline", "wave_control", "paired", "selected"):
             o.append(
                 f"""command.def @{name}.{arm}.actual() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {{
   %R = index.constant {R} : index
@@ -324,6 +366,14 @@ kernel.def @{name}.advance() {{
                 if arm == "baseline":
                     o.append(
                         f"  kernel.launch @llm.decoder.attention_rows_h128[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,{dest}) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                    )
+                elif arm == "paired":
+                    o.append(
+                        f"  kernel.launch @llm.platform.attention.h128_gqa2_rows_pair[%R,%KH](%R,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,{dest}) : [index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                    )
+                elif arm == "selected":
+                    o.append(
+                        f"  template.apply<@llm.decoder.attend_h128>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,{dest}) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 else:
                     o.append(
@@ -373,7 +423,7 @@ kernel.def @{name}.advance() {{
                 f"  %next = index.constant 64 : index\n  %reset = index.constant 0 : index\n  %yes = scalar.constant 1 : i32\n  %no = scalar.constant 0 : i32\n  func.call @{name}.step(%next,%yes,%epoch,%cache) : (index,i32,buffer,buffer)\n  func.call @{name}.step(%reset,%no,%epoch,%cache) : (index,i32,buffer,buffer)\n"
             )
         o.append("  func.return\n}\n")
-        for arm in ("baseline", "candidate"):
+        for arm in ("baseline", "wave_control", "paired", "selected"):
             o.append(f"""check.scenario @{name}.{arm}.case {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
     %eowner = check.generate.fill value(-77) : tensor<12xi32>
@@ -398,8 +448,12 @@ kernel.def @{name}.advance() {{
             o.append(
                 f"    check.compare<@{name}.{arm}.actual,@{name}.expected>(%epoch,%map,%query,%cache,%out) : (tensor<10xi32>,tensor<{maps}xi32>,tensor<{R*Q}xf32>,tensor<{cachehalves}xf16>,tensor<{outsize}xf32>) -> () {{\n"
             )
+            # Preserve the original cancellation witness's budget (32a79d),
+            # including its F32 multiply-then-scale roundoff. Existing normal
+            # cases retain their strict independent F64 1e-5 absolute bound.
+            atol, rtol = (0.0006, 0.003) if tag == "cancellation" else (0.00001, 0.0)
             o.append(
-                f"      check.expect.approximate actual(%out) expected(%out) atol(0.00001) rtol(0.0) nan(same) : tensor<{outsize}xf32>,tensor<{outsize}xf32>\n"
+                f"      check.expect.approximate actual(%out) expected(%out) atol({atol}) rtol({rtol}) nan(same) : tensor<{outsize}xf32>,tensor<{outsize}xf32>\n"
             )
             for v, typ in [
                 ("prefix", "1xf32"),
@@ -419,7 +473,7 @@ kernel.def @{name}.advance() {{
                         f"      check.expect.bitwise actual(%inactive{bank}) expected(%inactive{bank}) : tensor<{(R-valid)*Q}xf32>\n"
                     )
             o.append("    }\n  }\n  check.return\n}\n")
-            if tag in ("full", "tail", "decode", "singleton"):
+            if tag in ("op_initial", "op_long"):
                 o.append(f"check.benchmark<@{name}.{arm}.case> @bench_{tag}_{arm}\n")
     Path(path).write_text("".join(o))
 
