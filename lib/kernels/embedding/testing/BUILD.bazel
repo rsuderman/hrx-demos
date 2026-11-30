@@ -9,12 +9,38 @@ loom_test(
     name = "q4k_rows_test",
     srcs = [
         "q4k_checks.loom",
+        "//lib/kernels/embedding:k_block_rows.loom",
         "//lib/kernels/embedding:q4k_rows.loom",
         "//lib/kernels/embedding:q6k_rows.loom",
         "//lib/kernels/projection:q4k.loom",
         "//lib/kernels/projection:qk_common.loom",
         "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/kernels/qwen:output/embedding.loom",
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+)
+
+loom_merge(
+    name = "q4k_provider_bc",
+    testonly = True,
+    srcs = [
+        "//lib/kernels/embedding:k_block_rows.loom",
+        "//lib/kernels/embedding:q4k_rows.loom",
+        "//lib/kernels/embedding:q6k_rows.loom",
+        "//lib/kernels/projection:q4k.loom",
+        "//lib/kernels/projection:qk_common.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
+        "//lib/kernels/qwen:output/embedding.loom",
+    ],
+    output_format = "bc",
+)
+
+loom_test(
+    name = "q4k_rows_bc_test",
+    srcs = [
+        "q4k_checks.loom",
+        ":q4k_provider_bc",
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
@@ -74,7 +100,34 @@ loom_test(
 [loom_test(
     name = "q5k_rows_" + format + "_test",
     srcs = [
-        "q5k_checks.loom",
+        ":q5k_checks_2048",
+        ":q5k_provider_" + format,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for format in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "q5k_checks_" + str(width),
+    testonly = True,
+    srcs = [
+        "q5k_checks.loom.in",
+        "q5k_fixtures.py",
+    ],
+    outs = ["q5k_checks_" + str(width) + ".loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location q5k_fixtures.py) $(location q5k_checks.loom.in) " + str(width) + " $@",
+) for width in [
+    2048,
+    5120,
+]]
+
+[loom_test(
+    name = "q5k_wide_rows_" + format + "_test",
+    srcs = [
+        ":q5k_checks_5120",
         ":q5k_provider_" + format,
     ],
     benchmark_smoke = False,

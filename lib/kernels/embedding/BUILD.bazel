@@ -19,6 +19,7 @@ filegroup(
 )
 
 _ROW_CODECS = [
+    "k_block_rows.loom",
     "bf16_rows.loom",
     "f16_rows.loom",
     "q4k_rows.loom",
