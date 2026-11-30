@@ -35,6 +35,7 @@ genrule(
         "//lib/kernels/decision:clear.loom",
         "//lib/kernels/decision:label_logits.loom",
         "//lib/kernels/decision:prepare_qk.loom",
+        "//lib/kernels/attention:factored_qk.loom",
         "//lib/kernels/decision:ranges.loom",
         "//lib/kernels/decision:shortconv.loom",
         "//lib/kernels/embedding:q6k_rows.loom",

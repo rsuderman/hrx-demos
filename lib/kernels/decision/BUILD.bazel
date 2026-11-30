@@ -6,5 +6,5 @@ exports_files(glob(["*.loom"]))
 
 filegroup(
     name = "all_sources",
-    srcs = glob(["*.loom"]),
+    srcs = glob(["*.loom"]) + ["//lib/kernels/attention:factored_qk.loom"],
 )

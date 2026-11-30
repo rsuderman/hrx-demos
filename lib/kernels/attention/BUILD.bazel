@@ -11,6 +11,14 @@ filegroup(
     srcs = glob(["*.loom"]),
 )
 
+filegroup(
+    name = "factored_rows_sources",
+    srcs = [
+        "factored_rows.loom",
+        "factored_qk.loom",
+    ],
+)
+
 loom_library(
     name = "kv_position",
     srcs = ["kv_position.loom"],

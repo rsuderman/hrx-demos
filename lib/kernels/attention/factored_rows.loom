@@ -6,11 +6,9 @@ func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %or
 
 func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
 
-template.decl @llm.attention.head_rms_value(%raw: f32, %divisor: f32, %epsilon: f32, %lane: index, %head_size: index, %weight: buffer) -> (f32)
-
-template.decl @llm.attention.rope_neox_factor_value(%head_size: index, %half: index, %rope_size: index, %log_step: f32, %position: i32, %lane: index, %factor: f32, %head: buffer) -> (f32)
-
 template.decl @llm.attention.row_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %scale: f32, %position: i32, %head: index, %lane: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
+
+template.decl @llm.attention.prepare_factored_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>)
 
 kernel.def @llm.attention.prepare_qk_factored_h128(%rows0: index, %heads0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
@@ -38,32 +36,7 @@ kernel.def @llm.attention.prepare_qk_factored_h128(%rows0: index, %heads0: index
   %element = index.assume %element0 [lt(%element0, %width)] : index
   %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
   scf.if %valid {
-    %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
-    %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
-    %h32 = index.cast %h : index to i32
-    %divisor = scalar.uitofp %h32 : i32 to f32
-    %normal = template.apply<@llm.attention.head_rms_value>(%raw, %divisor, %epsilon, %lane, %h, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
-    %word = index.constant 4 : offset
-    %scratch_bytes = index.scale %h, %word : index, offset -> offset
-    %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
-    %normalized = buffer.view %scratch[%origin] : buffer -> view<[%h]xf32>
-    view.store %normal, %normalized[%lane] : f32, view<[%h]xf32>
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %two = index.constant 2 : index
-    %half = index.div %h, %two : index
-    %position32 = index.cast %position : index to i32
-    %pair0 = index.rem %lane, %half : index
-    %pair = index.assume %pair0 [range(%pair0, 0, 63)] : index
-    %factor = scf.if %use_factors -> (f32) {
-      %divisors = buffer.view %factors[%origin] : buffer -> view<64xf32>
-      %value = view.load %divisors[%pair] : view<64xf32> -> f32
-      scf.yield %value : f32
-    } else {
-      %unit = scalar.constant 1.0 : f32
-      scf.yield %unit : f32
-    }
-    %rotated = template.apply<@llm.attention.rope_neox_factor_value>(%h, %half, %h, %rope_log_step, %position32, %lane, %factor, %scratch) : (index, index, index, f32, i32, index, f32, buffer) -> (f32)
-    view.store %rotated, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    template.apply<@llm.attention.prepare_factored_qk_row>(%origin, %rows, %width, %row, %element, %h, %lane, %epsilon, %position, %use_factors, %rope_log_step, %projection, %gamma, %factors, %out) : (offset, index, index, index, index, index, index, f32, index, i1, f32, buffer, buffer, buffer, view<[%rows]x[%width]xf32>)
   } else {
     %zero = scalar.constant 0.0 : f32
     view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
