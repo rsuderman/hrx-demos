@@ -23,6 +23,7 @@ filegroup(
     name = "packed_sources",
     srcs = [
         "projection.loom",
+        "//lib/kernels/experts:common.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_common.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_quad.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q5k_q8_common.loom",

@@ -41,7 +41,6 @@ filegroup(
     name = "grouped_half_sources",
     srcs = [
         "grouped_matrix.loom",
-        "//lib/kernels/experts:common.loom",
         "//lib/kernels/experts:grouped_half_epilogue.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
         "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
