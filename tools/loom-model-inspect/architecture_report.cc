@@ -109,6 +109,54 @@ GroupBindings(const std::vector<model::TensorBinding> &bindings,
 }
 } // namespace
 
+bool FormatCatalog(const model::GgufCatalog &catalog,
+                   const std::vector<std::string> &members, std::string *report,
+                   std::string *error, const ReportOptions &options) {
+  if (options.layer_index && options.tensor_name) {
+    *error = "--layer and --tensor are mutually exclusive";
+    return false;
+  }
+  const auto prefix = options.layer_index
+                          ? "blk." + std::to_string(*options.layer_index) + "."
+                          : std::string();
+  std::ostringstream rows;
+  rows.imbue(std::locale::classic());
+  size_t selected = 0;
+  for (const auto &tensor : catalog.tensors) {
+    if ((options.tensor_name && tensor.name != *options.tensor_name) ||
+        (options.layer_index && tensor.name.compare(0, prefix.size(), prefix)))
+      continue;
+    ++selected;
+    rows << Quote(tensor.name) << " rank=" << tensor.rank << " shape=[";
+    for (uint32_t dim = 0; dim < tensor.rank; ++dim) {
+      if (dim)
+        rows << ", ";
+      rows << tensor.normalized_extents[dim];
+    }
+    rows << "] encoding=" << tensor.storage_name << " (" << tensor.storage_type
+         << ") member=" << tensor.source_member
+         << " offset=" << tensor.absolute_offset
+         << " bytes=" << tensor.byte_size << '\n';
+  }
+  if (!selected && (options.layer_index || options.tensor_name)) {
+    *error =
+        "no tensor matches " +
+        (options.tensor_name ? Quote(*options.tensor_name) : Quote(prefix));
+    return false;
+  }
+  std::ostringstream result;
+  result.imbue(std::locale::classic());
+  result << "GGUF catalog\nArchitecture: " << Quote(catalog.architecture)
+         << "\nMembers: " << members.size() << '\n';
+  for (size_t i = 0; i < members.size(); ++i)
+    result << "  " << i << ' ' << Quote(members[i]) << '\n';
+  result << "Tensors: " << selected << " of " << catalog.tensors.size() << '\n'
+         << rows.str();
+  *report = result.str();
+  error->clear();
+  return true;
+}
+
 bool FormatArchitecture(const model::GgufCatalog &c,
                         const model::ModelDescriptor &m, std::string *report,
                         std::string *error, const ReportOptions &options) {

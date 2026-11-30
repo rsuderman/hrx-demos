@@ -11,6 +11,42 @@
 
 namespace hrx::model_inspect {
 namespace {
+TEST(CatalogReport, ListsPhysicalNamesAndShardLocalRanges) {
+  model::GgufCatalog catalog;
+  catalog.architecture = "unregistered\narchitecture";
+  catalog.tensors = {
+      {"blk.0.attn_q.weight", {4, 2}, 0, "F32", 192, 32, 2, 0},
+      {"blk.00.other.weight", {8}, 0, "F32", 224, 32, 1, 0},
+      {"blk.10.attn_v.weight", {8}, 0, "F32", 192, 32, 1, 1},
+      {"--odd\nname", {8}, 0, "F32", 224, 32, 1, 1},
+  };
+  const std::vector<std::string> members{" primary ", "second\npart"};
+  std::string report, error;
+  ASSERT_TRUE(FormatCatalog(catalog, members, &report, &error, {})) << error;
+  EXPECT_NE(report.find("unregistered\\x0aarchitecture"), std::string::npos);
+  EXPECT_NE(report.find("1 \"second\\x0apart\""), std::string::npos);
+  EXPECT_NE(
+      report.find("shape=[4, 2] encoding=F32 (0) member=0 offset=192 bytes=32"),
+      std::string::npos);
+  EXPECT_NE(report.find("member=1 offset=192 bytes=32"), std::string::npos);
+  ReportOptions options;
+  options.layer_index = 0;
+  ASSERT_TRUE(FormatCatalog(catalog, members, &report, &error, options))
+      << error;
+  EXPECT_NE(report.find("Tensors: 1 of 4"), std::string::npos);
+  EXPECT_NE(report.find("blk.0.attn_q.weight"), std::string::npos);
+  EXPECT_EQ(report.find("blk.00."), std::string::npos);
+  EXPECT_EQ(report.find("blk.10."), std::string::npos);
+  options.layer_index.reset();
+  options.tensor_name = "--odd\nname";
+  ASSERT_TRUE(FormatCatalog(catalog, members, &report, &error, options))
+      << error;
+  EXPECT_NE(report.find("--odd\\x0aname"), std::string::npos);
+  options.tensor_name = "missing";
+  EXPECT_FALSE(FormatCatalog(catalog, members, &report, &error, options));
+  EXPECT_NE(report.find("--odd\\x0aname"), std::string::npos);
+}
+
 std::string RowValue(const std::string &report, const std::string &label) {
   std::istringstream lines(report);
   std::string line;

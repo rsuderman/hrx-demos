@@ -11,6 +11,22 @@ bazel run //:loom-model-inspect -- --gguf=/path/to/model.gguf --tensor=blk.0.att
 bazel run //:loom-model-inspect -- --help
 ```
 
+Use `--catalog` to list physical GGUF tensor records for any architecture
+accepted by the header reader, including architectures without a model
+descriptor. The report includes the stored dimensions, encoding and byte range
+within the source member. In this mode, `--layer=N` filters names by the literal
+`blk.N.` prefix, and `--tensor=NAME` selects one exact name.
+
+```sh
+bazel run //:loom-model-inspect -- --gguf=model.gguf --catalog --layer=0
+bazel run //:loom-model-inspect -- --catalog --gguf=first.gguf --gguf-part=second.gguf
+```
+
+For split GGUFs, pass all additional members through repeated `--gguf-part`
+options in split index order. Raw catalog options take their values directly
+from the command line. Both report modes read the header without reading tensor
+payloads.
+
 The summary shows the source path, model identity, attention/recurrent layer
 counts, geometry, normalization and relevant position/state metadata. Widths
 and attention heads are marked uniform only when the layers agree; varying
