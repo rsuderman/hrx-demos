@@ -25,7 +25,8 @@ bool SnapshotGgufMember(FILE *, uint64_t, const struct stat &,
 std::string GgufIdentitySource(const std::string &);
 
 struct GgufModelBuilder::Impl {
-  model::ModelDescriptor descriptor;
+  std::unique_ptr<const model::ModelDescriptor> descriptor;
+  bool has_resolved_bindings = false;
   std::vector<GgufSourceMember> members;
   model::TextMetadata text_metadata;
   std::optional<PublicationTokenFacts> publication_tokens;

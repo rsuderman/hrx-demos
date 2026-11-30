@@ -8,13 +8,30 @@
 #include <vector>
 #include <utility>
 namespace hrx::loomify_gguf {
+namespace internal {
+struct Producer;
+}
 struct ConfigurationSettings {
-  uint64_t token_capacity = 128;
-  uint64_t context_capacity = 512;
+  ConfigurationSettings(uint64_t token_capacity = 128,
+                        uint64_t context_capacity = 512,
+                        std::vector<std::string> weight_members = {},
+                        std::vector<std::string> runtime_pool_keys = {})
+      : token_capacity(token_capacity), context_capacity(context_capacity),
+        weight_members(std::move(weight_members)),
+        runtime_pool_keys(std::move(runtime_pool_keys)) {}
+
+  uint64_t token_capacity;
+  uint64_t context_capacity;
   // Complete ordered explicit member aliases; empty selects one runtime input.
   std::vector<std::string> weight_members;
   // Serving-only finite provider keys; direct numerical generation stays fixed.
   std::vector<std::string> runtime_pool_keys;
+
+private:
+  friend class GgufModelBuilder;
+  friend struct internal::Producer;
+  // Only the builder can associate these settings with an admitted descriptor.
+  const model::ModelDescriptor *resolved_model_ = nullptr;
 };
 struct TensorRequirement {
   std::string role;

@@ -169,8 +169,14 @@ struct LayerRotaryFacts {
 struct Producer {
   Producer() = default;
   explicit Producer(const ConfigurationSettings &s)
-      : runtime_pool_keys(s.runtime_pool_keys) {}
+      : runtime_pool_keys(s.runtime_pool_keys),
+        resolved_model_(s.resolved_model_) {}
   std::vector<std::string> runtime_pool_keys;
+
+private:
+  const model::ModelDescriptor *resolved_model_ = nullptr;
+
+public:
   ConfigurationFacts facts;
   std::map<std::string, model::TensorRecord> identities;
   std::ostringstream text;
@@ -260,12 +266,20 @@ struct Producer {
                    std::initializer_list<uint64_t> dimensions,
                    std::initializer_list<uint32_t> tags,
                    std::optional<uint32_t> layer = std::nullopt) {
-    std::string key;
-    if (!model || !model::ExpectedTensorName(*model, role, layer, &key))
+    std::string expected_name;
+    const bool resolved = model && model == resolved_model_;
+    if (!resolved && (!model || !model::ExpectedTensorName(*model, role, layer,
+                                                           &expected_name)))
+      return Fail(error, "unsupported tensor role/scope: " + role);
+    if (resolved && (layer ? *layer >= model->layers.size() ||
+                                 model->layers[*layer].index != *layer ||
+                                 &bindings != &model->layers[*layer].tensors
+                           : &bindings != &model->globals))
       return Fail(error, "unsupported tensor role/scope: " + role);
     const auto *t = Role(bindings, role);
     if (!t)
       return Fail(error, "requires exactly one tensor role: " + role);
+    const auto &key = resolved ? t->name : expected_name;
     if (dimensions.size() == 0 || dimensions.size() > 3)
       return Fail(error, "unsupported tensor rank: " + key);
     std::array<int64_t, 4> expected{1, 1, 1, 1};

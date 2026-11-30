@@ -8,14 +8,8 @@ namespace hrx::model::internal {
 namespace {
 const char *Qwen35MoeTensorSuffix(std::string_view role, bool is_layer) {
   if (is_layer) {
-    if (role == "expert_router")
-      return "ffn_gate_inp.weight";
-    if (role == "expert_gate")
-      return "ffn_gate_exps.weight";
-    if (role == "expert_up")
-      return "ffn_up_exps.weight";
-    if (role == "expert_down")
-      return "ffn_down_exps.weight";
+    if (const auto *suffix = RoutedExpertWeightSuffix(role))
+      return suffix;
     if (role == "shared_gate")
       return "ffn_gate_shexp.weight";
     if (role == "shared_up")
@@ -49,12 +43,8 @@ void LoadQwen35Moe(const Loader &l, ModelDescriptor &m) {
   m.routed_experts = e;
   LoadQwen35Backbone(l, m, true);
   for (auto &layer : m.layers) {
-    const auto E = m.embedding_width, F = e.feed_forward_width;
-    const auto S = e.shared_feed_forward_width, X = e.expert_count;
-    l.Bind(m, layer.tensors, "expert_router", {E, X}, layer.index);
-    l.BindExpert(m, layer.tensors, "expert_gate", E, F, X, layer.index);
-    l.BindExpert(m, layer.tensors, "expert_up", E, F, X, layer.index);
-    l.BindExpert(m, layer.tensors, "expert_down", F, E, X, layer.index);
+    const auto E = m.embedding_width, S = e.shared_feed_forward_width;
+    BindRoutedExpertWeights(l, m, e, layer);
     l.Bind(m, layer.tensors, "shared_gate", {E, S}, layer.index);
     l.Bind(m, layer.tensors, "shared_up", {E, S}, layer.index);
     l.Bind(m, layer.tensors, "shared_down", {S, E}, layer.index);

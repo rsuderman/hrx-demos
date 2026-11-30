@@ -230,6 +230,27 @@ void BindFeedForward(const Loader &l, const ModelDescriptor &m,
   l.Bind(m, d.tensors, "ffn_up", {e, f}, d.index);
   l.Bind(m, d.tensors, "ffn_down", {f, e}, d.index);
 }
+const char *RoutedExpertWeightSuffix(std::string_view role) {
+  if (role == "expert_router")
+    return "ffn_gate_inp.weight";
+  if (role == "expert_gate")
+    return "ffn_gate_exps.weight";
+  if (role == "expert_up")
+    return "ffn_up_exps.weight";
+  if (role == "expert_down")
+    return "ffn_down_exps.weight";
+  return nullptr;
+}
+void BindRoutedExpertWeights(const Loader &l, const ModelDescriptor &m,
+                             const RoutedExpertsDescriptor &experts,
+                             LayerDescriptor &d) {
+  const auto e = m.embedding_width, f = experts.feed_forward_width,
+             x = experts.expert_count;
+  l.Bind(m, d.tensors, "expert_router", {e, x}, d.index);
+  l.BindExpert(m, d.tensors, "expert_gate", e, f, x, d.index);
+  l.BindExpert(m, d.tensors, "expert_up", e, f, x, d.index);
+  l.BindExpert(m, d.tensors, "expert_down", f, e, x, d.index);
+}
 void BindAttention(const Loader &l, const ModelDescriptor &m,
                    LayerDescriptor &d, uint64_t query_width) {
   const auto prefix = "blk." + std::to_string(d.index) + ".";

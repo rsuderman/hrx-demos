@@ -143,6 +143,10 @@ void ReadRope(const Loader &, ModelDescriptor &, double base);
 void BindGlobals(const Loader &, ModelDescriptor &);
 void BindFeedForward(const Loader &, const ModelDescriptor &,
                      LayerDescriptor &);
+const char *RoutedExpertWeightSuffix(std::string_view role);
+void BindRoutedExpertWeights(const Loader &, const ModelDescriptor &,
+                             const RoutedExpertsDescriptor &,
+                             LayerDescriptor &);
 void BindAttention(const Loader &, const ModelDescriptor &, LayerDescriptor &,
                    uint64_t query_width);
 void BindHeadNorms(const Loader &, const ModelDescriptor &, LayerDescriptor &);

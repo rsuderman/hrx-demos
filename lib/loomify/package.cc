@@ -287,7 +287,7 @@ bool GgufModelBuilder::Configure(const GgufBuildOptions &options,
   if (!ConfigureNumericalImpl(options, package != nullptr, &configured, error))
     return false;
   if (package) {
-    if (impl_->descriptor.decision)
+    if (descriptor().decision)
       return Fail(
           error,
           "D1 numerical configuration is available; finite serving package preparation is not implemented");

@@ -46,7 +46,7 @@ BuiltGgufModule::BuiltGgufModule(BuiltGgufModule &&) noexcept = default;
 BuiltGgufModule &
 BuiltGgufModule::operator=(BuiltGgufModule &&) noexcept = default;
 const model::ModelDescriptor &GgufModelBuilder::descriptor() const {
-  return impl_->descriptor;
+  return *impl_->descriptor;
 }
 const model::TextMetadata &GgufModelBuilder::text_metadata() const {
   return impl_->text_metadata;
@@ -142,19 +142,22 @@ bool GgufModelBuilder::OpenMembers(const std::vector<std::string> &paths,
                    std::get<int64_t>(count->scalar) > 1)))
       return Fail(error, "split GGUF requires OpenSplit with all members");
   }
-  if (!model::LoadModelDescriptor(catalog, &impl->descriptor, error) ||
+  model::ModelDescriptor descriptor;
+  if (!model::LoadModelDescriptor(catalog, &descriptor, error) ||
       !model::ReadTextMetadata(files[0].get(), catalog, &impl->text_metadata,
                                error))
     return false;
-  const auto *architecture = SelectArchitecture(impl->descriptor.family);
+  const auto *architecture = SelectArchitecture(descriptor.family);
+  impl->has_resolved_bindings =
+      !architecture || !architecture->source_facts_reader;
   if (architecture && architecture->source_facts_reader) {
     if (files.size() != 1)
       return Fail(error, "source factor facts require a single-member GGUF");
     if (!architecture->source_facts_reader(files[0].get(), catalog.file_size,
-                                           &impl->descriptor, error))
+                                           &descriptor, error))
       return false;
   }
-  DerivePublicationTokenFacts(files[0].get(), impl->descriptor.family,
+  DerivePublicationTokenFacts(files[0].get(), descriptor.family,
                               impl->text_metadata, &impl->publication_tokens,
                               &impl->publication_token_error);
   if (paths.size() > 1 && !ValidateGgufMembers(impl->members, error))
@@ -163,6 +166,8 @@ bool GgufModelBuilder::OpenMembers(const std::vector<std::string> &paths,
   impl->source_alias = impl->members[0].alias;
   if (paths.size() == 1)
     impl->members.clear();
+  impl->descriptor =
+      std::make_unique<const model::ModelDescriptor>(std::move(descriptor));
   auto built =
       std::unique_ptr<GgufModelBuilder>(new GgufModelBuilder(std::move(impl)));
   *out = std::move(built);
@@ -186,7 +191,8 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   if (!platform)
     return Fail(error, "unsupported generation platform: " + options.platform +
                            "; maintained platform: amdgpu:gfx11-generic");
-  const auto *architecture = SelectArchitecture(impl_->descriptor.family);
+  const auto &m = descriptor();
+  const auto *architecture = SelectArchitecture(m.family);
   if (!architecture)
     return Fail(error, "unsupported numerical architecture");
   if (!impl_->publication_token_error.empty())
@@ -194,18 +200,19 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   auto prepared = std::make_unique<GgufConfiguration::Impl>();
   ConfigurationSettings settings{options.prefill_capacity,
                                  options.context_capacity};
+  if (impl_->has_resolved_bindings)
+    settings.resolved_model_ = &m;
   if (serving)
     for (const auto *key : architecture->runtime_pool_keys)
       settings.runtime_pool_keys.emplace_back(key);
   for (const auto &member : impl_->members)
     settings.weight_members.push_back(member.alias);
-  if (!DeriveConfiguration(impl_->descriptor, impl_->source_asset, settings,
+  if (!DeriveConfiguration(m, impl_->source_asset, settings,
                            &prepared->numerical, error))
     return false;
   if (!impl_->members.empty()) {
     prepared->members = impl_->members;
-    prepared->source_identity =
-        GgufSourceIdentity(impl_->members, impl_->descriptor);
+    prepared->source_identity = GgufSourceIdentity(impl_->members, m);
     prepared->numerical.source += GgufIdentitySource(prepared->source_identity);
   }
   if (impl_->publication_tokens)

@@ -7,14 +7,8 @@ namespace hrx::model::internal {
 namespace {
 const char *Qwen3MoeTensorSuffix(std::string_view role, bool is_layer) {
   if (is_layer) {
-    if (role == "expert_router")
-      return "ffn_gate_inp.weight";
-    if (role == "expert_gate")
-      return "ffn_gate_exps.weight";
-    if (role == "expert_up")
-      return "ffn_up_exps.weight";
-    if (role == "expert_down")
-      return "ffn_down_exps.weight";
+    if (const auto *suffix = RoutedExpertWeightSuffix(role))
+      return suffix;
   }
   return Qwen3TensorSuffix(role, is_layer);
 }
@@ -50,16 +44,8 @@ void LoadQwen3Moe(const Loader &l, ModelDescriptor &m) {
   m.routed_experts = experts;
   BindGlobals(l, m);
   BindQwen3AttentionLayers(l, m);
-  for (auto &layer : m.layers) {
-    l.Bind(m, layer.tensors, "expert_router",
-           {m.embedding_width, experts.expert_count}, layer.index);
-    l.BindExpert(m, layer.tensors, "expert_gate", m.embedding_width,
-                 experts.feed_forward_width, experts.expert_count, layer.index);
-    l.BindExpert(m, layer.tensors, "expert_up", m.embedding_width,
-                 experts.feed_forward_width, experts.expert_count, layer.index);
-    l.BindExpert(m, layer.tensors, "expert_down", experts.feed_forward_width,
-                 m.embedding_width, experts.expert_count, layer.index);
-  }
+  for (auto &layer : m.layers)
+    BindRoutedExpertWeights(l, m, experts, layer);
 }
 } // namespace
 const ModelArchitecture kQwen3MoeArchitecture{"qwen3moe", LoadQwen3Moe,
