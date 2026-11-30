@@ -30,7 +30,7 @@ func.def public inline @llm.experts.oai_swiglu(%gate: f32, %up: f32) -> (f32) {
   func.return %value : f32
 }
 
-func.def inline @llm.experts.mxfp4_gate_up.body(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer) {
+func.def inline @llm.experts.mxfp4_assignment(%n_arg: index, %tokens_arg: index, %count: buffer) -> (index, index, index, index, index, index, index, i1) {
   %n = index.assume %n_arg [range(%n_arg, 8, 2880), multiple_of(%n_arg, 8)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 2048), multiple_of(%tokens_arg, 4)] : index
   %group_id = kernel.workgroup.id<y> : index
@@ -42,6 +42,34 @@ func.def inline @llm.experts.mxfp4_gate_up.body(%n_arg: index, %tokens_arg: inde
   %wave = index.assume %wave_id [range(%wave_id, 0, 2)] : index
   %lane_id = kernel.subgroup.lane.id : index
   %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %cKU = index.constant 4 : index
+  %active = func.call @llm.experts.active(%tokens, %cKU, %a, %count) : (index, index, index, buffer) -> (i1)
+  func.return %n, %tokens, %group_id, %a, %workitem, %wave, %lane, %active : index, index, index, index, index, index, index, i1
+}
+
+func.def inline @llm.experts.mxfp4_input_stage(%input_rows: index, %x_view: view<[%input_rows]x90x32xf32>, %xr: index, %workitem: index) -> (i1, offset, vector<32xf32>) {
+  %c0 = index.constant 0 : index
+  %cgroups = index.constant 90 : index
+  %block_bytes = index.constant 17 : offset
+  %zero32 = vector.splatf 0.0 : vector<32xf32>
+  %ok = index.cmp ult, %workitem, %cgroups : index
+  %g_last = index.constant 89 : index
+  %g_c = index.min %workitem, %g_last : index
+  %g = index.assume %g_c [range(%g_c, 0, 89)] : index
+  %cgpb = index.constant 1 : index
+  %blk = index.div %g, %cgpb : index
+  %ba = index.scale %blk, %block_bytes : index, offset -> offset
+  %xg = scf.if %ok -> (vector<32xf32>) {
+    %v = vector.load %x_view[%xr, %g, %c0] : view<[%input_rows]x90x32xf32> -> vector<32xf32>
+    scf.yield %v : vector<32xf32>
+  } else {
+    scf.yield %zero32 : vector<32xf32>
+  }
+  func.return %ok, %ba, %xg : i1, offset, vector<32xf32>
+}
+
+func.def inline @llm.experts.mxfp4_gate_up.body(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer) {
+  %n, %tokens, %group_id, %a, %workitem, %wave, %lane, %active = func.call @llm.experts.mxfp4_assignment(%n_arg, %tokens_arg, %count) : (index, index, buffer) -> (index, index, index, index, index, index, index, i1)
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -50,12 +78,10 @@ func.def inline @llm.experts.mxfp4_gate_up.body(%n_arg: index, %tokens_arg: inde
   %cW = index.constant 3 : index
   %row_bytes = index.constant 1530 : offset
   %expert_bytes = index.scale %n, %row_bytes : index, offset -> offset
-  %block_bytes = index.constant 17 : offset
   %zero_f = scalar.constant 0.0 : f32
   %zero32 = vector.splatf 0.0 : vector<32xf32>
   %c0_i32 = scalar.constant 0 : i32
   %cE1_i32 = scalar.constant 31 : i32
-  %active = func.call @llm.experts.active(%tokens, %cKU, %a, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
     %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
     %eid = view.load %ids_view[%a] : view<[%tokens]xi32> -> i32
@@ -67,24 +93,9 @@ func.def inline @llm.experts.mxfp4_gate_up.body(%n_arg: index, %tokens_arg: inde
     %xrows = index.div %tokens, %cKU : index
     %xr_v = index.div %a, %cKU : index
     %xr = index.assume %xr_v [lt(%xr_v, %xrows)] : index
-    %cgroups = index.constant 90 : index
     %x_view = buffer.view %x[%zero] : buffer -> view<[%xrows]x90x32xf32>
     %row_base = index.mul %group_id, %rows_per : index
-    %ok = index.cmp ult, %workitem, %cgroups : index
-    %g_last = index.constant 89 : index
-    %g_c = index.min %workitem, %g_last : index
-    %g = index.assume %g_c [range(%g_c, 0, 89)] : index
-    %cgpb = index.constant 1 : index
-    %blk = index.div %g, %cgpb : index
-    %within = index.rem %g, %cgpb : index
-    %ba = index.scale %blk, %block_bytes : index, offset -> offset
-    %xg = scf.if %ok -> (vector<32xf32>) {
-      %v = vector.load %x_view[%xr, %g, %c0] : view<[%xrows]x90x32xf32> -> vector<32xf32>
-      scf.yield %v : vector<32xf32>
-    } else {
-      scf.yield %zero32 : vector<32xf32>
-    }
-    %xs = vector.reduce<addf> %xg, %zero_f : vector<32xf32>, f32
+    %ok, %ba, %xg = func.call @llm.experts.mxfp4_input_stage(%xrows, %x_view, %xr, %workitem) : (index, view<[%xrows]x90x32xf32>, index, index) -> (i1, offset, vector<32xf32>)
     %part_bytes = index.constant 192 : offset
     %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
     %pv = buffer.view %parts[%zero] : buffer -> view<2x3x8xf32>
@@ -189,31 +200,18 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up_small
 }
 
 func.def inline @llm.experts.mxfp4_down.body(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
-  %n = index.assume %n_arg [range(%n_arg, 8, 2880), multiple_of(%n_arg, 8)] : index
-  %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 2048), multiple_of(%tokens_arg, 4)] : index
-  %group_id = kernel.workgroup.id<y> : index
-  %a_id = kernel.workgroup.id<x> : index
-  %a = index.assume %a_id [lt(%a_id, %tokens)] : index
-  %workitem_id = kernel.workitem.id<x> : index
-  %workitem = index.assume %workitem_id [range(%workitem_id, 0, 95)] : index
-  %wave_id = kernel.subgroup.id : index
-  %wave = index.assume %wave_id [range(%wave_id, 0, 2)] : index
-  %lane_id = kernel.subgroup.lane.id : index
-  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %n, %tokens, %group_id, %a, %workitem, %wave, %lane, %active = func.call @llm.experts.mxfp4_assignment(%n_arg, %tokens_arg, %count) : (index, index, buffer) -> (index, index, index, index, index, index, index, i1)
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
-  %cKU = index.constant 4 : index
   %rows_per = index.constant 8 : index
   %cW = index.constant 3 : index
   %row_bytes = index.constant 1530 : offset
   %expert_bytes = index.scale %n, %row_bytes : index, offset -> offset
-  %block_bytes = index.constant 17 : offset
   %zero_f = scalar.constant 0.0 : f32
   %zero32 = vector.splatf 0.0 : vector<32xf32>
   %c0_i32 = scalar.constant 0 : i32
   %cE1_i32 = scalar.constant 31 : i32
-  %active = func.call @llm.experts.active(%tokens, %cKU, %a, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
     %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
     %eid = view.load %ids_view[%a] : view<[%tokens]xi32> -> i32
@@ -223,24 +221,9 @@ func.def inline @llm.experts.mxfp4_down.body(%n_arg: index, %tokens_arg: index, 
     %e = index.cast %eb32 : i32 to index
     %e_off = index.scale %e, %expert_bytes : index, offset -> offset
     %xr = index.assume %a [lt(%a, %tokens)] : index
-    %cgroups = index.constant 90 : index
     %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x90x32xf32>
     %row_base = index.mul %group_id, %rows_per : index
-    %ok = index.cmp ult, %workitem, %cgroups : index
-    %g_last = index.constant 89 : index
-    %g_c = index.min %workitem, %g_last : index
-    %g = index.assume %g_c [range(%g_c, 0, 89)] : index
-    %cgpb = index.constant 1 : index
-    %blk = index.div %g, %cgpb : index
-    %within = index.rem %g, %cgpb : index
-    %ba = index.scale %blk, %block_bytes : index, offset -> offset
-    %xg = scf.if %ok -> (vector<32xf32>) {
-      %v = vector.load %x_view[%xr, %g, %c0] : view<[%tokens]x90x32xf32> -> vector<32xf32>
-      scf.yield %v : vector<32xf32>
-    } else {
-      scf.yield %zero32 : vector<32xf32>
-    }
-    %xs = vector.reduce<addf> %xg, %zero_f : vector<32xf32>, f32
+    %ok, %ba, %xg = func.call @llm.experts.mxfp4_input_stage(%tokens, %x_view, %xr, %workitem) : (index, view<[%tokens]x90x32xf32>, index, index) -> (i1, offset, vector<32xf32>)
     %part_bytes = index.constant 96 : offset
     %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
     %pv = buffer.view %parts[%zero] : buffer -> view<1x3x8xf32>
