@@ -136,22 +136,7 @@ ASSEMBLIES = [
         context_limit = 262144,
         required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Qwen2Vl supports ordinary text only; no media, coordinate or feature inputs",
-        architecture_srcs = [
-            "//lib/architectures/qwen2:model.loom",
-            "//lib/architectures/qwen2vl:model.loom",
-            "//lib/programs/qwen2:implementation_sources",
-        ],
-        implementation_srcs = [
-            "//lib/kernels/decoder:implementation_sources",
-            "//lib/programs/projection:packed_sources",
-            "//lib/programs/projection:prepared_rows_sources",
-            "//lib/programs/projection:matrix_sources",
-            "//lib/programs/ffn:gate_up_sources",
-            "//lib/programs/ffn:matrix_gate_up_sources",
-            "//lib/kernels/selection:greedy_argmax.loom",
-            "//lib/kernels/epoch:count.loom",
-            "//lib/kernels/publication:two_stops.loom",
-        ],
+        execution_backbone = "qwen2",
     ),
     ordinary_assembly(
         family = "qwen3vl",
@@ -163,22 +148,7 @@ ASSEMBLIES = [
         context_limit = 262144,
         required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Qwen3Vl supports ordinary text only; no media, coordinate or feature inputs",
-        architecture_srcs = [
-            "//lib/architectures/qwen3:model.loom",
-            "//lib/architectures/qwen3vl:model.loom",
-            "//lib/programs/qwen3:implementation_sources",
-        ],
-        implementation_srcs = [
-            "//lib/kernels/decoder:implementation_sources",
-            "//lib/programs/projection:packed_sources",
-            "//lib/programs/projection:prepared_rows_sources",
-            "//lib/programs/projection:matrix_sources",
-            "//lib/programs/ffn:gate_up_sources",
-            "//lib/programs/ffn:matrix_gate_up_sources",
-            "//lib/kernels/selection:greedy_argmax.loom",
-            "//lib/kernels/epoch:count.loom",
-            "//lib/kernels/publication:two_stops.loom",
-        ],
+        execution_backbone = "qwen3",
     ),
     ordinary_assembly(
         family = "muse-glimmer",
@@ -404,6 +374,10 @@ ASSEMBLIES = [
         context_limit = 262144,
         required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Qwen2 requires ordinary greedy stages and matching generated capacities",
+        backbone_excluded_srcs = [
+            "//lib/programs/decoder:attention_split.loom",
+            "//lib/kernels/attention:split_context_h128.loom",
+        ],
         architecture_srcs = [
             "//lib/architectures/qwen2:model.loom",
             "//lib/programs/qwen2:implementation_sources",

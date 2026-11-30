@@ -917,10 +917,11 @@ chat template or text-policy workaround is used.
 
 [Qwen2VL](../loomify/architectures/qwen2vl.cc) and
 [Qwen3VL](../loomify/architectures/qwen3vl.cc) retain their actual GGUF families,
-M-RoPE sections, interleaving and deepstack metadata. Thin model/publication
-wrappers reuse the complete Qwen2 biased-QKV or Qwen3 weighted-head-RMS sequence;
-common binders and numerical mappers retain independent query, hidden and output
-weight geometry. There is no copied attention loop or model-specific text renderer.
+M-RoPE sections, interleaving and deepstack metadata. Each assembly declares its
+Qwen2 biased-QKV or Qwen3 weighted-head-RMS execution backbone. The generated
+epochs call the shared model and decode commands and publish the variant's
+effective stop IDs. Common binders and numerical mappers retain independent
+query, hidden and output weight geometry.
 
 For ordinary text, every M-RoPE coordinate equals the monotonically increasing
 text position, the media delta is zero and no deepstack feature is supplied.

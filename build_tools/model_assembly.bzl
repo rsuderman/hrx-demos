@@ -45,7 +45,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, architecture_srcs, implementation_srcs, publication, context_limit, required_operations, unsupported, runtime_pool_keys, publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, specialized_shapes = False):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, required_operations, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, specialized_shapes = False, execution_backbone = None, backbone_excluded_srcs = []):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
@@ -55,6 +55,8 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, arch
         resource_stem = resource_stem,
         architecture_srcs = architecture_srcs,
         implementation_srcs = implementation_srcs,
+        execution_backbone = execution_backbone,
+        backbone_excluded_srcs = backbone_excluded_srcs,
         publication = publication,
         context_limit = context_limit,
         required_operations = required_operations,
@@ -85,6 +87,20 @@ def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, public
         ordinary = False,
     )
 
+def _execution_backbone(entry, families):
+    if not entry.execution_backbone:
+        return entry
+    backbone = families.get(entry.execution_backbone)
+    if not backbone or not backbone.ordinary or backbone.execution_backbone:
+        fail("expected a declared ordinary execution backbone: " + entry.family)
+    if entry.architecture_srcs or entry.implementation_srcs or entry.backbone_excluded_srcs:
+        fail("reused execution sources must come from the backbone: " + entry.family)
+    if entry.specialized_shapes or (entry.decode_root and not backbone.decode_root):
+        fail("incompatible roots for execution backbone: " + entry.family)
+    if entry.runtime_pool_keys != backbone.runtime_pool_keys or entry.publication != "text_and_turn":
+        fail("incompatible pool or publication policy for execution backbone: " + entry.family)
+    return backbone
+
 def validate_assemblies(entries):
     """Reject ambiguous finite membership before producing any generated source."""
     families = {}
@@ -102,7 +118,7 @@ def validate_assemblies(entries):
             _identifier(value)
         if entry.family in families:
             fail("duplicate assembly family: " + entry.family)
-        families[entry.family] = True
+        families[entry.family] = entry
         for symbol in [entry.reader_symbol, entry.emitter_symbol]:
             if symbol in symbols:
                 fail("duplicate assembly symbol: " + symbol)
@@ -127,6 +143,12 @@ def validate_assemblies(entries):
                 fail("host-managed assembly requires custom products")
             for src in entry.architecture_srcs + entry.implementation_srcs:
                 _label(src)
+            for src in entry.backbone_excluded_srcs:
+                if src not in entry.architecture_srcs and src not in entry.implementation_srcs:
+                    fail("backbone exclusion is absent from the owning sources: " + src)
+    for entry in entries:
+        if entry.ordinary and entry.execution_backbone:
+            _execution_backbone(entry, families)
 
 def logical_sources(entries):
     return ["//tools/model:architectures/" + entry.family + ".cc" for entry in entries]
@@ -171,7 +193,12 @@ def native_registry(name, entries):
     header = _BANNER + '#pragma once\n#include "lib/loomify/configuration.h"\nnamespace hrx::loomify_gguf::internal {\n'
     signature = "(const model::ModelDescriptor &, const std::string &, const ConfigurationSettings &, ConfigurationFacts *, std::string *);"
     header += "\n".join(["bool " + e.emitter_symbol + signature for e in entries]) + "\n"
-    header += "\n".join(["bool " + e.source_facts_symbol + "(FILE *, uint64_t, model::ModelDescriptor *, std::string *);" for e in entries if getattr(e, "source_facts_symbol", None)]) + "\n}\n"
+    header += "\n".join(["bool " + e.source_facts_symbol + "(FILE *, uint64_t, model::ModelDescriptor *, std::string *);" for e in entries if getattr(e, "source_facts_symbol", None)]) + "\n"
+    header += "\n".join([
+        "inline constexpr char k" + e.resource_stem + "ExecutionBackbone[] = " + json.encode(e.execution_backbone) + ";"
+        for e in entries
+        if getattr(e, "execution_backbone", None)
+    ]) + "\n}\n"
     source = _BANNER + '#include "lib/loomify/architectures.h"\n#include "lib/loomify/assembly_registry.h"\n#include "lib/serving/library_resources.h"\nnamespace hrx::loomify_gguf {\n'
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
@@ -317,21 +344,33 @@ def _shape_control(entry):
     return source + "  func.return " + previous + " : i32\n}\n"
 
 def _epoch(entry, decode = False):
-    source = _BANNER + """command.decl @loomify.FAMILY.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer)
+    model = "@loomify." + (entry.execution_backbone or entry.family) + (".decode_model" if decode else ".model")
+    root = entry.decode_root if decode else entry.roots[0]
+    return _BANNER + """command.decl MODEL() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer)
 kernel.decl @PUBLISHER() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
-command.def public @generated.FAMILY_epoch() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+command.def public @ROOT() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
   %selected_bytes = index.constant 16 : offset
   %selected_ids = buffer.alloca<global> align(256) %selected_bytes : buffer
-  command.launch @loomify.FAMILY.model(%parameters, %residual, %epoch, %rows, %state, %input_ids, %selected_ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch MODEL(%parameters, %residual, %epoch, %rows, %state, %input_ids, %selected_ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @PUBLISHER(%epoch, %selected_ids, %output_ids) : (buffer, buffer, buffer)
   command.return
 }
-""".replace("FAMILY", entry.family).replace("PUBLISHER", entry.publisher_symbol)
+""".replace("MODEL", model).replace("ROOT", root).replace("PUBLISHER", entry.publisher_symbol)
 
-    if decode:
-        source = source.replace("@loomify." + entry.family + ".model", "@loomify." + entry.family + ".decode_model")
-        source = source.replace("@generated." + entry.family + "_epoch", "@generated." + entry.family + "_decode_epoch")
-    return source
+def _effective_stop_publisher(entry):
+    return _BANNER + """config.decl @FAMILY.publication.end_text_id : i32
+config.decl @FAMILY.publication.end_turn_id : i32
+template.decl @llm.publication.epoch_effective_stops(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
+kernel.def @PUBLISHER() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer) {
+  %first = config.get @FAMILY.publication.end_text_id : i32
+  %second = config.get @FAMILY.publication.end_turn_id : i32
+  template.apply<@llm.publication.epoch_effective_stops>(%epoch, %selected_ids, %output_ids) : (buffer, buffer, buffer)
+  kernel.return
+}
+""".replace("FAMILY", entry.family).replace("PUBLISHER", entry.publisher_symbol)
 
 def _control(entry):
     slots = {
@@ -350,14 +389,20 @@ def _control(entry):
     source += "func.def public inline @loomify_serving_native_token(%token: i32, %terminal: i32) -> (i32) {\n  %mapped = func.call pure @llm.publication.map_effective_stops(%token, %terminal) : (i32, i32) -> (i32)\n  func.return %mapped : i32\n}\n"
     return source + _shape_control(entry)
 
-def ordinary_products(entry):
+def ordinary_products(entry, assemblies = []):
     """Generate only the existing ordinary shell; preserve authored model order."""
     if not entry.ordinary or native.package_name() != "lib/architectures/" + entry.family:
         fail("ordinary products must be declared in their owning architecture package")
     _write_loom(name = "ordinary_prepare_source", out = "generated_prepare.loom", content = _prepare(entry))
     _write_loom(name = "ordinary_epoch_source", out = "generated_epoch.loom", content = _epoch(entry))
     _write_loom(name = "ordinary_control_source", out = "generated_control_core.loom", content = _control(entry))
-    architecture_srcs = entry.architecture_srcs + [":ordinary_epoch_source"]
+    backbone = _execution_backbone(entry, {assembly.family: assembly for assembly in assemblies})
+    excluded = backbone.backbone_excluded_srcs if entry.execution_backbone else []
+    architecture_srcs = [src for src in backbone.architecture_srcs if src not in excluded]
+    if entry.execution_backbone:
+        _write_loom(name = "ordinary_publication_source", out = "generated_publication.loom", content = _effective_stop_publisher(entry))
+        architecture_srcs.append(":ordinary_publication_source")
+    architecture_srcs.append(":ordinary_epoch_source")
     if entry.decode_root:
         _write_loom(name = "ordinary_decode_epoch_source", out = "generated_decode_epoch.loom", content = _epoch(entry, decode = True))
         architecture_srcs.append(":ordinary_decode_epoch_source")
@@ -367,7 +412,7 @@ def ordinary_products(entry):
             _write_loom(name = name, out = "generated_t" + str(rows) + "_epoch.loom", content = _shape_epoch(entry, rows))
             architecture_srcs.append(":" + name)
     native.filegroup(name = "architecture_sources", srcs = architecture_srcs)
-    srcs = architecture_srcs + entry.implementation_srcs
+    srcs = architecture_srcs + [src for src in backbone.implementation_srcs if src not in excluded]
     loom_merge(name = "implementation", srcs = srcs)
     loom_merge(name = "implementation_text", srcs = srcs, testonly = True, output_format = "text")
     loom_merge(name = "prepare_library", srcs = [":ordinary_prepare_source", "//lib/serving:ordinary_prepare.loom"])
