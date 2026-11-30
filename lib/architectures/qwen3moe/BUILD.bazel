@@ -9,8 +9,6 @@ package(default_visibility = ["//visibility:public"])
 
 ordinary_products(assembly("qwen3moe"))
 
-exports_files(["model.loom"])
-
 cc_test(
     name = "materialization_test",
     size = "small",

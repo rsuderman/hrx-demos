@@ -45,7 +45,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, required_operations, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, specialized_shapes = False, execution_backbone = None, backbone_excluded_srcs = []):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, required_operations, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, specialized_shapes = False, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
@@ -56,6 +56,7 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publ
         architecture_srcs = architecture_srcs,
         implementation_srcs = implementation_srcs,
         execution_backbone = execution_backbone,
+        model_command_family = model_command_family,
         backbone_excluded_srcs = backbone_excluded_srcs,
         publication = publication,
         context_limit = context_limit,
@@ -87,19 +88,24 @@ def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, public
         ordinary = False,
     )
 
-def _execution_backbone(entry, families):
-    if not entry.execution_backbone:
-        return entry
-    backbone = families.get(entry.execution_backbone)
-    if not backbone or not backbone.ordinary or backbone.execution_backbone:
-        fail("expected a declared ordinary execution backbone: " + entry.family)
-    if entry.architecture_srcs or entry.implementation_srcs or entry.backbone_excluded_srcs:
-        fail("reused execution sources must come from the backbone: " + entry.family)
-    if entry.specialized_shapes or (entry.decode_root and not backbone.decode_root):
-        fail("incompatible roots for execution backbone: " + entry.family)
-    if entry.runtime_pool_keys != backbone.runtime_pool_keys or entry.publication != "text_and_turn":
-        fail("incompatible pool or publication policy for execution backbone: " + entry.family)
-    return backbone
+def _model_command_family(entry):
+    return entry.model_command_family or entry.execution_backbone or entry.family
+
+def _validate_reuse(entry, families):
+    if entry.execution_backbone != None and entry.model_command_family != None:
+        fail("choose either execution_backbone or model_command_family: " + entry.family)
+    target = families.get(_model_command_family(entry))
+    if not target or not target.ordinary or target.family == entry.family or target.execution_backbone or target.model_command_family:
+        fail("reuse requires a distinct ordinary family with its own model commands: " + entry.family)
+    if entry.specialized_shapes or (entry.decode_root and not target.decode_root):
+        fail("incompatible roots for reused model commands: " + entry.family)
+    if entry.runtime_pool_keys != target.runtime_pool_keys:
+        fail("incompatible runtime pool keys for reused model commands: " + entry.family)
+    if entry.execution_backbone:
+        if entry.architecture_srcs or entry.implementation_srcs or entry.backbone_excluded_srcs:
+            fail("reused execution sources must come from the backbone: " + entry.family)
+        if entry.publication != "text_and_turn":
+            fail("incompatible publication policy for execution backbone: " + entry.family)
 
 def validate_assemblies(entries):
     """Reject ambiguous finite membership before producing any generated source."""
@@ -147,8 +153,8 @@ def validate_assemblies(entries):
                 if src not in entry.architecture_srcs and src not in entry.implementation_srcs:
                     fail("backbone exclusion is absent from the owning sources: " + src)
     for entry in entries:
-        if entry.ordinary and entry.execution_backbone:
-            _execution_backbone(entry, families)
+        if entry.ordinary and (entry.execution_backbone != None or entry.model_command_family != None):
+            _validate_reuse(entry, families)
 
 def logical_sources(entries):
     return ["//tools/model:architectures/" + entry.family + ".cc" for entry in entries]
@@ -195,9 +201,14 @@ def native_registry(name, entries):
     header += "\n".join(["bool " + e.emitter_symbol + signature for e in entries]) + "\n"
     header += "\n".join(["bool " + e.source_facts_symbol + "(FILE *, uint64_t, model::ModelDescriptor *, std::string *);" for e in entries if getattr(e, "source_facts_symbol", None)]) + "\n"
     header += "\n".join([
-        "inline constexpr char k" + e.resource_stem + "ExecutionBackbone[] = " + json.encode(e.execution_backbone) + ";"
+        "inline constexpr char k" + e.resource_stem + "ExecutionBackbone[] = " + json.encode(_model_command_family(e)) + ";"
         for e in entries
         if getattr(e, "execution_backbone", None)
+    ]) + "\n"
+    header += "\n".join([
+        "inline constexpr char k" + e.resource_stem + "ModelCommandFamily[] = " + json.encode(_model_command_family(e)) + ";"
+        for e in entries
+        if getattr(e, "model_command_family", None)
     ]) + "\n}\n"
     source = _BANNER + '#include "lib/loomify/architectures.h"\n#include "lib/loomify/assembly_registry.h"\n#include "lib/serving/library_resources.h"\nnamespace hrx::loomify_gguf {\n'
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
@@ -344,7 +355,7 @@ def _shape_control(entry):
     return source + "  func.return " + previous + " : i32\n}\n"
 
 def _epoch(entry, decode = False):
-    model = "@loomify." + (entry.execution_backbone or entry.family) + (".decode_model" if decode else ".model")
+    model = "@loomify." + _model_command_family(entry) + (".decode_model" if decode else ".model")
     root = entry.decode_root if decode else entry.roots[0]
     return _BANNER + """command.decl MODEL() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer)
 kernel.decl @PUBLISHER() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
@@ -396,7 +407,7 @@ def ordinary_products(entry, assemblies = []):
     _write_loom(name = "ordinary_prepare_source", out = "generated_prepare.loom", content = _prepare(entry))
     _write_loom(name = "ordinary_epoch_source", out = "generated_epoch.loom", content = _epoch(entry))
     _write_loom(name = "ordinary_control_source", out = "generated_control_core.loom", content = _control(entry))
-    backbone = _execution_backbone(entry, {assembly.family: assembly for assembly in assemblies})
+    backbone = {assembly.family: assembly for assembly in assemblies}[entry.execution_backbone] if entry.execution_backbone else entry
     excluded = backbone.backbone_excluded_srcs if entry.execution_backbone else []
     architecture_srcs = [src for src in backbone.architecture_srcs if src not in excluded]
     if entry.execution_backbone:

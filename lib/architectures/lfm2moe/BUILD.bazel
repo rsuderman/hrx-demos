@@ -11,8 +11,6 @@ package(default_visibility = ["//visibility:public"])
 
 ordinary_products(assembly("lfm2moe"))
 
-exports_files(["model.loom"])
-
 loom_merge(
     name = "layer_fixture",
     testonly = True,
@@ -28,8 +26,11 @@ cc_test(
     srcs = ["testing/materialization_test.cc"],
     copts = ["-std=c++17"],
     data = [
+        ":implementation",
+        ":implementation_text",
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
     linkstatic = True,
     deps = [

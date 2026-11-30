@@ -4,6 +4,8 @@
 #include "lib/loomify/assembly_registry.h"
 
 namespace hrx::loomify_gguf::internal {
+static_assert(std::string_view(kQwen3MoeModelCommandFamily) == "qwen3");
+
 bool EmitQwen3Moe(const model::ModelDescriptor &m, const std::string &asset,
                   const ConfigurationSettings &s, ConfigurationFacts *out,
                   std::string *error) {

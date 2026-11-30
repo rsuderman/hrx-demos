@@ -302,6 +302,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "lfm2moe",
+        model_command_family = "lfm2",
         runtime_pool_keys = ["lfm2.attention.pool_capacity"],
         resource_stem = "Lfm2Moe",
         reader_symbol = "kLfm2MoeArchitecture",
@@ -312,7 +313,6 @@ ASSEMBLIES = [
         unsupported = "LFM2MoE requires ordinary stages and the finite top4 expert profile",
         architecture_srcs = [
             "//lib/architectures/lfm2:model.loom",
-            "//lib/architectures/lfm2moe:model.loom",
             "//lib/programs/lfm2:backbone_sources",
             "//lib/programs/lfm2moe:implementation_sources",
         ],
@@ -451,6 +451,7 @@ ASSEMBLIES = [
     ),
     ordinary_assembly(
         family = "qwen3moe",
+        model_command_family = "qwen3",
         runtime_pool_keys = ["qwen3.attention.pool_capacity"],
         resource_stem = "Qwen3Moe",
         reader_symbol = "kQwen3MoeArchitecture",
@@ -461,7 +462,6 @@ ASSEMBLIES = [
         unsupported = "Qwen3MoE requires ordinary greedy stages and the supported expert profile",
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",
-            "//lib/architectures/qwen3moe:model.loom",
             "//lib/programs/qwen3:backbone_sources",
             "//lib/programs/qwen3moe:implementation_sources",
         ],

@@ -79,11 +79,14 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
             (bytecode ? "implementation.loombc" : "implementation_text.loom");
         const auto targets = root / "lib/platforms/amdgpu/gfx11" /
                              (bytecode ? "targets.loombc" : "targets.loom");
+        std::vector<const char *> roots = {"generated.qwen3moe_epoch"};
+        if (rows == 1)
+          roots.push_back("generated.qwen3moe_decode_epoch");
         loomc_module_t *raw_module = nullptr;
         ASSERT_TRUE(LinkConfiguredProducts(
             context.get(), workspace.get(), configuration,
-            {product.string(), targets.string(), projection.string()},
-            {"generated.qwen3moe_epoch"}, true, &raw_module, &error))
+            {product.string(), targets.string(), projection.string()}, roots,
+            true, &raw_module, &error))
             << error;
         std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
             raw_module, loomc_module_release);
@@ -96,7 +99,12 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
         const std::string text(reinterpret_cast<const char *>(bytes.data),
                                bytes.data_length);
         EXPECT_NE(text.find("@generated.qwen3moe_epoch"), std::string::npos);
+        if (rows == 1)
+          EXPECT_NE(text.find("@generated.qwen3moe_decode_epoch"),
+                    std::string::npos);
         EXPECT_EQ(text.find("@generated.qwen3_epoch"), std::string::npos);
+        EXPECT_NE(text.find("kernel.launch @qwen3moe_publish_epoch_id"),
+                  std::string::npos);
         // These names are existing routed-operation launch contracts. Strict
         // normalization must consume the selected provider to reach them.
         for (const char *kernel :

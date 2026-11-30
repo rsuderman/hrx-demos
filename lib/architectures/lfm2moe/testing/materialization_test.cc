@@ -5,9 +5,11 @@
 #include "lib/loomify/testing/lfm2moe_fixture.h"
 #include "tools/model/model_descriptor.h"
 #include "gtest/gtest.h"
+#include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <string>
 namespace hrx::loomify_gguf {
 namespace {
@@ -20,6 +22,47 @@ bool Ok(loomc_status_t status) {
   loomc_status_free(status);
   return ok;
 }
+
+void CheckPublicEpoch(loomc_context_t *context, loomc_workspace_t *workspace,
+                      const std::filesystem::path &runfiles,
+                      const ConfigurationFacts &configuration,
+                      const char *epoch_root) {
+  const std::string source =
+      configuration.source +
+      "config.def @loomify.publication.terminal_id = 4 : i32\n"
+      "config.def @lfm2moe.publication.end_text_id = 2 : i32\n"
+      "config.def @lfm2moe.publication.end_turn_id = 4 : i32\n";
+  for (bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode);
+    const auto product =
+        runfiles / "lib/architectures/lfm2moe" /
+        (bytecode ? "implementation.loombc" : "implementation_text.loom");
+    const auto targets = runfiles / "lib/platforms/amdgpu/gfx11" /
+                         (bytecode ? "targets.loombc" : "targets.loom");
+    loomc_module_t *raw_module = nullptr;
+    std::string error;
+    ASSERT_TRUE(LinkConfiguredProducts(context, workspace, source,
+                                       {product.string(), targets.string()},
+                                       {epoch_root}, true, &raw_module, &error))
+        << error;
+    std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
+        raw_module, loomc_module_release);
+    loomc_source_t *raw_text = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text)));
+    std::unique_ptr<loomc_source_t, decltype(&loomc_source_release)> printed(
+        raw_text, loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    EXPECT_NE(text.find(std::string("@") + epoch_root), std::string::npos);
+    EXPECT_NE(text.find("kernel.launch @llm.routing.sigmoid_bias_top4_kernel["),
+              std::string::npos);
+    EXPECT_NE(text.find("kernel.launch @lfm2moe_publish_epoch_id"),
+              std::string::npos);
+  }
+}
+
 TEST(Lfm2MoeMaterialization, AllActualLayerTuplesAndBoundaryHaveOneFfnHook) {
   const char *runfiles = std::getenv("TEST_SRCDIR");
   const char *workspace_name = std::getenv("TEST_WORKSPACE");
@@ -53,6 +96,12 @@ TEST(Lfm2MoeMaterialization, AllActualLayerTuplesAndBoundaryHaveOneFfnHook) {
                                       {rows, rows == 1 ? 131072u : 1024u},
                                       &configuration, &error))
           << error;
+      if (rows == 1)
+        CheckPublicEpoch(context, workspace, root, configuration,
+                         "generated.lfm2moe_decode_epoch");
+      if (rows == 17)
+        CheckPublicEpoch(context, workspace, root, configuration,
+                         "generated.lfm2moe_epoch");
       loomc_module_t *module = nullptr;
       std::vector<std::string> names;
       for (int i = 0; i < 40; ++i)
