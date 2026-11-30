@@ -6,6 +6,17 @@ set -euo pipefail
 # Check a disposable copy of the index, including partially staged files.
 root=$(git rev-parse --show-toplevel)
 cd -- "$root"
+check_loom_duplicates=false
+if git diff --cached --no-ext-diff --no-renames --quiet -- ':(glob)lib/**/*.loom' ':(exclude,glob)lib/**/testing/**'; then
+  :
+else
+  result=$?
+  if [[ $result != 1 ]]; then
+    exit "$result"
+  fi
+  check_loom_duplicates=true
+  head=$(git rev-parse --verify -q HEAD || :)
+fi
 state=${HRX_FORMAT_HOOK_ROOT:-${CODEX_PROJECT_WORKSPACES:-$HOME/codex/project-workspaces}/hrx-solutions/tools/formatting-hooks}
 mkdir -p -- "$state"
 state=$(realpath -- "$state")
@@ -60,4 +71,9 @@ cd -- "$snapshot"
 if ! bash "$snapshot/build_tools/format.sh" --check 9>&-; then
   echo 'Commit blocked by formatting. Run bash build_tools/format.sh --fix, review, and stage the fixes.' >&2
   exit 1
+fi
+
+if $check_loom_duplicates; then
+  analyzer=${HRX_LOOM_ANALYZE:-${CODEX_PROJECT_WORKSPACES:-$HOME/codex/project-workspaces}/hrx-solutions/tools/loom-analysis/bin/loom-analyze}
+  python3 -I "$snapshot/build_tools/check_loom_duplicates.py" "$root" "$snapshot" "$head" "$analyzer" 9>&-
 fi

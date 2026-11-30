@@ -32,6 +32,7 @@ class FormatRunnerTest(unittest.TestCase):
             "loom-format.sh",
             "loom_format_cache.py",
             "pre-commit.sh",
+            "check_loom_duplicates.py",
         ):
             shutil.copyfile(
                 source / "build_tools" / name, self.root / "build_tools" / name
@@ -283,6 +284,48 @@ class FormatRunnerTest(unittest.TestCase):
         self.assertEqual(target.read_text(), "good unstaged\n")
         self.assertEqual((self.root / ".git/index").read_bytes(), index)
         self.assertEqual(list((self.base / "hooks").glob("*/staged")), [])
+
+    def test_hook_checks_loom_clone_growth_only_in_index(self):
+        self.track("build_tools/format.sh", "#!/bin/bash\nexit 0\n")
+        self.git("add", "build_tools/check_loom_duplicates.py")
+        self.track("lib/original.loom")
+        self.git(
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qm",
+            "Fixture",
+        )
+        analyzer = self.bin / "loom-analyze"
+        analyzer.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "files = sys.argv[3:]\n"
+            "occurrences = [dict(file=p, start_line=1, end_line=40, "
+            "callable=True, motif_definition=p.endswith('original.loom')) for p in files]\n"
+            "findings = [dict(fingerprint='clone', op_count=40, applicable=True, "
+            "removable_ops=38, occurrences=occurrences)] if len(files) > 1 else []\n"
+            "print(json.dumps(dict(tool='loom-analyze', version='0.1.0', min_ops=40, "
+            "summary=dict(modules=len(files), results=len(files)-1), findings=findings)))\n"
+            "sys.exit(bool(findings))\n"
+        )
+        analyzer.chmod(0o755)
+        self.env["HRX_LOOM_ANALYZE"] = str(analyzer)
+        clone = self.root / "lib/copy.loom"
+        clone.write_text("unstaged clone\n")
+        self.assertEqual(self.run_hook().returncode, 0)
+        second = self.root / "lib/second.loom"
+        second.write_text("second clone\n")
+        self.git("add", "lib/copy.loom", "lib/second.loom")
+        clone.unlink()
+        blocked = self.run_hook()
+        self.assertEqual(blocked.returncode, 1, blocked.stderr)
+        self.assertIn("lib/copy.loom:1-40", blocked.stderr)
+        self.assertFalse(clone.exists())
 
     def test_background_formatter_does_not_block_next_hook(self):
         pidfile = self.base / "background.pid"

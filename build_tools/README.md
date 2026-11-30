@@ -110,6 +110,26 @@ CI remains the shared enforcement point. If you already use a custom hooks
 path, arrange for its pre-commit hook to call `bash build_tools/pre-commit.sh`
 instead of replacing it.
 
+Staged changes to `lib/**/*.loom` also run the Loom duplicate check. The
+check compares exact IR clone groups of at least 40 operations in HEAD and the
+staged snapshot, across regular files outside `testing` directories. It rejects
+growth in callable copies when the analyzer reports an applicable extraction
+with operation savings. Existing clone counts and moves with identical clone
+groups pass. Findings show all source ranges in the growing group. The analyzer
+reports maximal matches, so edits can expose a previously hidden subgroup.
+
+The hook uses the standalone `loom-analyze` from
+[HRX PR #3566](https://github.com/ROCm/hrx-system/pull/3566), revision
+`00870174c2ac4ac3badc9b5b5963cc9e4f407edd`. Install it at
+`${CODEX_PROJECT_WORKSPACES:-$HOME/codex/project-workspaces}/hrx-solutions/tools/loom-analysis/bin/loom-analyze`,
+or set `HRX_LOOM_ANALYZE` to its absolute path. To build it in a separate HRX
+checkout at that revision, run Bazel 9.3.2 with
+`bazel build --nocheck_visibility //loom/src/loom/tools/loom-analyze` and copy
+the resulting `loom-analyze` from `bazel-bin/loom/src/loom/tools/loom-analyze/`.
+The visibility flag is needed for a private dependency in the PR. Analyzer
+errors stop affected commits with a separate diagnostic. Commits without staged
+production Loom changes skip this check.
+
 Keep the initial bulk formatting separate from functional or tooling commits.
 After that formatting commit exists, record its final full hash in
 `.git-blame-ignore-revs` in a following bookkeeping commit. To use the tracked
