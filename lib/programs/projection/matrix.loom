@@ -1,3 +1,5 @@
+template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
+
 template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
@@ -209,3 +211,69 @@ template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv(%capacity: i
   }
   template.return
 }
+
+// A result with no intervening observer can be added by its unique output owner.
+// Only the existing singleton canonical route is fused; other routes are intact.
+kernel.decl @llm.projection.q4k_add_residual(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %packed: buffer, %weight: buffer, %residual: buffer)
+
+kernel.decl @llm.projection.q6k_add_residual(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %packed: buffer, %weight: buffer, %residual: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
+
+template.decl @llm.projection.matrix_add_residual(%capacity: index, %k: index, %n: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %residual: buffer)
+
+template.def<@llm.projection.matrix_add_residual> @llm_projection_matrix_add_residual(%capacity: index, %k: index, %n: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %residual: buffer) where [range(%capacity, 1, 512), range(%n, 4, 32768), multiple_of(%n, 4)] {
+  %one = index.constant 1 : index
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %singleton = index.cmp eq, %capacity, %one : index
+  %is_q4 = index.cmp eq, %tag, %q4 : index
+  %is_q6 = index.cmp eq, %tag, %q6 : index
+  %format = scalar.ori %is_q4, %is_q6 : i1
+  %eligible = scalar.andi %singleton, %format : i1
+  scf.if %eligible {
+    %block_bytes, %rows_limit, %columns_limit = scf.if %is_q4 -> (index, index, index) {
+      %bytes = index.constant 144 : index
+      %r = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
+      %n_limit = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
+      scf.yield %bytes, %r, %n_limit : index, index, index
+    } else {
+      %bytes = index.constant 210 : index
+      %r = config.get @ggml.linear_q6k_q8_1_x4.token_capacity : index
+      %n_limit = config.get @ggml.linear_q6k_q8_1_x4.output_capacity : index
+      scf.yield %bytes, %r, %n_limit : index, index, index
+    }
+    %block = index.constant 256 : index
+    %blocks = index.div %k, %block : index
+    %row_bytes = index.mul %blocks, %block_bytes : index
+    %expected = index.mul %n, %row_bytes : index
+    template.apply<@llm.projection.contract>(%weight_bytes, %expected, %capacity, %rows_limit, %n, %columns_limit) : (index, index, index, index, index, index)
+    %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%k) : (index) -> (index)
+    %packet = index.constant 144 : offset
+    %bytes = index.scale %per_row, %packet : index, offset -> offset
+    %packed = buffer.alloca<global> align(256) %bytes : buffer
+    template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %k, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
+    scf.if %is_q4 {
+      kernel.launch @llm.projection.q4k_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %packed, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    } else {
+      kernel.launch @llm.projection.q6k_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %packed, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    }
+  } else {
+    %rows = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+    %elements = index.mul %rows, %n : index
+    %word = index.constant 4 : offset
+    %bytes = index.scale %elements, %word : index, offset -> offset
+    %projected = buffer.alloca<global> align(256) %bytes : buffer
+    template.apply<@llm.projection.matrix>(%capacity, %k, %n, %tag, %weight_bytes, %count, %input, %weight, %projected) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    kernel.launch @llm.decoder.residual[%capacity, %n](%n, %count, %projected, %residual) : [index, index](index, buffer, buffer, buffer)
+  }
+  template.return
+}
+
+config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
+
+config.decl @ggml.linear_q4k_q8_1_x4.output_capacity : %value: index where [range(%value, 1, 262144)]
+
+config.decl @ggml.linear_q6k_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
+
+config.decl @ggml.linear_q6k_q8_1_x4.output_capacity : %value: index where [range(%value, 1, 262208)]

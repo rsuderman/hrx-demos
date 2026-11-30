@@ -20,6 +20,7 @@ filegroup(
         "qkv_bias.loom",
         "//lib/kernels/normalization:rmsnorm_row.loom",
         "//lib/kernels/elementwise:residual_row.loom",
+        "//lib/kernels/elementwise:decoder_residual.loom",
         "//lib/kernels/attention:core.loom",
         "//lib/kernels/attention:kv_position.loom",
         "//lib/kernels/attention:normalization.loom",

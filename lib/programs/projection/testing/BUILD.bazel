@@ -49,6 +49,8 @@ cc_test(
     copts = ["-std=c++17"],
     data = [
         ":fixture_formats",
+        "//lib/kernels/elementwise:decoder_residual.loom",
+        "//lib/kernels/elementwise:residual_row.loom",
         ":provider_bc",
         ":provider_text",
         "//lib/platforms/amdgpu/gfx11:targets.loom",

@@ -58,6 +58,7 @@ filegroup(
         "//lib/kernels/projection:q5k_codec.loom",
         "//lib/kernels/projection:q6k.loom",
         "//lib/kernels/projection:q6k_canonical.loom",
+        "//lib/kernels/projection:residual.loom",
         "//lib/kernels/projection:q6k_compat.loom",
         "//lib/kernels/projection:q8_0.loom",
         "//lib/kernels/projection:qk_common.loom",
@@ -75,6 +76,8 @@ filegroup(
     srcs = [
         "matrix.loom",
         "q5k_matrix.loom",
+        "//lib/kernels/elementwise:decoder_residual.loom",
+        "//lib/kernels/elementwise:residual_row.loom",
         "//lib/kernels/projection:f16_staging.loom",
         "//lib/kernels/projection:q5k_f16_staging.loom",
     ],

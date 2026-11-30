@@ -32,11 +32,23 @@ def encoded_weight(tag, width, columns):
     wire, logical = bytearray(), []
     for column in range(columns):
         weights = []
-        block_width = 256 if tag == 13 else 32
+        block_width = 256 if tag in (12, 13, 14) else 32
         for block in range(width // block_width):
             scale = (-1 if (column + block) % 2 else 1) * (column % 4 + 1) / 4096
             assert f16(scale) == scale
-            if tag == 8:
+            if tag == 12:
+                codes = [1 + column % 15] * 256
+                wire.extend(struct.pack("<ee", scale, 0.0))
+                wire.extend(bytes([1] * 4 + [0] * 4 + [1] * 4))
+                wire.extend(bytes([codes[0] * 17] * 128))
+            elif tag == 14:
+                code = 33 + column % 15
+                codes = [code - 32] * 256
+                wire.extend(bytes([(code & 15) * 17] * 128))
+                wire.extend(bytes([(code >> 4) * 85] * 64))
+                wire.extend(bytes([1] * 16))
+                wire.extend(struct.pack("<e", scale))
+            elif tag == 8:
                 codes = [
                     ((j * 11 + column * 7 + block * 13) % 256) - 128 for j in range(32)
                 ]

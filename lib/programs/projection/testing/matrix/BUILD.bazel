@@ -1062,3 +1062,30 @@ cc_test(
         "@hrx_system//loom/binding/c/target/cmd",
     ],
 )
+
+genrule(
+    name = "residual_fixtures",
+    testonly = True,
+    srcs = [
+        "residual_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["residual_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location residual_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "residual",
+    checks = [":residual_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "residual_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/kernels/elementwise:residual_row.loom",
+    ],
+)

@@ -80,6 +80,7 @@ struct Input {
   bool prepared_dispatch = false;
   int row_origin = 0;
   int count_origin = 0;
+  bool residual_route = false;
 };
 std::vector<Input> Inputs() {
   std::vector<Input> cases = {
@@ -529,6 +530,28 @@ std::vector<Input> Inputs() {
     v.fixed_count = -1;
     cases.push_back(v);
   }
+  for (int tag : {12, 14, 13, 8}) {
+    for (int rows : {1, 2, 4, 8, 16, 17, 64}) {
+      Input v;
+      v.name = "matrix_residual_q" + std::to_string(tag) + "_r" +
+               std::to_string(rows);
+      v.tag = tag;
+      v.width = 768;
+      v.columns = 64;
+      v.rows = v.capacity = rows;
+      const int block_bytes = tag == 12 ? 144 : tag == 14 ? 210 : 176;
+      v.bytes =
+          tag == 8 ? 64 * (768 / 32) * 34 : 64 * (768 / 256) * block_bytes;
+      v.matrix_route = v.residual_route = true;
+      cases.push_back(v);
+      if (rows == 1 && (tag == 12 || tag == 14)) {
+        --v.bytes;
+        v.name += "_short_weight";
+        v.expected = false;
+        cases.push_back(v);
+      }
+    }
+  }
   return cases;
 }
 using Case = std::tuple<Input, bool>;
@@ -567,7 +590,9 @@ TEST_P(ProjectionMaterializationTest,
   source << stream.rdbuf();
   if (input.matrix_route)
     source
-        << "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
+        << "template.decl @llm.projection."
+        << (input.residual_route ? "matrix_add_residual" : "matrix")
+        << "(%T:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
   if (input.paired)
     source
         << "template.decl @llm.ffn.swiglu_packed(%policy:index,%rows:index,%capacity:index,%width:index,%ffn:index,%gt:index,%ut:index,%gb:index,%ub:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%output:buffer)\n";
@@ -616,7 +641,9 @@ TEST_P(ProjectionMaterializationTest,
         << "  template.apply<@llm.ffn.swiglu_packed>(%policy,%rows,%capacity,%width,%cols,%tag,%ut,%bytes,%ub,%begin,%fixed,%origin,%count,%packed,%weight,%up,%output) : (index,index,index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%bytes]xi8>,view<[%ub]xi8>,buffer)\n";
   } else if (input.matrix_route) {
     source
-        << "  template.apply<@llm.projection.matrix>(%rows,%width,%cols,%tag,%bytes,%count,%raw,%weight,%output) : (index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
+        << "  template.apply<@llm.projection."
+        << (input.residual_route ? "matrix_add_residual" : "matrix")
+        << ">(%rows,%width,%cols,%tag,%bytes,%count,%raw,%weight,%output) : (index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
   } else if (input.prepared_dispatch) {
     source
         << "  template.apply<@llm.projection.project_prepared>(%policy,%rows,%capacity,%width,%cols,%tag,%bytes,%fixed,%origin,%count,%raw,%packed,%weight,%output) : (index,index,index,index,index,index,index,i32,offset,buffer,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
@@ -680,6 +707,48 @@ TEST_P(ProjectionMaterializationTest,
               !reuse)
         << text;
   }
+  if (succeeded && input.residual_route) {
+    loomc_source_t *raw_text = nullptr;
+    status = loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text);
+    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+    Owner<loomc_source_t, loomc_source_release> printed(raw_text,
+                                                        loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    const bool fused = input.rows == 1 && (input.tag == 12 || input.tag == 14);
+    EXPECT_EQ(text.find("kernel.launch @llm.projection.q4k_add_residual[") !=
+                  std::string::npos,
+              fused && input.tag == 12)
+        << text;
+    EXPECT_EQ(text.find("kernel.launch @llm.projection.q6k_add_residual[") !=
+                  std::string::npos,
+              fused && input.tag == 14)
+        << text;
+    EXPECT_EQ(text.find("kernel.launch @llm.decoder.residual[") !=
+                  std::string::npos,
+              !fused)
+        << text;
+    if (!fused && (input.tag == 12 || input.tag == 14)) {
+      const auto format =
+          input.tag == 12 ? std::string("q4k") : std::string("q6k");
+      const bool quad = input.rows >= 4 && input.rows <= 16;
+      const bool scaled = input.rows > 16;
+      EXPECT_EQ(text.find("kernel.launch @llm.projection." + format +
+                          "_q8_quad[") != std::string::npos,
+                quad)
+          << text;
+      EXPECT_EQ(text.find("kernel.launch @llm.platform." + format +
+                          "_scaled_f16_store[") != std::string::npos,
+                scaled)
+          << text;
+      EXPECT_EQ(text.find("kernel.launch @ggml_linear_" + format +
+                          "_q8_1_x4[") != std::string::npos,
+                !quad && !scaled)
+          << text;
+    }
+  }
   if (succeeded && input.tag == 30) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(
@@ -719,7 +788,7 @@ TEST_P(ProjectionMaterializationTest,
                   std::string::npos,
               input.tag == 41 && input.rows >= 4)
         << text;
-    if (input.matrix_route) {
+    if (input.matrix_route && !input.residual_route) {
       EXPECT_NE(text.find("kernel.launch @llm.projection.prepare_f32_prefix["),
                 std::string::npos);
       EXPECT_NE(text.find("kernel.launch @ggml_quantize_q8_1_x4_f32["),

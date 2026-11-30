@@ -36,6 +36,7 @@ filegroup(
         "q5k_codec.loom",
         "q6k.loom",
         "q6k_canonical.loom",
+        "residual.loom",
         "q8_0.loom",
         "qk_common.loom",
         ":block32_sources",

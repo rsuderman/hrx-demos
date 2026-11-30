@@ -1,3 +1,5 @@
+template.decl @llm.projection.matrix_add_residual(%rows: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %residual: buffer)
+
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared Qwen2/Qwen3 assembly; the selected family supplies prepare_qkv.
@@ -48,9 +50,6 @@ template.def<@llm.decoder.matrix_attention> @llm_decoder_matrix_attention(%layer
   %v_elements = index.mul %physical_rows, %kv : index
   %v_bytes = index.scale %v_elements, %word : index, offset -> offset
   %v = buffer.alloca<global> align(256) %v_bytes : buffer
-  %projected_elements = index.mul %physical_rows, %hidden : index
-  %projected_bytes = index.scale %projected_elements, %word : index, offset -> offset
-  %projected = buffer.alloca<global> align(256) %projected_bytes : buffer
   %query_elements = index.mul %rows, %qwidth : index
   %query_bytes = index.scale %query_elements, %word : index, offset -> offset
   %query = buffer.alloca<global> align(256) %query_bytes : buffer
@@ -72,7 +71,6 @@ template.def<@llm.decoder.matrix_attention> @llm_decoder_matrix_attention(%layer
     kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
     template.apply<@llm.decoder.attend_h128>(%rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : (index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   }
-  template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
-  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %projected, %residual) : [index, index](index, buffer, buffer, buffer)
+  template.apply<@llm.projection.matrix_add_residual>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %residual) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
   template.return
 }
