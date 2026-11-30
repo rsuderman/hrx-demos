@@ -1,0 +1,68 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
+
+template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.canonical_rows_prepacked(%rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+// Expand in the model command to retain each scratch allocation's identity.
+template.decl @llm.attention.h128.workspace(%layer: index, %rows: index, %qwidth: index, %kv: index, %head: index, %qb: index, %kb: index, %vb: index, %ob: index, %gb: index, %parameters: buffer) -> (view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, view<[%head]xf32>, view<[%head]xf32>, view<64xf32>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer, buffer)
+
+template.def<@llm.attention.h128.workspace> @llm_attention_h128_workspace(%layer: index, %rows: index, %qwidth: index, %kv: index, %head: index, %qb: index, %kb: index, %vb: index, %ob: index, %gb: index, %parameters: buffer) -> (view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, view<[%head]xf32>, view<[%head]xf32>, view<64xf32>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer, buffer) {
+  %word = index.constant 4 : offset
+  %qw = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%qb]xi8>
+  %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
+  %vw = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%vb]xi8>
+  %ow = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%ob]xi8>
+  %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
+  %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
+  %factors = command.parameter %parameters, "rope_freqs.weight" : view<64xf32>
+  %gate_weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<[%gb]xi8>
+  %q_elements = index.mul %rows, %qwidth : index
+  %q_bytes = index.scale %q_elements, %word : index, offset -> offset
+  %q = buffer.alloca<global> align(256) %q_bytes : buffer
+  %k_elements = index.mul %rows, %kv : index
+  %k_bytes = index.scale %k_elements, %word : index, offset -> offset
+  %k = buffer.alloca<global> align(256) %k_bytes : buffer
+  %v_elements = index.mul %rows, %kv : index
+  %v_bytes = index.scale %v_elements, %word : index, offset -> offset
+  %v = buffer.alloca<global> align(256) %v_bytes : buffer
+  %query_elements = index.mul %rows, %qwidth : index
+  %query_bytes = index.scale %query_elements, %word : index, offset -> offset
+  %query = buffer.alloca<global> align(256) %query_bytes : buffer
+  %key_elements = index.mul %rows, %kv : index
+  %key_bytes = index.scale %key_elements, %word : index, offset -> offset
+  %key = buffer.alloca<global> align(256) %key_bytes : buffer
+  %attended_elements = index.mul %rows, %qwidth : index
+  %attended_bytes = index.scale %attended_elements, %word : index, offset -> offset
+  %attended = buffer.alloca<global> align(256) %attended_bytes : buffer
+  template.return %qw, %kw, %vw, %ow, %qnorm, %knorm, %factors, %gate_weight, %q, %k, %v, %query, %key, %attended : view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, view<[%head]xf32>, view<[%head]xf32>, view<64xf32>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer, buffer
+}
+
+// The caller can initialize its attention output before projecting the inputs.
+template.decl @llm.attention.h128.project_inputs(%rows: index, %hidden: index, %qwidth: index, %kv: index, %qh: index, %qt: index, %kt: index, %vt: index, %gt: index, %qb: index, %kb: index, %vb: index, %gb: index, %qw: view<[%qb]xi8>, %kw: view<[%kb]xi8>, %vw: view<[%vb]xi8>, %gate_weight: view<[%gb]xi8>, %count: buffer, %normalized: buffer, %q: buffer, %k: buffer, %v: buffer) -> (buffer)
+
+template.def<@llm.attention.h128.project_inputs> @llm_attention_h128_project_inputs(%rows: index, %hidden: index, %qwidth: index, %kv: index, %qh: index, %qt: index, %kt: index, %vt: index, %gt: index, %qb: index, %kb: index, %vb: index, %gb: index, %qw: view<[%qb]xi8>, %kw: view<[%kb]xi8>, %vw: view<[%vb]xi8>, %gate_weight: view<[%gb]xi8>, %count: buffer, %normalized: buffer, %q: buffer, %k: buffer, %v: buffer) -> (buffer) {
+  %word = index.constant 4 : offset
+  %gate_elements = index.mul %rows, %qh : index
+  %gate_bytes = index.scale %gate_elements, %word : index, offset -> offset
+  %gate = buffer.alloca<global> align(256) %gate_bytes : buffer
+  %canonical = index.constant 1 : index
+  %begin = index.constant 0 : index
+  %count_origin = index.constant 0 : offset
+  %dynamic = scalar.constant -1 : i32
+  %block = index.constant 128 : index
+  %packet = index.constant 144 : offset
+  %input_elements = index.mul %rows, %hidden : index
+  %groups = index.div %input_elements, %block : index
+  %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+  template.apply<@llm.projection.pack_input>(%canonical, %rows, %rows, %hidden, %begin, %dynamic, %count_origin, %count, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  template.apply<@llm.projection.project_packed>(%canonical, %qt, %rows, %rows, %hidden, %qwidth, %qb, %begin, %dynamic, %count_origin, %count, %packed, %qw, %q) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%qb]xi8>, buffer)
+  template.apply<@llm.projection.project_packed>(%canonical, %kt, %rows, %rows, %hidden, %kv, %kb, %begin, %dynamic, %count_origin, %count, %packed, %kw, %k) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%kb]xi8>, buffer)
+  template.apply<@llm.projection.project_packed>(%canonical, %vt, %rows, %rows, %hidden, %kv, %vb, %begin, %dynamic, %count_origin, %count, %packed, %vw, %v) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%vb]xi8>, buffer)
+  template.apply<@llm.projection.canonical_rows_prepacked>(%rows, %rows, %hidden, %qh, %gt, %gb, %count, %normalized, %packed, %gate_weight, %gate) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
+  template.return %gate : buffer
+}

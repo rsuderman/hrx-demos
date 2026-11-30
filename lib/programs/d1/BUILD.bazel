@@ -7,6 +7,7 @@ exports_files(glob(["*.loom"]))
 filegroup(
     name = "implementation_sources",
     srcs = glob(["*.loom"]) + [
+        "//lib/programs/lfm3:attention_stage.loom",
         "//lib/programs/lfm3:ffn.loom",
         "//lib/kernels/decision:all_sources",
         "//lib/kernels/attention:decision_rows.loom",
