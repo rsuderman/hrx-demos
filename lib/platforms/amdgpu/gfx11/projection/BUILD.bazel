@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "config.loom",
+    "q8_bulk.loom",
     "q4k.loom",
     "q5k.loom",
     "scaled_f16.loom",

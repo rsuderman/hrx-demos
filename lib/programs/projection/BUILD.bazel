@@ -11,6 +11,7 @@ exports_files([
     "rows.loom",
     "matrix.loom",
     "prepared_rows.loom",
+    "bulk.loom",
     "q8_matrix.loom",
     "q5k_matrix.loom",
 ])
@@ -29,6 +30,8 @@ filegroup(
         "//lib/platforms/amdgpu/gfx11/projection:q5k_q8_common.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q5k_q8_quad.loom",
         "//lib/platforms/amdgpu/gfx11/projection:packed_q8_small_rows.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:q8_bulk.loom",
+        "bulk.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q6k_q8_common.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q6k_q8_quad.loom",
         "contract.loom",

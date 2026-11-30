@@ -1,3 +1,5 @@
+template.decl @llm.projection.bulk_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
 kernel.decl @llm.projection.bf16_rows_kernel(%rows: index) launch(%input_width: index, %output_width: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 // Copyright 2026 AMD ROCm Software
@@ -24,7 +26,7 @@ template.def<@llm.projection.canonical_rows> @llm_projection_canonical_rows(%row
   %packed_bytes = index.scale %rows, %row_bytes : index, offset -> offset
   %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
   template.apply<@llm.projection.pack_input>(%one, %rows, %rows, %input_width, %zero, %dynamic, %origin, %count, %input, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
-  template.apply<@llm.projection.project_packed>(%one, %tag, %rows, %rows, %input_width, %output_width, %weight_bytes, %zero, %dynamic, %origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  template.apply<@llm.projection.bulk_packed>(%one, %tag, %rows, %rows, %input_width, %output_width, %weight_bytes, %zero, %dynamic, %origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
   template.return
 }
 

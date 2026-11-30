@@ -22,6 +22,7 @@ loom_provider_checks(
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_common.loom",
         "//lib/kernels/projection:q4k.loom",
         "//lib/kernels/projection:qk_common.loom",
+        "//lib/kernels/projection:qk_mmvq_compat.loom",
         "//lib/kernels/projection:f16_staging.loom",
         "//lib/kernels/projection:scaled_f16.loom",
         "//lib/kernels/projection:scaled_f16_policy.loom",

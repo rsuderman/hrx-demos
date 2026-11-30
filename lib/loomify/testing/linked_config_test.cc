@@ -1265,6 +1265,48 @@ TEST_P(LinkedConfigTest, SharedMatrixRouteBoundaryPreservesPreparationReuse) {
               false);
     }
 }
+TEST_P(LinkedConfigTest, BulkQkvPreservesQ8PolicyAndSelectsBlockedRows) {
+  for (const int profile : {0, 1})
+    for (const int rows : {1, 16, 17, 64, 128}) {
+      SCOPED_TRACE(profile);
+      SCOPED_TRACE(rows);
+      auto source = MatrixCompositionRoot(rows, false);
+      const auto replace = [&](const std::string &from, const std::string &to) {
+        for (size_t position = 0;
+             (position = source.find(from, position)) != std::string::npos;
+             position += to.size())
+          source.replace(position, from.size(), to);
+      };
+      replace("@llm.projection.matrix_qkv", "@llm.projection.policy_qkv");
+      replace("(%T:index,%K:index", "(%P:index,%T:index,%K:index");
+      replace("(%T,%K,%N,%N", "(%P,%T,%K,%N,%N");
+      replace(
+          "):(index,index,index,index,index,index,index,index,index,index,buffer",
+          "):(index,index,index,index,index,index,index,index,index,index,index,buffer");
+      replace("%T = index.constant", "%P = index.constant " +
+                                         std::to_string(profile) +
+                                         " : index\n%T = index.constant");
+      auto module = Link(source, MatrixProducts());
+      ASSERT_NE(module, nullptr);
+      const auto text = Text(module.get());
+      const auto count = [&](const std::string &needle) {
+        size_t result = 0;
+        for (size_t position = 0;
+             (position = text.find(needle, position)) != std::string::npos;
+             position += needle.size())
+          ++result;
+        return result;
+      };
+      EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["), 0u);
+      EXPECT_EQ(count("kernel.launch @llm.projection.q8_bulk_p" +
+                      std::to_string(profile) + "_q12["),
+                rows > 16 ? 3u : 0u);
+      Observe(module.get(),
+              "q8-bulk-qkv-p" + std::to_string(profile) + "-t" +
+                  std::to_string(rows),
+              false);
+    }
+}
 TEST_P(LinkedConfigTest, MissingAndInconsistentAttentionDefinitionsFail) {
   const auto current =
       Read(root / "lib/platforms/amdgpu/gfx11/attention_h256_config.loom");

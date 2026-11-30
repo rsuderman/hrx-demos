@@ -1,0 +1,202 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// M4xN8 Q8 matrix tiles reuse decoding and preserve row-policy arithmetic.
+template.decl @llm.platform.projection.packed_q8.compatible_lane(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row: offset, %lane: index, %one_row: i1, %relative_row: index) -> (f32)
+
+func.decl @ggml_q4k_compat_row(%width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row: offset, %lane: index, %one_row: i1, %reverse: i1) -> (f32)
+
+func.decl @ggml_q6k_compat_row(%width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row: offset, %lane: index) -> (f32)
+
+template.def<@llm.platform.projection.packed_q8.compatible_lane> device @llm_q8_bulk_compat_12(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row: offset, %lane: index, %one_row: i1, %relative_row: index) -> (f32) where [eq(%tag, 12)] {
+  %zero = index.constant 0 : index
+  %reverse = index.cmp ne, %relative_row, %zero : index
+  %v = func.call @ggml_q4k_compat_row(%width, %weight, %weight_row, %q8, %row, %lane, %one_row, %reverse) : (index, buffer, offset, buffer, offset, index, i1, i1) -> (f32)
+  template.return %v : f32
+}
+
+template.def<@llm.platform.projection.packed_q8.compatible_lane> device @llm_q8_bulk_compat_14(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row: offset, %lane: index, %one_row: i1, %relative_row: index) -> (f32) where [eq(%tag, 14)] {
+  %v = func.call @ggml_q6k_compat_row(%width, %weight, %weight_row, %q8, %row, %lane) : (index, buffer, offset, buffer, offset, index) -> (f32)
+  template.return %v : f32
+}
+
+template.decl @llm.platform.projection.packed_q8.blocked_rows(%compatible: i1, %round_weight_scales: i1, %special: i1, %one_row: i1, %tag: index, %rows_per_group: index, %rows0: index, %width0: index, %columns0: index, %active_rows: index, %q8_input: buffer, %weight: buffer, %output: buffer)
+
+target.decl @llm.platform.projection.q4k.compatible.wave32
+
+kernel.def target(@llm.platform.projection.q4k.compatible.wave32) @llm.projection.q8_bulk_p0_q12(%rows: index, %width: index, %columns: index) {
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %nr = index.add %columns, %seven : index
+  %nt = index.div %nr, %eight : index
+  %mr = index.add %rows, %three : index
+  %mt = index.div %mr, %four : index
+  kernel.launch.config workgroups(%nt, %mt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %columns0: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %q8, %w, %y = buffer.assume.noalias %packed, %weight, %output : buffer, buffer, buffer
+  %tag = index.constant 12 : index
+  %tile = index.constant 4 : index
+  %compatible = scalar.constant true : i1
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %count[%origin] : buffer -> view<1xi32>
+  %n = view.load %counts[%zero] : view<1xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %three32 = scalar.constant 3 : i32
+  %eight32 = scalar.constant 8 : i32
+  %positive = scalar.cmpi sgt, %n, %zero32 : i32
+  %n0 = index.cast %n : i32 to index
+  %clipped = index.min %n0, %rows0 : index
+  %safe = scf.select %positive, %clipped, %zero : index
+  %active = scf.select %compatible, %safe, %rows0 : index
+  %fits = index.cmp ule, %n0, %rows0 : index
+  %large = scalar.cmpi sgt, %n, %eight32 : i32
+  %valid_large = scalar.andi %fits, %large : i1
+  %mmq = scalar.andi %compatible, %valid_large : i1
+  %one_row = scalar.cmpi eq, %n, %one32 : i32
+  %three_rows = scalar.cmpi eq, %n, %three32 : i32
+  %small = scalar.ori %one_row, %three_rows : i1
+  %small_fits = scalar.andi %small, %fits : i1
+  %special = scalar.andi %compatible, %small_fits : i1
+  template.apply<@llm.platform.projection.packed_q8.blocked_rows>(%compatible, %mmq, %special, %one_row, %tag, %tile, %rows0, %width0, %columns0, %active, %q8, %w, %y) : (i1, i1, i1, i1, index, index, index, index, index, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+target.decl @llm.platform.projection.q6k.compatible.wave32
+
+kernel.def target(@llm.platform.projection.q6k.compatible.wave32) @llm.projection.q8_bulk_p0_q14(%rows: index, %width: index, %columns: index) {
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %nr = index.add %columns, %seven : index
+  %nt = index.div %nr, %eight : index
+  %mr = index.add %rows, %three : index
+  %mt = index.div %mr, %four : index
+  kernel.launch.config workgroups(%nt, %mt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %columns0: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %q8, %w, %y = buffer.assume.noalias %packed, %weight, %output : buffer, buffer, buffer
+  %tag = index.constant 14 : index
+  %tile = index.constant 4 : index
+  %compatible = scalar.constant true : i1
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %count[%origin] : buffer -> view<1xi32>
+  %n = view.load %counts[%zero] : view<1xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %three32 = scalar.constant 3 : i32
+  %eight32 = scalar.constant 8 : i32
+  %positive = scalar.cmpi sgt, %n, %zero32 : i32
+  %n0 = index.cast %n : i32 to index
+  %clipped = index.min %n0, %rows0 : index
+  %safe = scf.select %positive, %clipped, %zero : index
+  %active = scf.select %compatible, %safe, %rows0 : index
+  %fits = index.cmp ule, %n0, %rows0 : index
+  %large = scalar.cmpi sgt, %n, %eight32 : i32
+  %valid_large = scalar.andi %fits, %large : i1
+  %mmq = scalar.andi %compatible, %valid_large : i1
+  %one_row = scalar.cmpi eq, %n, %one32 : i32
+  %three_rows = scalar.cmpi eq, %n, %three32 : i32
+  %small = scalar.ori %one_row, %three_rows : i1
+  %small_fits = scalar.andi %small, %fits : i1
+  %special = scalar.andi %compatible, %small_fits : i1
+  template.apply<@llm.platform.projection.packed_q8.blocked_rows>(%compatible, %mmq, %special, %one_row, %tag, %tile, %rows0, %width0, %columns0, %active, %q8, %w, %y) : (i1, i1, i1, i1, index, index, index, index, index, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+target.decl @llm.platform.projection.q4k.canonical.wave32
+
+kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.q8_bulk_p1_q12(%rows: index, %width: index, %columns: index) {
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %nr = index.add %columns, %seven : index
+  %nt = index.div %nr, %eight : index
+  %mr = index.add %rows, %three : index
+  %mt = index.div %mr, %four : index
+  kernel.launch.config workgroups(%nt, %mt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %columns0: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %q8, %w, %y = buffer.assume.noalias %packed, %weight, %output : buffer, buffer, buffer
+  %tag = index.constant 12 : index
+  %tile = index.constant 4 : index
+  %compatible = scalar.constant false : i1
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %count[%origin] : buffer -> view<1xi32>
+  %n = view.load %counts[%zero] : view<1xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %three32 = scalar.constant 3 : i32
+  %eight32 = scalar.constant 8 : i32
+  %positive = scalar.cmpi sgt, %n, %zero32 : i32
+  %n0 = index.cast %n : i32 to index
+  %clipped = index.min %n0, %rows0 : index
+  %safe = scf.select %positive, %clipped, %zero : index
+  %active = scf.select %compatible, %safe, %rows0 : index
+  %fits = index.cmp ule, %n0, %rows0 : index
+  %large = scalar.cmpi sgt, %n, %eight32 : i32
+  %valid_large = scalar.andi %fits, %large : i1
+  %mmq = scalar.andi %compatible, %valid_large : i1
+  %one_row = scalar.cmpi eq, %n, %one32 : i32
+  %three_rows = scalar.cmpi eq, %n, %three32 : i32
+  %small = scalar.ori %one_row, %three_rows : i1
+  %small_fits = scalar.andi %small, %fits : i1
+  %special = scalar.andi %compatible, %small_fits : i1
+  template.apply<@llm.platform.projection.packed_q8.blocked_rows>(%compatible, %mmq, %special, %one_row, %tag, %tile, %rows0, %width0, %columns0, %active, %q8, %w, %y) : (i1, i1, i1, i1, index, index, index, index, index, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+target.decl @llm.platform.projection.q6k.canonical.wave32
+
+kernel.def target(@llm.platform.projection.q6k.canonical.wave32) @llm.projection.q8_bulk_p1_q14(%rows: index, %width: index, %columns: index) {
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %nr = index.add %columns, %seven : index
+  %nt = index.div %nr, %eight : index
+  %mr = index.add %rows, %three : index
+  %mt = index.div %mr, %four : index
+  kernel.launch.config workgroups(%nt, %mt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %width0: index, %columns0: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %q8, %w, %y = buffer.assume.noalias %packed, %weight, %output : buffer, buffer, buffer
+  %tag = index.constant 14 : index
+  %tile = index.constant 4 : index
+  %compatible = scalar.constant false : i1
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %count[%origin] : buffer -> view<1xi32>
+  %n = view.load %counts[%zero] : view<1xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %three32 = scalar.constant 3 : i32
+  %eight32 = scalar.constant 8 : i32
+  %positive = scalar.cmpi sgt, %n, %zero32 : i32
+  %n0 = index.cast %n : i32 to index
+  %clipped = index.min %n0, %rows0 : index
+  %safe = scf.select %positive, %clipped, %zero : index
+  %active = scf.select %compatible, %safe, %rows0 : index
+  %fits = index.cmp ule, %n0, %rows0 : index
+  %large = scalar.cmpi sgt, %n, %eight32 : i32
+  %valid_large = scalar.andi %fits, %large : i1
+  %mmq = scalar.andi %compatible, %valid_large : i1
+  %one_row = scalar.cmpi eq, %n, %one32 : i32
+  %three_rows = scalar.cmpi eq, %n, %three32 : i32
+  %small = scalar.ori %one_row, %three_rows : i1
+  %small_fits = scalar.andi %small, %fits : i1
+  %special = scalar.andi %compatible, %small_fits : i1
+  template.apply<@llm.platform.projection.packed_q8.blocked_rows>(%compatible, %mmq, %special, %one_row, %tag, %tile, %rows0, %width0, %columns0, %active, %q8, %w, %y) : (i1, i1, i1, i1, index, index, index, index, index, index, buffer, buffer, buffer)
+  kernel.return
+}

@@ -25,3 +25,10 @@ template.def<@llm.platform.projection.packed_q8.accumulate4> device @llm_q5q8_ac
   %a, %b, %c, %d = template.apply<@llm.platform.projection.unsigned_qk.quad_lane>(%tag, %width, %weight, %weight_row, %q8, %row0, %row1, %row2, %row3, %live1, %live2, %live3, %lane) : (index, index, buffer, offset, buffer, offset, offset, offset, offset, i1, i1, i1, index) -> (f32, f32, f32, f32)
   template.return %a, %b, %c, %d : f32, f32, f32, f32
 }
+
+template.decl @llm.platform.projection.packed_q8.accumulate4_policy(%round_weight_scales: i1, %tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32)
+
+template.def<@llm.platform.projection.packed_q8.accumulate4_policy> device @llm_q5k_accumulate4_policy(%round_weight_scales: i1, %tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32) where [eq(%tag, 13)] {
+  %a, %b, %c, %d = template.apply<@llm.platform.projection.packed_q8.accumulate4>(%tag, %width, %weight, %weight_row, %q8, %row0, %row1, %row2, %row3, %live1, %live2, %live3, %lane) : (index, index, buffer, offset, buffer, offset, offset, offset, offset, i1, i1, i1, index) -> (f32, f32, f32, f32)
+  template.return %a, %b, %c, %d : f32, f32, f32, f32
+}

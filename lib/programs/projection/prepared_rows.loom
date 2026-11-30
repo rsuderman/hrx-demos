@@ -6,7 +6,7 @@ func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
 // Policy0/1 retain compatible/canonical packing. Policy2 consumes original F32.
 template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
 
-template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+template.decl @llm.projection.bulk_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 func.def public pure inline @llm.projection.policy(%profile: index, %tag: index) -> (index) {
   %zero = index.constant 0 : index
@@ -64,7 +64,7 @@ template.def<@llm.projection.policy_rows> @llm_projection_policy_rows(%profile: 
     }
     scf.yield %storage : buffer
   }
-  template.apply<@llm.projection.project_prepared>(%policy, %rows, %rows, %input_width, %output_width, %tag, %weight_bytes, %dynamic, %origin, %count, %input, %packed, %weight, %output) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  template.apply<@llm.projection.bulk_prepared>(%policy, %rows, %rows, %input_width, %output_width, %tag, %weight_bytes, %dynamic, %origin, %count, %input, %packed, %weight, %output) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
   template.return
 }
 
@@ -139,8 +139,8 @@ template.def<@llm.projection.policy_qkv> @llm_projection_policy_qkv(%profile: in
   } else {
     scf.yield %compatible : buffer
   }
-  template.apply<@llm.projection.project_prepared>(%qp, %rows, %rows, %hidden, %q_size, %q_tag, %q_bytes, %dynamic, %origin, %count, %normalized, %qpacked, %q_weight, %q) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%q_bytes]xi8>, buffer)
-  template.apply<@llm.projection.project_prepared>(%kp, %rows, %rows, %hidden, %kv, %k_tag, %k_bytes, %dynamic, %origin, %count, %normalized, %kpacked, %k_weight, %k) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%k_bytes]xi8>, buffer)
-  template.apply<@llm.projection.project_prepared>(%vp, %rows, %rows, %hidden, %kv, %v_tag, %v_bytes, %dynamic, %origin, %count, %normalized, %vpacked, %v_weight, %v) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%v_bytes]xi8>, buffer)
+  template.apply<@llm.projection.bulk_prepared>(%qp, %rows, %rows, %hidden, %q_size, %q_tag, %q_bytes, %dynamic, %origin, %count, %normalized, %qpacked, %q_weight, %q) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%q_bytes]xi8>, buffer)
+  template.apply<@llm.projection.bulk_prepared>(%kp, %rows, %rows, %hidden, %kv, %k_tag, %k_bytes, %dynamic, %origin, %count, %normalized, %kpacked, %k_weight, %k) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%k_bytes]xi8>, buffer)
+  template.apply<@llm.projection.bulk_prepared>(%vp, %rows, %rows, %hidden, %kv, %v_tag, %v_bytes, %dynamic, %origin, %count, %normalized, %vpacked, %v_weight, %v) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%v_bytes]xi8>, buffer)
   template.return
 }

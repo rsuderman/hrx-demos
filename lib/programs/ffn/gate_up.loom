@@ -6,7 +6,7 @@ config.decl @ggml.linear_q4k_q8_1_x4.output_capacity : index
 
 template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
 
-template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+template.decl @llm.projection.bulk_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 // Canonical packed gate/up consumers share one numerical route. Other formats
 // retain their independent projections; compatible arithmetic is separate.
@@ -53,8 +53,8 @@ template.def<@llm.ffn.swiglu_packed> @llm_ffn_canonical_swiglu_packed(%policy: i
     %bytes = index.scale %elements, %word : index, offset -> offset
     %gate_values = buffer.alloca<global> align(256) %bytes : buffer
     %up_values = buffer.alloca<global> align(256) %bytes : buffer
-    template.apply<@llm.projection.project_packed>(%policy, %gate_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %gate_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
-    template.apply<@llm.projection.project_packed>(%policy, %up_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %up_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+    template.apply<@llm.projection.bulk_packed>(%policy, %gate_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %gate_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+    template.apply<@llm.projection.bulk_packed>(%policy, %up_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %up_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
     kernel.launch @llm_ffn_swiglu_f32_prefill[%launch_rows, %ffn_width](%ffn_width, %row_capacity, %gate_values, %up_values, %activated) : [index, index](index, index, buffer, buffer, buffer)
   }
   template.return

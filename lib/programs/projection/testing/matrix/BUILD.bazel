@@ -988,3 +988,30 @@ filegroup(
         "//lib/architectures/gemma4/testing:__pkg__",
     ],
 )
+
+genrule(
+    name = "q8_bulk_fixtures",
+    testonly = True,
+    srcs = [
+        "q8_bulk_fixtures.py",
+        "fixtures.py",
+        "canonical_fixtures.py",
+        "policy_qkv_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["q8_bulk_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location q8_bulk_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "q8_bulk",
+    checks = [":q8_bulk_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "q8_bulk_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+    ],
+)

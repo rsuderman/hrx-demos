@@ -1512,3 +1512,30 @@ widths above 32768 retain scalar routing. The quad receives the logical launch
 extent, leaving unlaunched packed/output tails untouched. Q4 full-span and Q5
 prefix selection are unchanged. SOURCE/bytecode materialization and dense-small-row
 fixtures cover prefix admission, signed/high-bit weights and retained tails.
+
+## Q8-preserving bulk projection routing
+
+The shared [bulk boundary](../programs/projection/bulk.loom) selects the gfx11
+M4xN8 packed-dot tile for ordinary Q4_K/Q6_K prefix projections with17..512 rows.
+It retains the existing Q8 packing, canonical versus compatible arithmetic,
+MMQ Q4 half-folded metadata and1/3-row MMVQ reduction. It uses the existing
+unsigned-QK/Q6 decode-and-accumulate motifs, reusing decoded weights across rows.
+This route uses packed dot instructions, not scaled-F16/WMMA arithmetic.
+
+`bulk_packed` requires a whole-capacity launch, row origin0, dynamic count at
+byte offset0, K multiple256 (Q4<=32768, Q6<=27648) and N1..32768. Other formats,
+small rows and nonordinary count/layout contracts use the retained row provider.
+Output allocation stays compact; compatible inactive bytes remain untouched,
+while canonical callers retain their all-launched-row contract. Existing
+`project_packed` and `project_prepared` remain available as exact retained routes.
+
+`policy_rows`, shared QKV preparation, Gemma3 prepared gate/up and canonical
+SwiGLU consumers select this common boundary. Llama bulk FFN enters the existing
+independent-projection composition; its decode/small-row sequence is retained.
+Qwen's existing scaled-F16 matrix selection remains a separate numerical policy.
+[Bitwise retained-provider differentials](../programs/projection/testing/matrix/q8_bulk_fixtures.py)
+cover count boundaries, negative/overflow counts, poisoned compatible inactive
+inputs, compact guards, column/row tails and nonordinary-ABI fallback. Existing
+independent policy-QKV and FFN anchors remain unchanged. Actual model performance
+and wider-family qualification are recorded separately; source reach alone is
+not a throughput claim.

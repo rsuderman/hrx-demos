@@ -1,0 +1,129 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Bulk packed-Q8 selection preserves packet, scale and reduction policies.
+func.def public pure inline @llm.projection.bulk_shape(%rows: index, %width: index, %columns: index, %tag: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %block = index.constant 256 : index
+  %max_rows = index.constant 512 : index
+  %max_width = index.constant 32768 : index
+  %q6_max = index.constant 27648 : index
+  %is_q4 = index.cmp eq, %tag, %q4 : index
+  %is_q6 = index.cmp eq, %tag, %q6 : index
+  %format = scalar.ori %is_q4, %is_q6 : i1
+  %limit = scf.select %is_q6, %q6_max, %max_width : index
+  %bulk = index.cmp ugt, %rows, %sixteen : index
+  %row_bound = index.cmp ule, %rows, %max_rows : index
+  %kr = index.rem %width, %block : index
+  %ka = index.cmp eq, %kr, %zero : index
+  %kl = index.cmp uge, %width, %block : index
+  %ku = index.cmp ule, %width, %limit : index
+  %nl = index.cmp ugt, %columns, %zero : index
+  %nu = index.cmp ule, %columns, %max_width : index
+  %kb = scalar.andi %kl, %ku : i1
+  %nb = scalar.andi %nl, %nu : i1
+  %k = scalar.andi %ka, %kb : i1
+  %shape = scalar.andi %k, %nb : i1
+  %route = scalar.andi %bulk, %format : i1
+  %bounded = scalar.andi %route, %row_bound : i1
+  %eligible = scalar.andi %bounded, %shape : i1
+  func.return %eligible : i1
+}
+
+func.def pure inline @llm.projection.bulk_prefix(%policy: index, %rows: index, %capacity: index, %width: index, %columns: index, %tag: index, %begin: index, %fixed: i32, %origin: offset) -> (i1) {
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %zero_offset = index.constant 0 : offset
+  %dynamic = scalar.constant -1 : i32
+  %p = index.cmp ule, %policy, %one : index
+  %same = index.cmp eq, %rows, %capacity : index
+  %b = index.cmp eq, %begin, %zero : index
+  %f = scalar.cmpi eq, %fixed, %dynamic : i32
+  %o = index.cmp eq, %origin, %zero_offset : offset
+  %shape = func.call pure @llm.projection.bulk_shape(%rows, %width, %columns, %tag) : (index, index, index, index) -> (i1)
+  %a = scalar.andi %p, %same : i1
+  %c = scalar.andi %b, %f : i1
+  %d = scalar.andi %o, %shape : i1
+  %ac = scalar.andi %a, %c : i1
+  %result = scalar.andi %ac, %d : i1
+  func.return %result : i1
+}
+
+kernel.decl @llm.projection.q8_bulk_p0_q12(%rows$57: index, %width$58: index, %columns$59: index) launch(%rows$60: index, %width$61: index, %columns$62: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.projection.q8_bulk_p0_q14(%rows$67: index, %width$68: index, %columns$69: index) launch(%rows$70: index, %width$71: index, %columns$72: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.projection.q8_bulk_p1_q12(%rows$77: index, %width$78: index, %columns$79: index) launch(%rows$80: index, %width$81: index, %columns$82: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.projection.q8_bulk_p1_q14(%rows$87: index, %width$88: index, %columns$89: index) launch(%rows$90: index, %width$91: index, %columns$92: index, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer)
+
+template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.bulk_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.bulk_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q4k_q8_1_x4.output_capacity : index
+
+config.decl @ggml.linear_q6k_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q6k_q8_1_x4.output_capacity : index
+
+template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
+
+template.def<@llm.projection.bulk_packed> @llm_projection_bulk_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) {
+  %eligible = func.call pure @llm.projection.bulk_prefix(%policy, %launch_rows, %row_capacity, %input_width, %output_width, %weight_tag, %row_origin, %fixed_count, %count_origin) : (index, index, index, index, index, index, index, i32, offset) -> (i1)
+  scf.if %eligible {
+    %q4 = index.constant 12 : index
+    %zero = index.constant 0 : index
+    %block = index.constant 256 : index
+    %q4bytes = index.constant 144 : index
+    %q6bytes = index.constant 210 : index
+    %is_q4 = index.cmp eq, %weight_tag, %q4 : index
+    %block_bytes = scf.select %is_q4, %q4bytes, %q6bytes : index
+    %blocks = index.div %input_width, %block : index
+    %row_bytes = index.mul %blocks, %block_bytes : index
+    %expected = index.mul %output_width, %row_bytes : index
+    %q4rows = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
+    %q6rows = config.get @ggml.linear_q6k_q8_1_x4.token_capacity : index
+    %q4cols = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
+    %q6cols = config.get @ggml.linear_q6k_q8_1_x4.output_capacity : index
+    %row_limit = scf.select %is_q4, %q4rows, %q6rows : index
+    %column_limit = scf.select %is_q4, %q4cols, %q6cols : index
+    template.apply<@llm.projection.contract>(%weight_bytes, %expected, %row_capacity, %row_limit, %output_width, %column_limit) : (index, index, index, index, index, index)
+    %compatible = index.cmp eq, %policy, %zero : index
+    scf.if %compatible {
+      scf.if %is_q4 {
+        kernel.launch @llm.projection.q8_bulk_p0_q12[%launch_rows, %input_width, %output_width](%launch_rows, %input_width, %output_width, %count, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      } else {
+        kernel.launch @llm.projection.q8_bulk_p0_q14[%launch_rows, %input_width, %output_width](%launch_rows, %input_width, %output_width, %count, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      }
+    } else {
+      scf.if %is_q4 {
+        kernel.launch @llm.projection.q8_bulk_p1_q12[%launch_rows, %input_width, %output_width](%launch_rows, %input_width, %output_width, %count, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      } else {
+        kernel.launch @llm.projection.q8_bulk_p1_q14[%launch_rows, %input_width, %output_width](%launch_rows, %input_width, %output_width, %count, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      }
+    }
+  } else {
+    template.apply<@llm.projection.project_packed>(%policy, %weight_tag, %launch_rows, %row_capacity, %input_width, %output_width, %weight_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
+  template.return
+}
+
+template.def<@llm.projection.bulk_prepared> @llm_projection_bulk_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) {
+  %begin = index.constant 0 : index
+  %eligible = func.call pure @llm.projection.bulk_prefix(%policy, %rows, %capacity, %input_width, %output_width, %tag, %begin, %fixed_count, %count_origin) : (index, index, index, index, index, index, index, i32, offset) -> (i1)
+  scf.if %eligible {
+    template.apply<@llm.projection.bulk_packed>(%policy, %tag, %rows, %capacity, %input_width, %output_width, %weight_bytes, %begin, %fixed_count, %count_origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    template.apply<@llm.projection.project_prepared>(%policy, %rows, %capacity, %input_width, %output_width, %tag, %weight_bytes, %fixed_count, %count_origin, %count, %input, %packed, %weight, %output) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
+  template.return
+}

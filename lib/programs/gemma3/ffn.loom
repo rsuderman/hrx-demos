@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
 
-template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+template.decl @llm.projection.bulk_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
@@ -68,8 +68,8 @@ command.def @loomify.gemma3.ffn(%layer: index, %phase: index, %rows: index) laun
     template.apply<@llm.projection.pack_input>(%policy, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normal, %storage) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
     scf.yield %storage : buffer
   }
-  template.apply<@llm.projection.project_prepared>(%gp, %rows, %rows, %hidden, %f, %gt, %gb, %dynamic, %origin, %count, %normal, %packed, %gw, %gate) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
-  template.apply<@llm.projection.project_prepared>(%upolicy, %rows, %rows, %hidden, %f, %ut, %ub, %dynamic, %origin, %count, %normal, %packed, %uw, %up) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%ub]xi8>, buffer)
+  template.apply<@llm.projection.bulk_prepared>(%gp, %rows, %rows, %hidden, %f, %gt, %gb, %dynamic, %origin, %count, %normal, %packed, %gw, %gate) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
+  template.apply<@llm.projection.bulk_prepared>(%upolicy, %rows, %rows, %hidden, %f, %ut, %ub, %dynamic, %origin, %count, %normal, %packed, %uw, %up) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%ub]xi8>, buffer)
   kernel.launch @gemma3_geglu[%rows, %f](%f, %count, %gate, %up, %activated) : [index, index](index, buffer, buffer, buffer, buffer)
   template.apply<@llm.projection.policy_rows>(%policy, %rows, %f, %hidden, %dt, %db, %count, %activated, %dw, %down) : (index, index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
   kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %down, %postgamma, %post) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)

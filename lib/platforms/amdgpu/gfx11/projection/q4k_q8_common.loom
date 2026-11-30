@@ -40,9 +40,9 @@ template.def<@llm.platform.projection.unsigned_qk.chunk> device @llm_q4q8_chunk(
   template.return %codes, %d, %minimum : vector<16xi8>, f32, f32
 }
 
-template.decl @llm.platform.projection.unsigned_qk.quad_lane(%tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32)
+template.decl @llm.platform.projection.unsigned_qk.quad_lane_policy(%round_weight_scales: i1, %tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32)
 
-template.def<@llm.platform.projection.unsigned_qk.quad_lane> device @llm_unsigned_qk_quad_lane(%tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32) {
+template.def<@llm.platform.projection.unsigned_qk.quad_lane_policy> device @llm_unsigned_qk_quad_lane_policy(%round_weight_scales: i1, %tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32) {
   %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
@@ -74,7 +74,16 @@ template.def<@llm.platform.projection.unsigned_qk.quad_lane> device @llm_unsigne
       %block = index.assume %block0 [lt(%block0, %blocks)] : index
       %group_start = index.mul %iteration, %groups_per_iteration : index
       %q8_group = index.add %group_start, %lane_group : index
-      %codes, %d, %minimum = template.apply<@llm.platform.projection.unsigned_qk.chunk>(%tag, %weight, %weight_row, %block, %group, %half) : (index, buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+      %codes, %d_unrounded, %minimum_unrounded = template.apply<@llm.platform.projection.unsigned_qk.chunk>(%tag, %weight, %weight_row, %block, %group, %half) : (index, buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+      %d, %minimum = scf.if %round_weight_scales -> (f32, f32) {
+        %dh = scalar.fptrunc %d_unrounded : f32 to f16
+        %mh = scalar.fptrunc %minimum_unrounded : f32 to f16
+        %df = scalar.extf %dh : f16 to f32
+        %mf = scalar.extf %mh : f16 to f32
+        scf.yield %df, %mf : f32, f32
+      } else {
+        scf.yield %d_unrounded, %minimum_unrounded : f32, f32
+      }
       %first = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row0, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
       %second = scf.if %second_live -> (f32) {
         %value = func.call @llm.q4q8.half_dot(%codes, %d, %minimum, %q8, %row1, %q8_group, %inner, %half) : (vector<16xi8>, f32, f32, buffer, offset, index, index, index) -> (f32)
@@ -107,6 +116,14 @@ template.def<@llm.platform.projection.unsigned_qk.quad_lane> device @llm_unsigne
   template.return %sum0, %sum1, %sum2, %sum3 : f32, f32, f32, f32
 }
 
+template.decl @llm.platform.projection.unsigned_qk.quad_lane(%tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32)
+
+template.def<@llm.platform.projection.unsigned_qk.quad_lane> device @llm_unsigned_qk_quad_lane(%tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32) {
+  %no = scalar.constant false : i1
+  %a, %b, %c, %d = template.apply<@llm.platform.projection.unsigned_qk.quad_lane_policy>(%no, %tag, %width0, %weight, %weight_row, %q8, %row0, %row1, %row2, %row3, %second_live, %third_live, %fourth_live, %lane) : (i1, index, index, buffer, offset, buffer, offset, offset, offset, offset, i1, i1, i1, index) -> (f32, f32, f32, f32)
+  template.return %a, %b, %c, %d : f32, f32, f32, f32
+}
+
 template.decl @llm.platform.projection.packed_q8.block_bytes(%tag: index) -> (offset)
 
 template.def<@llm.platform.projection.packed_q8.block_bytes> device @llm_q4q8_block_bytes(%tag: index) -> (offset) where [eq(%tag, 12)] {
@@ -118,5 +135,12 @@ template.decl @llm.platform.projection.packed_q8.accumulate4(%tag: index, %width
 
 template.def<@llm.platform.projection.packed_q8.accumulate4> device @llm_q4q8_accumulate4(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32) where [eq(%tag, 12)] {
   %a, %b, %c, %d = template.apply<@llm.platform.projection.unsigned_qk.quad_lane>(%tag, %width, %weight, %weight_row, %q8, %row0, %row1, %row2, %row3, %live1, %live2, %live3, %lane) : (index, index, buffer, offset, buffer, offset, offset, offset, offset, i1, i1, i1, index) -> (f32, f32, f32, f32)
+  template.return %a, %b, %c, %d : f32, f32, f32, f32
+}
+
+template.decl @llm.platform.projection.packed_q8.accumulate4_policy(%round_weight_scales: i1, %tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32)
+
+template.def<@llm.platform.projection.packed_q8.accumulate4_policy> device @llm_q4k_accumulate4_policy(%round_weight_scales: i1, %tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32) where [eq(%tag, 12)] {
+  %a, %b, %c, %d = template.apply<@llm.platform.projection.unsigned_qk.quad_lane_policy>(%round_weight_scales, %tag, %width, %weight, %weight_row, %q8, %row0, %row1, %row2, %row3, %live1, %live2, %live3, %lane) : (i1, index, index, buffer, offset, buffer, offset, offset, offset, offset, i1, i1, i1, index) -> (f32, f32, f32, f32)
   template.return %a, %b, %c, %d : f32, f32, f32, f32
 }
