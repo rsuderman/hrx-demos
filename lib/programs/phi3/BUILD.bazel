@@ -16,6 +16,7 @@ exports_files(_SOURCES)
 filegroup(
     name = "implementation_sources",
     srcs = _SOURCES + [
+        "//lib/kernels/epoch:chunk.loom",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/kernels/attention:partial_factored_rows.loom",
         "//lib/kernels/embedding:ordinary_f32_sources",

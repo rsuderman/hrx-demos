@@ -1,0 +1,41 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One whole-packet predicate gates model state and final publication.
+func.def public inline @llm.epoch.valid_chunk(%rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1) {
+  %source = buffer.view %epoch[%origin] : buffer -> view<5xi32>
+  %n32 = view.load %source[0] : view<5xi32> -> i32
+  %base32 = view.load %source[1] : view<5xi32> -> i32
+  %begin32 = view.load %source[2] : view<5xi32> -> i32
+  %slot32 = view.load %source[4] : view<5xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %minus_one32 = scalar.constant -1 : i32
+  %sixteen32 = scalar.constant 16 : i32
+  %positive = scalar.cmpi sgt, %n32, %zero32 : i32
+  %nonnegative = scalar.cmpi sge, %base32, %zero32 : i32
+  %valid_begin = scalar.cmpi sge, %begin32, %zero32 : i32
+  %header_origin = index.constant 0 : offset
+  %header = buffer.view %epoch[%header_origin] : buffer -> view<3xi32>
+  %output_count = view.load %header[2] : view<3xi32> -> i32
+  %no_output = scalar.cmpi eq, %output_count, %zero32 : i32
+  %slot_nonnegative = scalar.cmpi sge, %slot32, %zero32 : i32
+  %slot_omitted = scalar.cmpi eq, %slot32, %minus_one32 : i32
+  %unselected_slot = scalar.andi %no_output, %slot_omitted : i1
+  %slot_positive = scalar.ori %slot_nonnegative, %unselected_slot : i1
+  %slot_fits = scalar.cmpi slt, %slot32, %sixteen32 : i32
+  %n = index.cast %n32 : i32 to index
+  %base = index.cast %base32 : i32 to index
+  %begin = index.cast %begin32 : i32 to index
+  %end = index.add %base, %n : index
+  %input_end = index.add %begin, %n : index
+  %fits_rows = index.cmp ule, %n, %rows : index
+  %fits_input = index.cmp ule, %input_end, %rows : index
+  %fits_context = index.cmp ule, %end, %capacity : index
+  %a = scalar.andi %positive, %nonnegative : i1
+  %b = scalar.andi %valid_begin, %fits_rows : i1
+  %c = scalar.andi %fits_input, %fits_context : i1
+  %d = scalar.andi %slot_positive, %slot_fits : i1
+  %e = scalar.andi %a, %b : i1
+  %f = scalar.andi %c, %d : i1
+  %valid = scalar.andi %e, %f : i1
+  func.return %valid : i1
+}
