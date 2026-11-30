@@ -94,21 +94,15 @@ kernel.decl @llm.experts.prepare_half_down_2880(%M$225: index, %G$226: index) la
 
 kernel.decl @llm.experts.prepare_half_down_704(%M$234: index, %G$235: index) launch(%M$236: index, %G$237: index, %count: buffer, %map: buffer, %input: buffer, %factors: buffer, %output: buffer)
 
-// Slot products retain original assignment order; the caller's existing weighted
-// combine preserves routing weights, expert scale placement and residual order.
-template.decl @llm.ffn.grouped_half.mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+// Expand the workspace into each caller so its allocations have distinct storage.
+template.decl @llm.ffn.grouped_half.workspace(%M: index, %X: index, %T: index, %K: index, %N: index) -> (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
 
-template.def<@llm.ffn.grouped_half.mxfp4_experts_body> @llm_grouped_half_mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
-  %X = index.constant 32 : index
-  %T = index.constant 4 : index
-  %K = index.constant 2880 : index
-  %N = index.constant 2880 : index
+template.def<@llm.ffn.grouped_half.workspace> @llm_grouped_half_workspace(%M: index, %X: index, %T: index, %K: index, %N: index) -> (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
   %B = index.constant 64 : index
   %G = func.call pure @llm.experts.group_capacity_for(%M, %X, %T, %B) : (index, index, index, index) -> (index)
   %Q = index.div %G, %B : index
   %A = index.mul %M, %T : index
   %two = index.constant 2 : index
-  %origin = index.constant 0 : offset
   %i32_bytes = index.constant 4 : offset
   %half_bytes = index.constant 2 : offset
   %counts_bytes = index.scale %X, %i32_bytes : index, offset -> offset
@@ -141,6 +135,20 @@ template.def<@llm.ffn.grouped_half.mxfp4_experts_body> @llm_grouped_half_mxfp4_e
   %down_products_elements = index.mul %G, %K : index
   %down_products_bytes = index.scale %down_products_elements, %i32_bytes : index, offset -> offset
   %down_products = buffer.alloca<global> align(16) %down_products_bytes : buffer
+  template.return %G, %Q, %counts, %offsets, %inverse, %forward, %tiles, %occupied, %token_half, %token_factors, %activated, %down_half, %down_factors, %down_products : index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+}
+
+// Slot products retain original assignment order; the caller's existing weighted
+// combine preserves routing weights, expert scale placement and residual order.
+template.decl @llm.ffn.grouped_half.mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+
+template.def<@llm.ffn.grouped_half.mxfp4_experts_body> @llm_grouped_half_mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+  %X = index.constant 32 : index
+  %T = index.constant 4 : index
+  %K = index.constant 2880 : index
+  %N = index.constant 2880 : index
+  %origin = index.constant 0 : offset
+  %G, %Q, %counts, %offsets, %inverse, %forward, %tiles, %occupied, %token_half, %token_factors, %activated, %down_half, %down_factors, %down_products = template.apply<@llm.ffn.grouped_half.workspace>(%M, %X, %T, %K, %N) : (index, index, index, index, index) -> (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.experts.group_counts_g64_x32_t4_large[%M, %minimum, %count](%M, %count, %ids, %counts) : [index, index, view<3xi32>](index, view<3xi32>, view<[%M]x4xi32>, buffer)
   kernel.launch @llm.experts.group_offsets_g64_x32_t4_large[%M, %G, %minimum, %count](%M, %G, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index, index, view<3xi32>](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.experts.group_pack_g64_x32_t4_large[%M, %G, %minimum, %count](%M, %G, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, buffer, buffer, buffer, buffer, buffer)
@@ -169,44 +177,8 @@ template.def<@llm.ffn.grouped_half.q4_experts_body> @llm_grouped_half_q4_experts
   %T = index.constant 8 : index
   %K = index.constant 2816 : index
   %N = index.constant 704 : index
-  %B = index.constant 64 : index
-  %G = func.call pure @llm.experts.group_capacity_for(%M, %X, %T, %B) : (index, index, index, index) -> (index)
-  %Q = index.div %G, %B : index
-  %A = index.mul %M, %T : index
-  %two = index.constant 2 : index
   %origin = index.constant 0 : offset
-  %i32_bytes = index.constant 4 : offset
-  %half_bytes = index.constant 2 : offset
-  %counts_bytes = index.scale %X, %i32_bytes : index, offset -> offset
-  %counts = buffer.alloca<global> align(16) %counts_bytes : buffer
-  %offsets_bytes = index.scale %X, %i32_bytes : index, offset -> offset
-  %offsets = buffer.alloca<global> align(16) %offsets_bytes : buffer
-  %inverse_bytes = index.scale %G, %i32_bytes : index, offset -> offset
-  %inverse = buffer.alloca<global> align(16) %inverse_bytes : buffer
-  %forward_bytes = index.scale %A, %i32_bytes : index, offset -> offset
-  %forward = buffer.alloca<global> align(16) %forward_bytes : buffer
-  %tiles_bytes = index.scale %Q, %i32_bytes : index, offset -> offset
-  %tiles = buffer.alloca<global> align(16) %tiles_bytes : buffer
-  %occupied_bytes = index.constant 4 : offset
-  %occupied = buffer.alloca<global> align(16) %occupied_bytes : buffer
-  %token_half_elements = index.mul %M, %K : index
-  %token_half_bytes = index.scale %token_half_elements, %half_bytes : index, offset -> offset
-  %token_half = buffer.alloca<global> align(16) %token_half_bytes : buffer
-  %token_factors_elements = index.mul %M, %two : index
-  %token_factors_bytes = index.scale %token_factors_elements, %i32_bytes : index, offset -> offset
-  %token_factors = buffer.alloca<global> align(16) %token_factors_bytes : buffer
-  %activated_elements = index.mul %G, %N : index
-  %activated_bytes = index.scale %activated_elements, %i32_bytes : index, offset -> offset
-  %activated = buffer.alloca<global> align(16) %activated_bytes : buffer
-  %down_half_elements = index.mul %G, %N : index
-  %down_half_bytes = index.scale %down_half_elements, %half_bytes : index, offset -> offset
-  %down_half = buffer.alloca<global> align(16) %down_half_bytes : buffer
-  %down_factors_elements = index.mul %G, %two : index
-  %down_factors_bytes = index.scale %down_factors_elements, %i32_bytes : index, offset -> offset
-  %down_factors = buffer.alloca<global> align(16) %down_factors_bytes : buffer
-  %down_products_elements = index.mul %G, %K : index
-  %down_products_bytes = index.scale %down_products_elements, %i32_bytes : index, offset -> offset
-  %down_products = buffer.alloca<global> align(16) %down_products_bytes : buffer
+  %G, %Q, %counts, %offsets, %inverse, %forward, %tiles, %occupied, %token_half, %token_factors, %activated, %down_half, %down_factors, %down_products = template.apply<@llm.ffn.grouped_half.workspace>(%M, %X, %T, %K, %N) : (index, index, index, index, index) -> (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.experts.group_counts_g64_x128_t8_large[%M, %minimum, %count](%M, %count, %ids, %counts) : [index, index, view<3xi32>](index, view<3xi32>, view<[%M]x8xi32>, buffer)
   kernel.launch @llm.experts.group_offsets_g64_x128_t8_large[%M, %G, %minimum, %count](%M, %G, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index, index, view<3xi32>](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.experts.group_pack_g64_x128_t8_large[%M, %G, %minimum, %count](%M, %G, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x8xi32>, buffer, buffer, buffer, buffer, buffer)
