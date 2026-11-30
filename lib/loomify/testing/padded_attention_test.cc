@@ -405,8 +405,15 @@ TEST(H512Native, TypedProductionAdmission) {
                              "valid_global31",
                              "valid_local16",
                              "valid_local32",
+                             "valid_local_c16",
+                             "valid_local_c17",
+                             "valid_local_c128",
+                             "valid_local_c512",
+                             "bad_local_global_window",
                              "valid_dense",
                              "valid_bolt_local",
+                             "valid_bolt_local_c17",
+                             "valid_bolt_local_c128",
                              "valid_bolt_global",
                              "bad_bolt_window",
                              "valid_c16",
@@ -455,17 +462,17 @@ TEST(H512Native, TypedProductionAdmission) {
         vo = 524352;
         bytes = 1048640;
       }
-      if (k == "valid_local16" || k == "valid_local32") {
+      if (k.rfind("valid_local", 0) == 0 || k == "bad_local_global_window") {
         H = 256;
         QH = k == "valid_local32" ? 32 : 16;
         KH = QH / 2;
         M = KH * H;
-        window = 1024;
+        window = k == "bad_local_global_window" ? 0 : 1024;
         pairs = 128;
         vo = ko + pool * 2 * M;
         bytes = vo + pool * 2 * M;
       }
-      if (k == "valid_bolt_local" || k == "valid_bolt_global" ||
+      if (k.rfind("valid_bolt_local", 0) == 0 || k == "valid_bolt_global" ||
           k == "bad_bolt_window") {
         H = k == "valid_bolt_global" ? 512 : 256;
         QH = 8;
@@ -497,6 +504,13 @@ TEST(H512Native, TypedProductionAdmission) {
       if (k == "valid_c512") {
         C = capacity = pool = 512;
         maps = 8;
+        vo = ko + pool * 2 * M;
+        bytes = vo + pool * 2 * M;
+      }
+      if (k.find("_local_c") != std::string::npos) {
+        C = std::stoull(k.substr(k.rfind('c') + 1));
+        capacity = pool = C > 64 ? C : 64;
+        maps = capacity / 64;
         vo = ko + pool * 2 * M;
         bytes = vo + pool * 2 * M;
       }
@@ -626,7 +640,7 @@ TEST(H512Native, TypedProductionAdmission) {
                                                          loomc_module_release);
       const bool expected = k.rfind("valid", 0) == 0;
       EXPECT_EQ(ok, expected) << error;
-      if (ok && H == 512) {
+      if (ok) {
         loomc_module_serialize_options_t serialization{};
         serialization.format = LOOMC_SOURCE_FORMAT_TEXT;
         loomc_source_t *text = nullptr;
@@ -639,7 +653,8 @@ TEST(H512Native, TypedProductionAdmission) {
         const auto probe = emitted.find("command.def");
         ASSERT_NE(probe, std::string::npos);
         const auto body = emitted.substr(probe);
-        const bool split = C == 1 && QH == 16 && KH == 2 && capacity >= 1024;
+        const bool split =
+            H == 512 && C == 1 && QH == 16 && KH == 2 && capacity >= 1024;
         EXPECT_EQ(
             body.find(
                 "kernel.launch @llm.attention.attend_padded_split4_h512[") !=
@@ -652,22 +667,17 @@ TEST(H512Native, TypedProductionAdmission) {
                 std::string::npos,
             split)
             << k;
-        EXPECT_EQ(
-            body.find(
-                "kernel.launch @llm.attention.attend_padded_h512_bulk[") !=
-                std::string::npos,
-            C > 16)
+        EXPECT_EQ(body.find("kernel.launch @llm.attention.attend_padded_h" +
+                            std::to_string(H) + "_bulk[") != std::string::npos,
+                  C > 16)
             << k;
-        EXPECT_EQ(
-            body.find(
-                "kernel.launch @llm.attention.attend_padded_h512_small[") !=
-                std::string::npos,
-            C > 16)
+        EXPECT_EQ(body.find("kernel.launch @llm.attention.attend_padded_h" +
+                            std::to_string(H) + "_small[") != std::string::npos,
+                  C > 16)
             << k;
-        EXPECT_EQ(
-            body.find("kernel.launch @llm.attention.attend_padded_h512[") !=
-                std::string::npos,
-            C <= 16 && !split)
+        EXPECT_EQ(body.find("kernel.launch @llm.attention.attend_padded_h" +
+                            std::to_string(H) + "[") != std::string::npos,
+                  C <= 16 && !split)
             << k;
       }
       if (!expected) {

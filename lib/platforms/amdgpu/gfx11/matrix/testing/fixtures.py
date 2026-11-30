@@ -29,6 +29,9 @@ def main():
     out.add(
         "template.decl @llm.platform.gfx11.mma_f16_16x32x64(%L:index,%R:index,%depth:index,%factor:index,%lhs:view<16x[%L]xf16>,%rhs:view<32x[%R]xf16>,%a0:vector<8xf32>,%a1:vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)\ntarget.decl @llm.platform.projection.scaled_f16.wave32"
     )
+    out.add(
+        "template.decl @llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts(%L:index,%R:index,%depth:index,%factor:index,%lhs:view<16x[%L]xf16>,%rhs:view<32x[%R]xf16>,%a0:vector<8xf32>,%a1:vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)"
+    )
     profiles = [
         (80, 88, 1, 4, 2, 2),
         (64, 64, 1, 1, 4, 3),
@@ -66,7 +69,31 @@ def main():
             for depth, factor in ((1, 4), (2, 1))
             for repeat in (2, 8)
         ]
+    if not negative:
+        cases += [
+            (name, (80, 88, 1, 4, 1, 4), 2, name == "motif_nonnegative_parts")
+            for name in (
+                "motif_nonnegative_parts",
+                "motif_nonnegative_parts_q5_cancel",
+                "motif_nonnegative_parts_q8_cancel",
+                "motif_nonnegative_parts_q5_neg_a_cancel",
+                "motif_nonnegative_parts_q8_neg_a_cancel",
+                "motif_nonnegative_parts_q5_single0",
+                "motif_nonnegative_parts_q5_single31",
+                "motif_nonnegative_parts_q8_single0",
+                "motif_nonnegative_parts_q8_single31",
+            )
+        ]
     for name, (left_stride, right_stride, d0, u0, d1, u1), repeat, benchmark in cases:
+        explicit = name.startswith("motif_nonnegative_parts")
+        motif = (
+            "llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts"
+            if explicit
+            else "llm.platform.gfx11.mma_f16_16x32x64"
+        )
+        cancellation = name.endswith("_cancel")
+        single = "_single" in name
+        seed = 0.0 if cancellation or single else 0.25
         left = [
             ((r * 3 + k) % 11 - 5) / 8 if k < 64 else math.nan
             for r in range(32)
@@ -77,6 +104,63 @@ def main():
             for r in range(64)
             for k in range(right_stride)
         ]
+        if cancellation or single:
+            hx, hy, ha, hb = (
+                (6144.0, 10920.0, -0.333251953125, 0.1875)
+                if "_q5_" in name
+                else (7592.0, 10920.0, -2.666015625, 1.853515625)
+            )
+            left = [
+                (hx if k == 0 else hy if k == 31 else 0.0) if k < 64 else math.nan
+                for row in range(32)
+                for k in range(left_stride)
+            ]
+            if "_neg_a_" in name:
+                hx, hy = -hx, -hy
+                left = [
+                    (hx if k == 0 else hy if k == 31 else 0.0) if k < 64 else math.nan
+                    for row in range(32)
+                    for k in range(left_stride)
+                ]
+            tag = 6 if "_q5_" in name else 8
+            scales = [
+                struct.unpack("<e", struct.pack("<H", bits))[0]
+                for bits in (0x2555, 0xA492)
+            ]
+            center, levels = (16, 32) if tag == 6 else (128, 256)
+            wire_row = [
+                struct.unpack(
+                    "<e",
+                    struct.pack(
+                        "<e",
+                        (((k % 32) * 7 + (k // 32) * 5) % levels - center)
+                        * scales[k // 32],
+                    ),
+                )[0]
+                for k in range(64)
+            ]
+            assert wire_row[0] == ha and wire_row[31] == hb
+            right = [
+                wire_row[k] if k < 64 else math.nan
+                for row in range(64)
+                for k in range(right_stride)
+            ]
+            assert hx * ha + hy * hb == 0.0
+            if single:
+                selected = 0 if name.endswith("single0") else 31
+                left = [
+                    (
+                        (
+                            hx
+                            if k == selected == 0
+                            else hy if k == selected == 31 else 0.0
+                        )
+                        if k < 64
+                        else math.nan
+                    )
+                    for row in range(32)
+                    for k in range(left_stride)
+                ]
         first, second = [], []
         for row in range(32):
             for col in range(32):
@@ -89,8 +173,8 @@ def main():
                         for k in range(64)
                     )
                 )
-                first.append(h.F(0.25 + dot))
-                second.append(h.F(0.25 + repeat * dot))
+                first.append(h.F(seed + dot))
+                second.append(h.F(seed + repeat * dot))
         for key, values, fmt in [
             ("left", left, "e"),
             ("right", right, "e"),
@@ -102,7 +186,7 @@ def main():
         final0, final1 = "%s0", "%s1"
         for invocation in range(2, repeat):
             next0, next1 = f"%chain{invocation}_0", f"%chain{invocation}_1"
-            chain += f"  {next0},{next1}=template.apply<@llm.platform.gfx11.mma_f16_16x32x64>(%L,%R,%d1,%u1,%lhs,%rhs,{final0},{final1}):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)\n"
+            chain += f"  {next0},{next1}=template.apply<@{motif}>(%L,%R,%d1,%u1,%lhs,%rhs,{final0},{final1}):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)\n"
             final0, final1 = next0, next1
         out.add(
             f"""kernel.def target(@llm.platform.projection.scaled_f16.wave32) @{name}.kernel() {{
@@ -155,12 +239,12 @@ def main():
   %rhs=buffer.view %right_stage[%ro]:buffer -> view<32x[%R]xf16>
   %f=buffer.view %first[%oo]:buffer -> view<16x32xf32>
   %s=buffer.view %second[%oo]:buffer -> view<16x32xf32>
-  %seed=vector.splatf 0.25:vector<8xf32>
+  %seed=vector.splatf {seed}:vector<8xf32>
   %initial=vector.fragment<init> %seed shape [%c16,%c16]:vector<8xf32>
-  %f0,%f1=template.apply<@llm.platform.gfx11.mma_f16_16x32x64>(%L,%R,%d0,%u0,%lhs,%rhs,%initial,%initial):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)
+  %f0,%f1=template.apply<@{motif}>(%L,%R,%d0,%u0,%lhs,%rhs,%initial,%initial):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)
   vector.fragment.store<result> %f0,%f[%z,%z] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   vector.fragment.store<result> %f1,%f[%z,%c16] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
-  %s0,%s1=template.apply<@llm.platform.gfx11.mma_f16_16x32x64>(%L,%R,%d1,%u1,%lhs,%rhs,%f0,%f1):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)
+  %s0,%s1=template.apply<@{motif}>(%L,%R,%d1,%u1,%lhs,%rhs,%f0,%f1):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)
 {chain}  vector.fragment.store<result> {final0},%s[%z,%z] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   vector.fragment.store<result> {final1},%s[%z,%c16] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   kernel.return
@@ -189,7 +273,7 @@ def main():
                 ("second", 1024, "f32", -99.0),
             ],
             ["first", "second"],
-            approx={"first": (1e-5, 1e-5), "second": (1e-5, 1e-5)},
+            approx={} if single else {"first": (1e-5, 1e-5), "second": (1e-5, 1e-5)},
         )
         if benchmark:
             out.add(f"check.benchmark<@{name}> @bench_{name}")

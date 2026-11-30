@@ -9,7 +9,10 @@ template.decl @llm.platform.gfx11.mma_f16_16x32x64(%lhs_stride: index, %rhs_stri
 
 template.decl @llm.platform.gfx11.mma_f16_16x32_step(%lhs_stride: index, %rhs_stride: index, %k: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
 
-template.def<@llm.platform.gfx11.mma_f16_16x32_step> device @llm_gfx11_mma_f16_16x32_step(%lhs_stride: index, %rhs_stride: index, %k: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), range(%k, 0, 48), multiple_of(%k, 16)] {
+// Both accumulation policies use exactly the same fragment addressing.
+template.decl @llm.platform.gfx11.mma_f16_16x32_fragments(%lhs_stride: index, %rhs_stride: index, %k: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>) -> (vector<16xf16>, vector<16xf16>, vector<16xf16>)
+
+template.def<@llm.platform.gfx11.mma_f16_16x32_fragments> device @llm_gfx11_mma_f16_16x32_fragments(%lhs_stride: index, %rhs_stride: index, %k: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>) -> (vector<16xf16>, vector<16xf16>, vector<16xf16>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), range(%k, 0, 48), multiple_of(%k, 16)] {
   %zero = index.constant 0 : index
   %sixteen = index.constant 16 : index
   %lane0 = kernel.subgroup.lane.id : index
@@ -19,9 +22,14 @@ template.def<@llm.platform.gfx11.mma_f16_16x32_step> device @llm_gfx11_mma_f16_1
   %a = vector.fragment.load<lhs> %lhs[%zero, %k] shape [%sixteen, %sixteen] : view<16x[%lhs_stride]xf16> -> vector<16xf16>
   %values0 = vector.load %rhs[%row0, %k] : view<32x[%rhs_stride]xf16> -> vector<16xf16>
   %b0 = vector.fragment<rhs> %values0 shape [%sixteen, %sixteen] : vector<16xf16>
-  %next0 = vector.mma %a, %b0, %initial0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
   %values1 = vector.load %rhs[%row1, %k] : view<32x[%rhs_stride]xf16> -> vector<16xf16>
   %b1 = vector.fragment<rhs> %values1 shape [%sixteen, %sixteen] : vector<16xf16>
+  template.return %a, %b0, %b1 : vector<16xf16>, vector<16xf16>, vector<16xf16>
+}
+
+template.def<@llm.platform.gfx11.mma_f16_16x32_step> device @llm_gfx11_mma_f16_16x32_step(%lhs_stride: index, %rhs_stride: index, %k: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %initial0: vector<8xf32>, %initial1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [range(%lhs_stride, 64, 256), multiple_of(%lhs_stride, 8), range(%rhs_stride, 64, 256), multiple_of(%rhs_stride, 8), range(%k, 0, 48), multiple_of(%k, 16)] {
+  %a, %b0, %b1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_fragments>(%lhs_stride, %rhs_stride, %k, %lhs, %rhs) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>) -> (vector<16xf16>, vector<16xf16>, vector<16xf16>)
+  %next0 = vector.mma %a, %b0, %initial0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
   %next1 = vector.mma %a, %b1, %initial1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
   template.return %next0, %next1 : vector<8xf32>, vector<8xf32>
 }
@@ -246,4 +254,54 @@ template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x
     scf.yield %next0, %next1 : vector<8xf32>, vector<8xf32>
   }
   template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+// Finite policy for cancellation-sensitive consumers. All WMMA products have
+// nonnegative operands; signed recombination and running sums use F32 ALU ops.
+func.def inline @llm_gfx11_nonnegative_f16_parts(%v: vector<16xf16>) -> (vector<16xf16>, vector<16xf16>) {
+  %z = vector.splatf 0.0 : vector<16xf16>
+  %m = vector.absf %v : vector<16xf16>
+  %negative = vector.cmpf olt, %v, %z : vector<16xf16> -> vector<16xi1>
+  %p = vector.select %negative, %z, %m : vector<16xf16>
+  %n = vector.select %negative, %m, %z : vector<16xf16>
+  func.return %p, %n : vector<16xf16>, vector<16xf16>
+}
+
+func.def inline @llm_gfx11_nonnegative_mma_partial(%ap: vector<16xf16>, %an: vector<16xf16>, %bp: vector<16xf16>, %bn: vector<16xf16>, %initial: vector<8xf32>) -> (vector<8xf32>) {
+  %c16 = index.constant 16 : index
+  %z = vector.splatf 0.0 : vector<8xf32>
+  %zero = vector.fragment<init> %z shape [%c16, %c16] : vector<8xf32>
+  %afp = vector.fragment<lhs> %ap shape [%c16, %c16] : vector<16xf16>
+  %afn = vector.fragment<lhs> %an shape [%c16, %c16] : vector<16xf16>
+  %bfp = vector.fragment<rhs> %bp shape [%c16, %c16] : vector<16xf16>
+  %bfn = vector.fragment<rhs> %bn shape [%c16, %c16] : vector<16xf16>
+  %pp = vector.mma %afp, %bfp, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %pn = vector.mma %afp, %bfn, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %np = vector.mma %afn, %bfp, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %nn = vector.mma %afn, %bfn, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %positive = vector.addf %pp, %nn : vector<8xf32>
+  %negative = vector.addf %pn, %np : vector<8xf32>
+  %contribution = vector.subf %positive, %negative : vector<8xf32>
+  %next = vector.addf %initial, %contribution : vector<8xf32>
+  func.return %next : vector<8xf32>
+}
+
+template.decl @llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %a: vector<8xf32>, %b: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+
+template.def<@llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts> device @llm_gfx11_mma_f16_16x32x64_nonnegative_parts(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %a: vector<8xf32>, %b: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [eq(%depth, 1), eq(%factor, 4)] {
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %sixty_four = index.constant 64 : index
+  %four = index.constant 4 : index
+  %r0, %r1 = scf.for %k = [%zero to %sixty_four step %sixteen](%acc0 = %a : vector<8xf32>, %acc1 = %b : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll(%four) {
+    %column = index.assume %k [range(%k, 0, 48), multiple_of(%k, 16)] : index
+    %av, %b0, %b1 = template.apply<@llm.platform.gfx11.mma_f16_16x32_fragments>(%lhs_stride, %rhs_stride, %column, %lhs, %rhs) : (index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>) -> (vector<16xf16>, vector<16xf16>, vector<16xf16>)
+    %ap, %an = func.call @llm_gfx11_nonnegative_f16_parts(%av) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+    %b0p, %b0n = func.call @llm_gfx11_nonnegative_f16_parts(%b0) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+    %b1p, %b1n = func.call @llm_gfx11_nonnegative_f16_parts(%b1) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+    %n0 = func.call @llm_gfx11_nonnegative_mma_partial(%ap, %an, %b0p, %b0n, %acc0) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+    %n1 = func.call @llm_gfx11_nonnegative_mma_partial(%ap, %an, %b1p, %b1n, %acc1) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+    scf.yield %n0, %n1 : vector<8xf32>, vector<8xf32>
+  }
+  template.return %r0, %r1 : vector<8xf32>, vector<8xf32>
 }

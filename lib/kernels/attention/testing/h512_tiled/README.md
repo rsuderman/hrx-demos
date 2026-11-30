@@ -59,3 +59,40 @@ history in a2048-token pool. Uniform scores make the independent expected output
 the causal mean of dyadic V values. A2^-22 absolute allowance covers final F32
 reciprocal/multiply rounding for |V|<=0.5; cache and query remain bitwise unchanged.
 Binding-ring1 is deliberately cache-hot and does not establish full-model gain.
+
+## Shared H256 sliding-window specialization
+
+The gfx11 padded tiled owner specializes one QK/online-softmax/PV body to H256
+(two wave32 subgroups) or H512 (four). H256 keeps the existing padded F32 query
+and output, F16 cache, GQA, independent cache-plane origins and padded row stride.
+It admits only the existing windows512/1024; H512 remains global. Every query
+keeps its own causal and lower-window mask. Tile loads reject keys below the
+earliest retained key before page lookup, so evicted pages can remain unmapped.
+This is separate from the Qwen F16-cache/wave64 H256 schedule.
+
+The H256 paired route uses the tiled body only when the signed runtime count
+is greater than16. Counts at most16 retain the raw body; declared capacities
+at most16 keep their original single launch. The same selector applies to both
+full and read-only padded-attention compositions. Projection quantization tags
+do not select this attention schedule, so compatible architecture consumers
+share it across weight encodings. Actual generated-model qualification remains
+separate from component applicability.
+
+`h256_fixtures.py` covers both windows, padded row strides, paged/direct caches,
+unequal logical/physical pools, GQA, nonzero origins, poisoned or unmapped
+excluded keys, invalid and clipped descriptors, inactive zeros and allocation
+guards. The independent online typed oracle shares the finite budgets above;
+representative rows also check untruncated F32 and mathematical softmax/PV.
+Window-boundary counterfactuals and an exact half-probability-underflow witness
+discriminate masking and numerical policy. Cache initialization follows input
+copies because it consumes the declared page map.
+
+`h256_{primary,secondary}_benchmarks_{text,bc}_test_module` adds matched raw and
+selected subjects at C64/C128. Primary uses QH16/KH8/M2048/window1024/base1088;
+secondary uses QH8/KH2/M1024/window512/base576. Benchmark names are
+`bench_{raw,selected}_h256_PROFILE_cC_nC_bBASE_mixed_p1`; appending `_control`
+selects the exact same scenario for A/A. The selected command includes both
+the small no-op and bulk launch. Scores cover complete attention evaluation
+over prepared query/cache, with one cache-hot binding ring; unchanged query
+preparation/cache publication and setup/readback stay outside this cut.
+Component gains do not establish model prefill gains or decode nonregression.

@@ -138,3 +138,65 @@ loom_checks(
     (17, 1),
     (32, 2),
 ]]
+
+[genrule(
+    name = "h256_" + profile + "_fixtures",
+    testonly = True,
+    srcs = [
+        "h256_fixtures.py",
+        "reference.py",
+        "//lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = [
+        "h256_" + profile + "_checks.loom",
+        "h256_" + profile + "_checks.loom.bounds.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location h256_fixtures.py) $(location //lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py) $(location h256_" + profile + "_checks.loom) " + profile + " && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location h256_" + profile + "_checks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for profile in [
+    "primary",
+    "secondary",
+]]
+
+[loom_checks(
+    name = "h256_" + profile,
+    checks = [":h256_" + profile + "_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "tiled_provider",
+) for profile in [
+    "primary",
+    "secondary",
+]]
+
+[genrule(
+    name = "h256_" + profile + "_benchmarks_fixture",
+    testonly = True,
+    srcs = [
+        "h256_fixtures.py",
+        "reference.py",
+        "//lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = [
+        "h256_" + profile + "_benchmarks.loom",
+        "h256_" + profile + "_benchmarks.loom.bounds.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location h256_fixtures.py) $(location //lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py) $(location h256_" + profile + "_benchmarks.loom) " + profile + " benchmarks && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location h256_" + profile + "_benchmarks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for profile in [
+    "primary",
+    "secondary",
+]]
+
+[loom_checks(
+    name = "h256_" + profile + "_benchmarks",
+    checks = [":h256_" + profile + "_benchmarks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "tiled_provider",
+) for profile in [
+    "primary",
+    "secondary",
+]]

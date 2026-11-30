@@ -348,13 +348,7 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q5_0_small(%
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0(%n: index, %tokens: index) {
-  %c1 = index.constant 1 : index
-  %lanes = index.constant 96 : index
-  %rows_per = index.constant 2 : index
-  %row_groups = index.div %n, %rows_per : index
-  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
-} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+func.def inline @gemma4_dense_down_q5_0.body(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
   %n = index.assume %n_arg [eq(%n_arg, 2816)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512), multiple_of(%tokens_arg, 1)] : index
   %group_id = kernel.workgroup.id<y> : index
@@ -456,6 +450,28 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0(%n: inde
       view.store %zero_inactive, %out_inactive[%a, %col_inactive] : f32, view<[%tokens]x[%n]xf32>
     }
   }
+  func.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0(%n: index, %tokens: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q5_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0.selected(%n: index, %tokens: index, %launch_rows: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%launch_rows, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q5_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -496,13 +512,7 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q8_0_small(%
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0(%n: index, %tokens: index) {
-  %c1 = index.constant 1 : index
-  %lanes = index.constant 96 : index
-  %rows_per = index.constant 2 : index
-  %row_groups = index.div %n, %rows_per : index
-  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
-} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+func.def inline @gemma4_dense_down_q8_0.body(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
   %n = index.assume %n_arg [eq(%n_arg, 2816)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512), multiple_of(%tokens_arg, 1)] : index
   %group_id = kernel.workgroup.id<y> : index
@@ -604,6 +614,28 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0(%n: inde
       view.store %zero_inactive, %out_inactive[%a, %col_inactive] : f32, view<[%tokens]x[%n]xf32>
     }
   }
+  func.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0(%n: index, %tokens: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q8_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0.selected(%n: index, %tokens: index, %launch_rows: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%launch_rows, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q8_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
   kernel.return
 }
 

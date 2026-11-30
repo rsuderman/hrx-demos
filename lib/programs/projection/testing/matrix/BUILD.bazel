@@ -1,3 +1,4 @@
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("@hrx_system//loom/build_tools/bazel:loom_library.bzl", "loom_library")
 load("@hrx_system//loom/target/vm:execution_profiles.bzl", "VM_REFERENCE_PROFILE")
@@ -586,7 +587,10 @@ exports_files([
 
 exports_files(
     ["preparation_subjects_fixtures.py"],
-    visibility = ["//lib/kernels/projection/testing/q1:__pkg__"],
+    visibility = [
+        "//lib/kernels/projection/testing/q1:__pkg__",
+        "//lib/kernels/attention/testing/h512_tiled:__pkg__",
+    ],
 )
 
 genrule(
@@ -1013,5 +1017,48 @@ loom_provider_checks(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
+    ],
+)
+
+genrule(
+    name = "block32_down_fixtures",
+    testonly = True,
+    srcs = [
+        "block32_down_fixtures.py",
+        "canonical_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["block32_down_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location block32_down_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "block32_down",
+    checks = [":block32_down_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "block32_down_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:block32_sources",
+        "//lib/programs/ffn:block32_down_sources",
+    ],
+)
+
+# Build portable command products and inspect emitted plans without a GPU.
+cc_test(
+    name = "block32_native_test",
+    size = "medium",
+    srcs = ["block32_native_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":block32_down_text_test_module",
+        ":block32_down_bc_test_module",
+    ],
+    linkstatic = True,
+    deps = [
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+        "@hrx_system//loom/binding/c/target/cmd",
     ],
 )

@@ -40,3 +40,13 @@ scheduled calls, chained accumulation and output guards against scalar anchors.
 `reject_0.kernel`, `reject_1.kernel`, and `reject_2.kernel` respectively use a
 short LHS stride, depth 0 and unroll 0. Compiling them for `amdgpu:gfx11-generic`
 must fail with `LOWERING/045` (`all_rejected`), without executing a GPU kernel.
+
+`mma_f16_16x32x64_nonnegative_parts` is a separate depth1/unroll4 policy.
+It splits each operand into nonnegative positive/negative magnitudes, computes
+four zero-C K16 products through WMMA, then combines `(PP+NN)-(PN+NP)` and adds
+the running accumulator using ordered F32 operations. Both entries share the
+fragment-load helper. The original entry retains its carried-C policy.
+Select this policy deliberately and measure its fourfold MMA count and extra
+arithmetic with the complete consuming operation and model. The fixtures include
+full-RHS cancellation, negative activations, bitwise individual products, nonzero
+initial accumulators, chained calls, unequal strides, subgroup origins and guards.

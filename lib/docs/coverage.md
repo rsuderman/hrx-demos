@@ -1539,3 +1539,39 @@ inputs, compact guards, column/row tails and nonordinary-ABI fallback. Existing
 independent policy-QKV and FFN anchors remain unchanged. Actual model performance
 and wider-family qualification are recorded separately; source reach alone is
 not a throughput claim.
+
+### Finite block32 dense-down component
+
+`llm.ffn.block32_down_matrix` in
+[`programs/ffn/block32_down.loom`](../programs/ffn/block32_down.loom) is an explicit
+Q5_0/Q8_0 component for K2112/N2816 and C64..512/multiple64. Its checked encoded
+extents are4,088,832/6,319,104bytes. One requested extent selects both preparation
+and matrix grids when it equals C; all other requests suppress both grids and
+preserve output. The owning `llm.ffn.block32_down` operation selects this component
+for capacity C64..512/multiple64 only when the signed actual count is64..C. Its
+complementary raw grid preserves the original F32 dense-down reduction for decode,
+short tails, malformed counts and unsupported capacities. The selector reads the
+first word of the existing three-word count packet; a device grid producer and its
+scratch/barriers are part of complete-operation cost. Gemma4 routed dense companion
+down uses this operation; grouped expert K704 is a separate operation. Production
+adoption and model performance still require workload-specific qualification.
+
+It shares the complete K64 traversal, LDS staging and stores with legacy scaled-F16
+providers through an internal physical-row-stride interface. Legacy Q4_K, Q6_K,
+Q8_0, F16, BF16 and F32 consumers retain their public K256 admissions and carried-C
+motif. The new block32 component uses scaled half activations, half-rounded weights,
+and the nonnegative-parts motif policy with four zero-C products per K16 and
+ordered F32 sign recombination. Q5_0 reuses signed codes from
+`ggml.block32.word`; Q5_K is a different format. The numerical policy and encoded
+strides are explicit, so applicability does not imply qualification of another
+format, shape or consumer.
+
+[Block32 fixtures](../programs/projection/testing/matrix/block32_down_fixtures.py)
+provide independent prepared/complete anchors, original cancellation witnesses,
+count and zero-launch boundaries, full K2112/N2816 addressing and owner guards.
+Moderate inputs separately check actual-count dispatch against independent logical
+gold, while a GPU comparison supplement verifies fallback bit patterns against the
+original kernel ABI. Matched raw/routed benchmarks include all dispatch control,
+preparation and transient storage; same-code aliases support A/A calibration.
+Their execution and adoption verdicts remain workload-specific; available source
+and declared tests alone do not establish numerical or performance qualification.

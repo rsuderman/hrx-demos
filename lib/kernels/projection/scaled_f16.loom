@@ -4,14 +4,10 @@
 // outside the snapshot active prefix need not be defined or allocated beyond T.
 func.decl @llm.projection.scaled_f16_factors(%maximum: f32) -> (f32, f32)
 
-kernel.def @llm.projection.prepare_scaled_f16(%capacity: index, %padded_capacity: index, %input_width: index) {
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%padded_capacity, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%capacity_arg: index, %padded_arg: index, %width_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+func.def inline @llm.projection.prepare_scaled_f16_body(%capacity_arg: index, %padded_arg: index, %width_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
   %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
   %padded = index.assume %padded_arg [range(%padded_arg, 1, 512), le(%capacity, %padded_arg)] : index
-  %width = index.assume %width_arg [range(%width_arg, 256, 32768), multiple_of(%width_arg, 256)] : index
+  %width = index.assume %width_arg [range(%width_arg, 64, 32768), multiple_of(%width_arg, 64)] : index
   %row_id = kernel.workgroup.id<x> : index
   %row = index.assume %row_id [lt(%row_id, %padded)] : index
   %lane = kernel.workitem.id<x> : index
@@ -21,7 +17,13 @@ kernel.def @llm.projection.prepare_scaled_f16(%capacity: index, %padded_capacity
   %origin = index.constant 0 : offset
   %control = buffer.view %count[%count_origin] : buffer -> view<3xi32>
   %active32 = view.load %control[%zero] : view<3xi32> -> i32
-  %active = index.cast %active32 : i32 to index
+  %zero32 = scalar.constant 0 : i32
+  %capacity32 = index.cast %capacity : index to i32
+  %nonnegative = scalar.cmpi sge, %active32, %zero32 : i32
+  %bounded_count = scalar.cmpi sle, %active32, %capacity32 : i32
+  %valid_count = scalar.andi %nonnegative, %bounded_count : i1
+  %safe_active32 = scf.select %valid_count, %active32, %zero32 : i32
+  %active = index.cast %safe_active32 : i32 to index
   %in_capacity = index.cmp ult, %row, %capacity : index
   %in_active = index.cmp ult, %row, %active : index
   %live = scalar.andi %in_capacity, %in_active : i1
@@ -65,6 +67,30 @@ kernel.def @llm.projection.prepare_scaled_f16(%capacity: index, %padded_capacity
       view.store %zero_f32, %metadata[%row, %one] : f32, view<[%padded]x2xf32>
     }
   }
+  func.return
+}
+
+kernel.def @llm.projection.prepare_scaled_f16(%capacity: index, %padded_capacity: index, %input_width: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%padded_capacity, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %padded_arg: index, %width_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  // Preserve the existing public width admission; only the private body widens.
+  %width = index.assume %width_arg [range(%width_arg, 256, 32768), multiple_of(%width_arg, 256)] : index
+  func.call @llm.projection.prepare_scaled_f16_body(%capacity_arg, %padded_arg, %width, %count_origin, %count, %input, %scales, %output) : (index, index, index, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// K2112 block32 preparation. Shape capacity stays static while the independent
+// launch extent may be zero for the complementary small-row fallback.
+kernel.def @llm.projection.prepare_block32_f16(%capacity: index, %launch_rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%launch_rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 64, 512), multiple_of(%capacity_arg, 64)] : index
+  %width = index.constant 2112 : index
+  func.call @llm.projection.prepare_scaled_f16_body(%capacity, %capacity, %width, %count_origin, %count, %input, %scales, %output) : (index, index, index, offset, buffer, buffer, buffer, buffer)
   kernel.return
 }
 

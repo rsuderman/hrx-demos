@@ -1,14 +1,22 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Sixteen-query/16-key online attention, adapted from loom-fun Gemma D512.
-// Four wave32 partitions cover one H512 head. Cache/page ABI is shared.
+// The shared H256/H512 body assigns128channels per wave32 partition.
+// Public H512 wrappers retain their four-wave geometry and cache/page ABI.
 target.decl @llm.platform.attention.h512_prefill.wave32
+
+target.decl @llm.platform.attention.h256_prefill.wave32
 
 func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
 
 func.decl @qwen38_kv_position(%logical: index, %map: buffer, %origin: offset, %position: index, %physical: index) -> (index)
 
-func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
+  %four = index.constant 4 : index
+  %wave_width = index.constant 128 : index
+  %threads = index.div %H, %four : index
+  %waves = index.div %H, %wave_width : index
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
   %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
   %kh = index.assume %kh0 [range(%kh0, 1, 128), le(%kh0, %heads)] : index
@@ -31,9 +39,9 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
   %neg8 = vector.splat %neg : vector<8xf32>
   %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
   %wi0 = kernel.workitem.id<x> : index
-  %wi = index.assume %wi0 [range(%wi0, 0, 127)] : index
+  %wi = index.assume %wi0 [range(%wi0, 0, 127), lt(%wi0, %threads)] : index
   %wave0 = kernel.subgroup.id : index
-  %wave = index.assume %wave0 [range(%wave0, 0, 3)] : index
+  %wave = index.assume %wave0 [range(%wave0, 0, 3), lt(%wave0, %waves)] : index
   %lane0 = kernel.subgroup.lane.id : index
   %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
   %tile = kernel.workgroup.id<x> : index
@@ -50,8 +58,8 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
   %row = index.assume %clamped [range(%clamped, 0, 511), lt(%clamped, %C)] : index
   %valid0, %position = func.call @llm.decoder.position(%row, %C, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
   %valid = scalar.andi %inside, %valid0 : i1
-  %qwidth = index.mul %heads, %c512 : index
-  %head_col = index.mul %head, %c512 : index
+  %qwidth = index.mul %heads, %H : index
+  %head_col = index.mul %head, %H : index
   %dim_base = index.mul %wave, %c128 : index
   %query_view = buffer.view %query[%qo] : buffer -> view<[%C]x[%qwidth]xf32>
   %out = buffer.view %output[%oo] : buffer -> view<[%C]x[%qwidth]xf32>
@@ -69,20 +77,43 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
     %tile_last0 = index.add %first, %c15 : index
     %tile_last = index.min %tile_last0, %active_last : index
     %last_position = index.add %base, %tile_last : index
+    // Clamp before subtraction. The first aligned tile may contain evicted
+    // keys; both cache loads and each query's probabilities mask them.
+    %global_window = index.cmp eq, %window, %c0 : index
+    // tile_valid proves this helper result lies in the admitted context. Keep
+    // the proof explicit across the clamp/subtraction for native index width.
+    %first_bounded = index.assume %first_position [range(%first_position, 0, 262143), lt(%first_position, %capacity)] : index
+    %first_end = index.add %first_bounded, %c1 : index
+    %first_keep = index.min %window, %first_end : index
+    %window_begin = index.sub %first_end, %first_keep : index
+    %key_begin0 = scf.select %global_window, %c0, %window_begin : index
+    %key_begin = index.assume %key_begin0 [range(%key_begin0, 0, 262143), lt(%key_begin0, %capacity)] : index
+    %first_key_tile = index.div %key_begin, %c16 : index
+    %row_end = index.add %position, %c1 : index
+    %row_keep = index.min %window, %row_end : index
+    %row_window_begin = index.sub %row_end, %row_keep : index
+    %row_begin = scf.select %global_window, %c0, %row_window_begin : index
+    %row_begin32 = index.cast %row_begin : index to i32
+    %row_begins = vector.splat %row_begin32 : vector<8xi32>
     %key_count = index.add %last_position, %c1 : index
     %key_round = index.add %key_count, %c15 : index
     %key_tiles = index.div %key_round, %c16 : index
     %per_kv = index.div %heads, %kh : index
     %kv_head = index.div %head, %per_kv : index
     %paged = index.cmp ne, %pool, %c0 : index
-    %kb = index.constant 16640 : offset
-    %vb = index.constant 24576 : offset
+    %half_bytes = index.constant 2 : offset
+    %c24 = index.constant 24 : index
+    %kstride = index.add %H, %c8 : index
+    %kelements = index.mul %c16, %kstride : index
+    %velements = index.mul %H, %c24 : index
+    %kb = index.scale %kelements, %half_bytes : index, offset -> offset
+    %vb = index.scale %velements, %half_bytes : index, offset -> offset
     %sb = index.constant 4096 : offset
     %ktile = buffer.alloca<workgroup> align(16) %kb : buffer
     %vtile = buffer.alloca<workgroup> align(16) %vb : buffer
     %stile = buffer.alloca<workgroup> align(16) %sb : buffer
-    %ks = buffer.view %ktile[%origin] : buffer -> view<16x520xf16>
-    %vs = buffer.view %vtile[%origin] : buffer -> view<512x24xf16>
+    %ks = buffer.view %ktile[%origin] : buffer -> view<16x[%kstride]xf16>
+    %vs = buffer.view %vtile[%origin] : buffer -> view<[%H]x24xf16>
     %ss = buffer.view %stile[%origin] : buffer -> view<64x16xf32>
     %my_score = index.mul %wave, %c16 : index
     %d0 = index.constant 0 : index
@@ -183,16 +214,19 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
     %query_valid = vector.splat %valid : vector<8xi1>
     %st_key = index.rem %wi, %c16 : index
     %st_seg = index.div %wi, %c16 : index
-    %final_m, %final_l, %final_a0, %final_a1, %final_a2, %final_a3, %final_a4, %final_a5, %final_a6, %final_a7 = scf.for %kt = [%c0 to %key_tiles step %c1](%m = %neg : f32, %l = %zero : f32, %a0 = %init : vector<8xf32>, %a1 = %init : vector<8xf32>, %a2 = %init : vector<8xf32>, %a3 = %init : vector<8xf32>, %a4 = %init : vector<8xf32>, %a5 = %init : vector<8xf32>, %a6 = %init : vector<8xf32>, %a7 = %init : vector<8xf32>) -> (f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
+    %final_m, %final_l, %final_a0, %final_a1, %final_a2, %final_a3, %final_a4, %final_a5, %final_a6, %final_a7 = scf.for %kt = [%first_key_tile to %key_tiles step %c1](%m = %neg : f32, %l = %zero : f32, %a0 = %init : vector<8xf32>, %a1 = %init : vector<8xf32>, %a2 = %init : vector<8xf32>, %a3 = %init : vector<8xf32>, %a4 = %init : vector<8xf32>, %a5 = %init : vector<8xf32>, %a6 = %init : vector<8xf32>, %a7 = %init : vector<8xf32>) -> (f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
       %key_first = index.mul %kt, %c16 : index
       %logical = index.add %key_first, %st_key : index
-      %key_live = index.cmp ule, %logical, %last_position : index
-      // Four vector16 packets per thread cover all sixteen512-wide cache rows.
+      %key_below_end = index.cmp ule, %logical, %last_position : index
+      %key_retained = index.cmp uge, %logical, %key_begin : index
+      %key_live = scalar.andi %key_below_end, %key_retained : i1
+      // Four vector16 packets per thread cover sixteen H-wide cache rows.
       scf.for %part = [%c0 to %c4 step %c1] unroll {
-        %part8 = index.mul %part, %c8 : index
+        %segments = index.div %threads, %c16 : index
+        %part8 = index.mul %part, %segments : index
         %seg = index.add %part8, %st_seg : index
         %dim0 = index.mul %seg, %c16 : index
-        %dim = index.assume %dim0 [range(%dim0, 0, 496), multiple_of(%dim0, 16)] : index
+        %dim = index.assume %dim0 [range(%dim0, 0, 496), multiple_of(%dim0, 16), lt(%dim0, %H)] : index
         %kval, %vval = scf.if %key_live -> (vector<16xf16>, vector<16xf16>) {
           %physical = scf.if %paged -> (index) {
             %mapped = func.call @qwen38_kv_position(%capacity, %map, %mo, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
@@ -203,38 +237,38 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
           %row_bytes = index.scale %physical, %stride : index, offset -> offset
           %key_at = index.add %ko, %row_bytes : offset
           %value_at = index.add %vo, %row_bytes : offset
-          %kr = buffer.view %cache[%key_at] : buffer -> view<[%kh]x512xf16>
-          %vr = buffer.view %cache[%value_at] : buffer -> view<[%kh]x512xf16>
-          %key = vector.load %kr[%kv_head, %dim] : view<[%kh]x512xf16> -> vector<16xf16>
-          %value = vector.load %vr[%kv_head, %dim] : view<[%kh]x512xf16> -> vector<16xf16>
+          %kr = buffer.view %cache[%key_at] : buffer -> view<[%kh]x[%H]xf16>
+          %vr = buffer.view %cache[%value_at] : buffer -> view<[%kh]x[%H]xf16>
+          %key = vector.load %kr[%kv_head, %dim] : view<[%kh]x[%H]xf16> -> vector<16xf16>
+          %value = vector.load %vr[%kv_head, %dim] : view<[%kh]x[%H]xf16> -> vector<16xf16>
           scf.yield %key, %value : vector<16xf16>, vector<16xf16>
         } else {
           scf.yield %zero16h, %zero16h : vector<16xf16>, vector<16xf16>
         }
-        vector.store %kval, %ks[%st_key, %dim] : vector<16xf16>, view<16x520xf16>
+        vector.store %kval, %ks[%st_key, %dim] : vector<16xf16>, view<16x[%kstride]xf16>
         scf.for %j = [%c0 to %c16 step %c1] unroll {
           %v = vector.extract %vval[%j] : vector<16xf16> -> f16
           %vd0 = index.add %dim, %j : index
-          %vd = index.assume %vd0 [range(%vd0, 0, 511)] : index
-          view.store %v, %vs[%vd, %st_key] : f16, view<512x24xf16>
+          %vd = index.assume %vd0 [range(%vd0, 0, 511), lt(%vd0, %H)] : index
+          view.store %v, %vs[%vd, %st_key] : f16, view<[%H]x24xf16>
         }
       }
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-      %kf0 = vector.fragment.load<lhs> %ks[%c0, %dim0] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf0 = vector.fragment.load<lhs> %ks[%c0, %dim0] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s0 = vector.mma %kf0, %qf0, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf1 = vector.fragment.load<lhs> %ks[%c0, %dim1] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf1 = vector.fragment.load<lhs> %ks[%c0, %dim1] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s1 = vector.mma %kf1, %qf1, %s0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf2 = vector.fragment.load<lhs> %ks[%c0, %dim2] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf2 = vector.fragment.load<lhs> %ks[%c0, %dim2] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s2 = vector.mma %kf2, %qf2, %s1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf3 = vector.fragment.load<lhs> %ks[%c0, %dim3] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf3 = vector.fragment.load<lhs> %ks[%c0, %dim3] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s3 = vector.mma %kf3, %qf3, %s2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf4 = vector.fragment.load<lhs> %ks[%c0, %dim4] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf4 = vector.fragment.load<lhs> %ks[%c0, %dim4] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s4 = vector.mma %kf4, %qf4, %s3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf5 = vector.fragment.load<lhs> %ks[%c0, %dim5] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf5 = vector.fragment.load<lhs> %ks[%c0, %dim5] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s5 = vector.mma %kf5, %qf5, %s4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf6 = vector.fragment.load<lhs> %ks[%c0, %dim6] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf6 = vector.fragment.load<lhs> %ks[%c0, %dim6] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s6 = vector.mma %kf6, %qf6, %s5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf7 = vector.fragment.load<lhs> %ks[%c0, %dim7] shape [%c16, %c16] : view<16x520xf16> -> vector<16xf16>
+      %kf7 = vector.fragment.load<lhs> %ks[%c0, %dim7] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
       %s7 = vector.mma %kf7, %qf7, %s6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       vector.fragment.store<result> %s7, %ss[%my_score, %c0] shape [%c16, %c16] : vector<8xf32>, view<64x16xf32>
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
@@ -242,18 +276,27 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
       %sp0 = vector.fragment.load<result> %ss[%part0, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>
       %part1 = index.constant 16 : index
       %sp1 = vector.fragment.load<result> %ss[%part1, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>
-      %part2 = index.constant 32 : index
-      %sp2 = vector.fragment.load<result> %ss[%part2, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>
-      %part3 = index.constant 48 : index
-      %sp3 = vector.fragment.load<result> %ss[%part3, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>
-      %s01 = vector.addf %sp0, %sp1 : vector<8xf32>
-      %s012 = vector.addf %s01, %sp2 : vector<8xf32>
-      %score = vector.addf %s012, %sp3 : vector<8xf32>
+      %four_parts = index.cmp eq, %H, %c512 : index
+      %score = scf.if %four_parts -> (vector<8xf32>) {
+        %part2 = index.constant 32 : index
+        %sp2 = vector.fragment.load<result> %ss[%part2, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>
+        %part3 = index.constant 48 : index
+        %sp3 = vector.fragment.load<result> %ss[%part3, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>
+        %s01 = vector.addf %sp0, %sp1 : vector<8xf32>
+        %s012 = vector.addf %s01, %sp2 : vector<8xf32>
+        %score4 = vector.addf %s012, %sp3 : vector<8xf32>
+        scf.yield %score4 : vector<8xf32>
+      } else {
+        %score2 = vector.addf %sp0, %sp1 : vector<8xf32>
+        scf.yield %score2 : vector<8xf32>
+      }
       %key_first32 = index.cast %key_first : index to i32
       %keys0 = vector.splat %key_first32 : vector<8xi32>
       %key_positions = vector.addi %keys0, %offsets : vector<8xi32>
       %causal = vector.cmpi sle, %key_positions, %positions : vector<8xi32> -> vector<8xi1>
-      %allowed = vector.andi %causal, %query_valid : vector<8xi1>
+      %retained = vector.cmpi sge, %key_positions, %row_begins : vector<8xi32> -> vector<8xi1>
+      %visible = vector.andi %causal, %retained : vector<8xi1>
+      %allowed = vector.andi %visible, %query_valid : vector<8xi1>
       %masked = vector.select %allowed, %score, %neg8 : vector<8xf32>
       %local_max = vector.reduce<maxnumf> %masked, %neg : vector<8xf32>, f32
       %other_max, %unused_max = kernel.subgroup.shuffle<xor> %local_max, %exchange, %width : f32, i32, i32
@@ -302,28 +345,28 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
       %pf = vector.fragment<rhs> %prob_half shape [%c16, %c16] : vector<16xf16>
       %alpha_v = vector.splat %alpha : vector<8xf32>
       %scaled_a0 = vector.mulf %a0, %alpha_v : vector<8xf32>
-      %vf0 = vector.fragment.load<lhs> %vs[%dim0, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf0 = vector.fragment.load<lhs> %vs[%dim0, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a0 = vector.mma %vf0, %pf, %scaled_a0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       %scaled_a1 = vector.mulf %a1, %alpha_v : vector<8xf32>
-      %vf1 = vector.fragment.load<lhs> %vs[%dim1, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf1 = vector.fragment.load<lhs> %vs[%dim1, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a1 = vector.mma %vf1, %pf, %scaled_a1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       %scaled_a2 = vector.mulf %a2, %alpha_v : vector<8xf32>
-      %vf2 = vector.fragment.load<lhs> %vs[%dim2, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf2 = vector.fragment.load<lhs> %vs[%dim2, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a2 = vector.mma %vf2, %pf, %scaled_a2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       %scaled_a3 = vector.mulf %a3, %alpha_v : vector<8xf32>
-      %vf3 = vector.fragment.load<lhs> %vs[%dim3, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf3 = vector.fragment.load<lhs> %vs[%dim3, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a3 = vector.mma %vf3, %pf, %scaled_a3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       %scaled_a4 = vector.mulf %a4, %alpha_v : vector<8xf32>
-      %vf4 = vector.fragment.load<lhs> %vs[%dim4, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf4 = vector.fragment.load<lhs> %vs[%dim4, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a4 = vector.mma %vf4, %pf, %scaled_a4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       %scaled_a5 = vector.mulf %a5, %alpha_v : vector<8xf32>
-      %vf5 = vector.fragment.load<lhs> %vs[%dim5, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf5 = vector.fragment.load<lhs> %vs[%dim5, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a5 = vector.mma %vf5, %pf, %scaled_a5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       %scaled_a6 = vector.mulf %a6, %alpha_v : vector<8xf32>
-      %vf6 = vector.fragment.load<lhs> %vs[%dim6, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf6 = vector.fragment.load<lhs> %vs[%dim6, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a6 = vector.mma %vf6, %pf, %scaled_a6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       %scaled_a7 = vector.mulf %a7, %alpha_v : vector<8xf32>
-      %vf7 = vector.fragment.load<lhs> %vs[%dim7, %c0] shape [%c16, %c16] : view<512x24xf16> -> vector<16xf16>
+      %vf7 = vector.fragment.load<lhs> %vs[%dim7, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
       %new_a7 = vector.mma %vf7, %pf, %scaled_a7 : vector<16xf16>, vector<16xf16>, vector<8xf32>
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       scf.yield %new_m, %new_l, %new_a0, %new_a1, %new_a2, %new_a3, %new_a4, %new_a5, %new_a6, %new_a7 : f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
@@ -424,6 +467,20 @@ func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: ind
   func.return
 }
 
+func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %H = index.constant 512 : index
+  %global_window = index.constant 0 : index
+  func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %global_window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  func.return
+}
+
+func.def inline @llm.platform.attention.h256_tiled_body(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %H = index.constant 256 : index
+  %local_window = index.assume %window [range(%window, 512, 1024), multiple_of(%window, 512)] : index
+  func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %local_window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  func.return
+}
+
 kernel.def target(@llm.platform.attention.h512_prefill.wave32) @llm.attention.attend_padded_h512_tiled(%C0: index, %heads0: index) {
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
   %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
@@ -456,6 +513,42 @@ kernel.def target(@llm.platform.attention.h512_prefill.wave32) @llm.attention.at
   %bulk = scalar.cmpi sgt, %count, %sixteen : i32
   scf.if %bulk {
     func.call @llm.platform.attention.h512_tiled_body(%C0, %heads0, %kh0, %capacity0, %window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.attend_padded_h256_tiled(%C0: index, %heads0: index) {
+  %C = index.assume %C0 [range(%C0, 17, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %c1 = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %c64 = index.constant 64 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %heads, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  func.call @llm.platform.attention.h256_tiled_body(%C0, %heads0, %kh0, %capacity0, %window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.attend_padded_h256_bulk(%C0: index, %heads0: index) {
+  %C = index.assume %C0 [range(%C0, 17, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %c1 = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %c64 = index.constant 64 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %heads, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %descriptor = buffer.view %control[%co] : buffer -> view<5xi32>
+  %count = view.load %descriptor[0] : view<5xi32> -> i32
+  %sixteen = scalar.constant 16 : i32
+  %bulk = scalar.cmpi sgt, %count, %sixteen : i32
+  scf.if %bulk {
+    func.call @llm.platform.attention.h256_tiled_body(%C0, %heads0, %kh0, %capacity0, %window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.return
 }
