@@ -37,6 +37,7 @@ loom_merge(
     name = "execution",
     srcs = [
         "//lib/architectures/qwen35:control_core.loom",
+        "//lib/serving:ordinary_plan.loom",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
     ],
 )

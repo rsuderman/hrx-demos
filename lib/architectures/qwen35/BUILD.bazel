@@ -135,6 +135,7 @@ loom_merge(
     name = "execution",
     srcs = [
         "control_core.loom",
+        "//lib/serving:ordinary_plan.loom",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
     ],
 )

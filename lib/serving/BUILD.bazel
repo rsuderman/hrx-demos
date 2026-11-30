@@ -15,6 +15,7 @@ exports_files([
     "request_check.loom",
     "control_interface.loom",
     "ordinary_control.loom",
+    "ordinary_plan.loom",
     "ordinary_prepare.loom",
 ])
 
