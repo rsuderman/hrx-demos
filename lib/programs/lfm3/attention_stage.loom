@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
+template.decl @llm.attention.f32_workspace(%rows: index, %qwidth: index, %kv: index, %word: offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)
+
 template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
 
 template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
@@ -20,24 +22,7 @@ template.def<@llm.attention.h128.workspace> @llm_attention_h128_workspace(%layer
   %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
   %factors = command.parameter %parameters, "rope_freqs.weight" : view<64xf32>
   %gate_weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<[%gb]xi8>
-  %q_elements = index.mul %rows, %qwidth : index
-  %q_bytes = index.scale %q_elements, %word : index, offset -> offset
-  %q = buffer.alloca<global> align(256) %q_bytes : buffer
-  %k_elements = index.mul %rows, %kv : index
-  %k_bytes = index.scale %k_elements, %word : index, offset -> offset
-  %k = buffer.alloca<global> align(256) %k_bytes : buffer
-  %v_elements = index.mul %rows, %kv : index
-  %v_bytes = index.scale %v_elements, %word : index, offset -> offset
-  %v = buffer.alloca<global> align(256) %v_bytes : buffer
-  %query_elements = index.mul %rows, %qwidth : index
-  %query_bytes = index.scale %query_elements, %word : index, offset -> offset
-  %query = buffer.alloca<global> align(256) %query_bytes : buffer
-  %key_elements = index.mul %rows, %kv : index
-  %key_bytes = index.scale %key_elements, %word : index, offset -> offset
-  %key = buffer.alloca<global> align(256) %key_bytes : buffer
-  %attended_elements = index.mul %rows, %qwidth : index
-  %attended_bytes = index.scale %attended_elements, %word : index, offset -> offset
-  %attended = buffer.alloca<global> align(256) %attended_bytes : buffer
+  %q, %k, %v, %query, %key, %attended = template.apply<@llm.attention.f32_workspace>(%rows, %qwidth, %kv, %word) : (index, index, index, offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)
   template.return %qw, %kw, %vw, %ow, %qnorm, %knorm, %factors, %gate_weight, %q, %k, %v, %query, %key, %attended : view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, view<[%head]xf32>, view<[%head]xf32>, view<64xf32>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer, buffer
 }
 

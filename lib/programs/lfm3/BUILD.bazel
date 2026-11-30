@@ -26,5 +26,6 @@ filegroup(
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/output:last_greedy.loom",
         "//lib/programs/projection:packed_sources",
+        "//lib/programs/decoder:attention_workspace.loom",
     ],
 )
