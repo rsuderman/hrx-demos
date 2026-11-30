@@ -371,16 +371,9 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack_g64_x128
 
 // One writer per original assignment/channel. Invalid or inactive slots are
 // explicitly overwritten; IDs and maps remain immutable during scatter.
-kernel.def @llm.experts.group64_scatter(%M: index, %G: index, %N: index, %T: index) {
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  %rounding = index.constant 255 : index
-  %assignments = index.mul %M, %T : index
-  %elements = index.mul %assignments, %N : index
-  %rounded = index.add %elements, %rounding : index
-  %groups = index.div %rounded, %threads : index
-  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
+template.decl @llm.experts.group64_scatter.body(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer)
+
+template.def<@llm.experts.group64_scatter.body> device @llm_group64_scatter_body(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
   %G = index.assume %G_arg [range(%G_arg, 64, 12160), multiple_of(%G_arg, 64)] : index
   %N = index.assume %N_arg [range(%N_arg, 704, 2880), multiple_of(%N_arg, 64)] : index
@@ -419,6 +412,20 @@ kernel.def @llm.experts.group64_scatter(%M: index, %G: index, %N: index, %T: ind
     }
     view.store %value, %out[%assignment, %channel] : f32, view<[%A]x[%N]xf32>
   }
+  template.return
+}
+
+kernel.def @llm.experts.group64_scatter(%M: index, %G: index, %N: index, %T: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %rounding = index.constant 255 : index
+  %assignments = index.mul %M, %T : index
+  %elements = index.mul %assignments, %N : index
+  %rounded = index.add %elements, %rounding : index
+  %groups = index.div %rounded, %threads : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
+  template.apply<@llm.experts.group64_scatter.body>(%M_arg, %G_arg, %N_arg, %T_arg, %count, %forward, %grouped, %output) : (index, index, index, index, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -546,43 +553,6 @@ kernel.def @llm.experts.group64_scatter_large(%M: index, %G: index, %N: index, %
   %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
   kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
-  %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
-  %G = index.assume %G_arg [range(%G_arg, 64, 12160), multiple_of(%G_arg, 64)] : index
-  %N = index.assume %N_arg [range(%N_arg, 704, 2880), multiple_of(%N_arg, 64)] : index
-  %T = index.assume %T_arg [range(%T_arg, 4, 8), multiple_of(%T_arg, 4)] : index
-  %threads = index.constant 256 : index
-  %group = kernel.workgroup.id<x> : index
-  %thread = kernel.workitem.id<x> : index
-  %linear = index.madd %group, %threads, %thread : index
-  %A = index.mul %M, %T : index
-  %elements = index.mul %A, %N : index
-  %inside = index.cmp ult, %linear, %elements : index
-  scf.if %inside {
-    %assignment0 = index.div %linear, %N : index
-    %assignment = index.assume %assignment0 [lt(%assignment0, %A)] : index
-    %channel = index.rem %linear, %N : index
-    %active = func.call @llm.experts.group_active_assignments_for(%M, %T, %count) : (index, index, buffer) -> (index)
-    %origin = index.constant 0 : offset
-    %map = buffer.view %forward[%origin] : buffer -> view<[%A]xi32>
-    %input = buffer.view %grouped[%origin] : buffer -> view<[%G]x[%N]xf32>
-    %out = buffer.view %output[%origin] : buffer -> view<[%A]x[%N]xf32>
-    %row32 = view.load %map[%assignment] : view<[%A]xi32> -> i32
-    %zero32 = scalar.constant 0 : i32
-    %nonnegative = scalar.cmpi sge, %row32, %zero32 : i32
-    %row = index.cast %row32 : i32 to index
-    %in_group = index.cmp ult, %row, %G : index
-    %in_active = index.cmp ult, %assignment, %active : index
-    %valid0 = scalar.andi %nonnegative, %in_group : i1
-    %valid = scalar.andi %valid0, %in_active : i1
-    %value = scf.if %valid -> (f32) {
-      %r = index.assume %row [lt(%row, %G)] : index
-      %v = view.load %input[%r, %channel] : view<[%G]x[%N]xf32> -> f32
-      scf.yield %v : f32
-    } else {
-      %zero = scalar.constant 0.0 : f32
-      scf.yield %zero : f32
-    }
-    view.store %value, %out[%assignment, %channel] : f32, view<[%A]x[%N]xf32>
-  }
+  template.apply<@llm.experts.group64_scatter.body>(%M_arg, %G_arg, %N_arg, %T_arg, %count, %forward, %grouped, %output) : (index, index, index, index, buffer, buffer, buffer, buffer)
   kernel.return
 }
