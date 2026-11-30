@@ -39,13 +39,8 @@ template.def<@ggml.q6k.sign_extend_dot4> device @ggml_q6k_sign_extend_dot4(%code
   template.return %signed : vector<4xi8>
 }
 
-// Decodes four adjacent values from one 32-value Q6_K group in F32. The F16 staging adapter below deliberately rounds only the result.
-// The group and packet coordinates match the contiguous K dimension
-// consumed by WMMA tiles, unlike the lane/part mapping used by the Q8_1 dot
-// contraction below.
-func.def public inline @ggml_q6k_block_lane_packets(%weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %lane: index) -> (vector<4xi8>, vector<4xi8>, f32, f32, f32, index, index, index) {
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
+// Prepare the wire fields and Q8 coordinates shared by both scalar policies.
+func.def public inline @ggml_q6k_prepare_lane(%weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %lane: index) -> (vector<1xi32>, vector<1xi32>, offset, i32, index, index, index, index, f32) {
   %c2 = index.constant 2 : index
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
@@ -54,11 +49,6 @@ func.def public inline @ggml_q6k_block_lane_packets(%weight: buffer, %weight_row
   %qh_byte_add = index.constant 128 : offset
   %scale_byte_add = index.constant 192 : offset
   %d_byte_add = index.constant 208 : offset
-  %c4_i32v = vector.splati 4 : vector<1xi32>
-  %c0_i32v = vector.splati 0 : vector<1xi32>
-  %nibble_mask = vector.splati 252645135 : vector<1xi32>
-  %high_mask = vector.splati 808464432 : vector<1xi32>
-  %c0_f32 = scalar.constant 0.0 : f32
   %bounded_lane = index.assume %lane [range(%lane, 0, 31)] : index
   %block_byte_add = index.scale %q6_block, %block_bytes : index, offset -> offset
   %block_byte_base = index.add %weight_row_byte_base, %block_byte_add : offset
@@ -67,7 +57,6 @@ func.def public inline @ggml_q6k_block_lane_packets(%weight: buffer, %weight_row
   %d_byte_base = index.add %block_byte_base, %d_byte_add : offset
   %ql_view = buffer.view %weight[%block_byte_base] : buffer -> view<32xi32>
   %qh_view = buffer.view %weight[%qh_byte_base] : buffer -> view<16xi32>
-  %scale_view = buffer.view %weight[%scale_byte_base] : buffer -> view<16xi8>
   %d_view = buffer.view %weight[%d_byte_base] : buffer -> view<1xf16>
   %lane_mod8 = index.rem %bounded_lane, %c8 : index
   %lane_mod16 = index.rem %bounded_lane, %c16 : index
@@ -88,41 +77,46 @@ func.def public inline @ggml_q6k_block_lane_packets(%weight: buffer, %weight_row
   %scale_lane0 = index.add %scale_high_base, %lane_div4_in_16 : index
   %d_f16 = view.load %d_view[0] : view<1xf16> -> f16
   %d = scalar.extf %d_f16 : f16 to f32
+  func.return %ql_word, %qh_word, %scale_byte_base, %qh_base_shift_i32, %q8_block_base, %q8_quadrant, %scale_lane0, %lane_mod8, %d : vector<1xi32>, vector<1xi32>, offset, i32, index, index, index, index, f32
+}
 
-  %bounded_part_p0 = index.constant 0 : index
-  %part_shift_index_p0 = index.mul %bounded_part_p0, %c4 : index
-  %part_shift_i32_p0 = index.cast %part_shift_index_p0 : index to i32
-  %part_shift_p0 = vector.splat %part_shift_i32_p0 : vector<1xi32>
-  %ql_shifted_p0 = vector.shrui %ql_word, %part_shift_p0 : vector<1xi32>
-  %ql_p0 = vector.andi %ql_shifted_p0, %nibble_mask : vector<1xi32>
-  %qh_shift_i32_p0 = scalar.addi %qh_base_shift_i32, %part_shift_i32_p0 : i32
-  %qh_shift_p0 = vector.splat %qh_shift_i32_p0 : vector<1xi32>
-  %qh_shifted_p0 = vector.shrui %qh_word, %qh_shift_p0 : vector<1xi32>
-  %qh_positioned_p0 = vector.shli %qh_shifted_p0, %c4_i32v : vector<1xi32>
-  %qh_p0 = vector.andi %qh_positioned_p0, %high_mask : vector<1xi32>
-  %code_p0 = vector.ori %ql_p0, %qh_p0 : vector<1xi32>
-  %signed_weight_p0 = template.apply<@ggml.q6k.sign_extend_dot4>(%code_p0) : (vector<1xi32>) -> (vector<4xi8>)
-  %q8_part_add_p0 = index.mul %bounded_part_p0, %c2 : index
+// Decode one of the two dot4 packets and return its bit shift.
+func.def public inline @ggml_q6k_decode_lane_part(%ql_word: vector<1xi32>, %qh_word: vector<1xi32>, %qh_base_shift_i32: i32, %part: index) -> (vector<4xi8>, index) {
+  %c4 = index.constant 4 : index
+  %c4_i32v = vector.splati 4 : vector<1xi32>
+  %nibble_mask = vector.splati 252645135 : vector<1xi32>
+  %high_mask = vector.splati 808464432 : vector<1xi32>
+  %part_shift_index = index.mul %part, %c4 : index
+  %part_shift_i32 = index.cast %part_shift_index : index to i32
+  %part_shift = vector.splat %part_shift_i32 : vector<1xi32>
+  %ql_shifted = vector.shrui %ql_word, %part_shift : vector<1xi32>
+  %ql = vector.andi %ql_shifted, %nibble_mask : vector<1xi32>
+  %qh_shift_i32 = scalar.addi %qh_base_shift_i32, %part_shift_i32 : i32
+  %qh_shift = vector.splat %qh_shift_i32 : vector<1xi32>
+  %qh_shifted = vector.shrui %qh_word, %qh_shift : vector<1xi32>
+  %qh_positioned = vector.shli %qh_shifted, %c4_i32v : vector<1xi32>
+  %qh = vector.andi %qh_positioned, %high_mask : vector<1xi32>
+  %code = vector.ori %ql, %qh : vector<1xi32>
+  %signed_weight = template.apply<@ggml.q6k.sign_extend_dot4>(%code) : (vector<1xi32>) -> (vector<4xi8>)
+  func.return %signed_weight, %part_shift_index : vector<4xi8>, index
+}
+
+// Keep the two-packet interface used by canonical scalar and gfx11 quad consumers.
+func.def public inline @ggml_q6k_block_lane_packets(%weight: buffer, %weight_row_byte_base: offset, %q6_block: index, %lane: index) -> (vector<4xi8>, vector<4xi8>, f32, f32, f32, index, index, index) {
+  %ql_word, %qh_word, %scale_byte_base, %qh_base_shift_i32, %q8_block_base, %q8_quadrant, %scale_lane0, %lane_mod8, %d = func.call @ggml_q6k_prepare_lane(%weight, %weight_row_byte_base, %q6_block, %lane) : (buffer, offset, index, index) -> (vector<1xi32>, vector<1xi32>, offset, i32, index, index, index, index, f32)
+  %scale_view = buffer.view %weight[%scale_byte_base] : buffer -> view<16xi8>
+  %c2 = index.constant 2 : index
+  %part_p0 = index.constant 0 : index
+  %signed_weight_p0, %part_shift_index_p0 = func.call @ggml_q6k_decode_lane_part(%ql_word, %qh_word, %qh_base_shift_i32, %part_p0) : (vector<1xi32>, vector<1xi32>, i32, index) -> (vector<4xi8>, index)
+  %q8_part_add_p0 = index.mul %part_p0, %c2 : index
   %q8_block_part_p0 = index.add %q8_block_base, %q8_part_add_p0 : index
   %q8_block_p0 = index.add %q8_block_part_p0, %q8_quadrant : index
   %scale_lane_p0 = index.add %scale_lane0, %part_shift_index_p0 : index
   %scale_i8_p0 = view.load %scale_view[%scale_lane_p0] : view<16xi8> -> i8
   %scale_p0 = scalar.sitofp %scale_i8_p0 : i8 to f32
-
-  %bounded_part_p1 = index.constant 1 : index
-  %part_shift_index_p1 = index.mul %bounded_part_p1, %c4 : index
-  %part_shift_i32_p1 = index.cast %part_shift_index_p1 : index to i32
-  %part_shift_p1 = vector.splat %part_shift_i32_p1 : vector<1xi32>
-  %ql_shifted_p1 = vector.shrui %ql_word, %part_shift_p1 : vector<1xi32>
-  %ql_p1 = vector.andi %ql_shifted_p1, %nibble_mask : vector<1xi32>
-  %qh_shift_i32_p1 = scalar.addi %qh_base_shift_i32, %part_shift_i32_p1 : i32
-  %qh_shift_p1 = vector.splat %qh_shift_i32_p1 : vector<1xi32>
-  %qh_shifted_p1 = vector.shrui %qh_word, %qh_shift_p1 : vector<1xi32>
-  %qh_positioned_p1 = vector.shli %qh_shifted_p1, %c4_i32v : vector<1xi32>
-  %qh_p1 = vector.andi %qh_positioned_p1, %high_mask : vector<1xi32>
-  %code_p1 = vector.ori %ql_p1, %qh_p1 : vector<1xi32>
-  %signed_weight_p1 = template.apply<@ggml.q6k.sign_extend_dot4>(%code_p1) : (vector<1xi32>) -> (vector<4xi8>)
-  %q8_part_add_p1 = index.mul %bounded_part_p1, %c2 : index
+  %part_p1 = index.constant 1 : index
+  %signed_weight_p1, %part_shift_index_p1 = func.call @ggml_q6k_decode_lane_part(%ql_word, %qh_word, %qh_base_shift_i32, %part_p1) : (vector<1xi32>, vector<1xi32>, i32, index) -> (vector<4xi8>, index)
+  %q8_part_add_p1 = index.mul %part_p1, %c2 : index
   %q8_block_part_p1 = index.add %q8_block_base, %q8_part_add_p1 : index
   %q8_block_p1 = index.add %q8_block_part_p1, %q8_quadrant : index
   %scale_lane_p1 = index.add %scale_lane0, %part_shift_index_p1 : index
