@@ -12,7 +12,7 @@ template.decl @ggml.qk.unsigned_q8_1_dot(%quantized_values: vector<16xi8>, %d_sc
 // Decodes the physical scale and minimum for one 32-value group. The caller
 // supplies the byte base of a Q4_K or Q5_K block, both of which place `d`,
 // `dmin`, and `scales[12]` at the same offsets.
-template.def<@ggml.qk.scale_min> device @ggml_qk_scale_min(%weight: buffer, %block_byte_base: offset, %group: index) -> (f32, f32) {
+func.def inline @ggml_qk_header(%weight: buffer, %block_byte_base: offset, %group: index) -> (f32, f32, i32, i32) {
   %c4 = index.constant 4 : index
   %scale_byte_add = index.constant 4 : offset
   %c4_i32 = scalar.constant 4 : i32
@@ -56,6 +56,12 @@ template.def<@ggml.qk.scale_min> device @ggml_qk_scale_min(%weight: buffer, %blo
     %minimum_value = scalar.ori %minimum_low4, %minimum_high2 : i32
     scf.yield %scale_value, %minimum_value : i32, i32
   }
+  func.return %d, %dmin, %scale, %minimum : f32, f32, i32, i32
+}
+
+// Applies the unsigned group factors for the canonical scalar path.
+template.def<@ggml.qk.scale_min> device @ggml_qk_scale_min(%weight: buffer, %block_byte_base: offset, %group: index) -> (f32, f32) {
+  %d, %dmin, %scale, %minimum = func.call @ggml_qk_header(%weight, %block_byte_base, %group) : (buffer, offset, index) -> (f32, f32, i32, i32)
   %scale_f32 = scalar.uitofp %scale : i32 to f32
   %minimum_f32 = scalar.uitofp %minimum : i32 to f32
   %d_scale = scalar.mulf %d, %scale_f32 : f32
