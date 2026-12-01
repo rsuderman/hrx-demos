@@ -152,13 +152,10 @@ kernel.def @minicpm3.scale(%rows0: index) {
   kernel.return
 }
 
-kernel.def @minicpm3.prepare_query(%rows0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %heads = index.constant 40 : index
-  %h = index.constant 128 : index
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
-} launch(%capacity: index, %step: f32, %control_origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer) {
+// Q carries positional channels in each projected head. K shares one positional row across heads.
+template.decl @minicpm3.prepare_qk(%stride: index, %input_width: index, %inline_positional: i1, %capacity: index, %step: f32, %control_origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer)
+
+template.def<@minicpm3.prepare_qk> device @minicpm3_prepare_qk(%stride: index, %input_width: index, %inline_positional: i1, %capacity: index, %step: f32, %control_origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer) {
   %rows0 = kernel.workgroup.count<y> : index
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %row0 = kernel.workgroup.id<y> : index
@@ -175,28 +172,34 @@ kernel.def @minicpm3.prepare_query(%rows0: index) {
   %logical = index.constant 96 : index
   %r = index.constant 32 : index
   %half = index.constant 16 : index
-  %stride = index.constant 96 : index
   %base = index.mul %head, %stride : index
   %outbase = index.mul %head, %h : index
   %outcol = index.add %outbase, %lane : index
   %out = buffer.view %output[%origin] : buffer -> view<[%rows]x5120xf32>
   scf.if %valid {
-    %in = buffer.view %input[%origin] : buffer -> view<[%rows]x3840xf32>
+    %in = buffer.view %input[%origin] : buffer -> view<[%rows]x[%input_width]xf32>
     %scratch_bytes = index.constant 128 : offset
     %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
     %staged = buffer.view %scratch[%origin] : buffer -> view<32xf32>
     %stages = index.cmp ult, %lane, %r : index
     scf.if %stages {
-      %pebase = index.add %base, %nonrot : index
-      %pe = index.add %pebase, %lane : index
-      %v = view.load %in[%row, %pe] : view<[%rows]x3840xf32> -> f32
+      %v = scf.if %inline_positional -> (f32) {
+        %pebase = index.add %base, %nonrot : index
+        %pe = index.add %pebase, %lane : index
+        %x = view.load %in[%row, %pe] : view<[%rows]x[%input_width]xf32> -> f32
+        scf.yield %x : f32
+      } else {
+        %pos = buffer.view %positional[%origin] : buffer -> view<[%rows]x32xf32>
+        %x = view.load %pos[%row, %lane] : view<[%rows]x32xf32> -> f32
+        scf.yield %x : f32
+      }
       view.store %v, %staged[%lane] : f32, view<32xf32>
     }
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     %plain = index.cmp ult, %lane, %nonrot : index
     %value = scf.if %plain -> (f32) {
       %i = index.add %base, %lane : index
-      %v = view.load %in[%row, %i] : view<[%rows]x3840xf32> -> f32
+      %v = view.load %in[%row, %i] : view<[%rows]x[%input_width]xf32> -> f32
       scf.yield %v : f32
     } else {
       %rotates = index.cmp ult, %lane, %logical : index
@@ -219,6 +222,20 @@ kernel.def @minicpm3.prepare_query(%rows0: index) {
   } else {
     view.store %zero, %out[%row, %outcol] : f32, view<[%rows]x5120xf32>
   }
+  template.return
+}
+
+kernel.def @minicpm3.prepare_query(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.constant 40 : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%capacity: index, %step: f32, %control_origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer) {
+  %stride = index.constant 96 : index
+  %input_width = index.constant 3840 : index
+  %inline_positional = scalar.constant true : i1
+  template.apply<@minicpm3.prepare_qk>(%stride, %input_width, %inline_positional, %capacity, %step, %control_origin, %epoch, %input, %positional, %factors, %output) : (index, index, i1, index, f32, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -229,64 +246,9 @@ kernel.def @minicpm3.prepare_key(%rows0: index) {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
 } launch(%capacity: index, %step: f32, %control_origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer) {
-  %rows0 = kernel.workgroup.count<y> : index
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %row0 = kernel.workgroup.id<y> : index
-  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
-  %head0 = kernel.workgroup.id<x> : index
-  %head = index.assume %head0 [range(%head0, 0, 39)] : index
-  %lane0 = kernel.workitem.id<x> : index
-  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
-  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
-  %zero = scalar.constant 0.0 : f32
-  %origin = index.constant 0 : offset
-  %h = index.constant 128 : index
-  %nonrot = index.constant 64 : index
-  %logical = index.constant 96 : index
-  %r = index.constant 32 : index
-  %half = index.constant 16 : index
   %stride = index.constant 128 : index
-  %base = index.mul %head, %stride : index
-  %outbase = index.mul %head, %h : index
-  %outcol = index.add %outbase, %lane : index
-  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x5120xf32>
-  scf.if %valid {
-    %in = buffer.view %input[%origin] : buffer -> view<[%rows]x5120xf32>
-    %scratch_bytes = index.constant 128 : offset
-    %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
-    %staged = buffer.view %scratch[%origin] : buffer -> view<32xf32>
-    %stages = index.cmp ult, %lane, %r : index
-    scf.if %stages {
-      %pos = buffer.view %positional[%origin] : buffer -> view<[%rows]x32xf32>
-      %v = view.load %pos[%row, %lane] : view<[%rows]x32xf32> -> f32
-      view.store %v, %staged[%lane] : f32, view<32xf32>
-    }
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %plain = index.cmp ult, %lane, %nonrot : index
-    %value = scf.if %plain -> (f32) {
-      %i = index.add %base, %lane : index
-      %v = view.load %in[%row, %i] : view<[%rows]x5120xf32> -> f32
-      scf.yield %v : f32
-    } else {
-      %rotates = index.cmp ult, %lane, %logical : index
-      %rotated = scf.if %rotates -> (f32) {
-        %local0 = index.sub %lane, %nonrot : index
-        %local = index.assume %local0 [range(%local0, 0, 31)] : index
-        %pair0 = index.rem %local, %half : index
-        %pair = index.assume %pair0 [range(%pair0, 0, 15)] : index
-        %divisors = buffer.view %factors[%origin] : buffer -> view<16xf32>
-        %factor = view.load %divisors[%pair] : view<16xf32> -> f32
-        %p32 = index.cast %position : index to i32
-        %v = template.apply<@llm.attention.rope_neox_factor_value>(%r, %half, %r, %step, %p32, %local, %factor, %scratch) : (index, index, index, f32, i32, index, f32, buffer) -> (f32)
-        scf.yield %v : f32
-      } else {
-        scf.yield %zero : f32
-      }
-      scf.yield %rotated : f32
-    }
-    view.store %value, %out[%row, %outcol] : f32, view<[%rows]x5120xf32>
-  } else {
-    view.store %zero, %out[%row, %outcol] : f32, view<[%rows]x5120xf32>
-  }
+  %input_width = index.constant 5120 : index
+  %inline_positional = scalar.constant false : i1
+  template.apply<@minicpm3.prepare_qk>(%stride, %input_width, %inline_positional, %capacity, %step, %control_origin, %epoch, %input, %positional, %factors, %output) : (index, index, i1, index, f32, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
