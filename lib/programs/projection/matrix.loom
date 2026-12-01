@@ -32,6 +32,28 @@ func.def public pure inline @llm.projection.matrix_output_rows(%capacity: index)
   func.return %rows : index
 }
 
+// Split Q/K/V/O bindings and the associated raw F32 projection rows.
+// Callers own the logical rows and any gate or output projection storage.
+template.decl @llm.projection.matrix_attention_inputs(%parameters: buffer, %layer: index, %rows: index, %qwidth: index, %kv: index, %word: offset, %qb: index, %kb: index, %vb: index, %ob: index) -> (index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer)
+
+template.def<@llm.projection.matrix_attention_inputs> @llm_projection_matrix_attention_inputs(%parameters: buffer, %layer: index, %rows: index, %qwidth: index, %kv: index, %word: offset, %qb: index, %kb: index, %vb: index, %ob: index) -> (index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer) where [range(%rows, 1, 512)] {
+  %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %qw = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%qb]xi8>
+  %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
+  %vw = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%vb]xi8>
+  %ow = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%ob]xi8>
+  %q_elements = index.mul %physical_rows, %qwidth : index
+  %q_bytes = index.scale %q_elements, %word : index, offset -> offset
+  %q = buffer.alloca<global> align(256) %q_bytes : buffer
+  %k_elements = index.mul %physical_rows, %kv : index
+  %k_bytes = index.scale %k_elements, %word : index, offset -> offset
+  %k = buffer.alloca<global> align(256) %k_bytes : buffer
+  %v_elements = index.mul %physical_rows, %kv : index
+  %v_bytes = index.scale %v_elements, %word : index, offset -> offset
+  %v = buffer.alloca<global> align(256) %v_bytes : buffer
+  template.return %physical_rows, %q_bytes, %qw, %kw, %vw, %ow, %q, %k, %v : index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer
+}
+
 template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
 
 template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
