@@ -11,6 +11,38 @@ func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %or
 
 func.decl @qwen38_kv_position(%logical: index, %map: buffer, %origin: offset, %position: index, %physical: index) -> (index)
 
+// Guard the query load before narrowing to the RHS half fragment.
+template.decl @llm.platform.attention.prepare_query_fragment(%C: index, %qwidth: index, %query: view<[%C]x[%qwidth]xf32>, %row: index, %head_col: index, %dim: index, %valid: i1, %zero16h: vector<16xf16>, %c16: index) -> (vector<16xf16>)
+
+template.def<@llm.platform.attention.prepare_query_fragment> device @llm_platform_attention_prepare_query_fragment(%C: index, %qwidth: index, %query: view<[%C]x[%qwidth]xf32>, %row: index, %head_col: index, %dim: index, %valid: i1, %zero16h: vector<16xf16>, %c16: index) -> (vector<16xf16>) {
+  %qcol = index.add %head_col, %dim : index
+  %qh = scf.if %valid -> (vector<16xf16>) {
+    %qraw = vector.load %query[%row, %qcol] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
+    %qhalf = vector.fptrunc %qraw : vector<16xf32> to vector<16xf16>
+    scf.yield %qhalf : vector<16xf16>
+  } else {
+    scf.yield %zero16h : vector<16xf16>
+  }
+  %qf = vector.fragment<rhs> %qh shape [%c16, %c16] : vector<16xf16>
+  template.return %qf : vector<16xf16>
+}
+
+// Store one fragment within the caller's admitted logical row.
+template.decl @llm.platform.attention.store_normalized_fragment(%C: index, %qwidth: index, %out: view<[%C]x[%qwidth]xf32>, %row: index, %out_base: index, %dim: index, %valid: i1, %acc: vector<8xf32>, %inverse: vector<8xf32>, %zero8: vector<8xf32>, %c0: index, %c8: index, %c1: index, %c2: index)
+
+template.def<@llm.platform.attention.store_normalized_fragment> device @llm_platform_attention_store_normalized_fragment(%C: index, %qwidth: index, %out: view<[%C]x[%qwidth]xf32>, %row: index, %out_base: index, %dim: index, %valid: i1, %acc: vector<8xf32>, %inverse: vector<8xf32>, %zero8: vector<8xf32>, %c0: index, %c8: index, %c1: index, %c2: index) {
+  %normalized = vector.mulf %acc, %inverse : vector<8xf32>
+  %result = scf.select %valid, %normalized, %zero8 : vector<8xf32>
+  scf.for %j = [%c0 to %c8 step %c1] unroll {
+    %x = vector.extract %result[%j] : vector<8xf32> -> f32
+    %twice = index.mul %j, %c2 : index
+    %local = index.add %dim, %twice : index
+    %column = index.add %out_base, %local : index
+    view.store %x, %out[%row, %column] : f32, view<[%C]x[%qwidth]xf32>
+  }
+  template.return
+}
+
 func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
   %four = index.constant 4 : index
@@ -118,92 +150,28 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
     %my_score = index.mul %wave, %c16 : index
     %d0 = index.constant 0 : index
     %dim0 = index.add %dim_base, %d0 : index
-    %qcol0 = index.add %head_col, %dim0 : index
-    %qh0 = scf.if %valid -> (vector<16xf16>) {
-      %qraw0 = vector.load %query_view[%row, %qcol0] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf0 = vector.fptrunc %qraw0 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf0 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf0 = vector.fragment<rhs> %qh0 shape [%c16, %c16] : vector<16xf16>
+    %qf0 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim0, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %d1 = index.constant 16 : index
     %dim1 = index.add %dim_base, %d1 : index
-    %qcol1 = index.add %head_col, %dim1 : index
-    %qh1 = scf.if %valid -> (vector<16xf16>) {
-      %qraw1 = vector.load %query_view[%row, %qcol1] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf1 = vector.fptrunc %qraw1 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf1 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf1 = vector.fragment<rhs> %qh1 shape [%c16, %c16] : vector<16xf16>
+    %qf1 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim1, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %d2 = index.constant 32 : index
     %dim2 = index.add %dim_base, %d2 : index
-    %qcol2 = index.add %head_col, %dim2 : index
-    %qh2 = scf.if %valid -> (vector<16xf16>) {
-      %qraw2 = vector.load %query_view[%row, %qcol2] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf2 = vector.fptrunc %qraw2 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf2 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf2 = vector.fragment<rhs> %qh2 shape [%c16, %c16] : vector<16xf16>
+    %qf2 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim2, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %d3 = index.constant 48 : index
     %dim3 = index.add %dim_base, %d3 : index
-    %qcol3 = index.add %head_col, %dim3 : index
-    %qh3 = scf.if %valid -> (vector<16xf16>) {
-      %qraw3 = vector.load %query_view[%row, %qcol3] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf3 = vector.fptrunc %qraw3 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf3 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf3 = vector.fragment<rhs> %qh3 shape [%c16, %c16] : vector<16xf16>
+    %qf3 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim3, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %d4 = index.constant 64 : index
     %dim4 = index.add %dim_base, %d4 : index
-    %qcol4 = index.add %head_col, %dim4 : index
-    %qh4 = scf.if %valid -> (vector<16xf16>) {
-      %qraw4 = vector.load %query_view[%row, %qcol4] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf4 = vector.fptrunc %qraw4 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf4 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf4 = vector.fragment<rhs> %qh4 shape [%c16, %c16] : vector<16xf16>
+    %qf4 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim4, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %d5 = index.constant 80 : index
     %dim5 = index.add %dim_base, %d5 : index
-    %qcol5 = index.add %head_col, %dim5 : index
-    %qh5 = scf.if %valid -> (vector<16xf16>) {
-      %qraw5 = vector.load %query_view[%row, %qcol5] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf5 = vector.fptrunc %qraw5 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf5 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf5 = vector.fragment<rhs> %qh5 shape [%c16, %c16] : vector<16xf16>
+    %qf5 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim5, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %d6 = index.constant 96 : index
     %dim6 = index.add %dim_base, %d6 : index
-    %qcol6 = index.add %head_col, %dim6 : index
-    %qh6 = scf.if %valid -> (vector<16xf16>) {
-      %qraw6 = vector.load %query_view[%row, %qcol6] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf6 = vector.fptrunc %qraw6 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf6 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf6 = vector.fragment<rhs> %qh6 shape [%c16, %c16] : vector<16xf16>
+    %qf6 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim6, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %d7 = index.constant 112 : index
     %dim7 = index.add %dim_base, %d7 : index
-    %qcol7 = index.add %head_col, %dim7 : index
-    %qh7 = scf.if %valid -> (vector<16xf16>) {
-      %qraw7 = vector.load %query_view[%row, %qcol7] : view<[%C]x[%qwidth]xf32> -> vector<16xf32>
-      %qhalf7 = vector.fptrunc %qraw7 : vector<16xf32> to vector<16xf16>
-      scf.yield %qhalf7 : vector<16xf16>
-    } else {
-      scf.yield %zero16h : vector<16xf16>
-    }
-    %qf7 = vector.fragment<rhs> %qh7 shape [%c16, %c16] : vector<16xf16>
+    %qf7 = template.apply<@llm.platform.attention.prepare_query_fragment>(%C, %qwidth, %query_view, %row, %head_col, %dim7, %valid, %zero16h, %c16) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<16xf16>, index) -> (vector<16xf16>)
     %exchange = scalar.constant 16 : i32
     %width = scalar.constant 32 : i32
     %step2 = scalar.constant 2 : i32
@@ -378,78 +346,14 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
       %inverse_v = vector.splat %inverse : vector<8xf32>
       %out_base0 = index.add %head_col, %dim_base : index
       %out_base = index.add %out_base0, %half : index
-      %normalized0 = vector.mulf %final_a0, %inverse_v : vector<8xf32>
-      %result0 = scf.select %valid, %normalized0, %zero8 : vector<8xf32>
-      scf.for %j0 = [%c0 to %c8 step %c1] unroll {
-        %x0 = vector.extract %result0[%j0] : vector<8xf32> -> f32
-        %twice0 = index.mul %j0, %c2 : index
-        %local0 = index.add %d0, %twice0 : index
-        %column0 = index.add %out_base, %local0 : index
-        view.store %x0, %out[%row, %column0] : f32, view<[%C]x[%qwidth]xf32>
-      }
-      %normalized1 = vector.mulf %final_a1, %inverse_v : vector<8xf32>
-      %result1 = scf.select %valid, %normalized1, %zero8 : vector<8xf32>
-      scf.for %j1 = [%c0 to %c8 step %c1] unroll {
-        %x1 = vector.extract %result1[%j1] : vector<8xf32> -> f32
-        %twice1 = index.mul %j1, %c2 : index
-        %local1 = index.add %d1, %twice1 : index
-        %column1 = index.add %out_base, %local1 : index
-        view.store %x1, %out[%row, %column1] : f32, view<[%C]x[%qwidth]xf32>
-      }
-      %normalized2 = vector.mulf %final_a2, %inverse_v : vector<8xf32>
-      %result2 = scf.select %valid, %normalized2, %zero8 : vector<8xf32>
-      scf.for %j2 = [%c0 to %c8 step %c1] unroll {
-        %x2 = vector.extract %result2[%j2] : vector<8xf32> -> f32
-        %twice2 = index.mul %j2, %c2 : index
-        %local2 = index.add %d2, %twice2 : index
-        %column2 = index.add %out_base, %local2 : index
-        view.store %x2, %out[%row, %column2] : f32, view<[%C]x[%qwidth]xf32>
-      }
-      %normalized3 = vector.mulf %final_a3, %inverse_v : vector<8xf32>
-      %result3 = scf.select %valid, %normalized3, %zero8 : vector<8xf32>
-      scf.for %j3 = [%c0 to %c8 step %c1] unroll {
-        %x3 = vector.extract %result3[%j3] : vector<8xf32> -> f32
-        %twice3 = index.mul %j3, %c2 : index
-        %local3 = index.add %d3, %twice3 : index
-        %column3 = index.add %out_base, %local3 : index
-        view.store %x3, %out[%row, %column3] : f32, view<[%C]x[%qwidth]xf32>
-      }
-      %normalized4 = vector.mulf %final_a4, %inverse_v : vector<8xf32>
-      %result4 = scf.select %valid, %normalized4, %zero8 : vector<8xf32>
-      scf.for %j4 = [%c0 to %c8 step %c1] unroll {
-        %x4 = vector.extract %result4[%j4] : vector<8xf32> -> f32
-        %twice4 = index.mul %j4, %c2 : index
-        %local4 = index.add %d4, %twice4 : index
-        %column4 = index.add %out_base, %local4 : index
-        view.store %x4, %out[%row, %column4] : f32, view<[%C]x[%qwidth]xf32>
-      }
-      %normalized5 = vector.mulf %final_a5, %inverse_v : vector<8xf32>
-      %result5 = scf.select %valid, %normalized5, %zero8 : vector<8xf32>
-      scf.for %j5 = [%c0 to %c8 step %c1] unroll {
-        %x5 = vector.extract %result5[%j5] : vector<8xf32> -> f32
-        %twice5 = index.mul %j5, %c2 : index
-        %local5 = index.add %d5, %twice5 : index
-        %column5 = index.add %out_base, %local5 : index
-        view.store %x5, %out[%row, %column5] : f32, view<[%C]x[%qwidth]xf32>
-      }
-      %normalized6 = vector.mulf %final_a6, %inverse_v : vector<8xf32>
-      %result6 = scf.select %valid, %normalized6, %zero8 : vector<8xf32>
-      scf.for %j6 = [%c0 to %c8 step %c1] unroll {
-        %x6 = vector.extract %result6[%j6] : vector<8xf32> -> f32
-        %twice6 = index.mul %j6, %c2 : index
-        %local6 = index.add %d6, %twice6 : index
-        %column6 = index.add %out_base, %local6 : index
-        view.store %x6, %out[%row, %column6] : f32, view<[%C]x[%qwidth]xf32>
-      }
-      %normalized7 = vector.mulf %final_a7, %inverse_v : vector<8xf32>
-      %result7 = scf.select %valid, %normalized7, %zero8 : vector<8xf32>
-      scf.for %j7 = [%c0 to %c8 step %c1] unroll {
-        %x7 = vector.extract %result7[%j7] : vector<8xf32> -> f32
-        %twice7 = index.mul %j7, %c2 : index
-        %local7 = index.add %d7, %twice7 : index
-        %column7 = index.add %out_base, %local7 : index
-        view.store %x7, %out[%row, %column7] : f32, view<[%C]x[%qwidth]xf32>
-      }
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d0, %valid, %final_a0, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d1, %valid, %final_a1, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d2, %valid, %final_a2, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d3, %valid, %final_a3, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d4, %valid, %final_a4, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d5, %valid, %final_a5, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d6, %valid, %final_a6, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d7, %valid, %final_a7, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
     }
   } else {
     // Uniform empty/invalid tile: zero all logical rows without touching Q/K/V.
