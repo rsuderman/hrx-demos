@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // H128 ABI/window selection only; shared row_window_f32 owns attention math.
+template.decl @llm.decoder.attention_launch_h128(%layer0: index, %layers: index, %pool_capacity: index, %kv_heads0: index) -> (index, index, index, index, index, index, index, index, index)
+
 template.decl @llm.attention.cache_row_offsets(%position0: index, %capacity: index, %pool: index, %kheads: index, %h: index, %layer: index, %cache_base: offset, %qwidth: index, %row: index) -> (index, offset, offset, offset, i32)
 
 func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
@@ -16,20 +18,7 @@ kernel.def @mellum.attention_rows_h128(%rows0: index, %query_heads0: index, %kv_
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
 } launch(%kv_heads0: index, %layer0: index, %layers: index, %logical_capacity: index, %pool_capacity: index, %attention_scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
-  %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layers)] : index
-  %pool = index.assume %pool_capacity [range(%pool_capacity, 0, 4194304), multiple_of(%pool_capacity, 64)] : index
-  %qheads0 = kernel.workgroup.count<x> : index
-  %qheads = index.assume %qheads0 [range(%qheads0, 1, 128)] : index
-  %rows0 = kernel.workgroup.count<y> : index
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %h = index.constant 128 : index
-  %kheads = index.assume %kv_heads0 [range(%kv_heads0, 1, 128)] : index
-  %head0 = kernel.workgroup.id<x> : index
-  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %qheads)] : index
-  %row0 = kernel.workgroup.id<y> : index
-  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
-  %lane0 = kernel.workitem.id<x> : index
-  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %layer, %pool, %qheads, %rows, %h, %kheads, %head, %row, %lane = template.apply<@llm.decoder.attention_launch_h128>(%layer0, %layers, %pool_capacity, %kv_heads0) : (index, index, index, index) -> (index, index, index, index, index, index, index, index, index)
   %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 262144)] : index
   %valid, %position0 = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %qwidth = index.mul %qheads, %h : index
