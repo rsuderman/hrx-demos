@@ -1,3 +1,7 @@
+func.decl pure @llm.projection.retained_qk_tag(%tag: index) -> (i1)
+
+func.decl pure @llm.projection.matched_qk_pair(%gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index) -> (i1)
+
 func.decl pure @llm.projection.bulk_shape(%rows: index, %width: index, %columns: index, %tag: index) -> (i1)
 
 // Copyright 2026 AMD ROCm Software
@@ -97,15 +101,8 @@ template.def<@loomify.ffn> @loomify_ffn_independent(%hidden: index, %ffn: index,
   scf.if %decode {
     template.apply<@loomify.ffn.decode_rows>(%rows) : (index)
   }
-  %same_tag = index.cmp eq, %gate_tag, %up_tag : index
-  %same_bytes = index.cmp eq, %gate_bytes, %up_bytes : index
-  %same = scalar.andi %same_tag, %same_bytes : i1
-  %gate_low = index.cmp uge, %gate_tag, %q4 : index
-  %gate_high = index.cmp ule, %gate_tag, %q6 : index
-  %old_gate = scalar.andi %gate_low, %gate_high : i1
-  %down_low = index.cmp uge, %down_tag, %q4 : index
-  %down_high = index.cmp ule, %down_tag, %q6 : index
-  %old_down = scalar.andi %down_low, %down_high : i1
+  %matched_pair = func.call pure @llm.projection.matched_qk_pair(%gate_tag, %up_tag, %gate_bytes, %up_bytes) : (index, index, index, index) -> (i1)
+  %old_down = func.call pure @llm.projection.retained_qk_tag(%down_tag) : (index) -> (i1)
   %canonical = index.cmp eq, %profile, %one : index
   %gate_q4 = index.cmp eq, %gate_tag, %q4 : index
   %down_q4 = index.cmp eq, %down_tag, %q4 : index
@@ -113,8 +110,7 @@ template.def<@loomify.ffn> @loomify_ffn_independent(%hidden: index, %ffn: index,
   %compatible_down = scalar.ori %down_q4, %down_q6 : i1
   %compatible = scalar.andi %gate_q4, %compatible_down : i1
   %old_profile = scalar.ori %canonical, %compatible : i1
-  %old_tags = scalar.andi %old_gate, %old_down : i1
-  %old_pair = scalar.andi %same, %old_tags : i1
+  %old_pair = scalar.andi %matched_pair, %old_down : i1
   %old_retained = scalar.andi %old_pair, %old_profile : i1
   %gate_bulk = func.call pure @llm.projection.bulk_shape(%rows, %hidden, %ffn, %gate_tag) : (index, index, index, index) -> (i1)
   %up_bulk = func.call pure @llm.projection.bulk_shape(%rows, %hidden, %ffn, %up_tag) : (index, index, index, index) -> (i1)

@@ -1,7 +1,14 @@
 template.decl @loomify.ffn.admit(%hidden: index, %ffn: index, %profile: index)
 
 // Bulk-prefill adapters keep Qwen normalization and residual commands intact.
-func.decl pure @llm.projection.matrix_is_small(%capacity: index) -> (i1)
+// Only model-state admission remains here; scheduling belongs to projection.
+func.decl pure @llm.projection.matrix_prefill_eligible(%capacity: index, %tag: index) -> (i1)
+
+func.decl pure @llm.projection.gated_prefill_eligible(%arithmetic: index, %capacity: index, %width: index, %columns: index, %gate_tag: index, %up_tag: index) -> (i1)
+
+func.decl pure @llm.projection.retained_qk_tag(%tag: index) -> (i1)
+
+func.decl pure @llm.projection.matched_qk_pair(%gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index) -> (i1)
 
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
 
@@ -11,21 +18,13 @@ func.decl pure @llm.projection.gated_dense_eligible(%arithmetic: index, %capacit
 
 template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-template.decl @llm.projection.q5k_matrix(%capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
-
-kernel.decl @llm.projection.active_swiglu(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
-
-func.def pure inline @loomify.qwen.ffn_matrix_prefill(%rows: index, %depth: index, %spans: index) -> (i1) {
+func.def pure inline @loomify.qwen.ffn_contiguous_input(%depth: index, %spans: index) -> (i1) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %small = func.call pure @llm.projection.matrix_is_small(%rows) : (index) -> (i1)
-  %yes = scalar.constant true : i1
-  %bulk = scalar.xori %small, %yes : i1
   %ordinary = index.cmp eq, %depth, %zero : index
   %single = index.cmp eq, %spans, %one : index
   %path = scalar.andi %ordinary, %single : i1
-  %eligible = scalar.andi %bulk, %path : i1
-  func.return %eligible : i1
+  func.return %path : i1
 }
 
 template.decl @llm.ffn.swiglu_packed(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %ffn_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %activated: buffer)
@@ -123,18 +122,10 @@ command.def public @qwen38_ffn_gate_up_prefill(%token_count: index, %schedule_to
   %mmvq_compat = scalar.constant false : i1
   %projection_row_origin = index.constant 0 : index
   %projection_count_origin = index.constant 0 : offset
-  %same_tag = index.cmp eq, %gate_tag, %up_tag : index
-  %same_bytes = index.cmp eq, %shape_ffn_gate_weight_bytes, %up_bytes : index
-  %same = scalar.andi %same_tag, %same_bytes : i1
-  %q4_tag = index.constant 12 : index
-  %q6_tag = index.constant 14 : index
-  %old_low = index.cmp uge, %gate_tag, %q4_tag : index
-  %old_high = index.cmp ule, %gate_tag, %q6_tag : index
-  %old_tag = scalar.andi %old_low, %old_high : i1
-  %retained = scalar.andi %same, %old_tag : i1
-  %matrix_path = func.call pure @loomify.qwen.ffn_matrix_prefill(%token_count, %verification_depth, %span_capacity) : (index, index, index) -> (i1)
+  %retained = func.call pure @llm.projection.matched_qk_pair(%gate_tag, %up_tag, %shape_ffn_gate_weight_bytes, %up_bytes) : (index, index, index, index) -> (i1)
+  %matrix_path = func.call pure @loomify.qwen.ffn_contiguous_input(%verification_depth, %span_capacity) : (index, index) -> (i1)
   %arithmetic = index.constant 1 : index
-  %format = func.call pure @llm.projection.gated_dense_eligible(%arithmetic, %token_count, %hidden_size, %lookup_ffn, %gate_tag, %up_tag) : (index, index, index, index, index, index) -> (i1)
+  %format = func.call pure @llm.projection.gated_prefill_eligible(%arithmetic, %token_count, %hidden_size, %lookup_ffn, %gate_tag, %up_tag) : (index, index, index, index, index, index) -> (i1)
   %permitted = scalar.andi %format, %use_generic_quantized_projections : i1
   %matrix = scalar.andi %matrix_path, %permitted : i1
   scf.if %matrix {
@@ -173,7 +164,7 @@ config.decl @qwen.model.hidden_q8_capacity_bytes : index
 
 config.decl @qwen.model.hidden_q8_depth4_bytes : index
 
-// Tensor names and per-layer encoding policy stay in the model adapter.
+// Tensor names and per-layer weight facts stay in the model adapter.
 command.def public @qwen38_ffn_down_decode(%layer: index) launch(%parameters: buffer, %swiglu: buffer, %residual: buffer) where [range(%layer, 0, 63)] {
   %projection_implementation = config.get @qwen.model.projection_implementation : index
   %recipe_zero = index.constant 0 : index
@@ -191,9 +182,7 @@ command.def public @qwen38_ffn_down_decode(%layer: index) launch(%parameters: bu
   %ffn_down_weight = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%shape_ffn_down_weight_bytes]xi8>
   %ffn_down_is_q4 = index.cmp eq, %down_tag, %format_q4 : index
   %mmvq_compat = scalar.constant false : i1
-  %old_low = index.cmp uge, %down_tag, %format_q4 : index
-  %old_high = index.cmp ule, %down_tag, %format_q6 : index
-  %retained = scalar.andi %old_low, %old_high : i1
+  %retained = func.call pure @llm.projection.retained_qk_tag(%down_tag) : (index) -> (i1)
   scf.if %retained {
     template.apply<@llm.ffn.down_decode>(%hidden_size, %lookup_ffn, %use_generic_quantized_projections, %mmvq_compat, %ffn_down_is_q4, %ffn_down_is_q6, %shape_ffn_down_weight_bytes, %shape_ffn_row_bytes, %shape_hidden_row_bytes, %ffn_down_weight, %swiglu, %residual) : (index, index, i1, i1, i1, i1, index, index, index, view<[%shape_ffn_down_weight_bytes]xi8>, buffer, buffer)
   } else {
@@ -239,13 +228,11 @@ command.def public @qwen38_ffn_down_prefill(%token_count: index, %schedule_token
   %mmvq_compat = scalar.constant false : i1
   %projection_row_origin = index.constant 0 : index
   %projection_count_origin = index.constant 0 : offset
-  %old_low = index.cmp uge, %down_tag, %format_q4 : index
-  %old_high = index.cmp ule, %down_tag, %format_q6 : index
-  %retained = scalar.andi %old_low, %old_high : i1
-  %matrix_path = func.call pure @loomify.qwen.ffn_matrix_prefill(%token_count, %verification_depth, %span_capacity) : (index, index, index) -> (i1)
-  %matrix_tag = scalar.ori %ffn_down_is_q4, %ffn_down_is_q6 : i1
-  %matrix_format = scalar.andi %matrix_tag, %use_generic_quantized_projections : i1
-  %matrix = scalar.andi %matrix_path, %matrix_format : i1
+  %retained = func.call pure @llm.projection.retained_qk_tag(%down_tag) : (index) -> (i1)
+  %matrix_path = func.call pure @loomify.qwen.ffn_contiguous_input(%verification_depth, %span_capacity) : (index, index) -> (i1)
+  %format = func.call pure @llm.projection.matrix_prefill_eligible(%token_count, %down_tag) : (index, index) -> (i1)
+  %permitted = scalar.andi %format, %use_generic_quantized_projections : i1
+  %matrix = scalar.andi %matrix_path, %permitted : i1
   scf.if %matrix {
     %physical_rows = func.call pure @llm.projection.matrix_output_rows(%token_count) : (index) -> (index)
     %word = index.constant 4 : offset

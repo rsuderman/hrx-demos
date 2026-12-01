@@ -311,3 +311,39 @@ func.def public pure inline @llm.projection.block32_eligible(%width: index, %col
   %eligible = scalar.andi %shape, %format : i1
   func.return %eligible : i1
 }
+
+// Existing matched QK numerical/layout contracts, shared by profile adapters.
+func.def public pure inline @llm.projection.retained_qk_tag(%tag: index) -> (i1) {
+  %low = index.constant 12 : index
+  %high = index.constant 14 : index
+  %a = index.cmp uge, %tag, %low : index
+  %b = index.cmp ule, %tag, %high : index
+  %eligible = scalar.andi %a, %b : i1
+  func.return %eligible : i1
+}
+
+func.def public pure inline @llm.projection.matched_qk_pair(%gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index) -> (i1) {
+  %same_tag = index.cmp eq, %gate_tag, %up_tag : index
+  %same_bytes = index.cmp eq, %gate_bytes, %up_bytes : index
+  %same = scalar.andi %same_tag, %same_bytes : i1
+  %format = func.call pure @llm.projection.retained_qk_tag(%gate_tag) : (index) -> (i1)
+  %eligible = scalar.andi %same, %format : i1
+  func.return %eligible : i1
+}
+
+func.def public pure inline @llm.projection.matrix_prefill_eligible(%capacity: index, %tag: index) -> (i1) {
+  %one = index.constant 1 : index
+  %scaled_half = index.constant 2 : index
+  %method = func.call pure @llm.projection.method(%one, %one, %tag, %capacity) : (index, index, index, index) -> (index)
+  %eligible = index.cmp eq, %method, %scaled_half : index
+  func.return %eligible : i1
+}
+
+func.def public pure inline @llm.projection.gated_prefill_eligible(%arithmetic: index, %capacity: index, %width: index, %columns: index, %gate_tag: index, %up_tag: index) -> (i1) {
+  %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
+  %yes = scalar.constant true : i1
+  %bulk = scalar.xori %small, %yes : i1
+  %format = func.call pure @llm.projection.gated_dense_eligible(%arithmetic, %capacity, %width, %columns, %gate_tag, %up_tag) : (index, index, index, index, index, index) -> (i1)
+  %eligible = scalar.andi %bulk, %format : i1
+  func.return %eligible : i1
+}

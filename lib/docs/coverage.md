@@ -196,7 +196,9 @@ Numerical component ownership is explicit:
   without changing their existing numerical methods. In particular, large
   Q4_K/Q6_K matrix products retain scaled-F16 preparation while canonical packed
   callers retain their packed route; explicit format-specific optimization
-  entrypoints remain separate pending adoption through this owner.
+  entrypoints delegate through this owner. Model depth/span admission stays
+  separate from shared prefill eligibility; matched legacy QK numerical/layout
+  compatibility is also single-owned here.
 - [Policy-driven dense projection](../programs/projection/dense.loom) owns
   existing ordinary, permitted Q5_K/Q8_0 scaled-half and finite block32 method
   selection. Arithmetic permissions preserve numerical defaults; callers bind
