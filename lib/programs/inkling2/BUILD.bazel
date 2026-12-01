@@ -37,7 +37,6 @@ filegroup(
         # Embed only these bodies so architecture/provider linking owns them once.
         "//lib/platforms/amdgpu/gfx11/experts:compressed_mma.loom",
         "//lib/platforms/amdgpu/gfx11/experts:decode_sources",
-        "//lib/platforms/amdgpu/gfx11/projection:q8.loom",
     ],
 )
 

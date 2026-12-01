@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-template.decl @llm.projection.q8_matrix(%T: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.decl @llm.projection.matrix(%T: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
 
@@ -54,7 +54,8 @@ command.def @loomify.inkling2.project_query(%p: index, %T: index) launch(%parame
   %N = index.constant 3072 : index
   %tag, %B = func.call pure @loomify.config.inkling2_query(%p) : (index) -> (index, index)
   %weight = command.parameter %parameters, "blk.{}.attn_q.weight"[%p] : view<[%B]xi8>
-  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  %arithmetic = index.constant 1 : index
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
   command.return
 }
 
@@ -65,7 +66,8 @@ command.def @loomify.inkling2.project_key(%p: index, %T: index) launch(%paramete
   %N = index.constant 1024 : index
   %tag, %B = func.call pure @loomify.config.inkling2_key(%p) : (index) -> (index, index)
   %weight = command.parameter %parameters, "blk.{}.attn_k.weight"[%p] : view<[%B]xi8>
-  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  %arithmetic = index.constant 1 : index
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
   command.return
 }
 
@@ -76,7 +78,8 @@ command.def @loomify.inkling2.project_value(%p: index, %T: index) launch(%parame
   %N = index.constant 1024 : index
   %tag, %B = func.call pure @loomify.config.inkling2_value(%p) : (index) -> (index, index)
   %weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%p] : view<[%B]xi8>
-  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  %arithmetic = index.constant 1 : index
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
   command.return
 }
 
@@ -87,7 +90,8 @@ command.def @loomify.inkling2.project_attention_output(%p: index, %T: index) lau
   %N = index.constant 2304 : index
   %tag, %B = func.call pure @loomify.config.inkling2_attention_output(%p) : (index) -> (index, index)
   %weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%p] : view<[%B]xi8>
-  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  %arithmetic = index.constant 1 : index
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
   command.return
 }
 
@@ -98,7 +102,8 @@ command.def @loomify.inkling2.project_attention_gate(%p: index, %T: index) launc
   %N = index.constant 3072 : index
   %tag, %B = func.call pure @loomify.config.inkling2_attention_gate(%p) : (index) -> (index, index)
   %weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%p] : view<[%B]xi8>
-  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  %arithmetic = index.constant 1 : index
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
   command.return
 }
 
@@ -109,7 +114,8 @@ command.def @loomify.inkling2.project_relative_projection(%p: index, %T: index) 
   %N = index.constant 384 : index
   %tag, %B = func.call pure @loomify.config.inkling2_relative_projection(%p) : (index) -> (index, index)
   %weight = command.parameter %parameters, "blk.{}.attn_rel.weight"[%p] : view<[%B]xi8>
-  template.apply<@llm.projection.q8_matrix>(%T, %K, %N, %B, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  %arithmetic = index.constant 1 : index
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
   command.return
 }
 

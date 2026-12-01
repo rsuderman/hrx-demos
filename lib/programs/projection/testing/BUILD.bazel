@@ -48,6 +48,8 @@ cc_test(
     srcs = ["materialization_test.cc"],
     copts = ["-std=c++17"],
     data = [
+        "//lib/programs/projection:q8_matrix",
+        "//lib/programs/projection:q8_matrix_text",
         ":fixture_formats",
         "//lib/kernels/elementwise:decoder_residual.loom",
         "//lib/kernels/elementwise:residual_row.loom",

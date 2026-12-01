@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "interface.loom",
     "selection.loom",
+    "dense.loom",
     "contract.loom",
     "projection.loom",
     "rows.loom",
@@ -83,6 +84,9 @@ filegroup(
     name = "matrix_sources",
     srcs = [
         "matrix.loom",
+        "dense.loom",
+        "//lib/kernels/projection:q8_f16_staging.loom",
+        "//lib/kernels/projection:q8_values.loom",
         "q5k_matrix.loom",
         "//lib/kernels/elementwise:decoder_residual.loom",
         "//lib/kernels/elementwise:residual_row.loom",
@@ -95,8 +99,6 @@ filegroup(
     name = "q8_matrix_sources",
     srcs = [
         "q8_matrix.loom",
-        "//lib/kernels/projection:q8_f16_staging.loom",
-        "//lib/kernels/projection:q8_values.loom",
     ],
 )
 
@@ -113,6 +115,7 @@ filegroup(
     "packed",
     "prepared_rows",
     "matrix",
+    "q8_matrix",
 ] for format in [
     "bc",
     "text",

@@ -82,6 +82,10 @@ struct Input {
   int count_origin = 0;
   bool residual_route = false;
   bool bulk_prepared = false;
+  int dense_arithmetic = -1;
+  bool legacy_half = false;
+  bool gated_dense_route = false;
+  bool gated_legacy = false;
 };
 std::vector<Input> Inputs() {
   std::vector<Input> cases = {
@@ -593,6 +597,56 @@ std::vector<Input> Inputs() {
       cases.push_back(v);
     }
   }
+  // The generic operation can fall back on a non-matrix-aligned N; legacy
+  // half-only APIs must retain their original admission even on short rows.
+  for (int tag : {8, 13}) {
+    for (int rows : {8, 128}) {
+      for (int columns : {64, 65}) {
+        for (int arithmetic : {0, 1}) {
+          Input v;
+          v.name = "dense_q" + std::to_string(tag) + "_c" +
+                   std::to_string(rows) + "_n" + std::to_string(columns) +
+                   "_a" + std::to_string(arithmetic);
+          v.tag = tag;
+          v.width = 256;
+          v.rows = v.capacity = rows;
+          v.columns = columns;
+          v.bytes = columns * (tag == 13 ? 176 : 272);
+          v.matrix_route = true;
+          v.dense_arithmetic = arithmetic;
+          cases.push_back(v);
+          if (arithmetic == 1) {
+            v.name += "_legacy";
+            v.legacy_half = true;
+            v.expected = columns == 64;
+            cases.push_back(v);
+          }
+        }
+      }
+    }
+  }
+  // Arithmetic permission belongs to the shared operation, not a model name.
+  for (int columns : {17408, 17472}) {
+    for (int arithmetic : {0, 1}) {
+      Input v;
+      v.name = "gated_dense_n" + std::to_string(columns) + "_a" +
+               std::to_string(arithmetic);
+      v.tag = 13;
+      v.width = 5120;
+      v.rows = v.capacity = 128;
+      v.columns = columns;
+      v.bytes = columns * 20 * 176;
+      v.matrix_route = true;
+      v.dense_arithmetic = arithmetic;
+      v.gated_dense_route = true;
+      cases.push_back(v);
+      if (arithmetic == 0) {
+        v.name += "_legacy";
+        v.gated_legacy = true;
+        cases.push_back(v);
+      }
+    }
+  }
   return cases;
 }
 using Case = std::tuple<Input, bool>;
@@ -634,6 +688,20 @@ TEST_P(ProjectionMaterializationTest,
         << "template.decl @llm.projection."
         << (input.residual_route ? "matrix_add_residual" : "matrix")
         << "(%T:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
+  if (input.gated_dense_route) {
+    source
+        << "template.decl @llm.projection.gated_dense(%A:index,%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
+        << "template.decl @llm.projection.gated_matrix(%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n";
+  }
+  if (input.dense_arithmetic >= 0) {
+    source
+        << "template.decl @llm.projection.dense(%A:index,%T:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
+    if (input.legacy_half)
+      source
+          << "template.decl @llm.projection."
+          << (input.tag == 13 ? "q5k_matrix" : "q8_matrix")
+          << "(%T:index,%K:index,%N:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
+  }
   if (input.paired)
     source
         << "template.decl @llm.ffn.swiglu_packed(%policy:index,%rows:index,%capacity:index,%width:index,%ffn:index,%gt:index,%ut:index,%gb:index,%ub:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%output:buffer)\n";
@@ -683,6 +751,27 @@ TEST_P(ProjectionMaterializationTest,
         << "  %ub = index.constant " << input.up_bytes << " : index\n"
         << "  %up = buffer.view %up_weights[%origin] : buffer -> view<[%ub]xi8>\n"
         << "  template.apply<@llm.ffn.swiglu_packed>(%policy,%rows,%capacity,%width,%cols,%tag,%ut,%bytes,%ub,%begin,%fixed,%origin,%count,%packed,%weight,%up,%output) : (index,index,index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%bytes]xi8>,view<[%ub]xi8>,buffer)\n";
+  } else if (input.gated_dense_route) {
+    source << "  %arithmetic = index.constant " << input.dense_arithmetic
+           << " : index\n";
+    if (input.gated_legacy)
+      source
+          << "  template.apply<@llm.projection.gated_matrix>(%rows,%width,%cols,%tag,%tag,%bytes,%bytes,%count,%raw,%weight,%weight,%output) : (index,index,index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,view<[%bytes]xi8>,buffer)\n";
+    else
+      source
+          << "  template.apply<@llm.projection.gated_dense>(%arithmetic,%rows,%width,%cols,%tag,%tag,%bytes,%bytes,%count,%raw,%weight,%weight,%output) : (index,index,index,index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,view<[%bytes]xi8>,buffer)\n";
+  } else if (input.dense_arithmetic >= 0) {
+    if (input.legacy_half) {
+      source
+          << "  template.apply<@llm.projection."
+          << (input.tag == 13 ? "q5k_matrix" : "q8_matrix")
+          << ">(%rows,%width,%cols,%bytes,%count,%raw,%weight,%output) : (index,index,index,index,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
+    } else {
+      source
+          << "  %arithmetic = index.constant " << input.dense_arithmetic
+          << " : index\n"
+          << "  template.apply<@llm.projection.dense>(%arithmetic,%rows,%width,%cols,%tag,%bytes,%count,%raw,%weight,%output) : (index,index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
+    }
   } else if (input.matrix_route) {
     source
         << "  template.apply<@llm.projection."
@@ -717,7 +806,14 @@ TEST_P(ProjectionMaterializationTest,
         Runfile("lib/platforms/amdgpu/gfx11/projection/implementation.loombc"));
     // provider_text/provider_bc already owns the concrete target definitions.
   }
-  if (input.paired)
+  if (input.gated_dense_route)
+    products.push_back(Runfile(std::string("lib/programs/ffn/matrix_gate_up") +
+                               (bytecode ? ".loombc" : "_text.loom")));
+  if (input.legacy_half && input.tag == 8)
+    products.push_back(
+        Runfile(std::string("lib/programs/projection/q8_matrix") +
+                (bytecode ? ".loombc" : "_text.loom")));
+  if (input.paired || input.gated_dense_route)
     products.push_back(Runfile(std::string("lib/programs/ffn/gate_up") +
                                (bytecode ? ".loombc" : "_text.loom")));
   const bool succeeded = hrx::loomify_gguf::LinkConfiguredProducts(
@@ -726,6 +822,25 @@ TEST_P(ProjectionMaterializationTest,
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
   EXPECT_EQ(succeeded, input.expected) << error;
+  if (succeeded && input.dense_arithmetic >= 0) {
+    loomc_source_t *raw_text = nullptr;
+    status = loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text);
+    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+    Owner<loomc_source_t, loomc_source_release> printed(raw_text,
+                                                        loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    const bool half = input.dense_arithmetic == 1 && input.rows > 16 &&
+                      (input.gated_dense_route ? input.columns == 17408
+                                               : input.columns == 64);
+    EXPECT_EQ(text.find("kernel.launch @llm.platform." +
+                        std::string(input.tag == 13 ? "q5k" : "q8") +
+                        "_scaled_f16_store[") != std::string::npos,
+              half)
+        << text;
+  }
   if (succeeded && (input.name.find("q4_row_reuse_") == 0 ||
                     input.name.find("q6_row_reuse_") == 0 ||
                     input.name.find("q5_row_reuse_") == 0)) {

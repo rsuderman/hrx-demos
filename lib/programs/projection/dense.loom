@@ -1,0 +1,74 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Arithmetic permission is explicit; geometry and encoding select the provider.
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+func.decl pure @llm.projection.scaled_half_eligible(%capacity: index, %width: index, %columns: index, %tag: index) -> (i1)
+
+func.decl pure @llm.projection.matrix_is_small(%capacity: index) -> (i1)
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.scaled_contract(%rows: index, %input_width: index, %output_width: index, %bytes: index, %expected: index)
+
+kernel.decl @llm.projection.prepare_scaled_f16(%T$19: index, %Tp$20: index, %K$21: index) launch(%T$22: index, %Tp$23: index, %K$24: index, %origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+kernel.decl @llm.platform.q5k_scaled_f16_store(%rows$30: index, %width$31: index, %columns$32: index) launch(%rows$33: index, %width$34: index, %columns$35: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.platform.q8_scaled_f16_store(%rows$30: index, %width$31: index, %columns$32: index) launch(%rows$33: index, %width$34: index, %columns$35: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
+template.decl @llm.projection.dense_half_store(%tag: index, %rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.def<@llm.projection.dense_half_store> @llm_projection_dense_half_q5k(%tag: index, %rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 13)] {
+  kernel.launch @llm.platform.q5k_scaled_f16_store[%rows, %K, %N](%rows, %K, %N, %count, %input, %scales, %weight, %output) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.dense_half_store> @llm_projection_dense_half_q8(%tag: index, %rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 8)] {
+  kernel.launch @llm.platform.q8_scaled_f16_store[%rows, %K, %N](%rows, %K, %N, %count, %input, %scales, %weight, %output) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.dense> @llm_projection_dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%arithmetic, 0, 1), range(%capacity, 1, 512)] {
+  %one = index.constant 1 : index
+  %permitted = index.cmp eq, %arithmetic, %one : index
+  %eligible = func.call pure @llm.projection.scaled_half_eligible(%capacity, %input_width, %output_width, %tag) : (index, index, index, index) -> (i1)
+  %selected = scalar.andi %permitted, %eligible : i1
+  scf.if %selected {
+    %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
+    scf.if %small {
+      template.apply<@llm.projection.policy_rows>(%one, %capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    } else {
+      %rows = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+      %q5_tag = index.constant 13 : index
+      %q5 = index.cmp eq, %tag, %q5_tag : index
+      %q5_block = index.constant 256 : index
+      %q8_block = index.constant 32 : index
+      %q5_bytes = index.constant 176 : index
+      %q8_bytes = index.constant 34 : index
+      %block = scf.select %q5, %q5_block, %q8_block : index
+      %block_bytes = scf.select %q5, %q5_bytes, %q8_bytes : index
+      %blocks = index.div %input_width, %block : index
+      %row_bytes = index.mul %blocks, %block_bytes : index
+      %bytes = index.mul %output_width, %row_bytes : index
+      template.apply<@llm.projection.scaled_contract>(%rows, %input_width, %output_width, %weight_bytes, %bytes) : (index, index, index, index, index)
+      %two = index.constant 2 : offset
+      %eight = index.constant 8 : offset
+      %origin = index.constant 0 : offset
+      %elements = index.mul %rows, %input_width : index
+      %input_bytes = index.scale %elements, %two : index, offset -> offset
+      %scale_bytes = index.scale %rows, %eight : index, offset -> offset
+      %prepared = buffer.alloca<global> align(256) %input_bytes : buffer
+      %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+      kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %rows, %input_width](%capacity, %rows, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+      template.apply<@llm.projection.dense_half_store>(%tag, %rows, %input_width, %output_width, %weight_bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    }
+  } else {
+    template.apply<@llm.projection.matrix>(%capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
+  template.return
+}

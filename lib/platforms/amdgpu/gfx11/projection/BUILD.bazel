@@ -33,6 +33,7 @@ filegroup(
         "config.loom",
         "q4k.loom",
         "q5k.loom",
+        "q8.loom",
         "scaled_f16.loom",
         "scaled_f16_tiles.loom",
         "q6k.loom",

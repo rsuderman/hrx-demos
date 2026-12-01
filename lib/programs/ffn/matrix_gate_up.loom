@@ -1,3 +1,5 @@
+template.decl @llm.projection.gated_base(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
@@ -38,7 +40,7 @@ template.def<@llm.projection.scaled_f16_swiglu> @llm_projection_scaled_f16_swigl
 
 template.decl @llm.projection.gated_matrix(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer)
 
-template.def<@llm.projection.gated_matrix> @llm_projection_gated_matrix(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%capacity, 1, 512)] {
+template.def<@llm.projection.gated_base> @llm_projection_gated_base(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%capacity, 1, 512)] {
   %q4 = index.constant 12 : index
   %gate_q4 = index.cmp eq, %gate_tag, %q4 : index
   %up_q4 = index.cmp eq, %up_tag, %q4 : index
@@ -157,5 +159,38 @@ template.def<@llm.projection.paired_matrix> @llm_projection_paired_matrix(%C: in
   %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
   kernel.launch @llm.projection.prepare_scaled_f16[%C, %rows, %K](%C, %rows, %K, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
   template.apply<@llm.projection.scaled_f16_pair>(%rows, %K, %N, %gt, %ut, %gb, %ub, %depth, %factor, %count, %prepared, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+  template.return
+}
+
+func.decl pure @llm.projection.gated_dense_eligible(%arithmetic: index, %capacity: index, %width: index, %columns: index, %gate_tag: index, %up_tag: index) -> (i1)
+
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.gated_dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.gated_dense> @llm_projection_gated_dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%arithmetic, 0, 1), range(%capacity, 1, 512)] {
+  %q5 = index.constant 13 : index
+  %eligible = func.call pure @llm.projection.gated_dense_eligible(%arithmetic, %capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index, index) -> (i1)
+  %gate_q5 = index.cmp eq, %gate_tag, %q5 : index
+  %selected = scalar.andi %eligible, %gate_q5 : i1
+  scf.if %selected {
+    %rows = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+    %word = index.constant 4 : offset
+    %elements = index.mul %rows, %output_width : index
+    %bytes = index.scale %elements, %word : index, offset -> offset
+    %gate = buffer.alloca<global> align(256) %bytes : buffer
+    %up = buffer.alloca<global> align(256) %bytes : buffer
+    template.apply<@llm.projection.dense>(%arithmetic, %capacity, %input_width, %output_width, %gate_tag, %gate_bytes, %count, %input, %gate_weight, %gate) : (index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+    template.apply<@llm.projection.dense>(%arithmetic, %capacity, %input_width, %output_width, %up_tag, %up_bytes, %count, %input, %up_weight, %up) : (index, index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+    kernel.launch @llm.projection.active_swiglu[%capacity, %output_width](%capacity, %output_width, %count, %gate, %up, %output) : [index, index](index, index, buffer, buffer, buffer, buffer)
+  } else {
+    template.apply<@llm.projection.gated_base>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  }
+  template.return
+}
+
+template.def<@llm.projection.gated_matrix> @llm_projection_gated_matrix(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%capacity, 1, 512)] {
+  %arithmetic = index.constant 0 : index
+  template.apply<@llm.projection.gated_dense>(%arithmetic, %capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   template.return
 }
