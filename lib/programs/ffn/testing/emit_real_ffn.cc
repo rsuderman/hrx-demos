@@ -4,9 +4,12 @@
 // the existing kernel tests. Old-versus-new parity is external migration
 // evidence.
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/architectures.h"
+#include "lib/loomify/platforms.h"
 #include "lib/loomify/linking.h"
 #include "tools/model/model_descriptor.h"
 #include "loomc/target/amdgpu.h"
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -119,7 +122,7 @@ int main(int argc, char **argv) {
   if (argc != 5 && argc != 6) {
     std::fprintf(
         stderr,
-        "usage: emitter LIBRARY_ROOT GGUF llama|qwen OUTPUT_STEM [PREFILL_ROWS]\n"
+        "usage: emitter LIBRARY_ROOT GGUF llama|qwen|matrix OUTPUT_STEM [PREFILL_ROWS]\n"
         "       emitter LIBRARY_ROOT VERIFIED_FACTS partial OUTPUT_STEM\n");
     return 1;
   }
@@ -133,7 +136,8 @@ int main(int argc, char **argv) {
   const std::string family = argv[3];
   if (family == "partial" && argc != 5)
     return 1;
-  if (family != "llama" && family != "qwen" && family != "partial")
+  if (family != "llama" && family != "qwen" && family != "partial" &&
+      family != "matrix")
     return 1;
   model::ModelDescriptor descriptor;
   std::string error;
@@ -151,7 +155,8 @@ int main(int argc, char **argv) {
     model::GgufCatalog catalog;
     if (!model::ReadGgufCatalog(input.get(), &catalog, &error) ||
         !model::LoadModelDescriptor(catalog, &descriptor, &error) ||
-        descriptor.family != (family == "llama" ? "llama" : "qwen35") ||
+        (family != "matrix" &&
+         descriptor.family != (family == "llama" ? "llama" : "qwen35")) ||
         !DeriveConfiguration(descriptor, argv[2], {rows, 512}, &config,
                              &error)) {
       std::fprintf(stderr, "%s\n", error.c_str());
@@ -176,6 +181,30 @@ int main(int argc, char **argv) {
   std::vector<std::string> names;
   if (family == "partial") {
     names = {"partial.ffn.gate_up.t1", "partial.ffn.gate_up.t17"};
+  } else if (family == "matrix") {
+    // Bind the architecture's ordinary FFN interface through normal selection;
+    // the linker rejects families which do not supply this command signature.
+    const auto command = "loomify." + descriptor.family + ".ffn";
+    config.source +=
+        "command.decl @" + command +
+        "(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)\n";
+    for (size_t layer = 0;
+         layer < std::min<size_t>(2, descriptor.layers.size()); ++layer) {
+      for (unsigned phase = 0; phase < 2; ++phase) {
+        const auto name = "real.matrix.ffn.layer" + std::to_string(layer) +
+                          (phase ? ".decode" : ".prefill");
+        names.push_back(name);
+        config.source +=
+            "command.def public @" + name +
+            "() launch(%parameters: buffer, %residual: buffer, %count: buffer) {\n" +
+            "  %layer = index.constant " + std::to_string(layer) +
+            " : index\n" + "  %phase = index.constant " +
+            std::to_string(phase) + " : index\n" + "  %rows = index.constant " +
+            std::to_string(phase ? 1 : rows) + " : index\n" +
+            "  command.launch @" + command +
+            "[%layer, %phase, %rows](%parameters, %residual, %count) : [index, index, index](buffer, buffer, buffer)\n  command.return\n}\n";
+      }
+    }
   } else {
     for (int layer : family == "llama" ? std::vector<int>{0, 1, 3}
                                        : (descriptor.embedding_width == 2560
@@ -199,8 +228,22 @@ int main(int argc, char **argv) {
                                        : family + "_fixture.loombc"))
                      .string();
   loomc_module_t *module = nullptr;
-  if (!LinkConfiguredProducts(context, workspace, config.source, {product},
-                              roots, true, &module, &error)) {
+  bool linked = false;
+  if (family == "matrix") {
+    const auto *selected = SelectArchitecture(descriptor.family);
+    const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+    if (selected && platform) {
+      auto assembly = *selected;
+      assembly.roots = roots;
+      linked =
+          LinkNumericalProducts(context, workspace, argv[1], config.source,
+                                assembly, *platform, &module, &error, false);
+    }
+  } else {
+    linked = LinkConfiguredProducts(context, workspace, config.source,
+                                    {product}, roots, true, &module, &error);
+  }
+  if (!linked) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }

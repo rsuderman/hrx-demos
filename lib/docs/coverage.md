@@ -218,6 +218,10 @@ Numerical component ownership is explicit:
   composition. [Activation launches](../kernels/elementwise/swiglu_launches.loom)
   and the [fused Q4 body](../kernels/projection/q4k_swiglu.loom) keep the original
   arithmetic and predicates, separate from ordinary projection and residuals.
+  Eligible canonical singleton matrix callers share the paired body through a
+  count-aware entry; count0 preserves dirty output bytes. The legacy raw paired
+  ABI and wider/multirow/Q5 paths remain separate. Connected fixtures compare
+  the actual1024x3072 caller bitwise against the original composition.
 
 The owning BUILD targets expose separately merged component products and exact
 source memberships. Direct component linking supplies each dependency once;

@@ -43,11 +43,13 @@ cc_binary(
     srcs = ["emit_real_ffn.cc"],
     cxxopts = ["-std=c++17"],
     data = [
+        "//lib/serving:export_products",
         ":llama_fixture",
         ":partial_provider",
         ":qwen_fixture",
     ],
     deps = [
+        "//lib/loomify:gguf_numerical_builder",
         "//lib/loomify:configuration",
         "//lib/loomify:native_linking",
         "//tools/model:model_descriptor",

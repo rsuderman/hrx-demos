@@ -26,7 +26,11 @@ def emit():
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
         "template.decl @llm.projection.prepare_canonical_prefix(%T:index,%K:index,%count:buffer,%input:buffer,%packed:buffer)\n"
     )
-    out.append(fixture_config(tokens=512, outputs=256, groups=1024))
+    out.append(
+        fixture_config(
+            tokens=512, outputs=256, groups=1024, overrides={"q4k": (512, 3072)}
+        )
+    )
     cases = (
         (1, 0),
         (1, 1),
@@ -248,7 +252,7 @@ def emit():
                 )
             out.append("    }\n  }\n  check.return\n}\n")
             out.append(f"check.benchmark<@{scenario}> @bench_{scenario}\n")
-    return "".join(out) + prefix_cases() + gated_cases()
+    return "".join(out) + prefix_cases() + gated_cases() + counted_t1_cases()
 
 
 def prefix_cases():
@@ -417,6 +421,162 @@ def gated_cases():
 }}
 check.benchmark<@{scenario}> @bench_{scenario}
 """)
+    return "".join(out)
+
+
+def counted_t1_cases():
+    """Actual bounded route versus original composition, including raw counts."""
+    width, columns = 1024, 3072
+    weights = columns * 4 * 144
+    out = [
+        """template.decl @llm.projection.project_packed(%policy:index,%tag:index,%rows:index,%capacity:index,%K:index,%N:index,%bytes:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
+func.def @counted_t1.init(%raw:i32,%count:buffer,%gate:buffer,%up:buffer) {
+  %o = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %N = index.constant 3072 : index
+  %row_bytes = index.constant 576 : offset
+  %block_bytes = index.constant 144 : offset
+  %packet = buffer.view %count[%o] : buffer -> view<3xi32>
+  view.store %raw,%packet[0] : i32,view<3xi32>
+  %gate_unit = scalar.constant 0.000244140625 : f32
+  %up_unit = scalar.constant -0.0001220703125 : f32
+  %gmin = scalar.constant 0.0001220703125 : f16
+  %umin = scalar.constant -0.00006103515625 : f16
+  scf.for %channel = [%zero to %N step %one] {
+    %row = index.scale %channel,%row_bytes : index,offset -> offset
+    scf.for %block = [%zero to %four step %one] {
+      %add = index.scale %block,%block_bytes : index,offset -> offset
+      %base = index.add %row,%add : offset
+      %ordinal = index.add %channel,%block : index
+      %phase = index.rem %ordinal,%four : index
+      %factor = index.add %phase,%one : index
+      %i = index.cast %factor : index to i32
+      %positive = scalar.sitofp %i : i32 to f32
+      %negative = scalar.negf %positive : f32
+      %parity = index.rem %phase,%two : index
+      %even = index.cmp eq,%parity,%zero : index
+      %signed = scf.select %even,%positive,%negative : f32
+      %gs = scalar.mulf %signed,%gate_unit : f32
+      %us = scalar.mulf %signed,%up_unit : f32
+      %gh = scalar.fptrunc %gs : f32 to f16
+      %uh = scalar.fptrunc %us : f32 to f16
+      %g = buffer.view %gate[%base] : buffer -> view<2xf16>
+      %u = buffer.view %up[%base] : buffer -> view<2xf16>
+      view.store %gh,%g[0] : f16,view<2xf16>
+      view.store %gmin,%g[1] : f16,view<2xf16>
+      view.store %uh,%u[0] : f16,view<2xf16>
+      view.store %umin,%u[1] : f16,view<2xf16>
+    }
+  }
+  func.return
+}
+kernel.def @counted_t1.equal() {
+  %groups = index.constant 12 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups,%one,%one) workgroup_size(%threads,%one,%one) : index
+} launch(%candidate:buffer,%baseline:buffer,%flags:buffer) {
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %tile = index.constant 256 : index
+  %base = index.mul %group,%tile : index
+  %column0 = index.add %base,%lane : index
+  %column = index.assume %column0 [range(%column0, 0, 3071)] : index
+  %o = index.constant 0 : offset
+  %a = buffer.view %candidate[%o] : buffer -> view<3072xi32>
+  %b = buffer.view %baseline[%o] : buffer -> view<3072xi32>
+  %f = buffer.view %flags[%o] : buffer -> view<3072xi32>
+  %av = view.load %a[%column] : view<3072xi32> -> i32
+  %bv = view.load %b[%column] : view<3072xi32> -> i32
+  %different = scalar.cmpi ne,%av,%bv : i32
+  %result = scalar.extui %different : i1 to i32
+  view.store %result,%f[%column] : i32,view<3072xi32>
+  kernel.return
+}
+"""
+    ]
+    args = "%input:buffer,%count:buffer,%gate:buffer,%up:buffer,%candidate:buffer,%baseline:buffer,%flags:buffer"
+    out.append(f"""command.def @counted_t1.actual() launch({args}) {{
+  %T = index.constant 1 : index
+  %K = index.constant {width} : index
+  %N = index.constant {columns} : index
+  %tag = index.constant 12 : index
+  %wb = index.constant {weights} : index
+  %zero = index.constant 0 : index
+  %o = index.constant 0 : offset
+  %dynamic = scalar.constant -1 : i32
+  %g = buffer.view %gate[%o] : buffer -> view<[%wb]xi8>
+  %u = buffer.view %up[%o] : buffer -> view<[%wb]xi8>
+  template.apply<@llm.projection.gated_matrix>(%T,%K,%N,%tag,%tag,%wb,%wb,%count,%input,%g,%u,%candidate) : (index,index,index,index,index,index,index,buffer,buffer,view<[%wb]xi8>,view<[%wb]xi8>,buffer)
+  template.apply<@llm.projection.gated_matrix>(%T,%K,%N,%tag,%tag,%wb,%wb,%count,%input,%g,%u,%candidate) : (index,index,index,index,index,index,index,buffer,buffer,view<[%wb]xi8>,view<[%wb]xi8>,buffer)
+  %packed_bytes = index.constant 1152 : offset
+  %output_bytes = index.constant 12288 : offset
+  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+  %a = buffer.alloca<global> align(256) %output_bytes : buffer
+  %b = buffer.alloca<global> align(256) %output_bytes : buffer
+  template.apply<@llm.projection.prepare_canonical_prefix>(%T,%K,%count,%input,%packed) : (index,index,buffer,buffer,buffer)
+  template.apply<@llm.projection.project_packed>(%T,%tag,%T,%T,%K,%N,%wb,%zero,%dynamic,%o,%count,%packed,%g,%a) : (index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%wb]xi8>,buffer)
+  template.apply<@llm.projection.project_packed>(%T,%tag,%T,%T,%K,%N,%wb,%zero,%dynamic,%o,%count,%packed,%u,%b) : (index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%wb]xi8>,buffer)
+  kernel.launch @llm.projection.active_swiglu[%T,%N](%T,%N,%count,%a,%b,%baseline) : [index,index](index,index,buffer,buffer,buffer,buffer)
+  kernel.launch @counted_t1.equal(%candidate,%baseline,%flags) : (buffer,buffer,buffer)
+  command.return
+}}
+func.def @counted_t1.expected({args}) {{
+  %o = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant {columns} : index
+  %z = scalar.constant 0 : i32
+  %f = buffer.view %flags[%o] : buffer -> view<{columns}xi32>
+  scf.for %i = [%zero to %end step %one] {{
+    view.store %z,%f[%i] : i32,view<{columns}xi32>
+  }}
+  func.return
+}}
+""")
+    cases = [(n, 0.125) for n in (0, 1, -1, -3, 2, -2147483648, 2147483647)]
+    cases += [(1, 1 / 65536), (1, 127.0)]
+    for ordinal, (raw, scale) in enumerate(cases):
+        out.append(f"""check.scenario @counted_t1.case{ordinal} {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %raw = check.literal value({raw}) : i32
+    %count = check.generate.fill value(73) : tensor<3xi32>
+    %input_owner = check.generate.iota offset({-scale}) step({scale/512}) : tensor<{width+8}xf32>
+    %input = check.tensor.view %input_owner offset(16) : tensor<{width+8}xf32> -> tensor<{width}xf32>
+    %gate_owner = check.generate.fill value(17) : tensor<{weights+512}xi8>
+    %gate = check.tensor.view %gate_owner offset(256) : tensor<{weights+512}xi8> -> tensor<{weights}xi8>
+    %up_owner = check.generate.fill value(17) : tensor<{weights+512}xi8>
+    %up = check.tensor.view %up_owner offset(256) : tensor<{weights+512}xi8> -> tensor<{weights}xi8>
+    check.generate<@counted_t1.init>(%raw,%count,%gate,%up) : (i32,tensor<3xi32>,tensor<{weights}xi8>,tensor<{weights}xi8>) -> ()
+    %candidate_owner = check.generate.fill value(-991.0) : tensor<{columns+8}xf32>
+    %baseline_owner = check.generate.fill value(-991.0) : tensor<{columns+8}xf32>
+    %candidate = check.tensor.view %candidate_owner offset(16) : tensor<{columns+8}xf32> -> tensor<{columns}xf32>
+    %baseline = check.tensor.view %baseline_owner offset(16) : tensor<{columns+8}xf32> -> tensor<{columns}xf32>
+    %candidate_pre = check.tensor.view %candidate_owner offset(0) : tensor<{columns+8}xf32> -> tensor<4xf32>
+    %candidate_post = check.tensor.view %candidate_owner offset({(columns+4)*4}) : tensor<{columns+8}xf32> -> tensor<4xf32>
+    %baseline_pre = check.tensor.view %baseline_owner offset(0) : tensor<{columns+8}xf32> -> tensor<4xf32>
+    %baseline_post = check.tensor.view %baseline_owner offset({(columns+4)*4}) : tensor<{columns+8}xf32> -> tensor<4xf32>
+    %flags = check.generate.fill value(-1) : tensor<{columns}xi32>
+    check.compare<@counted_t1.actual,@counted_t1.expected>(%input,%count,%gate,%up,%candidate,%baseline,%flags) : (tensor<{width}xf32>,tensor<3xi32>,tensor<{weights}xi8>,tensor<{weights}xi8>,tensor<{columns}xf32>,tensor<{columns}xf32>,tensor<{columns}xi32>) -> () {{
+      check.expect.bitwise actual(%flags) expected(%flags) : tensor<{columns}xi32>
+      check.expect.bitwise actual(%input_owner) expected(%input_owner) : tensor<{width+8}xf32>
+      check.expect.bitwise actual(%count) expected(%count) : tensor<3xi32>
+      check.expect.bitwise actual(%gate_owner) expected(%gate_owner) : tensor<{weights+512}xi8>
+      check.expect.bitwise actual(%up_owner) expected(%up_owner) : tensor<{weights+512}xi8>
+      check.expect.bitwise actual(%candidate_pre) expected(%candidate_pre) : tensor<4xf32>
+      check.expect.bitwise actual(%candidate_post) expected(%candidate_post) : tensor<4xf32>
+      check.expect.bitwise actual(%baseline_pre) expected(%baseline_pre) : tensor<4xf32>
+      check.expect.bitwise actual(%baseline_post) expected(%baseline_post) : tensor<4xf32>
+""")
+        if raw == 0:
+            for role in ("candidate", "baseline"):
+                out.append(
+                    f"      check.expect.bitwise actual(%{role}_owner) expected(%{role}_owner) : tensor<{columns+8}xf32>\n"
+                )
+        out.append("    }\n  }\n  check.return\n}\n")
     return "".join(out)
 
 

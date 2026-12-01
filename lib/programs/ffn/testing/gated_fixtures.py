@@ -20,6 +20,7 @@ h.emit(
     """kernel.decl @ggml_quantize_q8_1_x4_f32(%R:index,%K:index) launch(%C:index,%K:index,%input:buffer,%packed:buffer)
 kernel.decl @ggml_linear_q4k_q8_1_x4(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%packed:buffer,%weight:buffer,%output:buffer)
 kernel.decl @llm.projection.q4k_swiglu(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%packed:buffer,%gate:buffer,%up:buffer,%output:buffer)
+kernel.decl @llm.projection.q4k_swiglu_active(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%count:buffer,%packed:buffer,%gate:buffer,%up:buffer,%output:buffer)
 kernel.decl @llm_ffn_swiglu_f32_prefill(%R:index,%N:index) launch(%N:index,%C:index,%gate:buffer,%up:buffer,%output:buffer)
 """
 )
@@ -29,6 +30,7 @@ kernel.decl @llm_ffn_swiglu_f32_prefill(%R:index,%N:index) launch(%N:index,%C:in
 for case, (R, C, K, N) in enumerate(
     (
         (1, 1, 256, 256),
+        (1, 1, 1024, 3072),
         (1, 4, 768, 256),
         (4, 4, 1024, 256),
         (16, 16, 2560, 256),
@@ -85,6 +87,45 @@ for case, (R, C, K, N) in enumerate(
   kernel.launch @ggml_linear_q4k_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%up,%u) : [index,index,index](index,index,index,buffer,buffer,buffer)
   kernel.launch @llm_ffn_swiglu_f32_prefill[%R,%N](%N,%C,%g,%u,%output) : [index,index](index,index,buffer,buffer,buffer)
 """
+    if R == C == 1 and K <= 1024 and N % 256 == 0:
+        for active in (-1, 0, 1, 2):
+            guarded = name + ".count_" + str(active).replace("-", "neg")
+            h.emit(f"""command.def @{guarded}() launch({args},%count:buffer) {{
+{constants}  kernel.launch @llm.projection.q4k_swiglu_active[%R,%K,%N](%C,%K,%N,%count,%packed,%gate,%up,%output) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)
+  command.return
+}}
+func.def @{guarded}.expected({args},%count:buffer) {{
+  %o = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %cv = buffer.view %count[%o] : buffer -> view<3xi32>
+  %n32 = view.load %cv[%zero] : view<3xi32> -> i32
+  %n = index.cast %n32 : i32 to index
+  %live = index.cmp ult, %zero, %n : index
+  scf.if %live {{
+    func.call @reference.{name}(%input,%gate,%up,%output) : (buffer,buffer,buffer,buffer) -> ()
+  }}
+  func.return
+}}
+check.scenario @{guarded}.check {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %input = check.generate.fill value(-77.0) : tensor<{K}xf32>
+    %gate = check.generate.fill value(0) : tensor<{W}xi8>
+    %up = check.generate.fill value(0) : tensor<{W}xi8>
+    %owner = check.generate.fill value(-991.0) : tensor<{N+8}xf32>
+    %output = check.tensor.view %owner offset(16) : tensor<{N+8}xf32> -> tensor<{N}xf32>
+    %count = check.generate.fill value({active}) : tensor<3xi32>
+    check.generate<@reference.{name}.init>(%input,%gate,%up) : (tensor<{K}xf32>,tensor<{W}xi8>,tensor<{W}xi8>) -> ()
+    check.compare<@{guarded},@{guarded}.expected>(%input,%gate,%up,%output,%count) : (tensor<{K}xf32>,tensor<{W}xi8>,tensor<{W}xi8>,tensor<{N}xf32>,tensor<3xi32>) -> () {{
+      check.expect.approximate actual(%owner) expected(%owner) atol(0.0001) rtol(0.0001) nan(same) : tensor<{N+8}xf32>,tensor<{N+8}xf32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<{K}xf32>
+      check.expect.bitwise actual(%gate) expected(%gate) : tensor<{W}xi8>
+      check.expect.bitwise actual(%up) expected(%up) : tensor<{W}xi8>
+      check.expect.bitwise actual(%count) expected(%count) : tensor<3xi32>
+    }}
+  }}
+  check.return
+}}
+""")
     routes = ["fused"] if N == 13 else ["fused", "baseline"]
     for route in routes:
         h.emit(

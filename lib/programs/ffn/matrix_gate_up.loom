@@ -1,3 +1,13 @@
+config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q4k_q8_1_x4.output_capacity : index
+
+template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
+
+func.decl pure @llm.projection.q4k_pair_eligible(%rows: index, %width: index) -> (i1)
+
+kernel.decl @llm.projection.q4k_swiglu_active(%rows: index, %width$12: index, %columns$13: index) launch(%capacity: index, %width$15: index, %columns$16: index, %count: buffer, %packed: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
 template.decl @llm.projection.gated_base(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer)
 
 // Copyright 2026 AMD ROCm Software
@@ -48,11 +58,6 @@ template.def<@llm.projection.gated_base> @llm_projection_gated_base(%capacity: i
   scf.if %fused {
     %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
     scf.if %small {
-      %word = index.constant 4 : offset
-      %elements = index.mul %capacity, %output_width : index
-      %bytes = index.scale %elements, %word : index, offset -> offset
-      %gate = buffer.alloca<global> align(256) %bytes : buffer
-      %up = buffer.alloca<global> align(256) %bytes : buffer
       %zero = index.constant 0 : index
       %one = index.constant 1 : index
       %origin = index.constant 0 : offset
@@ -64,9 +69,28 @@ template.def<@llm.projection.gated_base> @llm_projection_gated_base(%capacity: i
       %packed_bytes = index.scale %groups, %packet : index, offset -> offset
       %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
       template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %input_width, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
-      template.apply<@llm.projection.project_packed>(%one, %gate_tag, %capacity, %capacity, %input_width, %output_width, %gate_bytes, %zero, %dynamic, %origin, %count, %packed, %gate_weight, %gate) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
-      template.apply<@llm.projection.project_packed>(%one, %up_tag, %capacity, %capacity, %input_width, %output_width, %up_bytes, %zero, %dynamic, %origin, %count, %packed, %up_weight, %up) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
-      kernel.launch @llm.projection.active_swiglu[%capacity, %output_width](%capacity, %output_width, %count, %gate, %up, %output) : [index, index](index, index, buffer, buffer, buffer, buffer)
+      %paired = func.call pure @llm.projection.q4k_pair_eligible(%capacity, %input_width) : (index, index) -> (i1)
+      scf.if %paired {
+        %q4_values = index.constant 256 : index
+        %q4_bytes = index.constant 144 : index
+        %blocks = index.div %input_width, %q4_values : index
+        %row_bytes = index.mul %blocks, %q4_bytes : index
+        %expected = index.mul %output_width, %row_bytes : index
+        %row_limit = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
+        %width_limit = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
+        template.apply<@llm.projection.contract>(%gate_bytes, %expected, %capacity, %row_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
+        template.apply<@llm.projection.contract>(%up_bytes, %expected, %capacity, %row_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
+        kernel.launch @llm.projection.q4k_swiglu_active[%capacity, %input_width, %output_width](%capacity, %input_width, %output_width, %count, %packed, %gate_weight, %up_weight, %output) : [index, index, index](index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+      } else {
+        %word = index.constant 4 : offset
+        %elements = index.mul %capacity, %output_width : index
+        %bytes = index.scale %elements, %word : index, offset -> offset
+        %gate = buffer.alloca<global> align(256) %bytes : buffer
+        %up = buffer.alloca<global> align(256) %bytes : buffer
+        template.apply<@llm.projection.project_packed>(%one, %gate_tag, %capacity, %capacity, %input_width, %output_width, %gate_bytes, %zero, %dynamic, %origin, %count, %packed, %gate_weight, %gate) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+        template.apply<@llm.projection.project_packed>(%one, %up_tag, %capacity, %capacity, %input_width, %output_width, %up_bytes, %zero, %dynamic, %origin, %count, %packed, %up_weight, %up) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+        kernel.launch @llm.projection.active_swiglu[%capacity, %output_width](%capacity, %output_width, %count, %gate, %up, %output) : [index, index](index, index, buffer, buffer, buffer, buffer)
+      }
     } else {
       %origin = index.constant 0 : offset
       %padded = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)

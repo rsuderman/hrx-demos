@@ -1,3 +1,5 @@
+func.decl pure @llm.projection.q4k_pair_eligible(%rows: index, %width: index) -> (i1)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : index
@@ -26,14 +28,10 @@ template.def<@llm.ffn.swiglu_packed> @llm_ffn_canonical_swiglu_packed(%policy: i
   %q4 = index.constant 12 : index
   // Enable the measured small decode range. Wider/multirow candidates retain
   // the original composition until their affected paths are qualified.
-  %one = index.constant 1 : index
-  %small_width = index.constant 1024 : index
   %gate_q4 = index.cmp eq, %gate_tag, %q4 : index
   %up_q4 = index.cmp eq, %up_tag, %q4 : index
   %pair_q4 = scalar.andi %gate_q4, %up_q4 : i1
-  %decode = index.cmp eq, %launch_rows, %one : index
-  %small = index.cmp ule, %input_width, %small_width : index
-  %eligible = scalar.andi %decode, %small : i1
+  %eligible = func.call pure @llm.projection.q4k_pair_eligible(%launch_rows, %input_width) : (index, index) -> (i1)
   %fuse = scalar.andi %pair_q4, %eligible : i1
   scf.if %fuse {
     template.apply<@llm.ffn.q4k_input_contract>(%input_width) : (index)
