@@ -85,8 +85,18 @@ cc_binary(
 )
 
 iree_cc_library(
+    name = "geometry",
+    srcs = ["architectures/geometry.cc"],
+    hdrs = ["architectures/geometry.h"],
+    cxxopts = _CXXOPTS,
+    visibility = ["//lib/loomify:__subpackages__"],
+)
+
+iree_cc_library(
     name = "architecture_selection",
     srcs = [
+        "architectures/layer_values.cc",
+        "architectures/layer_values.h",
         "architectures/ffn_binding.cc",
         "architectures/ffn_binding.h",
         "architectures/ordinary_decoder.cc",
@@ -110,6 +120,7 @@ iree_cc_library(
     ],
     deps = [
         ":rotary_frequencies",
+        ":geometry",
         ":padded_attention",
         ":architecture_types",
         "//lib/serving:library_resources",
@@ -192,6 +203,7 @@ cc_test(
     ],
     copts = ["-std=c++17"],
     deps = [
+        ":geometry",
         ":architecture_types",
         "//tools/model:gguf_catalog",
         "//tools/model:model_descriptor",
@@ -212,6 +224,7 @@ cc_test(
     defines = ["LOOMIFY_INKLING2_REAL_ASSETS=1"],
     tags = ["manual"],
     deps = [
+        ":geometry",
         ":architecture_types",
         "//tools/model:gguf_catalog",
         "//tools/model:model_descriptor",
@@ -984,5 +997,20 @@ iree_cc_library(
         ":architecture_types",
         ":configuration",
         "//tools/model:model_descriptor",
+    ],
+)
+
+cc_test(
+    name = "layer_values_test",
+    srcs = [
+        "architectures/layer_values_test.cc",
+        "configuration_internal.h",
+    ],
+    copts = ["-std=c++17"],
+    deps = [
+        ":architecture_selection",
+        ":geometry",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest_main",
     ],
 )

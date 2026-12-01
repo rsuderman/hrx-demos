@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/architectures/inkling2_loop.h"
 #include "lib/loomify/configuration_internal.h"
 #include <map>
@@ -186,12 +187,16 @@ bool EmitInkling2Loop(const model::ModelDescriptor &m, const std::string &asset,
             Role(m.globals, "token_embedding")->byte_size},
            {"output_weight_bytes", Role(m.globals, "output")->byte_size}})
     p.Index(std::string("inkling2.model.") + name, value);
-  const auto history = std::max<uint64_t>(s.token_capacity, 129);
-  const auto pool = (s.context_capacity + 63) / 64 * 64;
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             error))
+    return false;
+  const auto history = layout.history_capacity;
+  const auto pool = layout.pool_capacity;
   // Native storage keeps row-private views and recurrent slots in one private
   // interval. Put convolution history before paged KV, as in other recurrent
   // ordinary families, so that interval never encloses cache planes.
-  const auto history_origin = (768 + 4 * history + 255) / 256 * 256;
+  const auto history_origin = (layout.cache_base + 255) / 256 * 256;
   const auto base = history_origin + 3833856;
   p.Index("runner.inkling2.prefill_token_count", s.token_capacity);
   p.Index("inkling2.attention.cache_capacity", s.context_capacity);

@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/assembly_registry.h"
@@ -22,10 +23,12 @@ bool EmitSmolLm3(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(error,
                 "unsupported SmolLM3 geometry, rotary or output binding");
   const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
-  uint64_t Q, KV;
-  if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
-      Q > 32768 || !Product(KH, H, &KV))
+  AttentionSizes sizes;
+  if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
+      !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
+      sizes.query_width > 32768)
     return Fail(error, "unsupported SmolLM3 attention head geometry");
+  const auto Q = sizes.query_width, KV = sizes.key_width;
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -58,8 +61,9 @@ bool EmitSmolLm3(const model::ModelDescriptor &m, const std::string &asset,
         !BindFfnProjections(p, l, E, {2, 3, 12, 13, 14}, ffn))
       return false;
   }
-  EmitOrdinaryDecoderFacts(p, m, s, "smollm3", Q, KV, embedding, attention,
-                           ffn);
+  if (!EmitOrdinaryDecoderFacts(p, m, s, "smollm3", Q, KV, embedding, attention,
+                                ffn))
+    return false;
   p.facts.source = p.text.str();
   *out = std::move(p.facts);
   if (error)

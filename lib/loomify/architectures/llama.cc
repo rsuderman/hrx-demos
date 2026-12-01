@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/architectures/ffn_binding.h"
 namespace hrx::loomify_gguf::internal {
@@ -19,9 +21,9 @@ bool EmitLlama(const model::ModelDescriptor &m, const std::string &asset,
   const uint64_t QH = m.layers.front().query_heads,
                  KH = m.layers.front().kv_heads;
   const uint64_t H = m.key_head_width;
-  uint64_t Q, KV;
+  AttentionSizes sizes;
   if (!E || !V || !QH || !KH || QH % KH || !H || H != m.value_head_width ||
-      !Product(QH, H, &Q) || !Product(KH, H, &KV) ||
+      !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
       !PositiveF32(m.rms_epsilon) || !PositiveF32(m.rope.base) ||
       m.rope.base < 1 || m.ssm || m.rope.width != H ||
       m.rope.scaling_factor != 1 ||
@@ -29,6 +31,7 @@ bool EmitLlama(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(
         error,
         "inconsistent Llama geometry or unsupported rotary/output binding");
+  const auto Q = sizes.query_width, KV = sizes.key_width;
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -68,17 +71,29 @@ bool EmitLlama(const model::ModelDescriptor &m, const std::string &asset,
     const auto &q = *Role(l.tensors, "query"), &k = *Role(l.tensors, "key"),
                &v = *Role(l.tensors, "value"),
                &o = *Role(l.tensors, "attention_output");
-    attention.push_back({q.storage_type, k.storage_type, v.storage_type,
-                         o.storage_type, q.byte_size, k.byte_size, v.byte_size,
-                         o.byte_size});
-    p.Projection(q, E, Q);
-    p.Projection(k, E, KV);
-    p.Projection(v, E, KV);
-    p.Projection(o, Q, E);
+    const AttentionValues attention_values{E,
+                                           Q,
+                                           KV,
+                                           KV,
+                                           Q,
+                                           q.storage_type,
+                                           k.storage_type,
+                                           v.storage_type,
+                                           o.storage_type,
+                                           q.byte_size,
+                                           k.byte_size,
+                                           v.byte_size,
+                                           o.byte_size};
+    if (!BuildAttentionConfig(p, attention_values, attention))
+      return false;
   }
   p.Index("loomify.ffn.profile", 0);
-  const auto history = std::max<uint64_t>(s.token_capacity, 129);
-  const auto pool = (s.context_capacity + 63) / 64 * 64;
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             error))
+    return false;
+  const auto history = layout.history_capacity;
+  const auto pool = layout.pool_capacity;
   p.Index("llama.model.history_capacity", history);
   p.Index("llama.model.hidden_size", E);
   p.Index("llama.model.query_size", Q);
@@ -100,7 +115,7 @@ bool EmitLlama(const model::ModelDescriptor &m, const std::string &asset,
   p.Index("llama.attention.cache_capacity", s.context_capacity);
   p.Index("llama.attention.pool_capacity", pool);
   p.Index("runner.llama32.prefill_token_count", s.token_capacity);
-  p.Index("llama.attention.cache_base", 768 + 4 * history, "offset");
+  p.Index("llama.attention.cache_base", layout.cache_base, "offset");
   p.Index("llama.attention.map_origin", 2048, "offset");
   p.Index("llama.model.embedding_weight_bytes",
           Role(m.globals, "token_embedding")->byte_size);
@@ -111,8 +126,8 @@ bool EmitLlama(const model::ModelDescriptor &m, const std::string &asset,
   p.Index("qwen38.greedy_argmax.output_capacity", m.vocabulary_size);
 
   p.OrdinaryPreparation(E, m.layers.size(), KV, history, s.token_capacity,
-                        s.context_capacity, (s.context_capacity + 63) / 64 * 64,
-                        768 + 4 * history, 2048);
+                        s.context_capacity, layout.pool_capacity,
+                        layout.cache_base, 2048);
   p.ProjectionCapacities();
   p.Lookup("loomify.config.layer_ffn", ffn);
   p.Lookup("loomify.config.layer_attention", attention);

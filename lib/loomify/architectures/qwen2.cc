@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/assembly_registry.h"
 
@@ -21,10 +22,12 @@ bool EmitQwen2Ordinary(const model::ModelDescriptor &m,
       m.rope.base < 1)
     return Fail(error, "unsupported Qwen2 geometry, rotary or output binding");
   const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
-  uint64_t Q, KV;
-  if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
-      Q > 32768 || !Product(KH, H, &KV))
+  AttentionSizes sizes;
+  if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
+      !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
+      sizes.query_width > 32768)
     return Fail(error, "unsupported Qwen2 attention head geometry");
+  const auto Q = sizes.query_width, KV = sizes.key_width;
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -50,14 +53,14 @@ bool EmitQwen2Ordinary(const model::ModelDescriptor &m,
       return Fail(error, "Qwen2 does not use Q/K head normalization");
     if (!p.Tensor(l.tensors, "input_norm", E, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "post_norm", E, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "query_bias", Q, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "key_bias", KV, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "value_bias", KV, 1, {0}, l.index))
+        !BindQkvBiases(p, l, Q, KV, KV))
       return false;
     if (!BindOrdinaryDecoderMatrices(p, l, E, Q, KV, attention, ffn))
       return false;
   }
-  EmitOrdinaryDecoderFacts(p, m, s, "qwen2", Q, KV, embedding, attention, ffn);
+  if (!EmitOrdinaryDecoderFacts(p, m, s, "qwen2", Q, KV, embedding, attention,
+                                ffn))
+    return false;
   p.Index("qwen2.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Index("qwen2.model.output_tag", Role(m.globals, "output")->storage_type);
   p.facts.source = p.text.str();

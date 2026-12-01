@@ -3,6 +3,7 @@
 #ifndef HRX_SOLUTIONS_LIB_LOOMIFY_CONFIGURATION_INTERNAL_H_
 #define HRX_SOLUTIONS_LIB_LOOMIFY_CONFIGURATION_INTERNAL_H_
 #include "lib/loomify/configuration.h"
+#include "lib/loomify/architectures/geometry.h"
 #include "tools/model/tensor_names.h"
 #include <algorithm>
 #include <cmath>
@@ -40,18 +41,6 @@ inline bool SameTensor(const model::TensorRecord &a,
 }
 // Keep source checkpoint ranges separate from native origins. Restrict both
 // metadata and derived geometry to the native signed index/offset domain.
-inline bool Product(uint64_t a, uint64_t b, uint64_t *out) {
-  if (b && a > uint64_t(INT64_MAX) / b)
-    return false;
-  *out = a * b;
-  return true;
-}
-inline bool Sum(uint64_t a, uint64_t b, uint64_t *out) {
-  if (a > uint64_t(INT64_MAX) || b > uint64_t(INT64_MAX) - a)
-    return false;
-  *out = a + b;
-  return true;
-}
 inline bool PositiveF32(double value) {
   return std::isfinite(value) && std::isfinite(float(value)) &&
          float(value) > 0;
@@ -187,8 +176,10 @@ public:
   uint64_t packed_input_width = 0;
   void Projection(const model::TensorRecord &tensor, uint64_t input,
                   uint64_t output) {
-    projection_widths[tensor.storage_type] =
-        std::max(projection_widths[tensor.storage_type], output);
+    Projection(tensor.storage_type, input, output);
+  }
+  void Projection(uint32_t tag, uint64_t input, uint64_t output) {
+    projection_widths[tag] = std::max(projection_widths[tag], output);
     packed_input_width = std::max(packed_input_width, input);
   }
   void ProjectionCapacities() {

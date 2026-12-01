@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures/ffn_binding.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/configuration_internal.h"
 
 namespace hrx::loomify_gguf::internal {
@@ -24,11 +25,14 @@ bool BindFfnProjections(Producer &producer, const model::LayerDescriptor &layer,
                                 producer.error) ||
       !CheckCanonicalProjection(up, hidden, width, &up_facts, producer.error))
     return false;
-  rows.push_back({width, gate.storage_type, up.storage_type, down.storage_type,
-                  gate.byte_size, up.byte_size, down.byte_size});
-  producer.Projection(gate, hidden, width);
-  producer.Projection(up, hidden, width);
-  producer.Projection(down, width, hidden);
-  return true;
+  const FfnValues values{hidden,
+                         width,
+                         gate.storage_type,
+                         up.storage_type,
+                         down.storage_type,
+                         gate.byte_size,
+                         up.byte_size,
+                         down.byte_size};
+  return BuildFfnConfig(producer, values, rows);
 }
 } // namespace hrx::loomify_gguf::internal

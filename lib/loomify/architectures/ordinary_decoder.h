@@ -3,6 +3,7 @@
 #ifndef HRX_SOLUTIONS_LIB_LOOMIFY_ARCHITECTURES_ORDINARY_DECODER_H_
 #define HRX_SOLUTIONS_LIB_LOOMIFY_ARCHITECTURES_ORDINARY_DECODER_H_
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include <initializer_list>
 #include <string_view>
 
@@ -15,7 +16,6 @@ bool EmitQwen2Ordinary(const model::ModelDescriptor &, const std::string &,
 bool EmitQwen3Ordinary(const model::ModelDescriptor &, const std::string &,
                        const ConfigurationSettings &, ConfigurationFacts *,
                        std::string *, std::string_view source_family);
-using ConfigRows = std::vector<std::vector<uint64_t>>;
 bool BindOrdinaryAttentionMatrices(
     Producer &p, const model::LayerDescriptor &layer, uint64_t hidden,
     uint64_t query, uint64_t kv, ConfigRows &attention,
@@ -24,14 +24,14 @@ bool BindOrdinaryDecoderMatrices(Producer &p,
                                  const model::LayerDescriptor &layer,
                                  uint64_t hidden, uint64_t query, uint64_t kv,
                                  ConfigRows &attention, ConfigRows &ffn);
-void EmitOrdinaryDecoderBaseFacts(Producer &p,
+bool EmitOrdinaryDecoderBaseFacts(Producer &p,
                                   const model::ModelDescriptor &model,
                                   const ConfigurationSettings &settings,
                                   std::string_view family_prefix,
                                   uint64_t query, uint64_t kv,
                                   const OrdinaryEmbeddingFacts &embedding,
                                   const ConfigRows &attention);
-void EmitOrdinaryDecoderFacts(Producer &p, const model::ModelDescriptor &model,
+bool EmitOrdinaryDecoderFacts(Producer &p, const model::ModelDescriptor &model,
                               const ConfigurationSettings &settings,
                               std::string_view family_prefix, uint64_t query,
                               uint64_t kv,

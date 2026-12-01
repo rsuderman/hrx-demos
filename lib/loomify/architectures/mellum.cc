@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/assembly_registry.h"
 namespace hrx::loomify_gguf::internal {
@@ -73,11 +74,14 @@ bool EmitMellum(const model::ModelDescriptor &m, const std::string &asset,
     const auto &g = *Role(l.tensors, "expert_gate"),
                &u = *Role(l.tensors, "expert_up"),
                &d = *Role(l.tensors, "expert_down");
-    experts.push_back({g.storage_type, u.storage_type, d.storage_type,
-                       g.byte_size, u.byte_size, d.byte_size});
+    AppendExpertRow(experts,
+                    {E, F, X, g.storage_type, u.storage_type, d.storage_type,
+                     g.byte_size, u.byte_size, d.byte_size});
     windows.push_back({l.attention_window, l.attention_window ? 1u : 0u});
   }
-  EmitOrdinaryDecoderBaseFacts(p, m, s, "mellum", Q, KV, embedding, attention);
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "mellum", Q, KV, embedding,
+                                    attention))
+    return false;
   p.Index("mellum.model.output_tag", output.storage_tag);
   p.Index("mellum.model.tie_word_embeddings", 0);
   p.Real("mellum.model.rope_log_step_local",

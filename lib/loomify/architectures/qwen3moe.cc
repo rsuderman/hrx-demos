@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/assembly_registry.h"
 
@@ -26,10 +28,12 @@ bool EmitQwen3Moe(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(error,
                 "unsupported Qwen3MoE geometry, rotary or expert profile");
   const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
-  uint64_t Q, KV;
-  if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
-      Q > 32768 || !Product(KH, H, &KV))
+  AttentionSizes sizes;
+  if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
+      !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
+      sizes.query_width > 32768)
     return Fail(error, "unsupported Qwen3MoE attention head geometry");
+  const auto Q = sizes.query_width, KV = sizes.key_width;
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -67,11 +71,14 @@ bool EmitQwen3Moe(const model::ModelDescriptor &m, const std::string &asset,
     const auto &gate = *Role(l.tensors, "expert_gate");
     const auto &up = *Role(l.tensors, "expert_up");
     const auto &down = *Role(l.tensors, "expert_down");
-    experts.push_back({gate.storage_type, up.storage_type, down.storage_type,
-                       gate.byte_size, up.byte_size, down.byte_size});
+    AppendExpertRow(experts, {E, F, X, gate.storage_type, up.storage_type,
+                              down.storage_type, gate.byte_size, up.byte_size,
+                              down.byte_size});
   }
   // qwen3 is the reused backbone ABI; public resources/root remain qwen3moe.
-  EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", Q, KV, embedding, attention);
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", Q, KV, embedding,
+                                    attention))
+    return false;
   p.Index("qwen3.model.output_tag", output.storage_tag);
   p.Index("qwen3.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Lookup("loomify.config.layer_experts", experts);

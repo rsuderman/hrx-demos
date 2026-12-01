@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/assembly_registry.h"
 namespace hrx::loomify_gguf::internal {
@@ -80,13 +81,13 @@ bool EmitLaguna(const model::ModelDescriptor &m, const std::string &asset,
           !p.Tensor(l.tensors, "ffn_up", E, 8192, {12}, i) ||
           !p.Tensor(l.tensors, "ffn_down", 8192, E, {12}, i))
         return false;
-      for (const char *role : {"ffn_gate", "ffn_up", "ffn_down"})
-        p.Projection(*Role(l.tensors, role),
-                     std::string_view(role) == "ffn_down" ? 8192 : E,
-                     std::string_view(role) == "ffn_down" ? E : 8192);
-      ffn.push_back({12, 12, 12, Role(l.tensors, "ffn_gate")->byte_size,
-                     Role(l.tensors, "ffn_up")->byte_size,
-                     Role(l.tensors, "ffn_down")->byte_size});
+      if (!BuildFfnFormatsConfig(p,
+                                 {E, 8192, 12, 12, 12,
+                                  Role(l.tensors, "ffn_gate")->byte_size,
+                                  Role(l.tensors, "ffn_up")->byte_size,
+                                  Role(l.tensors, "ffn_down")->byte_size},
+                                 ffn))
+        return false;
       experts.push_back(std::vector<uint64_t>(6, 0));
       shared.push_back(std::vector<uint64_t>(6, 0));
       continue;
@@ -104,14 +105,20 @@ bool EmitLaguna(const model::ModelDescriptor &m, const std::string &asset,
         g.storage_tag != 8 || u.storage_tag != 8 || d.storage_tag != 8)
       return Fail(error, "unsupported Laguna always-on shared expert");
     ffn.push_back(std::vector<uint64_t>(6, 0));
-    experts.push_back({12, 12, 12, Role(l.tensors, "expert_gate")->byte_size,
-                       Role(l.tensors, "expert_up")->byte_size,
-                       Role(l.tensors, "expert_down")->byte_size});
-    shared.push_back({g.storage_tag, u.storage_tag, d.storage_tag,
-                      g.weight_bytes, u.weight_bytes, d.weight_bytes});
+    AppendExpertRow(experts, {E, F, X, 12, 12, 12,
+                              Role(l.tensors, "expert_gate")->byte_size,
+                              Role(l.tensors, "expert_up")->byte_size,
+                              Role(l.tensors, "expert_down")->byte_size});
+    if (!BuildFfnFormatsConfig(p,
+                               {E, F, g.storage_tag, u.storage_tag,
+                                d.storage_tag, g.weight_bytes, u.weight_bytes,
+                                d.weight_bytes},
+                               shared))
+      return false;
   }
-  EmitOrdinaryDecoderBaseFacts(p, m, s, "laguna", 6144, KV, embedding,
-                               attention);
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "laguna", 6144, KV, embedding,
+                                    attention))
+    return false;
   p.Index("laguna.model.output_tag", 14);
   p.Index("laguna.model.tie_word_embeddings", 0);
   p.Real("laguna.model.rope_log_step_local",

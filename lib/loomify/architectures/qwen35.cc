@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "tools/model/architectures/qwen35moe_capabilities.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/architectures/ffn_binding.h"
@@ -95,21 +97,19 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
           !tensor(t, "shared_up", E, F, {12, 14, 8}) ||
           !tensor(t, "shared_down", F, E, {12, 14, 8}))
         return false;
-      std::vector<uint64_t> expert_row, shared_row;
-      for (const char *role : {"expert_gate", "expert_up", "expert_down"})
-        expert_row.push_back(Role(t, role)->storage_type);
-      for (const char *role : {"expert_gate", "expert_up", "expert_down"})
-        expert_row.push_back(Role(t, role)->byte_size);
-      for (const char *role : {"shared_gate", "shared_up", "shared_down"}) {
-        const auto &weight = *Role(t, role);
-        p.Projection(weight, role == std::string("shared_down") ? F : E,
-                     role == std::string("shared_down") ? E : F);
-        shared_row.push_back(weight.storage_type);
-      }
-      for (const char *role : {"shared_gate", "shared_up", "shared_down"})
-        shared_row.push_back(Role(t, role)->byte_size);
-      experts.push_back(std::move(expert_row));
-      shared.push_back(std::move(shared_row));
+      const auto &eg = *Role(t, "expert_gate"), &eu = *Role(t, "expert_up"),
+                 &ed = *Role(t, "expert_down");
+      AppendExpertRow(experts, {E, F, 256, eg.storage_type, eu.storage_type,
+                                ed.storage_type, eg.byte_size, eu.byte_size,
+                                ed.byte_size});
+      const auto &sg = *Role(t, "shared_gate"), &su = *Role(t, "shared_up"),
+                 &sd = *Role(t, "shared_down");
+      if (!BuildFfnFormatsConfig(p,
+                                 {E, F, sg.storage_type, su.storage_type,
+                                  sd.storage_type, sg.byte_size, su.byte_size,
+                                  sd.byte_size},
+                                 shared))
+        return false;
     } else if (!BindFfnProjections(p, l, E, {}, ffn))
       return false;
     if (l.kind == model::LayerKind::kGatedDeltaNet) {
@@ -126,23 +126,18 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
           !tensor(t, "recurrent_norm", D, 1, {0}) ||
           !tensor(t, "recurrent_output", W, E, {}))
         return false;
-      for (const auto &use :
-           std::vector<std::tuple<const char *, uint64_t, uint64_t>>{
-               {"recurrent_qkv", E, QKV},
-               {"recurrent_gate", E, W},
-               {"alpha", E, G},
-               {"beta", E, G},
-               {"recurrent_output", W, E}})
-        p.Projection(*Role(t, std::get<0>(use)), std::get<1>(use),
-                     std::get<2>(use));
-      std::vector<uint64_t> row;
-      for (const char *role : {"recurrent_qkv", "recurrent_gate", "alpha",
-                               "beta", "recurrent_output"})
-        row.push_back(Role(t, role)->storage_type);
-      for (const char *role : {"recurrent_qkv", "recurrent_gate", "alpha",
-                               "beta", "recurrent_output"})
-        row.push_back(Role(t, role)->byte_size);
-      gdn_projections.push_back(std::move(row));
+      const auto &qkv = *Role(t, "recurrent_qkv"),
+                 &gate = *Role(t, "recurrent_gate"), &alpha = *Role(t, "alpha"),
+                 &beta = *Role(t, "beta"),
+                 &output = *Role(t, "recurrent_output");
+      if (!BuildGdnProjectionConfig(
+              p,
+              {E, QKV, W, G, qkv.storage_type, gate.storage_type,
+               alpha.storage_type, beta.storage_type, output.storage_type,
+               qkv.byte_size, gate.byte_size, alpha.byte_size, beta.byte_size,
+               output.byte_size},
+              gdn_projections))
+        return false;
     } else if (l.kind == model::LayerKind::kAttention) {
       if (!l.attention_ordinal || *l.attention_ordinal != attention_count ||
           l.recurrent_ordinal)
@@ -156,20 +151,16 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
           !tensor(t, "query_norm", H, 1, {0}) ||
           !tensor(t, "key_norm", H, 1, {0}))
         return false;
-      for (const auto &use :
-           std::vector<std::tuple<const char *, uint64_t, uint64_t>>{
-               {"query", E, query_gate_width},
-               {"key", E, kv_width},
-               {"value", E, kv_width},
-               {"attention_output", attention_width, E}})
-        p.Projection(*Role(t, std::get<0>(use)), std::get<1>(use),
-                     std::get<2>(use));
-      std::vector<uint64_t> row;
-      for (const char *role : {"query", "key", "value", "attention_output"})
-        row.push_back(Role(t, role)->storage_type);
-      for (const char *role : {"query", "key", "value", "attention_output"})
-        row.push_back(Role(t, role)->byte_size);
-      attention_projections.push_back(std::move(row));
+      const auto &q = *Role(t, "query"), &k = *Role(t, "key"),
+                 &v = *Role(t, "value"), &output = *Role(t, "attention_output");
+      if (!BuildAttentionConfig(p,
+                                {E, query_gate_width, kv_width, kv_width,
+                                 attention_width, q.storage_type,
+                                 k.storage_type, v.storage_type,
+                                 output.storage_type, q.byte_size, k.byte_size,
+                                 v.byte_size, output.byte_size},
+                                attention_projections))
+        return false;
     } else
       return Fail(error, "unsupported Qwen layer kind");
   }
@@ -177,14 +168,20 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
   // layer ratio. Both lookup products currently require at least one row.
   if (!gdn_count || gdn_count > 48 || !attention_count || attention_count > 16)
     return Fail(error, "unsupported Qwen recurrent/attention ordinal counts");
-  const auto pool = (o.context_capacity + 63) / 64 * 64;
-  uint64_t history_bytes, recurrent_bytes, layer_bytes, state_bytes;
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(o.token_capacity, o.context_capacity, &layout,
+                             error))
+    return false;
+  const auto pool = layout.pool_capacity;
+  RecurrentSizes recurrent;
+  uint64_t layer_bytes, state_bytes;
   uint64_t plane_token_bytes, all_token_bytes, capacity_bytes, private_stride,
       arena_bytes;
   const auto plane_count = 2 * attention_count;
-  if (!Product(4, expected_history, &history_bytes) ||
-      !Product(4, expected_state, &recurrent_bytes) ||
-      !Sum(history_bytes, recurrent_bytes, &layer_bytes) ||
+  if (!ComputeRecurrentSizes(m.ssm->convolution_kernel, QKV, D, W, &recurrent,
+                             nullptr) ||
+      !Sum(recurrent.convolution_history_bytes, recurrent.recurrent_state_bytes,
+           &layer_bytes) ||
       !Product(gdn_count, layer_bytes, &state_bytes) ||
       !Product(KH, H, &plane_token_bytes) ||
       !Product(2, plane_token_bytes, &plane_token_bytes) ||
@@ -193,6 +190,8 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       !Sum(state_bytes, 256 + 2048 + 256, &private_stride) ||
       !Sum(private_stride, capacity_bytes, &arena_bytes))
     return Fail(error, "overflowing Qwen state or cache allocation");
+  const auto history_bytes = recurrent.convolution_history_bytes,
+             recurrent_bytes = recurrent.recurrent_state_bytes;
   for (auto width : {E, F, W, QKV, query_gate_width, kv_width, V})
     if (!Product(width, 512 * 4, &capacity_bytes))
       return Fail(error, "overflowing Qwen scratch allocation");

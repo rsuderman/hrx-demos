@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/assembly_registry.h"
 namespace hrx::loomify_gguf::internal {
@@ -17,11 +19,13 @@ bool EmitPhi3(const model::ModelDescriptor &m, const std::string &asset,
       !m.output_tied_to_embedding || s.context_capacity > 131072)
     return Fail(error, "unsupported Phi3 LongRoPE geometry or context");
   const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
-  uint64_t Q, KV;
-  if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
-      Q > 32768 || !Product(KH, H, &KV) || Q % 256 || KV % 256 ||
-      Q + 2 * KV > 32768)
+  AttentionSizes sizes;
+  if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
+      !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
+      sizes.query_width > 32768 || sizes.query_width % 256 ||
+      sizes.key_width % 256 || sizes.query_width + 2 * sizes.key_width > 32768)
     return Fail(error, "unsupported Phi3 attention head geometry");
+  const auto Q = sizes.query_width, KV = sizes.key_width;
   const bool long_rope = s.context_capacity > m.rope.original_context;
   const char *factor_role =
       long_rope ? "rope_factors_long" : "rope_factors_short";
@@ -67,15 +71,25 @@ bool EmitPhi3(const model::ModelDescriptor &m, const std::string &asset,
                                     std::get<1>(projection),
                                     std::get<2>(projection), &checked, error))
         return false;
-      p.Projection(*std::get<0>(projection), std::get<1>(projection),
-                   std::get<2>(projection));
     }
-    attention.push_back(
-        {qkv.storage_type, o.storage_type, qkv.byte_size, o.byte_size});
-    ffn.push_back(
-        {F, gu.storage_type, d.storage_type, gu.byte_size, d.byte_size});
+    const FusedAttentionValues attention_values{E,
+                                                Q,
+                                                KV,
+                                                KV,
+                                                Q,
+                                                qkv.storage_type,
+                                                o.storage_type,
+                                                qkv.byte_size,
+                                                o.byte_size};
+    const FusedFfnValues ffn_values{
+        E, F, gu.storage_type, d.storage_type, gu.byte_size, d.byte_size};
+    if (!BuildFusedAttentionConfig(p, attention_values, attention) ||
+        !BuildFusedFfnConfig(p, ffn_values, ffn))
+      return false;
   }
-  EmitOrdinaryDecoderFacts(p, m, s, "phi3", Q, KV, embedding, attention, ffn);
+  if (!EmitOrdinaryDecoderFacts(p, m, s, "phi3", Q, KV, embedding, attention,
+                                ffn))
+    return false;
   p.Index("phi3.model.long_rope", long_rope ? 1 : 0);
   p.Real("phi3.model.rope_amplitude", m.rope.longrope_amplitude);
   p.Index("phi3.model.output_tag", Role(m.globals, "output")->storage_type);

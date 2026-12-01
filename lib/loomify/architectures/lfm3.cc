@@ -1,7 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/architectures/lfm3_internal.h"
 namespace hrx::loomify_gguf::internal {
 bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
@@ -34,10 +36,12 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
       KH = l.kv_heads;
       break;
     }
-  uint64_t Q, KV;
-  if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
-      Q > 32768 || !Product(KH, H, &KV))
+  AttentionSizes sizes;
+  if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
+      !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
+      sizes.query_width > 32768)
     return Fail(error, "unsupported LFM3 attention head geometry");
+  const auto Q = sizes.query_width, KV = sizes.key_width;
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -75,8 +79,11 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
         !p.CanonicalProjection(l.tensors, "ffn_up", E, F, l.index, &u) ||
         !p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d))
       return false;
-    ffn.push_back({F, g.storage_tag, u.storage_tag, d.storage_tag,
-                   g.weight_bytes, u.weight_bytes, d.weight_bytes});
+    if (!BuildFfnConfig(p,
+                        {E, F, g.storage_tag, u.storage_tag, d.storage_tag,
+                         g.weight_bytes, u.weight_bytes, d.weight_bytes},
+                        ffn))
+      return false;
     if (l.kind == model::LayerKind::kShortConvolution) {
       if (l.kv_heads || l.attention_ordinal || l.attention_window ||
           !l.convolution_ordinal || *l.convolution_ordinal != nc)
@@ -91,8 +98,12 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
       info.push_back({1, nc++, 0});
       attention.push_back(std::vector<uint64_t>(8, 0));
       attention_gate.push_back({0, 0});
-      conv.push_back(
-          {in.storage_tag, in.weight_bytes, out.storage_tag, out.weight_bytes});
+      if (!BuildShortConvConfig(p,
+                                {E, 3 * E, m.short_convolution->kernel,
+                                 in.storage_tag, out.storage_tag,
+                                 in.weight_bytes, out.weight_bytes},
+                                conv))
+        return false;
     } else if (l.kind == model::LayerKind::kAttention) {
       if (l.kv_heads != KH || l.convolution_ordinal || !l.attention_ordinal ||
           *l.attention_ordinal != na || !PositiveF32(l.rope_base) ||
@@ -124,9 +135,13 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
       attention_gate.push_back({gate.storage_type, gate.byte_size});
       info.push_back({0, na++, l.attention_window});
       conv.push_back(std::vector<uint64_t>(4, 0));
-      attention.push_back({q.storage_tag, k.storage_tag, v.storage_tag,
-                           o.storage_tag, q.weight_bytes, k.weight_bytes,
-                           v.weight_bytes, o.weight_bytes});
+      if (!BuildAttentionConfig(p,
+                                {E, Q, KV, KV, Q, q.storage_tag, k.storage_tag,
+                                 v.storage_tag, o.storage_tag, q.weight_bytes,
+                                 k.weight_bytes, v.weight_bytes,
+                                 o.weight_bytes},
+                                attention))
+        return false;
     } else
       return Fail(error, "unsupported LFM3 layer kind");
   }
@@ -179,12 +194,19 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
     p.Index("d1.packet.input_bytes", input_bytes, "offset");
     p.Index("d1.packet.output_bytes", 256 * 4, "offset");
   } else {
-    const auto history = std::max<uint64_t>(s.token_capacity, 129),
-               pool = (s.context_capacity + 63) / 64 * 64;
-    const auto header = 768 + 4 * history;
+    OrdinaryLayout layout;
+    if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                               error))
+      return false;
+    const auto history = layout.history_capacity, pool = layout.pool_capacity;
+    const auto header = layout.cache_base;
     uint64_t kvbytes, historybytes, historybase, base, arena_end;
-    if (!Product(na, 2 * pool * KV * 2, &kvbytes) ||
-        !Product(nc, 6 * E * 4, &historybytes) ||
+    KvStorageSizes storage;
+    ShortConvSizes convolution;
+    if (!ComputeKvStorageSizes(KV, KV, pool, 2, &storage, nullptr) ||
+        !ComputeShortConvSizes(7, E, &convolution, nullptr) ||
+        !Product(na, storage.layer_bytes, &kvbytes) ||
+        !Product(nc, convolution.history_bytes, &historybytes) ||
         !Sum(header, 255, &historybase) ||
         !Sum(historybase & ~uint64_t(255), historybytes, &base) ||
         !Sum(base, kvbytes, &arena_end))

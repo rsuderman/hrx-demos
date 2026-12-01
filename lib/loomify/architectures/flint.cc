@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/assembly_registry.h"
@@ -29,10 +31,12 @@ bool EmitFlint(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(error, "unsupported Flint expert/shared/leading-dense profile");
   const auto E = m.embedding_width, V = m.vocabulary_size;
   const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
-  uint64_t Q, KV;
-  if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, 128, &Q) ||
-      Q > 32768 || !Product(KH, 128, &KV))
+  AttentionSizes sizes;
+  if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
+      !ComputeAttentionSizes(QH, KH, 128, 128, &sizes, nullptr) ||
+      sizes.query_width > 32768)
     return Fail(error, "unsupported Flint attention head geometry");
+  const auto Q = sizes.query_width, KV = sizes.key_width;
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -82,21 +86,29 @@ bool EmitFlint(const model::ModelDescriptor &m, const std::string &asset,
                  &u = *Role(l.tensors, "expert_up"),
                  &d = *Role(l.tensors, "expert_down");
       const auto &r = *Role(l.tensors, "expert_router");
-      experts.push_back({g.storage_type, u.storage_type, d.storage_type,
-                         g.byte_size, u.byte_size, d.byte_size});
-      routers.push_back({r.storage_type, r.byte_size});
+      AppendExpertRow(experts,
+                      {E, F, X, g.storage_type, u.storage_type, d.storage_type,
+                       g.byte_size, u.byte_size, d.byte_size});
+      AppendRouterRow(routers,
+                      {E, X, e.experts_per_token, r.storage_type, r.byte_size});
       CanonicalProjectionFacts gsh, ush, dsh;
       if (!p.CanonicalProjection(l.tensors, "shared_gate", E, S, i, &gsh) ||
           !p.CanonicalProjection(l.tensors, "shared_up", E, S, i, &ush) ||
           !p.CanonicalProjection(l.tensors, "shared_down", S, E, i, &dsh))
         return false;
-      shared.push_back({S, gsh.storage_tag, ush.storage_tag, dsh.storage_tag,
-                        gsh.weight_bytes, ush.weight_bytes, dsh.weight_bytes});
+      if (!BuildFfnConfig(p,
+                          {E, S, gsh.storage_tag, ush.storage_tag,
+                           dsh.storage_tag, gsh.weight_bytes, ush.weight_bytes,
+                           dsh.weight_bytes},
+                          shared))
+        return false;
       p.Projection(r, E, X);
     }
   }
   // Reuse the existing ordinary loop/epoch/head ABI, with Flint attention/FFN.
-  EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", Q, KV, embedding, attention);
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", Q, KV, embedding,
+                                    attention))
+    return false;
   p.Index("qwen3.model.output_tag", output.storage_tag);
   p.Index("qwen3.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Index("flint.model.leading_dense_layers", e.leading_dense_layers);

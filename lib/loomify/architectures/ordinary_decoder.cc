@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/rotary_frequencies.h"
@@ -44,14 +46,20 @@ bool BindOrdinaryAttentionMatrices(Producer &p, const model::LayerDescriptor &l,
                                   std::get<2>(projection), &checked, p.error))
       return false;
   }
-  attention.push_back({q.storage_type, k.storage_type, v.storage_type,
-                       o.storage_type, q.byte_size, k.byte_size, v.byte_size,
-                       o.byte_size});
-  p.Projection(q, E, Q);
-  p.Projection(k, E, KV);
-  p.Projection(v, E, KV);
-  p.Projection(o, Q, E);
-  return true;
+  const AttentionValues values{E,
+                               Q,
+                               KV,
+                               KV,
+                               Q,
+                               q.storage_type,
+                               k.storage_type,
+                               v.storage_type,
+                               o.storage_type,
+                               q.byte_size,
+                               k.byte_size,
+                               v.byte_size,
+                               o.byte_size};
+  return BuildAttentionConfig(p, values, attention);
 }
 bool BindOrdinaryDecoderMatrices(Producer &p, const model::LayerDescriptor &l,
                                  uint64_t E, uint64_t Q, uint64_t KV,
@@ -59,7 +67,7 @@ bool BindOrdinaryDecoderMatrices(Producer &p, const model::LayerDescriptor &l,
   return BindOrdinaryAttentionMatrices(p, l, E, Q, KV, attention) &&
          BindFfnProjections(p, l, E, {2, 3, 12, 14, 41}, ffn);
 }
-void EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
+bool EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
                                   const ConfigurationSettings &s,
                                   std::string_view family_prefix, uint64_t Q,
                                   uint64_t KV,
@@ -68,7 +76,11 @@ void EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
   const auto E = m.embedding_width, V = m.vocabulary_size, H = m.key_head_width;
   const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
   const auto prefix = std::string(family_prefix) + ".";
-  const auto history = std::max<uint64_t>(s.token_capacity, 129);
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             p.error))
+    return false;
+  const auto history = layout.history_capacity;
   p.Index(prefix + "model.hidden_size", E);
   p.Index(prefix + "model.query_size", Q);
   p.Index(prefix + "model.kv_size", KV);
@@ -105,26 +117,28 @@ void EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
   p.Index("runner." + std::string(family_prefix) + ".prefill_token_count",
           s.token_capacity);
   p.Index(prefix + "attention.cache_capacity", s.context_capacity);
-  p.Index(prefix + "attention.pool_capacity",
-          (s.context_capacity + 63) / 64 * 64);
-  p.Index(prefix + "attention.cache_base", 768 + 4 * history, "offset");
+  p.Index(prefix + "attention.pool_capacity", layout.pool_capacity);
+  p.Index(prefix + "attention.cache_base", layout.cache_base, "offset");
   p.Index(prefix + "attention.map_origin", 2048, "offset");
   p.Index("qwen38.greedy_argmax.output_capacity", V);
   p.OrdinaryPreparation(E, m.layers.size(), KV, history, s.token_capacity,
-                        s.context_capacity, (s.context_capacity + 63) / 64 * 64,
-                        768 + 4 * history, 2048);
+                        s.context_capacity, layout.pool_capacity,
+                        layout.cache_base, 2048);
   p.ProjectionCapacities();
   p.Lookup("loomify.config.layer_attention", attention);
+  return true;
 }
-void EmitOrdinaryDecoderFacts(Producer &p, const model::ModelDescriptor &m,
+bool EmitOrdinaryDecoderFacts(Producer &p, const model::ModelDescriptor &m,
                               const ConfigurationSettings &s,
                               std::string_view family_prefix, uint64_t Q,
                               uint64_t KV,
                               const OrdinaryEmbeddingFacts &embedding,
                               const ConfigRows &attention,
                               const ConfigRows &ffn) {
-  EmitOrdinaryDecoderBaseFacts(p, m, s, family_prefix, Q, KV, embedding,
-                               attention);
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, family_prefix, Q, KV, embedding,
+                                    attention))
+    return false;
   p.Lookup("loomify.config.layer_ffn", ffn);
+  return true;
 }
 } // namespace hrx::loomify_gguf::internal

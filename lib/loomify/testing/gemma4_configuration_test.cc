@@ -93,6 +93,13 @@ void Check(const model::ModelDescriptor &m) {
         DeriveConfiguration(m, "fixture.gguf", {C, 1088}, &facts, &error))
         << error;
     EXPECT_EQ(facts.parameters.size(), 659u);
+    // Routed down weights use their own provider and do not size a dense route.
+    for (const char *prefix :
+         {"ggml.linear_q5_0_q8_1_x4.", "ggml.linear_q8_0_q8_1_x4."})
+      EXPECT_NE(facts.source.find(std::string("@") + prefix +
+                                  "output_capacity = 1 : index"),
+                std::string::npos);
+
     EXPECT_NE(facts.source.find("@gemma4.model.ffn_kind = 1 : index"),
               std::string::npos);
     EXPECT_NE(

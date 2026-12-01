@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/configuration_internal.h"
 namespace hrx::loomify_gguf::internal {
@@ -76,17 +78,39 @@ bool EmitSpark25(const model::ModelDescriptor &m, const std::string &asset,
       p.Projection(gate, E, QH);
     }
     attention_gate.push_back({gate.storage_type, gate.byte_size});
-    attention.push_back(
-        {qkv.storage_tag, o.storage_tag, qkv.weight_bytes, o.weight_bytes});
-    ffn.push_back({F, g.storage_tag, u.storage_tag, d.storage_tag,
-                   g.weight_bytes, u.weight_bytes, d.weight_bytes});
+    const FusedAttentionValues attention_values{E,
+                                                Q,
+                                                KV,
+                                                KV,
+                                                Q,
+                                                qkv.storage_tag,
+                                                o.storage_tag,
+                                                qkv.weight_bytes,
+                                                o.weight_bytes};
+    const FfnValues ffn_values{E,
+                               F,
+                               g.storage_tag,
+                               u.storage_tag,
+                               d.storage_tag,
+                               g.weight_bytes,
+                               u.weight_bytes,
+                               d.weight_bytes};
+    if (!BuildFusedAttentionConfig(p, attention_values, attention) ||
+        !BuildFfnConfig(p, ffn_values, ffn))
+      return false;
     rotary.push_back({l.attention_window, rw, step});
   }
-  const auto history = std::max<uint64_t>(s.token_capacity, 129);
-  const auto pool = (s.context_capacity + 63) / 64 * 64;
-  const auto base = 768 + 4 * history;
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             error))
+    return false;
+  const auto history = layout.history_capacity;
+  const auto pool = layout.pool_capacity;
+  const auto base = layout.cache_base;
   uint64_t kvbytes, statebytes;
-  if (!Product(m.layers.size(), 2 * pool * KV * 2, &kvbytes) ||
+  KvStorageSizes storage;
+  if (!ComputeKvStorageSizes(KV, KV, pool, 2, &storage, nullptr) ||
+      !Product(m.layers.size(), storage.layer_bytes, &kvbytes) ||
       !Sum(base, kvbytes, &statebytes))
     return Fail(error, "Spark state extent overflow");
   for (const auto &fact : std::vector<std::pair<const char *, uint64_t>>{

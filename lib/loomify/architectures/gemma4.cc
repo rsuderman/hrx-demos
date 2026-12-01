@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/padded_attention.h"
 namespace hrx::loomify_gguf::internal {
 bool ReadGemma4SourceFacts(FILE *file, uint64_t size, model::ModelDescriptor *m,
@@ -74,9 +76,12 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
       !p.Tensor(m.globals, "output_norm", E, 1, {0}) ||
       !p.Tensor(m.globals, "rope_frequencies", 256, 1, {0}))
     return false;
-  const auto history = std::max<uint64_t>(s.token_capacity, 129),
-             pool = (s.context_capacity + 63) / 64 * 64,
-             base = 768 + 4 * history;
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             error))
+    return false;
+  const auto history = layout.history_capacity, pool = layout.pool_capacity,
+             base = layout.cache_base;
   std::vector<PaddedAttentionLayer> layers;
   double local_base = 0;
   for (size_t i = 0; i < m.layers.size(); ++i) {
@@ -184,8 +189,9 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
                  *gu = Role(l.tensors, "expert_gate_up"),
                  *ed = Role(l.tensors, "expert_down");
       d = {down->storage_type, down->byte_size, F, E};
-      experts.push_back(
-          {gu->storage_type, ed->storage_type, gu->byte_size, ed->byte_size});
+      AppendFusedExpertRow(experts,
+                           {E, 704, 128, gu->storage_type, ed->storage_type,
+                            gu->byte_size, ed->byte_size});
       ple.push_back({0, 0, 0, 0});
     } else {
       if (!p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d))
@@ -215,8 +221,21 @@ bool EmitGemma4(const model::ModelDescriptor &m, const std::string &asset,
                          explicit_value ? v.storage_tag : 0, o.storage_tag,
                          q.weight_bytes, k.weight_bytes,
                          explicit_value ? v.weight_bytes : 0, o.weight_bytes});
-    ffn.push_back({F, g.storage_tag, u.storage_tag, d.storage_tag,
-                   g.weight_bytes, u.weight_bytes, d.weight_bytes});
+    const FfnValues ffn_values{E,
+                               F,
+                               g.storage_tag,
+                               u.storage_tag,
+                               d.storage_tag,
+                               g.weight_bytes,
+                               u.weight_bytes,
+                               d.weight_bytes};
+    // The routed down matrix is admitted separately and never contributes to
+    // dense projection capacities. Its existing row still shares the
+    // serializer.
+    if (routed)
+      AppendFfnRow(ffn, ffn_values);
+    else if (!BuildFfnConfig(p, ffn_values, ffn))
+      return false;
   }
   for (const auto &fact : std::vector<std::pair<const char *, uint64_t>>{
            {"hidden_size", E},

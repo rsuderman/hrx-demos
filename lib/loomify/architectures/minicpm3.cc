@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/assembly_registry.h"
@@ -53,7 +54,6 @@ bool EmitMiniCpm3(const model::ModelDescriptor &m, const std::string &asset,
         !p.Tensor(l.tensors, "query_a_norm", 768, 1, {0}, i) ||
         !p.Tensor(l.tensors, "kv_a_norm", 256, 1, {0}, i))
       return false;
-    std::vector<uint64_t> row;
     for (const auto &item :
          std::vector<std::tuple<const char *, uint64_t, uint64_t>>{
              {"query_a", E, 768},
@@ -68,12 +68,30 @@ bool EmitMiniCpm3(const model::ModelDescriptor &m, const std::string &asset,
           !CheckCanonicalProjection(*Role(l.tensors, role), input, output,
                                     &checked, error))
         return false;
-      const auto &t = *Role(l.tensors, role);
-      p.Projection(t, input, output);
-      row.push_back(t.storage_type);
-      row.push_back(t.byte_size);
     }
-    attention.push_back(std::move(row));
+    const auto &qa = *Role(l.tensors, "query_a"),
+               &qb = *Role(l.tensors, "query_b"),
+               &ka = *Role(l.tensors, "kv_a"), &kb = *Role(l.tensors, "kv_b"),
+               &output = *Role(l.tensors, "attention_output");
+    const LowRankAttentionValues values{E,
+                                        768,
+                                        3840,
+                                        256,
+                                        288,
+                                        5120,
+                                        2560,
+                                        qa.storage_type,
+                                        qb.storage_type,
+                                        ka.storage_type,
+                                        kb.storage_type,
+                                        output.storage_type,
+                                        qa.byte_size,
+                                        qb.byte_size,
+                                        ka.byte_size,
+                                        kb.byte_size,
+                                        output.byte_size};
+    if (!BuildLowRankAttentionConfig(p, values, attention))
+      return false;
     for (const auto *role : {"ffn_gate", "ffn_up"}) {
       const auto *t = Role(l.tensors, role);
       if (!t || t->storage_type != 12)
@@ -82,8 +100,12 @@ bool EmitMiniCpm3(const model::ModelDescriptor &m, const std::string &asset,
     if (!BindFfnProjections(p, l, E, {12, 14}, ffn))
       return false;
   }
-  const auto history = std::max<uint64_t>(s.token_capacity, 129);
-  const auto pool = (s.context_capacity + 63) / 64 * 64;
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             error))
+    return false;
+  const auto history = layout.history_capacity;
+  const auto pool = layout.pool_capacity;
   p.Index("minicpm3.model.hidden_size", E);
   p.Index("minicpm3.model.vocabulary_size", V);
   p.Index("minicpm3.model.layer_count", 62);
@@ -103,11 +125,11 @@ bool EmitMiniCpm3(const model::ModelDescriptor &m, const std::string &asset,
   p.Index("runner.minicpm3.prefill_token_count", s.token_capacity);
   p.Index("minicpm3.attention.cache_capacity", s.context_capacity);
   p.Index("minicpm3.attention.pool_capacity", pool);
-  p.Index("minicpm3.attention.cache_base", 768 + 4 * history, "offset");
+  p.Index("minicpm3.attention.cache_base", layout.cache_base, "offset");
   p.Index("minicpm3.attention.map_origin", 2048, "offset");
   p.Index("qwen38.greedy_argmax.output_capacity", V);
   p.OrdinaryPreparation(E, 62, KV, history, s.token_capacity,
-                        s.context_capacity, pool, 768 + 4 * history, 2048);
+                        s.context_capacity, pool, layout.cache_base, 2048);
   p.ProjectionCapacities();
   p.Lookup("loomify.config.minicpm3_attention", attention);
   p.Lookup("loomify.config.layer_ffn", ffn);

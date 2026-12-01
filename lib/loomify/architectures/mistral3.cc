@@ -44,8 +44,9 @@ bool EmitMistral3(const model::ModelDescriptor &m, const std::string &asset,
         !BindOrdinaryDecoderMatrices(p, l, E, 4096, 1024, attention, ffn))
       return false;
   }
-  EmitOrdinaryDecoderFacts(p, m, s, "mistral3", 4096, 1024, embedding,
-                           attention, ffn);
+  if (!EmitOrdinaryDecoderFacts(p, m, s, "mistral3", 4096, 1024, embedding,
+                                attention, ffn))
+    return false;
   p.Index("mistral3.model.output_tag", Role(m.globals, "output")->storage_type);
   p.Index("mistral3.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Real("mistral3.model.rope_factor", m.rope.scaling_factor);

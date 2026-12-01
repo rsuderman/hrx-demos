@@ -73,8 +73,9 @@ bool EmitMuseGlimmer(const model::ModelDescriptor &m, const std::string &asset,
     gates.push_back({gate.storage_tag, gate.weight_bytes});
     windows.push_back({l.attention_window, l.rope_enabled ? 1u : 0u});
   }
-  EmitOrdinaryDecoderFacts(p, m, s, "muse-glimmer", Q, KV, embedding, attention,
-                           ffn);
+  if (!EmitOrdinaryDecoderFacts(p, m, s, "muse-glimmer", Q, KV, embedding,
+                                attention, ffn))
+    return false;
   p.Index("muse-glimmer.model.output_tag", output.storage_tag);
   p.Index("muse-glimmer.model.tie_word_embeddings", 0);
   p.Real("muse-glimmer.model.post_epsilon", float(1e-8));

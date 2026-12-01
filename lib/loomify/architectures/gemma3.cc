@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/assembly_registry.h"
 #include <tuple>
 namespace hrx::loomify_gguf::internal {
@@ -86,18 +88,42 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
     const auto &g = *Role(l.tensors, "ffn_gate"),
                &u = *Role(l.tensors, "ffn_up"),
                &d = *Role(l.tensors, "ffn_down");
-    attention.push_back({q.storage_type, k.storage_type, v.storage_type,
-                         o.storage_type, q.byte_size, k.byte_size, v.byte_size,
-                         o.byte_size});
-    ffn.push_back({F, g.storage_type, u.storage_type, d.storage_type,
-                   g.byte_size, u.byte_size, d.byte_size});
+    const AttentionValues attention_values{E,
+                                           Q,
+                                           KV,
+                                           KV,
+                                           Q,
+                                           q.storage_type,
+                                           k.storage_type,
+                                           v.storage_type,
+                                           o.storage_type,
+                                           q.byte_size,
+                                           k.byte_size,
+                                           v.byte_size,
+                                           o.byte_size};
+    if (!BuildAttentionConfig(p, attention_values, attention))
+      return false;
+    const FfnValues ffn_values{E,
+                               F,
+                               g.storage_type,
+                               u.storage_type,
+                               d.storage_type,
+                               g.byte_size,
+                               u.byte_size,
+                               d.byte_size};
+    if (!BuildFfnConfig(p, ffn_values, ffn))
+      return false;
     window.push_back({l.attention_window, l.attention_window ? 1u : 0u});
   }
   if (!PositiveF32(globalbase) || globalbase < 1)
     return Fail(error, "invalid global rotary base");
   if (!localbase)
     localbase = globalbase;
-  const auto history = std::max<uint64_t>(s.token_capacity, 129);
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             error))
+    return false;
+  const auto history = layout.history_capacity;
   p.Index("gemma3.model.hidden_size", E);
   p.Index("gemma3.model.vocabulary_size", V);
   p.Index("gemma3.model.layer_count", m.layers.size());
@@ -123,14 +149,13 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
           Role(m.globals, "output")->byte_size);
   p.Index("runner.gemma3.prefill_token_count", s.token_capacity);
   p.Index("gemma3.attention.cache_capacity", s.context_capacity);
-  p.Index("gemma3.attention.pool_capacity",
-          (s.context_capacity + 63) / 64 * 64);
-  p.Index("gemma3.attention.cache_base", 768 + 4 * history, "offset");
+  p.Index("gemma3.attention.pool_capacity", layout.pool_capacity);
+  p.Index("gemma3.attention.cache_base", layout.cache_base, "offset");
   p.Index("gemma3.attention.map_origin", 2048, "offset");
   p.Index("qwen38.greedy_argmax.output_capacity", V);
   p.OrdinaryPreparation(E, m.layers.size(), KV, history, s.token_capacity,
-                        s.context_capacity, (s.context_capacity + 63) / 64 * 64,
-                        768 + 4 * history, 2048);
+                        s.context_capacity, layout.pool_capacity,
+                        layout.cache_base, 2048);
   p.ProjectionCapacities();
   p.Lookup("loomify.config.layer_attention", attention);
   p.Lookup("loomify.config.layer_ffn", ffn);

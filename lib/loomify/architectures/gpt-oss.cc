@@ -51,9 +51,7 @@ bool EmitGptOss(const model::ModelDescriptor &m, const std::string &asset,
     if (!p.Tensor(l.tensors, "input_norm", E, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "post_norm", E, 1, {0}, l.index) ||
         !BindOrdinaryAttentionMatrices(p, l, E, 4096, 512, attention) ||
-        !p.Tensor(l.tensors, "query_bias", 4096, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "key_bias", 512, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "value_bias", 512, 1, {0}, l.index) ||
+        !BindQkvBiases(p, l, 4096, 512, 512) ||
         !p.Tensor(l.tensors, "attention_output_bias", E, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "attention_sink", 64, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "expert_router", E, 32, {0}, l.index, 2) ||
@@ -68,8 +66,9 @@ bool EmitGptOss(const model::ModelDescriptor &m, const std::string &asset,
         return false;
     windows.push_back({l.attention_window});
   }
-  EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", 4096, 512, embedding,
-                               attention);
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", 4096, 512, embedding,
+                                    attention))
+    return false;
   p.Index("qwen3.model.output_tag", output.storage_tag);
   p.Index("qwen3.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Lookup("loomify.config.layer_gptoss_attention", windows);
