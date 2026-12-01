@@ -146,7 +146,10 @@ command.def @loomify.inkling2.project_value_dynamic_convolution(%p: index, %T: i
   command.return
 }
 
-command.def @loomify.inkling2.control_q(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
+// Expand distinct logical-row scratch in each controller command.
+template.decl @loomify.inkling2.controller_workspace(%T: index) -> (index, index, index, buffer, buffer, buffer, buffer)
+
+template.def<@loomify.inkling2.controller_workspace> @loomify_inkling2_controller_workspace(%T: index) -> (index, index, index, buffer, buffer, buffer, buffer) {
   %E = index.constant 2304 : index
   %K = index.constant 4608 : index
   %R = index.constant 64 : index
@@ -167,6 +170,11 @@ command.def @loomify.inkling2.control_q(%p: index, %T: index) launch(%parameters
   %n_forget = index.mul %T, %w_forget : index
   %b_forget = index.scale %n_forget, %word : index, offset -> offset
   %forget = buffer.alloca<global> align(256) %b_forget : buffer
+  template.return %E, %K, %R, %joined, %rank, %gain, %forget : index, index, index, buffer, buffer, buffer, buffer
+}
+
+command.def @loomify.inkling2.control_q(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
+  %E, %K, %R, %joined, %rank, %gain, %forget = template.apply<@loomify.inkling2.controller_workspace>(%T) : (index) -> (index, index, index, buffer, buffer, buffer, buffer)
 
   %wd = command.parameter %parameters, "blk.{}.loop_q_ctrl_down.weight"[%p] : view<64x4608xf32>
   %wg = command.parameter %parameters, "blk.{}.loop_q_ctrl_gain.weight"[%p] : view<2304x64xf32>
@@ -180,26 +188,7 @@ command.def @loomify.inkling2.control_q(%p: index, %T: index) launch(%parameters
 }
 
 command.def @loomify.inkling2.control_k(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
-  %E = index.constant 2304 : index
-  %K = index.constant 4608 : index
-  %R = index.constant 64 : index
-  %word = index.constant 4 : offset
-  %w_joined = index.constant 4608 : index
-  %n_joined = index.mul %T, %w_joined : index
-  %b_joined = index.scale %n_joined, %word : index, offset -> offset
-  %joined = buffer.alloca<global> align(256) %b_joined : buffer
-  %w_rank = index.constant 64 : index
-  %n_rank = index.mul %T, %w_rank : index
-  %b_rank = index.scale %n_rank, %word : index, offset -> offset
-  %rank = buffer.alloca<global> align(256) %b_rank : buffer
-  %w_gain = index.constant 2304 : index
-  %n_gain = index.mul %T, %w_gain : index
-  %b_gain = index.scale %n_gain, %word : index, offset -> offset
-  %gain = buffer.alloca<global> align(256) %b_gain : buffer
-  %w_forget = index.constant 2304 : index
-  %n_forget = index.mul %T, %w_forget : index
-  %b_forget = index.scale %n_forget, %word : index, offset -> offset
-  %forget = buffer.alloca<global> align(256) %b_forget : buffer
+  %E, %K, %R, %joined, %rank, %gain, %forget = template.apply<@loomify.inkling2.controller_workspace>(%T) : (index) -> (index, index, index, buffer, buffer, buffer, buffer)
 
   %wd = command.parameter %parameters, "blk.{}.loop_k_ctrl_down.weight"[%p] : view<64x4608xf32>
   %wg = command.parameter %parameters, "blk.{}.loop_k_ctrl_gain.weight"[%p] : view<2304x64xf32>
@@ -213,26 +202,7 @@ command.def @loomify.inkling2.control_k(%p: index, %T: index) launch(%parameters
 }
 
 command.def @loomify.inkling2.control_v(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
-  %E = index.constant 2304 : index
-  %K = index.constant 4608 : index
-  %R = index.constant 64 : index
-  %word = index.constant 4 : offset
-  %w_joined = index.constant 4608 : index
-  %n_joined = index.mul %T, %w_joined : index
-  %b_joined = index.scale %n_joined, %word : index, offset -> offset
-  %joined = buffer.alloca<global> align(256) %b_joined : buffer
-  %w_rank = index.constant 64 : index
-  %n_rank = index.mul %T, %w_rank : index
-  %b_rank = index.scale %n_rank, %word : index, offset -> offset
-  %rank = buffer.alloca<global> align(256) %b_rank : buffer
-  %w_gain = index.constant 2304 : index
-  %n_gain = index.mul %T, %w_gain : index
-  %b_gain = index.scale %n_gain, %word : index, offset -> offset
-  %gain = buffer.alloca<global> align(256) %b_gain : buffer
-  %w_forget = index.constant 2304 : index
-  %n_forget = index.mul %T, %w_forget : index
-  %b_forget = index.scale %n_forget, %word : index, offset -> offset
-  %forget = buffer.alloca<global> align(256) %b_forget : buffer
+  %E, %K, %R, %joined, %rank, %gain, %forget = template.apply<@loomify.inkling2.controller_workspace>(%T) : (index) -> (index, index, index, buffer, buffer, buffer, buffer)
 
   %wd = command.parameter %parameters, "blk.{}.loop_v_ctrl_down.weight"[%p] : view<64x4608xf32>
   %wg = command.parameter %parameters, "blk.{}.loop_v_ctrl_gain.weight"[%p] : view<2304x64xf32>
@@ -246,26 +216,7 @@ command.def @loomify.inkling2.control_v(%p: index, %T: index) launch(%parameters
 }
 
 command.def @loomify.inkling2.control_ffn(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %message: buffer, %output: buffer) {
-  %E = index.constant 2304 : index
-  %K = index.constant 4608 : index
-  %R = index.constant 64 : index
-  %word = index.constant 4 : offset
-  %w_joined = index.constant 4608 : index
-  %n_joined = index.mul %T, %w_joined : index
-  %b_joined = index.scale %n_joined, %word : index, offset -> offset
-  %joined = buffer.alloca<global> align(256) %b_joined : buffer
-  %w_rank = index.constant 64 : index
-  %n_rank = index.mul %T, %w_rank : index
-  %b_rank = index.scale %n_rank, %word : index, offset -> offset
-  %rank = buffer.alloca<global> align(256) %b_rank : buffer
-  %w_gain = index.constant 2304 : index
-  %n_gain = index.mul %T, %w_gain : index
-  %b_gain = index.scale %n_gain, %word : index, offset -> offset
-  %gain = buffer.alloca<global> align(256) %b_gain : buffer
-  %w_forget = index.constant 2304 : index
-  %n_forget = index.mul %T, %w_forget : index
-  %b_forget = index.scale %n_forget, %word : index, offset -> offset
-  %forget = buffer.alloca<global> align(256) %b_forget : buffer
+  %E, %K, %R, %joined, %rank, %gain, %forget = template.apply<@loomify.inkling2.controller_workspace>(%T) : (index) -> (index, index, index, buffer, buffer, buffer, buffer)
 
   %wd = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_down.weight"[%p] : view<64x4608xf32>
   %wg = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_gain.weight"[%p] : view<2304x64xf32>
