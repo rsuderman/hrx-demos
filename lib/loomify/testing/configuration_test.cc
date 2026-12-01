@@ -1,3 +1,4 @@
+#include "lib/loomify/rotary_frequencies.h"
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "loomc/pass.h"
@@ -41,6 +42,24 @@ Scalars(const std::string &text) {
                             std::make_pair((*it)[2].str(), (*it)[3].str()))
                     .second);
   return out;
+}
+TEST(RotaryFrequencyTable, EmitsStaticDataAndKeepsUnsupportedInputsUnchanged) {
+  std::vector<uint32_t> bits;
+  ASSERT_TRUE(OrdinaryRotaryFrequencyBits(128, 0.0f, &bits));
+  ASSERT_EQ(bits.size(), 64u);
+  for (uint32_t value : bits)
+    EXPECT_EQ(value, 0x3f800000u);
+  const auto original = bits;
+  EXPECT_FALSE(OrdinaryRotaryFrequencyBits(127, -0.1f, &bits));
+  EXPECT_FALSE(OrdinaryRotaryFrequencyBits(128, -2.0f, &bits));
+  EXPECT_FALSE(OrdinaryRotaryFrequencyBits(
+      128, std::numeric_limits<float>::infinity(), &bits));
+  EXPECT_EQ(bits, original);
+  EXPECT_TRUE(EmitOrdinaryRotaryFrequencies(64, -0.1f).empty());
+  const auto source = EmitOrdinaryRotaryFrequencies(128, -0.21586735246819178f);
+  EXPECT_NE(source.find("global.rodata.def @llm.rotary.frequency_data"),
+            std::string::npos);
+  EXPECT_NE(source.find("qk_coefficients_table"), std::string::npos);
 }
 TEST(ConfigurationFactsTest,
      RetainsIndependentMemberAssetsAndLocalTensorFacts) {

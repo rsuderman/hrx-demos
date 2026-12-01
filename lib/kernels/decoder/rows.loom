@@ -79,11 +79,15 @@ kernel.def @llm.decoder.rmsnorm_active(%rows0: index, %width0: index) {
 // identical to rope_neox_factor_value with unit factor; siblings may reuse them.
 template.decl @llm.decoder.qk_coefficients(%h: index, %lane: index, %position: index, %rope_log_step: f32) -> (f32, f32)
 
+template.decl @llm.attention.rope_phase_sincos(%phase: f32) -> (f32, f32)
+
 template.decl @llm.attention.rope_neox_sincos(%pair: index, %log_step: f32, %position: i32, %factor: f32) -> (f32, f32)
 
 template.decl @llm.attention.rope_neox_rotate(%value: f32, %partner: f32, %sine: f32, %cosine: f32, %low: i1) -> (f32)
 
-template.def<@llm.decoder.qk_coefficients> device @llm_decoder_qk_coefficients(%h: index, %lane: index, %position: index, %rope_log_step: f32) -> (f32, f32) {
+template.decl @llm.decoder.qk_coefficients_direct(%h: index, %lane: index, %position: index, %rope_log_step: f32) -> (f32, f32)
+
+template.def<@llm.decoder.qk_coefficients_direct> device @llm_decoder_qk_coefficients_direct(%h: index, %lane: index, %position: index, %rope_log_step: f32) -> (f32, f32) {
   %two = index.constant 2 : index
   %half = index.div %h, %two : index
   %pair = index.rem %lane, %half : index
@@ -91,6 +95,35 @@ template.def<@llm.decoder.qk_coefficients> device @llm_decoder_qk_coefficients(%
   %factor = scalar.constant 1.0 : f32
   %sine, %cosine = template.apply<@llm.attention.rope_neox_sincos>(%pair, %rope_log_step, %position32, %factor) : (index, f32, i32, f32) -> (f32, f32)
   template.return %sine, %cosine : f32, f32
+}
+
+template.def<@llm.decoder.qk_coefficients> device @llm_decoder_qk_coefficients(%h: index, %lane: index, %position: index, %rope_log_step: f32) -> (f32, f32) {
+  %s, %c = template.apply<@llm.decoder.qk_coefficients_direct>(%h, %lane, %position, %rope_log_step) : (index, index, index, f32) -> (f32, f32)
+  template.return %s, %c : f32, f32
+}
+
+template.decl @llm.decoder.qk_coefficients_table(%h: index, %lane: index, %position: index, %step: f32, %table_step_bits: i32, %table: buffer) -> (f32, f32)
+
+template.def<@llm.decoder.qk_coefficients_table> device @llm_decoder_qk_coefficients_table(%h: index, %lane: index, %position: index, %step: f32, %table_step_bits: i32, %table: buffer) -> (f32, f32) {
+  %actual_bits = scalar.bitcast %step : f32 to i32
+  %matches = scalar.cmpi eq, %actual_bits, %table_step_bits : i32
+  %s, %c = scf.if %matches -> (f32, f32) {
+    %two = index.constant 2 : index
+    %half = index.div %h, %two : index
+    %pair = index.rem %lane, %half : index
+    %origin = index.constant 0 : offset
+    %data = buffer.view %table[%origin] : buffer -> view<[%half]xf32>
+    %frequency = view.load %data[%pair] : view<[%half]xf32> -> f32
+    %position32 = index.cast %position : index to i32
+    %p = scalar.sitofp %position32 : i32 to f32
+    %angle = scalar.mulf %p, %frequency : f32
+    %sn, %cs = template.apply<@llm.attention.rope_phase_sincos>(%angle) : (f32) -> (f32, f32)
+    scf.yield %sn, %cs : f32, f32
+  } else {
+    %sn, %cs = template.apply<@llm.decoder.qk_coefficients_direct>(%h, %lane, %position, %step) : (index, index, index, f32) -> (f32, f32)
+    scf.yield %sn, %cs : f32, f32
+  }
+  template.return %s, %c : f32, f32
 }
 
 // A whole workgroup owns one complete head. Explicit heads is essential when

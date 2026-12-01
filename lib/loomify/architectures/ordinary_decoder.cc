@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/ffn_binding.h"
+#include "lib/loomify/rotary_frequencies.h"
 
 namespace hrx::loomify_gguf::internal {
 bool ValidateTextOnlyVisionFacts(const model::ModelDescriptor &m,
@@ -80,6 +81,10 @@ void EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
   p.Real(prefix + "model.rms_epsilon", float(m.rms_epsilon));
   p.Real(prefix + "model.rope_log_step",
          float(-2 * std::log(m.rope.base) / m.rope.width));
+  // Data follows actual ordinary rotary facts; other policies keep device math.
+  if (H == 128 && m.rope.width == H && m.rope.scaling_kind != "yarn")
+    p.text << EmitOrdinaryRotaryFrequencies(
+        H, float(-2 * std::log(m.rope.base) / m.rope.width));
   // Dense and routed Qwen3 share the same attention command provider. Keep its
   // rotary facts together so an unchanged routed consumer has an explicit plain
   // selection as well; other families retain their own RoPE interfaces.

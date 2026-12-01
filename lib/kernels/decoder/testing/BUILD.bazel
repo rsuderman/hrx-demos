@@ -339,3 +339,35 @@ genrule(
     "text",
     "bc",
 ]]
+
+# Host-generated ordinary frequencies versus the original device recipe.
+genrule(
+    name = "rotary_frequency_fixtures",
+    testonly = True,
+    outs = ["rotary_frequency_checks.loom"],
+    cmd = "$(location //lib/loomify:rotary_frequency_fixtures) $@",
+    tools = ["//lib/loomify:rotary_frequency_fixtures"],
+)
+
+[loom_merge(
+    name = "rotary_frequency_" + format,
+    testonly = True,
+    srcs = [
+        ":rotary_frequency_fixtures",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "rotary_frequency_" + format + "_test",
+    srcs = [":rotary_frequency_" + format],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for format in [
+    "text",
+    "bc",
+]]

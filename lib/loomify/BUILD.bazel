@@ -62,6 +62,29 @@ native_registry(
 )
 
 iree_cc_library(
+    name = "rotary_frequencies",
+    srcs = ["rotary_frequencies.cc"],
+    hdrs = ["rotary_frequencies.h"],
+    cxxopts = _CXXOPTS + select({
+        "@hrx_system//build_tools/bazel:cc_compiler_clang_cl": ["/fp:strict"],
+        "@hrx_system//build_tools/bazel:cc_compiler_msvc": ["/fp:strict"],
+        "//conditions:default": [
+            "-fno-fast-math",
+            "-ffp-contract=off",
+        ],
+    }),
+)
+
+cc_binary(
+    name = "rotary_frequency_fixtures",
+    testonly = True,
+    srcs = ["//lib/loomify/testing:rotary_frequency_fixtures.cc"],
+    cxxopts = _CXXOPTS,
+    visibility = ["//lib/kernels/decoder/testing:__pkg__"],
+    deps = [":rotary_frequencies"],
+)
+
+iree_cc_library(
     name = "architecture_selection",
     srcs = [
         "architectures/ffn_binding.cc",
@@ -86,6 +109,7 @@ iree_cc_library(
         "//lib/loomify/testing:__pkg__",
     ],
     deps = [
+        ":rotary_frequencies",
         ":padded_attention",
         ":architecture_types",
         "//lib/serving:library_resources",
@@ -216,6 +240,7 @@ cc_test(
     srcs = ["//lib/loomify/testing:configuration_test.cc"],
     copts = ["-std=c++17"],
     deps = [
+        ":rotary_frequencies",
         ":architecture_selection",
         ":configuration",
         ":configuration_fixture",

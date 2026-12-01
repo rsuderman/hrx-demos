@@ -1604,3 +1604,10 @@ original kernel ABI. Matched raw/routed benchmarks include all dispatch control,
 preparation and transient storage; same-code aliases support A/A calibration.
 Their execution and adoption verdicts remain workload-specific; available source
 and declared tests alone do not establish numerical or performance qualification.
+
+Generated ordinary H128 rotary frequency data uses the actual F32 configuration
+step and the original widened exponential recipe. Static tables feed shared
+Q/K coefficient helpers; different steps and unsupported policies retain direct
+computation. SOURCE/bytecode tests compare every generated frequency bit, late
+phase outputs and mismatched-step fallback against the original device motif.
+Position-dependent coefficient staging is not part of this checkpoint.

@@ -636,3 +636,5 @@ cc_test(
         "@hrx_system//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
     ],
 )
+
+exports_files(["rotary_frequency_fixtures.cc"])
