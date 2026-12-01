@@ -19,6 +19,39 @@ template.decl @llm.experts.group_dot32(%tag: index, %weight: buffer, %row_origin
 
 func.decl pure @llm.experts.row_bytes(%tag: index, %width: index) -> (offset)
 
+// The split activation packet holds all code rows before their scale/sum pairs.
+// A padded lane returns zeros and a clamped group without reading either view.
+func.def inline @llm.experts.load_indexed_activation(%x: buffer, %width: index, %cgroups: index, %tokens: index, %a: index, %input_repeat: index, %workitem: index) -> (i1, index, vector<32xi8>, f32, f32) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %xrows = index.div %tokens, %input_repeat : index
+  %xr_value = index.div %a, %input_repeat : index
+  %xr = index.assume %xr_value [lt(%xr_value, %xrows)] : index
+  %xq_view = buffer.view %x[%zero] : buffer -> view<[%xrows]x[%cgroups]x8xi32>
+  %xm_bytes = index.cast %width : index to offset
+  %xm_off = index.scale %xrows, %xm_bytes : index, offset -> offset
+  %xm_view = buffer.view %x[%xm_off] : buffer -> view<[%xrows]x[%cgroups]x2xf32>
+  %zero32i8 = vector.splati 0 : vector<32xi8>
+  %ok = index.cmp ult, %workitem, %cgroups : index
+  %g_last = index.sub %cgroups, %c1 : index
+  %g_c = index.min %workitem, %g_last : index
+  %g = index.assume %g_c [range(%g_c, 0, 95), lt(%g_c, %cgroups)] : index
+  %q0, %da0, %xs0 = scf.if %ok -> (vector<32xi8>, f32, f32) {
+    %tk0 = index.assume %xr [lt(%xr, %xrows)] : index
+    %cw = vector.load %xq_view[%tk0, %g, %c0] : view<[%xrows]x[%cgroups]x8xi32> -> vector<8xi32>
+    %cb = vector.bitcast %cw : vector<8xi32> to vector<32xi8>
+    %mt = vector.load %xm_view[%tk0, %g, %c0] : view<[%xrows]x[%cgroups]x2xf32> -> vector<2xf32>
+    %m0 = vector.extract %mt[0] : vector<2xf32> -> f32
+    %m1 = vector.extract %mt[1] : vector<2xf32> -> f32
+    scf.yield %cb, %m0, %m1 : vector<32xi8>, f32, f32
+  } else {
+    scf.yield %zero32i8, %zero_f, %zero_f : vector<32xi8>, f32, f32
+  }
+  func.return %ok, %g, %q0, %da0, %xs0 : i1, index, vector<32xi8>, f32, f32
+}
+
 func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %gate_tag: index, %up_tag: index, %gate_row_bytes: offset, %gate_expert_bytes: offset, %up_row_bytes: offset, %up_expert_bytes: offset, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %y: buffer) {
   %width = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 256)] : index
   %shape32 = index.constant 32 : index
@@ -60,31 +93,9 @@ func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_a
     %e = index.cast %eb32 : i32 to index
     %gate_e_off = index.scale %e, %gate_expert_bytes : index, offset -> offset
     %up_e_off = index.scale %e, %up_expert_bytes : index, offset -> offset
-    %xrows = index.div %tokens, %cKU : index
-    %xr_v = index.div %a, %cKU : index
-    %xr = index.assume %xr_v [lt(%xr_v, %xrows)] : index
     %cgroups = index.assume %groups [range(%groups, 64, 96), multiple_of(%groups, 8)] : index
-    %xq_view = buffer.view %x[%zero] : buffer -> view<[%xrows]x[%cgroups]x8xi32>
-    %xm_bytes = index.cast %width : index to offset
-    %xm_off = index.scale %xrows, %xm_bytes : index, offset -> offset
-    %xm_view = buffer.view %x[%xm_off] : buffer -> view<[%xrows]x[%cgroups]x2xf32>
-    %zero32i8 = vector.splati 0 : vector<32xi8>
     %row_base = index.mul %group_id, %rows_per : index
-    %ok = index.cmp ult, %workitem, %cgroups : index
-    %g_last = index.sub %cgroups, %c1 : index
-    %g_c = index.min %workitem, %g_last : index
-    %g = index.assume %g_c [range(%g_c, 0, 95), lt(%g_c, %cgroups)] : index
-    %q0, %da0, %xs0 = scf.if %ok -> (vector<32xi8>, f32, f32) {
-      %tk0 = index.assume %xr [lt(%xr, %xrows)] : index
-      %cw = vector.load %xq_view[%tk0, %g, %c0] : view<[%xrows]x[%cgroups]x8xi32> -> vector<8xi32>
-      %cb = vector.bitcast %cw : vector<8xi32> to vector<32xi8>
-      %mt = vector.load %xm_view[%tk0, %g, %c0] : view<[%xrows]x[%cgroups]x2xf32> -> vector<2xf32>
-      %m0 = vector.extract %mt[0] : vector<2xf32> -> f32
-      %m1 = vector.extract %mt[1] : vector<2xf32> -> f32
-      scf.yield %cb, %m0, %m1 : vector<32xi8>, f32, f32
-    } else {
-      scf.yield %zero32i8, %zero_f, %zero_f : vector<32xi8>, f32, f32
-    }
+    %ok, %g, %q0, %da0, %xs0 = func.call @llm.experts.load_indexed_activation(%x, %width, %cgroups, %tokens, %a, %cKU, %workitem) : (buffer, index, index, index, index, index, index) -> (i1, index, vector<32xi8>, f32, f32)
     %part_stride = index.constant 16 : offset
     %part_bytes = index.scale %cW, %part_stride : index, offset -> offset
     %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
@@ -199,31 +210,9 @@ func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_a
     %eb32 = scalar.assume %ehi [range(%ehi, 0, 255)] : i32
     %e = index.cast %eb32 : i32 to index
     %e_off = index.scale %e, %expert_bytes : index, offset -> offset
-    %xrows = index.div %tokens, %input_repeat : index
-    %xr_value = index.div %a, %input_repeat : index
-    %xr = index.assume %xr_value [lt(%xr_value, %xrows)] : index
     %cgroups = index.assume %group_count [range(%group_count, 16, 96), multiple_of(%group_count, 4)] : index
-    %xq_view = buffer.view %x[%zero] : buffer -> view<[%xrows]x[%cgroups]x8xi32>
-    %xm_bytes = index.cast %width : index to offset
-    %xm_off = index.scale %xrows, %xm_bytes : index, offset -> offset
-    %xm_view = buffer.view %x[%xm_off] : buffer -> view<[%xrows]x[%cgroups]x2xf32>
-    %zero32i8 = vector.splati 0 : vector<32xi8>
     %row_base = index.mul %group_id, %rows_per : index
-    %ok = index.cmp ult, %workitem, %cgroups : index
-    %g_last = index.sub %cgroups, %c1 : index
-    %g_c = index.min %workitem, %g_last : index
-    %g = index.assume %g_c [range(%g_c, 0, 95), lt(%g_c, %cgroups)] : index
-    %q0, %da0, %xs0 = scf.if %ok -> (vector<32xi8>, f32, f32) {
-      %tk0 = index.assume %xr [lt(%xr, %xrows)] : index
-      %cw = vector.load %xq_view[%tk0, %g, %c0] : view<[%xrows]x[%cgroups]x8xi32> -> vector<8xi32>
-      %cb = vector.bitcast %cw : vector<8xi32> to vector<32xi8>
-      %mt = vector.load %xm_view[%tk0, %g, %c0] : view<[%xrows]x[%cgroups]x2xf32> -> vector<2xf32>
-      %m0 = vector.extract %mt[0] : vector<2xf32> -> f32
-      %m1 = vector.extract %mt[1] : vector<2xf32> -> f32
-      scf.yield %cb, %m0, %m1 : vector<32xi8>, f32, f32
-    } else {
-      scf.yield %zero32i8, %zero_f, %zero_f : vector<32xi8>, f32, f32
-    }
+    %ok, %g, %q0, %da0, %xs0 = func.call @llm.experts.load_indexed_activation(%x, %width, %cgroups, %tokens, %a, %input_repeat, %workitem) : (buffer, index, index, index, index, index, index) -> (i1, index, vector<32xi8>, f32, f32)
     %parts_per_wave = index.constant 8 : offset
     %part_bytes = index.scale %cW, %parts_per_wave : index, offset -> offset
     %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
