@@ -175,14 +175,10 @@ kernel.def @llm.decoder.prepare_qk_h128(%rows0: index, %heads0: index) {
   kernel.return
 }
 
-// Separate launch variant keeps the existing none/linear kernel unchanged.
-kernel.def @llm.decoder.prepare_qk_yarn_h128(%rows0: index, %heads0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
-  %head_size = index.constant 128 : index
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%head_size, %one, %one) : index
-} launch(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer) {
+// Derive an admitted head row and the coordinates of its F32 output.
+template.decl @llm.decoder.head_row_geometry(%logical_capacity: index, %control_origin: offset, %epoch: buffer) -> (index, index, index, index, i1, index, offset, index, index)
+
+template.def<@llm.decoder.head_row_geometry> device @llm_decoder_head_row_geometry(%logical_capacity: index, %control_origin: offset, %epoch: buffer) -> (index, index, index, index, i1, index, offset, index, index) {
   %head0 = kernel.workgroup.id<x> : index
   %row0 = kernel.workgroup.id<y> : index
   %heads = kernel.workgroup.count<x> : index
@@ -200,6 +196,18 @@ kernel.def @llm.decoder.prepare_qk_yarn_h128(%rows0: index, %heads0: index) {
   %head_base = index.mul %head, %h : index
   %element0 = index.add %head_base, %lane : index
   %element = index.assume %element0 [lt(%element0, %width)] : index
+  template.return %rows, %row, %h, %lane, %valid, %position, %origin, %width, %element : index, index, index, index, i1, index, offset, index, index
+}
+
+// Separate launch variant keeps the existing none/linear kernel unchanged.
+kernel.def @llm.decoder.prepare_qk_yarn_h128(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %head_size = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%head_size, %one, %one) : index
+} launch(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer) {
+  %rows, %row, %h, %lane, %valid, %position, %origin, %width, %element = template.apply<@llm.decoder.head_row_geometry>(%logical_capacity, %control_origin, %epoch) : (index, offset, buffer) -> (index, index, index, index, i1, index, offset, index, index)
   %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
   scf.if %valid {
     %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>

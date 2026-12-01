@@ -6,6 +6,8 @@ template.decl @llm.attention.cache_row_offsets(%position0: index, %capacity: ind
 
 func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
 
+template.decl @llm.decoder.head_row_geometry(%logical_capacity: index, %control_origin: offset, %epoch: buffer) -> (index, index, index, index, i1, index, offset, index, index)
+
 func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
 
 template.decl @llm.attention.row_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %scale: f32, %position: i32, %head: index, %lane: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
@@ -19,23 +21,7 @@ kernel.def @llm.attention.prepare_qk_factored_h128(%rows0: index, %heads0: index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%head_size, %one, %one) : index
 } launch(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %use_factors: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %output: buffer) {
-  %head0 = kernel.workgroup.id<x> : index
-  %row0 = kernel.workgroup.id<y> : index
-  %heads = kernel.workgroup.count<x> : index
-  %rows = kernel.workgroup.count<y> : index
-  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
-  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
-  %h_value = kernel.workgroup.size<x> : index
-  %h = index.assume %h_value [range(%h_value, 32, 256), multiple_of(%h_value, 32)] : index
-  %lane0 = kernel.workitem.id<x> : index
-  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
-  %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 262144)] : index
-  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
-  %origin = index.constant 0 : offset
-  %width = index.mul %heads, %h : index
-  %head_base = index.mul %head, %h : index
-  %element0 = index.add %head_base, %lane : index
-  %element = index.assume %element0 [lt(%element0, %width)] : index
+  %rows, %row, %h, %lane, %valid, %position, %origin, %width, %element = template.apply<@llm.decoder.head_row_geometry>(%logical_capacity, %control_origin, %epoch) : (index, offset, buffer) -> (index, index, index, index, i1, index, offset, index, index)
   %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
   scf.if %valid {
     template.apply<@llm.attention.prepare_factored_qk_row>(%origin, %rows, %width, %row, %element, %h, %lane, %epsilon, %position, %use_factors, %rope_log_step, %projection, %gamma, %factors, %out) : (offset, index, index, index, index, index, index, f32, index, i1, f32, buffer, buffer, buffer, view<[%rows]x[%width]xf32>)
