@@ -9,6 +9,7 @@ exports_files([
     "attention.loom",
     "attention_gqa2.loom",
     "attention_split.loom",
+    "sink_attention.loom",
 ])
 
 filegroup(

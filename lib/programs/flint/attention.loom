@@ -1,110 +1,44 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// The ordinary backbone owns the layer loop; Flint supplies sink/NoPE policy.
-template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-template.decl @llm.projection.matrix_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer)
-
-kernel.decl @llm.decoder.residual(%rows: index, %width$30: index) launch(%width$31: index, %count: buffer, %source: buffer, %residual: buffer)
+// Model-specific policy for the shared sink-attention stage.
+kernel.decl @llm.attention.prepare_qk_padded_h128(%C$47: index, %heads$48: index) launch(%C$49: index, %heads$50: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %co: offset, %io: offset, %oo: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.publish_kv_h128(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
 
-kernel.decl @llm.attention.prepare_qk_padded_h128(%C$47: index, %heads$48: index) launch(%C$49: index, %heads$50: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %co: offset, %io: offset, %oo: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
-
 kernel.decl @llm.attention.attend_sink_h128(%C$62: index, %heads$63: index) launch(%C$64: index, %heads$65: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %so: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer)
-
-config.decl @qwen3.model.hidden_size : index
-
-config.decl @qwen3.model.query_size : index
-
-config.decl @qwen3.model.kv_size : index
-
-config.decl @qwen3.model.query_heads : index
-
-config.decl @qwen3.model.kv_heads : index
-
-config.decl @qwen3.model.layer_count : index
-
-config.decl @qwen3.model.rms_epsilon : f32
-
-config.decl @qwen3.model.rope_log_step : f32
-
-config.decl @qwen3.model.attention_scale : f32
-
-config.decl @qwen3.attention.cache_capacity : index
-
-config.decl @qwen3.attention.pool_capacity : index
-
-config.decl @qwen3.attention.cache_base : offset
-
-config.decl @qwen3.attention.map_origin : offset
-
-func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
-
-func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
 
 func.decl pure @loomify.config.layer_flint_attention(%layer: index) -> (index, index)
 
-command.def @loomify.qwen3.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @qwen3.model.hidden_size : index
-  %qwidth = config.get @qwen3.model.query_size : index
-  %kv = config.get @qwen3.model.kv_size : index
-  %qh = config.get @qwen3.model.query_heads : index
-  %kh = config.get @qwen3.model.kv_heads : index
-  %layers = config.get @qwen3.model.layer_count : index
-  %capacity = config.get @qwen3.attention.cache_capacity : index
-  %pool = config.get @qwen3.attention.pool_capacity : index
-  %cache_base = config.get @qwen3.attention.cache_base : offset
-  %map_origin = config.get @qwen3.attention.map_origin : offset
+config.decl @qwen3.model.rope_log_step : f32
+
+config.decl @qwen3.model.rms_epsilon : f32
+
+template.decl @llm.decoder.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index)
+
+template.decl @llm.decoder.sink_attention.attend(%rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %row_stride: offset, %ko: offset, %vo: offset, %map_origin: offset, %control_origin: offset, %zero: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %attended: buffer)
+
+template.decl @llm.decoder.sink_attention.apply_output_bias(%layer: index, %rows: index, %hidden: index, %parameters: buffer, %count: buffer, %projected: buffer)
+
+template.def<@llm.decoder.sink_attention.prepare_and_publish> @flint.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index) {
   %step = config.get @qwen3.model.rope_log_step : f32
   %epsilon = config.get @qwen3.model.rms_epsilon : f32
-  %scale = config.get @qwen3.model.attention_scale : f32
   %window, %pairs = func.call pure @loomify.config.layer_flint_attention(%layer) : (index) -> (index, index)
-  %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
-  %qw = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%qb]xi8>
-  %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
-  %vw = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%vb]xi8>
-  %ow = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%ob]xi8>
   %head = index.constant 128 : index
   %qn = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
   %kn = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
-  %sinks = command.parameter %parameters, "blk.{}.attn_sinks.weight"[%layer] : view<[%qh]xf32>
-  %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
-  %word = index.constant 4 : offset
-  %half_word = index.constant 2 : offset
-  %q_elements = index.mul %physical_rows, %qwidth : index
-  %q_bytes = index.scale %q_elements, %word : index, offset -> offset
-  %q = buffer.alloca<global> align(256) %q_bytes : buffer
-  %query = buffer.alloca<global> align(256) %q_bytes : buffer
-  %attended = buffer.alloca<global> align(256) %q_bytes : buffer
-  %kv_elements = index.mul %physical_rows, %kv : index
-  %kv_bytes = index.scale %kv_elements, %word : index, offset -> offset
-  %k = buffer.alloca<global> align(256) %kv_bytes : buffer
-  %v = buffer.alloca<global> align(256) %kv_bytes : buffer
-  %key = buffer.alloca<global> align(256) %kv_bytes : buffer
-  %out_elements = index.mul %physical_rows, %hidden : index
-  %out_bytes = index.scale %out_elements, %word : index, offset -> offset
-  %projected = buffer.alloca<global> align(256) %out_bytes : buffer
-  template.apply<@llm.projection.matrix_qkv>(%rows, %hidden, %qwidth, %kv, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normalized, %qw, %kw, %vw, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
   %zero = index.constant 0 : offset
   kernel.launch @llm.attention.prepare_qk_padded_h128[%rows, %qh](%rows, %qh, %capacity, %pairs, %step, %epsilon, %control_origin, %zero, %zero, %epoch, %q, %qn, %query) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, view<[%head]xf32>, buffer)
   kernel.launch @llm.attention.prepare_qk_padded_h128[%rows, %kh](%rows, %kh, %capacity, %pairs, %step, %epsilon, %control_origin, %zero, %zero, %epoch, %k, %kn, %key) : [index, index](index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, view<[%head]xf32>, buffer)
   kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-  %zero_index = index.constant 0 : index
-  %one = index.constant 1 : index
-  %two = index.constant 2 : index
-  %pooled = index.cmp ne, %pool, %zero_index : index
-  %physical = scf.select %pooled, %pool, %capacity : index
-  %row_stride = index.scale %kv, %half_word : index, offset -> offset
-  %plane_stride = index.scale %physical, %row_stride : index, offset -> offset
-  %kp = index.mul %layer, %two : index
-  %vp = index.add %kp, %one : index
-  %ka = index.scale %kp, %plane_stride : index, offset -> offset
-  %va = index.scale %vp, %plane_stride : index, offset -> offset
-  %ko = index.add %cache_base, %ka : offset
-  %vo = index.add %cache_base, %va : offset
+  template.return %window : index
+}
+
+template.def<@llm.decoder.sink_attention.attend> @flint.sink_attention.attend(%rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %row_stride: offset, %ko: offset, %vo: offset, %map_origin: offset, %control_origin: offset, %zero: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %attended: buffer) {
   kernel.launch @llm.attention.attend_sink_h128[%rows, %qh](%rows, %qh, %kh, %capacity, %window, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %zero, %zero, %zero, %epoch, %map, %query, %cache, %sinks, %attended) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
-  template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
-  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %projected, %residual) : [index, index](index, buffer, buffer, buffer)
-  command.return
+  template.return
+}
+
+template.def<@llm.decoder.sink_attention.apply_output_bias> @flint.sink_attention.apply_output_bias(%layer: index, %rows: index, %hidden: index, %parameters: buffer, %count: buffer, %projected: buffer) {
+  template.return
 }
