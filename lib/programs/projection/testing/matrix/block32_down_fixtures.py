@@ -71,12 +71,21 @@ def weight_initializer(name, tag, wire):
 
 
 def fixture(
-    tag, capacity, active, complete, requested=None, routed=False, baseline=False
+    tag,
+    capacity,
+    active,
+    complete,
+    requested=None,
+    routed=False,
+    baseline=False,
+    common=False,
 ):
     requested = capacity if requested is None else requested
     selected = requested == capacity
     live = active if 0 <= active <= capacity else 0
     cut = "routed" if routed else ("complete" if complete else "prepared")
+    if common:
+        cut = "routed_common"
     if baseline:
         cut = "baseline"
     matrix = not baseline and (
@@ -162,6 +171,8 @@ def fixture(
 """
     if baseline:
         command += f"  %N = index.constant {N} : index\n  kernel.launch @gemma4_dense_down_q{5 if tag == 6 else 8}_0[%N,%C](%N,%C,%count,%input,%weight,%product) : [index,index](index,index,buffer,buffer,buffer,buffer)\n"
+    elif common:
+        command += f"  %wv = buffer.view %weight[%origin] : buffer -> view<{weight_size}xi8>\n  %dense_K = index.constant {K} : index\n  %dense_N = index.constant {N} : index\n  %dense_A = index.constant 2 : index\n  template.apply<@llm.projection.dense>(%dense_A,%C,%dense_K,%dense_N,%tag,%bytes,%count,%input,%wv,%product) : (index,index,index,index,index,index,buffer,buffer,view<{weight_size}xi8>,buffer)\n"
     elif routed:
         command += f"  %wv = buffer.view %weight[%origin] : buffer -> view<{weight_size}xi8>\n  template.apply<@llm.ffn.block32_down>(%tag,%C,%bytes,%count,%input,%wv,%product) : (index,index,index,buffer,buffer,view<{weight_size}xi8>,buffer)\n"
     elif complete:
@@ -269,6 +280,7 @@ def emit(output):
         """template.decl @llm.platform.block32_scaled_f16_store(%tag:index,%rows:index,%row_tiles:index,%bytes:index,%count:buffer,%input:buffer,%scales:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 kernel.decl @gemma4_dense_down_q5_0(%n:index,%capacity:index) launch(%n_arg:index,%capacity_arg:index,%count:buffer,%input:buffer,%weight:buffer,%output:buffer)
 kernel.decl @gemma4_dense_down_q8_0(%n:index,%capacity:index) launch(%n_arg:index,%capacity_arg:index,%count:buffer,%input:buffer,%weight:buffer,%output:buffer)
+template.decl @llm.projection.dense(%A:index,%C:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)
 template.decl @llm.ffn.block32_down(%tag:index,%capacity:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 template.decl @llm.ffn.block32_down_matrix(%tag:index,%capacity:index,%bytes:index,%requested_rows:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 """,
@@ -301,6 +313,9 @@ template.decl @llm.ffn.block32_down_matrix(%tag:index,%capacity:index,%bytes:ind
             (128, 129),
         ):
             text.append(fixture(tag, capacity, active, complete=True, routed=True))
+            text.append(
+                fixture(tag, capacity, active, complete=True, routed=True, common=True)
+            )
         for capacity in (64, 128):
             text.append(
                 fixture(

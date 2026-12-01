@@ -167,3 +167,39 @@ func.def inline @ggml_block32_q8_1_x4_row_lane(%weight_tag: index, %input_size: 
   }
   func.return %result : f32
 }
+
+func.def public inline @llm.experts.block32_codes(%tag: index, %weight: buffer, %origin: offset) -> (vector<32xi8>, f32, f32) {
+  %zero = index.constant 0 : index
+  %word0 = index.constant 0 : index
+  %v0, %d0, %m0 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word0) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %word1 = index.constant 1 : index
+  %v1, %d1, %m1 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word1) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %word2 = index.constant 2 : index
+  %v2, %d2, %m2 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word2) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %word3 = index.constant 3 : index
+  %v3, %d3, %m3 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word3) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %word4 = index.constant 4 : index
+  %v4, %d4, %m4 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word4) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %word5 = index.constant 5 : index
+  %v5, %d5, %m5 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word5) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %word6 = index.constant 6 : index
+  %v6, %d6, %m6 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word6) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %word7 = index.constant 7 : index
+  %v7, %d7, %m7 = template.apply<@ggml.block32.word>(%tag, %weight, %origin, %zero, %word7) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+  %v01 = vector.concat<0> %v0, %v1 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %v23 = vector.concat<0> %v2, %v3 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %v45 = vector.concat<0> %v4, %v5 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %v67 = vector.concat<0> %v6, %v7 : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %lo = vector.concat<0> %v01, %v23 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+  %hi = vector.concat<0> %v45, %v67 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+  %codes = vector.concat<0> %lo, %hi : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  func.return %codes, %d0, %m0 : vector<32xi8>, f32, f32
+}
+
+func.def public inline @gemma4_block32_values(%tag: index, %w: buffer, %origin: offset, %within: index) -> (vector<32xf32>) {
+  %codes, %scale, %unused = func.call @llm.experts.block32_codes(%tag, %w, %origin) : (index, buffer, offset) -> (vector<32xi8>, f32, f32)
+  %values = vector.sitofp %codes : vector<32xi8> to vector<32xf32>
+  %s = vector.splat %scale : vector<32xf32>
+  %weighted = vector.mulf %values, %s : vector<32xf32>
+  func.return %weighted : vector<32xf32>
+}

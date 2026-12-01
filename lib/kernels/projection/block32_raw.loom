@@ -1,0 +1,172 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Unchanged finite dense block32 F32 reduction and selected launch wrappers.
+// Historical symbols/target ABI retained; grouped expert execution stays separate.
+target.decl @llm.platform.experts.wave32
+
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+func.decl @llm.experts.store_row(%y: buffer, %tokens: index, %n: index, %token: index, %row: index, %value: f32, %accumulate: i32)
+
+func.decl @gemma4_block32_values(%tag: index, %w: buffer, %origin: offset, %within: index) -> (vector<32xf32>)
+
+func.def inline @gemma4_dense_down_block32(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer, %row_bytes: offset, %block_bytes: offset, %encoding_tag: index) {
+  %n = index.assume %n_arg [eq(%n_arg, 2816)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512), multiple_of(%tokens_arg, 1)] : index
+  %group_id = kernel.workgroup.id<y> : index
+  %a_id = kernel.workgroup.id<x> : index
+  %a = index.assume %a_id [lt(%a_id, %tokens)] : index
+  %fanout = index.constant 1 : index
+  %active = func.call @llm.experts.active(%tokens, %fanout, %a, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %workitem_id = kernel.workitem.id<x> : index
+    %workitem = index.assume %workitem_id [range(%workitem_id, 0, 95)] : index
+    %wave_id = kernel.subgroup.id : index
+    %wave = index.assume %wave_id [range(%wave_id, 0, 2)] : index
+    %lane_id = kernel.subgroup.lane.id : index
+    %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+    %zero = index.constant 0 : offset
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %cKU = index.constant 8 : index
+    %rows_per = index.constant 2 : index
+    %cW = index.constant 3 : index
+    %zero_f = scalar.constant 0.0 : f32
+    %zero32 = vector.splatf 0.0 : vector<32xf32>
+    %c0_i32 = scalar.constant 0 : i32
+    %cE1_i32 = scalar.constant 127 : i32
+    %e_off = index.constant 0 : offset
+    %xr = index.assume %a [lt(%a, %tokens)] : index
+    %cgroups = index.constant 66 : index
+    %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x66x32xf32>
+    %row_base = index.mul %group_id, %rows_per : index
+    %ok = index.cmp ult, %workitem, %cgroups : index
+    %g_last = index.constant 65 : index
+    %g_c = index.min %workitem, %g_last : index
+    %g = index.assume %g_c [range(%g_c, 0, 65)] : index
+    %cgpb = index.constant 1 : index
+    %blk = index.div %g, %cgpb : index
+    %within = index.rem %g, %cgpb : index
+    %ba = index.scale %blk, %block_bytes : index, offset -> offset
+    %xg = scf.if %ok -> (vector<32xf32>) {
+      %v = vector.load %x_view[%xr, %g, %c0] : view<[%tokens]x66x32xf32> -> vector<32xf32>
+      scf.yield %v : vector<32xf32>
+    } else {
+      scf.yield %zero32 : vector<32xf32>
+    }
+    %xs = vector.reduce<addf> %xg, %zero_f : vector<32xf32>, f32
+    %part_bytes = index.constant 24 : offset
+    %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
+    %pv = buffer.view %parts[%zero] : buffer -> view<1x3x2xf32>
+    %first = index.cmp eq, %lane, %c0 : index
+    scf.for %r = [%c0 to %rows_per step %c1] {
+      %row_value = index.add %row_base, %r : index
+      %row = index.assume %row_value [lt(%row_value, %n)] : index
+      %ro = index.scale %row, %row_bytes : index, offset -> offset
+      %rb = index.assume %r [range(%r, 0, 1)] : index
+      %o0 = index.add %ro, %ba : offset
+      %o = index.add %o0, %e_off : offset
+      %wv0 = scf.if %ok -> (vector<32xf32>) {
+        %v = func.call @gemma4_block32_values(%encoding_tag, %w, %o, %within) : (index, buffer, offset, index) -> (vector<32xf32>)
+        scf.yield %v : vector<32xf32>
+      } else {
+        scf.yield %zero32 : vector<32xf32>
+      }
+      %d0 = vector.dotf<reassoc|contract> %wv0, %xg, %zero_f : vector<32xf32>, vector<32xf32>, f32
+      %s0 = kernel.subgroup.reduce<addf> %d0 : f32
+      scf.if %first {
+        view.store %s0, %pv[0, %wave, %rb] : f32, view<1x3x2xf32>
+      }
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %outputs = index.constant 2 : index
+    %lanes_step = index.constant 96 : index
+    scf.for %wr0 = [%workitem to %outputs step %lanes_step] {
+      %rr = index.assume %wr0 [range(%wr0, 0, 1)] : index
+      %t0 = scf.for %ww = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {
+        %bw = index.assume %ww [range(%ww, 0, 2)] : index
+        %p = view.load %pv[0, %bw, %rr] : view<1x3x2xf32> -> f32
+        %nx = scalar.addf %acc, %p : f32
+        scf.yield %nx : f32
+      }
+      %value = scalar.addf %t0, %zero_f : f32
+      %out_row = index.add %row_base, %rr : index
+      func.call @llm.experts.store_row(%y, %tokens, %n, %a, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)
+    }
+  } else {
+    %inactive_lane = kernel.workitem.id<x> : index
+    %two_inactive = index.constant 2 : index
+    %write_inactive = index.cmp ult, %inactive_lane, %two_inactive : index
+    scf.if %write_inactive {
+      %group_inactive = kernel.workgroup.id<y> : index
+      %base_inactive = index.mul %group_inactive, %two_inactive : index
+      %col_raw = index.add %base_inactive, %inactive_lane : index
+      %col_inactive = index.assume %col_raw [lt(%col_raw, %n)] : index
+      %origin_inactive = index.constant 0 : offset
+      %out_inactive = buffer.view %y[%origin_inactive] : buffer -> view<[%tokens]x[%n]xf32>
+      %zero_inactive = scalar.constant 0.0 : f32
+      view.store %zero_inactive, %out_inactive[%a, %col_inactive] : f32, view<[%tokens]x[%n]xf32>
+    }
+  }
+  func.return
+}
+
+func.def inline @gemma4_dense_down_q5_0.body(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  %row_bytes = index.constant 1452 : offset
+  %block_bytes = index.constant 22 : offset
+  %encoding_tag = index.constant 6 : index
+  func.call @gemma4_dense_down_block32(%n_arg, %tokens_arg, %count, %x, %w, %y, %row_bytes, %block_bytes, %encoding_tag) : (index, index, buffer, buffer, buffer, buffer, offset, offset, index)
+  func.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0(%n: index, %tokens: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q5_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0.selected(%n: index, %tokens: index, %launch_rows: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%launch_rows, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q5_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def inline @gemma4_dense_down_q8_0.body(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  %row_bytes = index.constant 2244 : offset
+  %block_bytes = index.constant 34 : offset
+  %encoding_tag = index.constant 8 : index
+  func.call @gemma4_dense_down_block32(%n_arg, %tokens_arg, %count, %x, %w, %y, %row_bytes, %block_bytes, %encoding_tag) : (index, index, buffer, buffer, buffer, buffer, offset, offset, index)
+  func.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0(%n: index, %tokens: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q8_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0.selected(%n: index, %tokens: index, %launch_rows: index) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%launch_rows, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  func.call @gemma4_dense_down_q8_0.body(%n_arg, %tokens_arg, %count, %x, %w, %y) : (index, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}

@@ -28,7 +28,7 @@ kernel.decl @llm.routing.softmax_top8(%C: index, %X: index, %E: index) launch(%C
 
 kernel.decl @llm.routing.weighted_topk(%C: index, %E: index, %T: index) launch(%C0: index, %E0: index, %T0: index, %count: buffer, %ys: buffer, %weights: buffer, %output: buffer)
 
-template.decl @llm.ffn.block32_down(%tag: index, %capacity: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%C, 1, 512)] {
   %E = config.get @gemma4.model.hidden_size : index
@@ -64,7 +64,8 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
   %routed = index.cmp eq, %kind, %routed_kind : index
   scf.if %routed {
     %q8 = index.constant 8 : index
-    template.apply<@llm.ffn.block32_down>(%dt, %C, %db, %count, %active, %dw, %down) : (index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+    %arithmetic = index.constant 2 : index
+    template.apply<@llm.projection.dense>(%arithmetic, %C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
     %X = index.constant 128 : index
     %T = index.constant 8 : index
     %A = index.mul %C, %T : index

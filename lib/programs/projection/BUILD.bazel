@@ -8,6 +8,7 @@ exports_files([
     "interface.loom",
     "selection.loom",
     "dense.loom",
+    "block32.loom",
     "contract.loom",
     "projection.loom",
     "rows.loom",
@@ -85,6 +86,7 @@ filegroup(
     srcs = [
         "matrix.loom",
         "dense.loom",
+        ":block32_sources",
         "//lib/kernels/projection:q8_f16_staging.loom",
         "//lib/kernels/projection:q8_values.loom",
         "q5k_matrix.loom",
@@ -127,5 +129,16 @@ filegroup(
     srcs = [
         "raw_f16_matrix.loom",
         "//lib/kernels/projection:raw_f16_staging.loom",
+    ],
+)
+
+filegroup(
+    name = "block32_sources",
+    srcs = [
+        "block32.loom",
+        "//lib/kernels/projection:q5_0_values.loom",
+        "//lib/kernels/projection:q5_0_f16_staging.loom",
+        "//lib/kernels/projection:q8_values.loom",
+        "//lib/kernels/projection:q8_f16_staging.loom",
     ],
 )

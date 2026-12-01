@@ -1,0 +1,91 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Finite K2112/N2816 block32 projection. Actual count selects half-policy MMA
+// for bulk rows and the original F32 reduction for decode and short tails.
+kernel.decl @llm.projection.prepare_block32_f16(%capacity$0: index, %launch_rows: index) launch(%capacity$2: index, %origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+template.decl @llm.platform.block32_scaled_f16_store(%tag: index, %rows: index, %row_tiles: index, %bytes: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.block32_contract(%tag: index, %bytes: index)
+
+template.def<@llm.projection.block32_contract> @llm_projection_block32_q5_contract(%tag: index, %bytes: index) where [eq(%tag, 6), eq(%bytes, 4088832)] {
+  template.return
+}
+
+template.def<@llm.projection.block32_contract> @llm_projection_block32_q8_contract(%tag: index, %bytes: index) where [eq(%tag, 8), eq(%bytes, 6319104)] {
+  template.return
+}
+
+template.decl @llm.projection.block32_matrix(%tag: index, %capacity: index, %bytes: index, %requested_rows: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.block32_matrix> @llm_projection_block32_matrix(%tag: index, %capacity: index, %bytes: index, %requested_rows: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%capacity, 64, 512), multiple_of(%capacity, 64)] {
+  template.apply<@llm.projection.block32_contract>(%tag, %bytes) : (index, index)
+  // One validated selection controls both grids: zero/full are legal. Invalid
+  // requested extents suppress both launches, never expose uninitialized data.
+  %zero = index.constant 0 : index
+  %tile = index.constant 64 : index
+  %enabled = index.cmp eq, %requested_rows, %capacity : index
+  %launch_rows = scf.select %enabled, %capacity, %zero : index
+  %row_tiles = index.div %launch_rows, %tile : index
+  %width = index.constant 2112 : index
+  %half = index.constant 2 : offset
+  %eight = index.constant 8 : offset
+  %origin = index.constant 0 : offset
+  %elements = index.mul %capacity, %width : index
+  %input_bytes = index.scale %elements, %half : index, offset -> offset
+  %scale_bytes = index.scale %capacity, %eight : index, offset -> offset
+  %prepared = buffer.alloca<global> align(256) %input_bytes : buffer
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  kernel.launch @llm.projection.prepare_block32_f16[%capacity, %launch_rows](%capacity, %origin, %count, %input, %scales, %prepared) : [index, index](index, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.block32_scaled_f16_store>(%tag, %capacity, %row_tiles, %bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+// Only one output owner is launched. Count is signed and immutable throughout
+// the command: malformed counts keep the original guarded F32 fallback.
+func.def readonly inline @llm.projection.block32_counts(%capacity: index, %count: buffer) -> (index, index) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %minimum = scalar.constant 64 : i32
+  %limit = index.cast %capacity : index to i32
+  %words = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active = view.load %words[0] : view<3xi32> -> i32
+  %bulk = scalar.cmpi sge, %active, %minimum : i32
+  %valid = scalar.cmpi sle, %active, %limit : i32
+  %selected = scalar.andi %bulk, %valid : i1
+  %matrix_rows = scf.select %selected, %capacity, %zero : index
+  %raw_rows = scf.select %selected, %zero, %capacity : index
+  func.return %matrix_rows, %raw_rows : index, index
+}
+
+kernel.decl @gemma4_dense_down_q5_0.selected(%n: index, %capacity: index, %launch_rows: index) launch(%n_arg: index, %capacity_arg: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @gemma4_dense_down_q8_0.selected(%n: index, %capacity: index, %launch_rows: index) launch(%n_arg: index, %capacity_arg: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+template.decl @llm.projection.block32_raw(%tag: index, %capacity: index, %launch_rows: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.block32_raw> @llm_projection_block32_raw_q5(%tag: index, %capacity: index, %launch_rows: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%tag, 6), eq(%bytes, 4088832), range(%capacity, 1, 512)] {
+  %n = index.constant 2816 : index
+  kernel.launch @gemma4_dense_down_q5_0.selected[%n, %capacity, %launch_rows](%n, %capacity, %count, %input, %weight, %output) : [index, index, index](index, index, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.block32_raw> @llm_projection_block32_raw_q8(%tag: index, %capacity: index, %launch_rows: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%tag, 8), eq(%bytes, 6319104), range(%capacity, 1, 512)] {
+  %n = index.constant 2816 : index
+  kernel.launch @gemma4_dense_down_q8_0.selected[%n, %capacity, %launch_rows](%n, %capacity, %count, %input, %weight, %output) : [index, index, index](index, index, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.projection.block32(%tag: index, %capacity: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.block32> @llm_projection_block32_raw(%tag: index, %capacity: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%capacity, 1, 512)] {
+  template.apply<@llm.projection.block32_raw>(%tag, %capacity, %capacity, %bytes, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.block32> priority(20) @llm_projection_block32_bulk(%tag: index, %capacity: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%capacity, 64, 512), multiple_of(%capacity, 64)] {
+  %matrix_rows, %raw_rows = func.call readonly @llm.projection.block32_counts(%capacity, %count) : (index, buffer) -> (index, index)
+  template.apply<@llm.projection.block32_matrix>(%tag, %capacity, %bytes, %matrix_rows, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.apply<@llm.projection.block32_raw>(%tag, %capacity, %raw_rows, %bytes, %count, %input, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}

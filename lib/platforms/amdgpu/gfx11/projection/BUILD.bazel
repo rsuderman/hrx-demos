@@ -29,7 +29,7 @@ exports_files([
 filegroup(
     name = "sources",
     srcs = [
-        "block32_f16.loom",
+        ":block32_sources",
         "config.loom",
         "q4k.loom",
         "q5k.loom",
@@ -83,6 +83,7 @@ filegroup(
     name = "block32_sources",
     srcs = [
         "block32_f16.loom",
+        "//lib/kernels/projection:block32_raw.loom",
         "scaled_f16.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
     ],

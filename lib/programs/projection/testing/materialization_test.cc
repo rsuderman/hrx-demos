@@ -602,7 +602,7 @@ std::vector<Input> Inputs() {
   for (int tag : {8, 13}) {
     for (int rows : {8, 128}) {
       for (int columns : {64, 65}) {
-        for (int arithmetic : {0, 1}) {
+        for (int arithmetic : {0, 1, 2}) {
           Input v;
           v.name = "dense_q" + std::to_string(tag) + "_c" +
                    std::to_string(rows) + "_n" + std::to_string(columns) +
@@ -645,6 +645,26 @@ std::vector<Input> Inputs() {
         v.gated_legacy = true;
         cases.push_back(v);
       }
+    }
+  }
+  // The shared operation exposes the finite block32 cell without an FFN name.
+  for (int tag : {6, 8}) {
+    for (int rows : {16, 64, 65}) {
+      Input v;
+      v.name =
+          "dense_block32_q" + std::to_string(tag) + "_c" + std::to_string(rows);
+      v.tag = tag;
+      v.width = 2112;
+      v.columns = 2816;
+      v.rows = v.capacity = rows;
+      v.bytes = tag == 6 ? 4088832 : 6319104;
+      v.matrix_route = true;
+      v.dense_arithmetic = 2;
+      cases.push_back(v);
+      v.name += "_bad_bytes";
+      --v.bytes;
+      v.expected = false;
+      cases.push_back(v);
     }
   }
   return cases;

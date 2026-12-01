@@ -25,6 +25,7 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/kernels/experts:gemma4_routed.loom",
         "//lib/kernels/experts:all_sources",
+        "//lib/kernels/projection:block32_raw.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )

@@ -296,3 +296,18 @@ func.def public pure inline @llm.projection.gated_dense_eligible(%arithmetic: in
   %eligible = scalar.ori %q4_ok, %q5_ok : i1
   func.return %eligible : i1
 }
+
+func.def public pure inline @llm.projection.block32_eligible(%width: index, %columns: index, %tag: index) -> (i1) {
+  %K = index.constant 2112 : index
+  %N = index.constant 2816 : index
+  %q5 = index.constant 6 : index
+  %q8 = index.constant 8 : index
+  %k = index.cmp eq, %width, %K : index
+  %n = index.cmp eq, %columns, %N : index
+  %a = index.cmp eq, %tag, %q5 : index
+  %b = index.cmp eq, %tag, %q8 : index
+  %format = scalar.ori %a, %b : i1
+  %shape = scalar.andi %k, %n : i1
+  %eligible = scalar.andi %shape, %format : i1
+  func.return %eligible : i1
+}

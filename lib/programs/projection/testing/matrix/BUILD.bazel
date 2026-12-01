@@ -1039,6 +1039,10 @@ loom_provider_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "block32_down_provider",
     provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:block32_sources",
         "//lib/programs/ffn:block32_down_sources",

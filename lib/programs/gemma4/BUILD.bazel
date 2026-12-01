@@ -21,7 +21,6 @@ filegroup(
         "//lib/kernels/epoch:chunk.loom",
         "//lib/kernels/elementwise:geglu_row.loom",
         "//lib/programs/decoder:padded_attention_sources",
-        "//lib/programs/ffn:block32_down_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:prepared_rows_sources",
         "//lib/programs/projection:packed_sources",

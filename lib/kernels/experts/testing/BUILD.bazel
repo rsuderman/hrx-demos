@@ -65,6 +65,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/programs/ffn:direct_routed_sources",
         "//lib/programs/ffn:mxfp4_biased_experts_sources",
         "//lib/kernels/experts:gemma4_routed.loom",
+        "//lib/kernels/projection:block32_raw.loom",
     ],
     output_format = format,
 ) for format in [

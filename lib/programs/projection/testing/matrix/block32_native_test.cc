@@ -65,7 +65,10 @@ TEST(Block32DownNative, ConstructsFullAndSuppressedCommandsWithoutDevice) {
       for (const std::string suffix :
            {"prepared_c64_a64", "complete_c64_a64",
             "complete_c64_a64_requested1", "routed_c64_a1", "routed_c64_a64",
-            "routed_c128_a65", "routed_c16_a16", "routed_c65_a65"}) {
+            "routed_c128_a65", "routed_c16_a16", "routed_c65_a65",
+            "routed_common_c64_a1", "routed_common_c64_a64",
+            "routed_common_c128_a65", "routed_common_c16_a16",
+            "routed_common_c65_a65"}) {
         const std::string name =
             "block32_down_q" + std::to_string(tag) + "_" + suffix + ".actual";
         SCOPED_TRACE(form + " " + name);
@@ -109,8 +112,10 @@ TEST(Block32DownNative, ConstructsFullAndSuppressedCommandsWithoutDevice) {
         // Bulk commands include the device-side indirect-grid producer as well
         // as prepare, MMA and raw fallback; its cost belongs to the operation.
         const bool routed = suffix.find("routed_") == 0;
-        const bool static_raw =
-            suffix == "routed_c16_a16" || suffix == "routed_c65_a65";
+        const bool static_raw = suffix == "routed_c16_a16" ||
+                                suffix == "routed_c65_a65" ||
+                                suffix == "routed_common_c16_a16" ||
+                                suffix == "routed_common_c65_a65";
         EXPECT_EQ(requests.size(),
                   routed ? (static_raw ? 1u : 4u)
                          : (suffix.find("prepared_") == 0 ? 1u : 2u));

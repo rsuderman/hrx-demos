@@ -227,16 +227,10 @@ filegroup(
 filegroup(
     name = "block32_down_sources",
     srcs = [
-        "//lib/kernels/experts:gemma4_routed.loom",
-        "//lib/kernels/experts:common.loom",
-        "//lib/kernels/experts:formats.loom",
-        "//lib/kernels/projection:q5k_codec.loom",
         "block32_down.loom",
+        "//lib/programs/projection:block32_sources",
+        "//lib/kernels/experts:common.loom",
         "//lib/kernels/projection:block32_sources",
-        "//lib/kernels/projection:q5_0_values.loom",
-        "//lib/kernels/projection:q5_0_f16_staging.loom",
-        "//lib/kernels/projection:q8_values.loom",
-        "//lib/kernels/projection:q8_f16_staging.loom",
         "//lib/kernels/projection:scaled_f16.loom",
         "//lib/kernels/projection:scaled_f16_policy.loom",
     ],
