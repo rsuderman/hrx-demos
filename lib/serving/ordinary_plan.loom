@@ -5,6 +5,35 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 func.decl @loomify.request.check(%condition: i1)
 
+// Encode the read, write and position origins for the single resident row.
+func.def inline @loomify.request.encode_ordinary_state(%bindings: buffer, %count: i32, %origins: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %one32 = scalar.constant 1 : i32
+  %single = scalar.cmpi eq, %count, %one32 : i32
+  func.call @loomify.request.check(%single) : (i1)
+  %bounded_count = scalar.assume %count [range(%count, 1, 1)] : i32
+  %length = index.cast %bounded_count : i32 to index
+  %records = buffer.view %bindings[%origin] : buffer -> view<16x4xi64>
+  %rows = buffer.view %origins[%origin] : buffer -> view<16x4xi64>
+  scf.for %i = [%zero to %length step %one] {
+    %row_word = view.load %records[%i, 0] : view<16x4xi64> -> i64
+    %zero64 = scalar.constant 0 : i64
+    %resident_zero = scalar.cmpi eq, %row_word, %zero64 : i64
+    func.call @loomify.request.check(%resident_zero) : (i1)
+    %bounded_row = scalar.assume %row_word [range(%row_word, 0, 0)] : i64
+    %row = index.cast %bounded_row : i64 to index
+    %read = view.load %records[%i, 1] : view<16x4xi64> -> i64
+    %write = view.load %records[%i, 2] : view<16x4xi64> -> i64
+    %position = view.load %records[%i, 3] : view<16x4xi64> -> i64
+    view.store %read, %rows[%row, 0] : i64, view<16x4xi64>
+    view.store %write, %rows[%row, 1] : i64, view<16x4xi64>
+    view.store %position, %rows[%row, 3] : i64, view<16x4xi64>
+  }
+  func.return
+}
+
 func.def @loomify.request.encode_ordinary_plan(%plan: buffer, %inputs: buffer, %count: index, %first: index, %metadata: buffer, %metadata_origin: offset, %tokens: buffer, %token_origin: offset) -> (i32) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
