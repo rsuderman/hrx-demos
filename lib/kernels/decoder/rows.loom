@@ -4,6 +4,8 @@
 // Count buffers contain {active_rows, 0, 0}; epoch descriptors contain
 // {active_rows, absolute_position, input_begin, output_begin, ...}.
 // Inputs/weights are read-only, scratch outputs are disjoint, residual is RW.
+template.decl @llm.attention.cache_row_offsets(%position0: index, %capacity: index, %pool: index, %kheads: index, %h: index, %layer: index, %cache_base: offset, %qwidth: index, %row: index) -> (index, offset, offset, offset, i32)
+
 template.decl @llm.rmsnorm.row(%width: index, %divisor: f32, %rows: index, %row: index, %output_origin: offset, %half_output: i1, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
 template.decl @llm.residual_add_f32.row(%width: index, %rows: index, %row: index, %lhs: buffer, %rhs: buffer, %output: buffer)
@@ -272,27 +274,7 @@ template.def<@llm.decoder.evaluate_attention_rows> device @llm.decoder.evaluate_
   %valid, %position0 = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %qwidth = index.mul %qheads, %h : index
   scf.if %valid {
-    %position = index.assume %position0 [range(%position0, 0, 262143), lt(%position0, %capacity)] : index
-    %zero = index.constant 0 : index
-    %one = index.constant 1 : index
-    %two = index.constant 2 : index
-    %half_bytes = index.constant 2 : offset
-    %pooled = index.cmp ne, %pool, %zero : index
-    %physical_capacity0 = scf.select %pooled, %pool, %capacity : index
-    %physical_capacity = index.assume %physical_capacity0 [range(%physical_capacity0, 1, 4194304)] : index
-    %kv = index.mul %kheads, %h : index
-    %row_bytes = index.scale %kv, %half_bytes : index, offset -> offset
-    %stride = index.scale %physical_capacity, %row_bytes : index, offset -> offset
-    %key_plane = index.mul %layer, %two : index
-    %value_plane = index.add %key_plane, %one : index
-    %key_add = index.scale %key_plane, %stride : index, offset -> offset
-    %value_add = index.scale %value_plane, %stride : index, offset -> offset
-    %key_origin = index.add %cache_base, %key_add : offset
-    %value_origin = index.add %cache_base, %value_add : offset
-    %word = index.constant 4 : offset
-    %query_bytes = index.scale %qwidth, %word : index, offset -> offset
-    %query_origin = index.scale %row, %query_bytes : index, offset -> offset
-    %position32 = index.cast %position : index to i32
+    %kv, %key_origin, %value_origin, %query_origin, %position32 = template.apply<@llm.attention.cache_row_offsets>(%position0, %capacity, %pool, %kheads, %h, %layer, %cache_base, %qwidth, %row) : (index, index, index, index, index, index, offset, index, index) -> (index, offset, offset, offset, i32)
     %no_gate = scalar.constant false : i1
     template.apply<@llm.attention.row_f32>(%qheads, %kheads, %h, %qwidth, %kv, %capacity, %pool, %map_origin, %query_origin, %query_origin, %key_origin, %value_origin, %map, %attention_scale, %position32, %head, %lane, %no_gate, %query, %query, %cache, %cache, %output) : (index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer)
   } else {

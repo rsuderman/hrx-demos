@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // H128 ABI/window selection only; shared row_window_f32 owns attention math.
+template.decl @llm.attention.cache_row_offsets(%position0: index, %capacity: index, %pool: index, %kheads: index, %h: index, %layer: index, %cache_base: offset, %qwidth: index, %row: index) -> (index, offset, offset, offset, i32)
+
 func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
 
 func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
@@ -32,27 +34,7 @@ kernel.def @muse_glimmer.attention_rows_h128(%rows0: index, %query_heads0: index
   %valid, %position0 = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %qwidth = index.mul %qheads, %h : index
   scf.if %valid {
-    %position = index.assume %position0 [range(%position0, 0, 262143), lt(%position0, %capacity)] : index
-    %zero = index.constant 0 : index
-    %one = index.constant 1 : index
-    %two = index.constant 2 : index
-    %half_bytes = index.constant 2 : offset
-    %pooled = index.cmp ne, %pool, %zero : index
-    %physical_capacity0 = scf.select %pooled, %pool, %capacity : index
-    %physical_capacity = index.assume %physical_capacity0 [range(%physical_capacity0, 1, 4194304)] : index
-    %kv = index.mul %kheads, %h : index
-    %row_bytes = index.scale %kv, %half_bytes : index, offset -> offset
-    %stride = index.scale %physical_capacity, %row_bytes : index, offset -> offset
-    %key_plane = index.mul %layer, %two : index
-    %value_plane = index.add %key_plane, %one : index
-    %key_add = index.scale %key_plane, %stride : index, offset -> offset
-    %value_add = index.scale %value_plane, %stride : index, offset -> offset
-    %key_origin = index.add %cache_base, %key_add : offset
-    %value_origin = index.add %cache_base, %value_add : offset
-    %word = index.constant 4 : offset
-    %query_bytes = index.scale %qwidth, %word : index, offset -> offset
-    %query_origin = index.scale %row, %query_bytes : index, offset -> offset
-    %position32 = index.cast %position : index to i32
+    %kv, %key_origin, %value_origin, %query_origin, %position32 = template.apply<@llm.attention.cache_row_offsets>(%position0, %capacity, %pool, %kheads, %h, %layer, %cache_base, %qwidth, %row) : (index, index, index, index, index, index, offset, index, index) -> (index, offset, offset, offset, i32)
     %has_gate = scalar.constant true : i1
     %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
     template.apply<@llm.attention.row_window_f32>(%qheads, %kheads, %h, %qwidth, %kv, %capacity, %window, %pool, %map_origin, %query_origin, %query_origin, %key_origin, %value_origin, %map, %attention_scale, %position32, %head, %lane, %has_gate, %query, %gate, %cache, %cache, %output) : (index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer)
