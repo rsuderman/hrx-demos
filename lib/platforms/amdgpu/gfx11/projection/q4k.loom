@@ -67,3 +67,22 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %matrix_accumulation, %M, %N, %rows_arg, %k_arg, %n_arg, %matrix_row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
+
+// Same base64 schedule and dot body; only the completed-result store differs.
+template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_add_residual") @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %input_width: index, %n: index) {
+  %one = index.constant 1 : index
+  %tile = index.constant 64 : index
+  %threads = index.constant 256 : index
+  %row_tiles = index.div %rows, %tile : index
+  %column_tiles = index.div %n, %tile : index
+  kernel.launch.config workgroups(%column_tiles, %row_tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %residual: buffer) {
+  %epilogue = index.constant 1 : index
+  %tag = index.constant 12 : index
+  %depth = index.constant 1 : index
+  %factor = index.constant 4 : index
+  template.apply<@llm.platform.projection.scaled_f16.epilogue_body>(%epilogue, %tag, %depth, %factor, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %residual) : (index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

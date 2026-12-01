@@ -536,7 +536,7 @@ std::vector<Input> Inputs() {
     cases.push_back(v);
   }
   for (int tag : {12, 14, 13, 8}) {
-    for (int rows : {1, 2, 4, 8, 16, 17, 64}) {
+    for (int rows : {1, 2, 4, 8, 16, 17, 64, 128}) {
       Input v;
       v.name = "matrix_residual_q" + std::to_string(tag) + "_r" +
                std::to_string(rows);
@@ -549,7 +549,7 @@ std::vector<Input> Inputs() {
           tag == 8 ? 64 * (768 / 32) * 34 : 64 * (768 / 256) * block_bytes;
       v.matrix_route = v.residual_route = true;
       cases.push_back(v);
-      if (rows == 1 && (tag == 12 || tag == 14)) {
+      if ((rows == 1 || rows % 64 == 0) && (tag == 12 || tag == 14)) {
         --v.bytes;
         v.name += "_short_weight";
         v.expected = false;
@@ -900,6 +900,8 @@ TEST_P(ProjectionMaterializationTest,
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
     const bool fused = input.rows == 1 && (input.tag == 12 || input.tag == 14);
+    const bool scaled_fused =
+        input.rows % 64 == 0 && (input.tag == 12 || input.tag == 14);
     EXPECT_EQ(text.find("kernel.launch @llm.projection.q4k_add_residual[") !=
                   std::string::npos,
               fused && input.tag == 12)
@@ -910,13 +912,23 @@ TEST_P(ProjectionMaterializationTest,
         << text;
     EXPECT_EQ(text.find("kernel.launch @llm.decoder.residual[") !=
                   std::string::npos,
-              !fused)
+              !fused && !scaled_fused)
+        << text;
+    EXPECT_EQ(
+        text.find("kernel.launch @llm.platform.q4k_scaled_f16_add_residual[") !=
+            std::string::npos,
+        scaled_fused && input.tag == 12)
+        << text;
+    EXPECT_EQ(
+        text.find("kernel.launch @llm.platform.q6k_scaled_f16_add_residual[") !=
+            std::string::npos,
+        scaled_fused && input.tag == 14)
         << text;
     if (!fused && (input.tag == 12 || input.tag == 14)) {
       const auto format =
           input.tag == 12 ? std::string("q4k") : std::string("q6k");
       const bool quad = input.rows >= 4 && input.rows <= 16;
-      const bool scaled = input.rows > 16;
+      const bool scaled = input.rows > 16 && !scaled_fused;
       EXPECT_EQ(text.find("kernel.launch @llm.projection." + format +
                           "_q8_quad[") != std::string::npos,
                 quad)
@@ -927,7 +939,7 @@ TEST_P(ProjectionMaterializationTest,
           << text;
       EXPECT_EQ(text.find("kernel.launch @ggml_linear_" + format +
                           "_q8_1_x4[") != std::string::npos,
-                !quad && !scaled)
+                !quad && !scaled && !scaled_fused)
           << text;
     }
   }

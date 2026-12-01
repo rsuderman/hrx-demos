@@ -70,6 +70,19 @@ kernel.def @epilogue.equal() {
         (tag, rows, min(rows, 1), 68, -991.0) for tag in (8, 13) for rows in (1, 17)
     ]
     cases = [(*case, 256) for case in cases]
+    # Every partial wave band, the adjacent 64-row tiles and invalid counts.
+    # These run the original materializing composition beside the fused one;
+    # the byte comparator below checks the complete FP32 residual, not a
+    # tolerance that could hide a changed multiply/add rounding boundary.
+    cases += [
+        (tag, rows, active, 64, -991.0, 256)
+        for tag in (12, 14)
+        for rows, counts in (
+            (64, (-1, 63, 64, 65)),
+            (128, (-1, 0, 1, 17, 33, 49, 63, 64, 65, 81, 97, 113, 127, 128, 129)),
+        )
+        for active in counts
+    ]
     # Full K reductions from real Qwen attention O / FFN down consumers, with
     # cancellation and large residuals that distinguish seeding the dot early.
     cases += [
@@ -78,18 +91,69 @@ kernel.def @epilogue.equal() {
         for width in widths
         for seed in ("cancel", 100000000.0)
     ]
-    for index, (tag, rows, active, columns, seed, width) in enumerate(cases):
-        name = f"epilogue_{index}_q{tag}_r{rows}_a{active}"
+    cases = [(*case, 1.0) for case in cases]
+    # Row maxima exceed the policy exponent13 threshold, forcing a nonunit
+    # scale/inverse. Exercise both the fragment and partial-tile epilogues.
+    cases += [
+        (tag, rows, active, 64, seed, 256, scale)
+        for tag in (12, 14)
+        for rows, active in ((64, 64), (128, 65))
+        for seed in ("cancel", 100000000.0)
+        for scale in (8192.0, 65536.0)
+    ]
+    cases = [(*case, "varied") for case in cases]
+    # Uniform power-of-two-scaled rows have exactly representable products and
+    # sums for these wire anchors. They independently check nonunit rescaling
+    # and the subsequent residual add without cancellation amplifying an
+    # existing WMMA approximation in the varied-input dot.
+    cases += [
+        (tag, rows, active, 64, seed, 256, 8192.0, "uniform")
+        for tag in (12, 14)
+        for rows, active in ((64, 64), (128, 65))
+        for seed in ("cancel", 100000000.0)
+    ]
+    for index, (
+        tag,
+        rows,
+        active,
+        columns,
+        seed,
+        width,
+        input_scale,
+        input_recipe,
+    ) in enumerate(cases):
+        count_name = str(active).replace("-", "negative")
+        name = f"epilogue_{index}_q{tag}_r{rows}_a{count_name}"
+        effective_active = active if 0 <= active <= rows else 0
         wire, logical = encoded_weight(tag, width, columns)
-        values = [x for row in range(rows) for x in input_row(row, width)]
+        if input_recipe == "uniform":
+            values = [
+                f32(input_scale * 4 * (row % 3 + 1))
+                for row in range(rows)
+                for _ in range(width)
+            ]
+            assert min(values) > 16384.0  # Nonunit scaled-F16 policy on every row.
+        else:
+            values = [
+                f32(x * input_scale)
+                for row in range(rows)
+                for x in input_row(row, width)
+            ]
         dots = [
-            f32(math.fsum(x * w for x, w in zip(input_row(row, width), logical[col])))
+            f32(
+                math.fsum(
+                    x * w
+                    for x, w in zip(
+                        values[row * width : (row + 1) * width], logical[col]
+                    )
+                )
+            )
             for row in range(rows)
             for col in range(columns)
         ]
         seeds = [f32(-dot + 0.03125) if seed == "cancel" else seed for dot in dots]
         expected = [
-            f32(value + dot) if i // columns < active else value
+            f32(value + dot) if i // columns < effective_active else value
             for i, (value, dot) in enumerate(zip(seeds, dots))
         ]
         for suffix, data in [
@@ -160,19 +224,26 @@ func.def @{name}.expected({args}) {{
                 out.append(
                     f"    %{field}_{side}=check.tensor.view %{field}_owner offset({offset}):tensor<{size+8}x{kind}> -> tensor<4x{kind}>\n"
                 )
-        if active < rows:
+        if effective_active < rows:
             for field in ("a", "b"):
                 out.append(
-                    f"    %{field}_inactive=check.tensor.view %{field}_owner offset({(4+active*columns)*4}):tensor<{rows*columns+8}xf32> -> tensor<{(rows-active)*columns}xf32>\n"
+                    f"    %{field}_inactive=check.tensor.view %{field}_owner offset({(4+effective_active*columns)*4}):tensor<{rows*columns+8}xf32> -> tensor<{(rows-effective_active)*columns}xf32>\n"
                 )
         out.append(
             f"    %count=check.generate.fill value(0):tensor<3xi32>\n    %flags=check.generate.fill value(0):tensor<1xi32>\n    check.generate<@{name}.init>(%input,%weight,%count,%a,%b):(tensor<{rows*width}xf32>,tensor<{len(wire)}xi8>,tensor<3xi32>,tensor<{rows*columns}xf32>,tensor<{rows*columns}xf32>) -> ()\n    check.compare<@{name}.actual,@{name}.expected>(%input,%weight,%count,%a,%b,%flags):(tensor<{rows*width}xf32>,tensor<{len(wire)}xi8>,tensor<3xi32>,tensor<{rows*columns}xf32>,tensor<{rows*columns}xf32>,tensor<1xi32>) -> () {{\n"
         )
         for field, (size, kind, _) in owners.items():
             if field in ("a", "b"):
-                out.append(
-                    f"      check.expect.approximate actual(%{field}_owner) expected(%{field}_owner) atol(0.0001) rtol(0.0001) nan(same):tensor<{size+8}x{kind}>,tensor<{size+8}x{kind}>\n"
-                )
+                # Large-input cancellation amplifies the existing WMMA dot
+                # error beyond an absolute scalar-sum tolerance in BOTH
+                # implementations. Keep those as strict bytewise parity and
+                # guard anchors (epilogue.equal/flags), without claiming an
+                # independent ideal-sum accuracy bound for that larger range.
+                # Uniform nonunit cases retain the original oracle/tolerance.
+                if input_scale == 1.0 or input_recipe == "uniform":
+                    out.append(
+                        f"      check.expect.approximate actual(%{field}_owner) expected(%{field}_owner) atol(0.0001) rtol(0.0001) nan(same):tensor<{size+8}x{kind}>,tensor<{size+8}x{kind}>\n"
+                    )
             else:
                 out.append(
                     f"      check.expect.bitwise actual(%{field}_owner) expected(%{field}_owner):tensor<{size+8}x{kind}>\n"
@@ -181,10 +252,10 @@ func.def @{name}.expected({args}) {{
                 out.append(
                     f"      check.expect.bitwise actual(%{field}_{side}) expected(%{field}_{side}):tensor<4x{kind}>\n"
                 )
-        if active < rows:
+        if effective_active < rows:
             for field in ("a", "b"):
                 out.append(
-                    f"      check.expect.bitwise actual(%{field}_inactive) expected(%{field}_inactive):tensor<{(rows-active)*columns}xf32>\n"
+                    f"      check.expect.bitwise actual(%{field}_inactive) expected(%{field}_inactive):tensor<{(rows-effective_active)*columns}xf32>\n"
                 )
         out.append(
             "      check.expect.bitwise actual(%count) expected(%count):tensor<3xi32>\n      check.expect.bitwise actual(%flags) expected(%flags):tensor<1xi32>\n    }\n  }\n  check.return\n}\n"

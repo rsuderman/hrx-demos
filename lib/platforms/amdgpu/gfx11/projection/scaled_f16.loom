@@ -88,3 +88,18 @@ template.def<@llm.platform.projection.scaled_f16.tile> device @llm_platform_proj
   %r0, %r1 = template.apply<@llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts>(%lhs_stride, %rhs_stride, %depth, %factor, %lhs, %rhs, %a, %b) : (index, index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
   template.return %r0, %r1 : vector<8xf32>, vector<8xf32>
 }
+
+// Residual output policy is restricted to the canonical64x64 single product.
+template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store(%epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
+
+template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+
+template.def<@llm.platform.projection.scaled_f16.epilogue_body> device @llm_platform_projection_scaled_f16_epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) where [range(%epilogue, 0, 1), range(%depth, 1, 4), range(%factor, 1, 4)] {
+  %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
+  %row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %k) : (index, index) -> (offset)
+  %single = index.constant 1 : index
+  %tile = index.constant 64 : index
+  %accumulation = index.constant 0 : index
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store>(%epilogue, %single, %tag, %tag, %depth, %factor, %accumulation, %tile, %tile, %rows_arg, %k, %n_arg, %row_bytes, %row_bytes, %count, %x, %scales, %w, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
