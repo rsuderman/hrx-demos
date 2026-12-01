@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "gated_delta.loom",
     "rows.loom",
+    "qk_shared.loom",
     "plain_qk.loom",
     "split_qkv.loom",
     "qkv_bias.loom",
@@ -15,6 +16,7 @@ filegroup(
     srcs = [
         "//lib/kernels/epoch:active_rows.loom",
         "rows.loom",
+        "qk_shared.loom",
         "plain_qk.loom",
         "split_qkv.loom",
         "qkv_bias.loom",

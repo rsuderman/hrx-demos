@@ -115,6 +115,38 @@ template.def<@llm.attention.rope_phase_sincos> device @llm_attention_rope_phase_
   template.return %sine, %cosine : f32, f32
 }
 
+// Preserve the exact ordinary/factor F32 phase recipe and widened frequency.
+template.decl @llm.attention.rope_neox_sincos(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32) -> (f32, f32)
+
+template.def<@llm.attention.rope_neox_sincos> device @llm_attention_rope_neox_sincos(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32) -> (f32, f32) {
+  %pair_i32 = index.cast %pair : index to i32
+  %pair_f32 = scalar.uitofp %pair_i32 : i32 to f32
+  %position_f32 = scalar.sitofp %position : i32 to f32
+  %log_frequency = scalar.mulf %pair_f32, %log_frequency_step : f32
+  %frequency = template.apply<@llm.attention.rope_frequency>(%log_frequency) : (f32) -> (f32)
+  %unscaled_angle = scalar.mulf %position_f32, %frequency : f32
+  %angle = scalar.divf %unscaled_angle, %factor : f32
+  %sine, %cosine = template.apply<@llm.attention.rope_phase_sincos>(%angle) : (f32) -> (f32, f32)
+  template.return %sine, %cosine : f32, f32
+}
+
+// Ordinary NeoX rotation arithmetic shared by direct and coefficient-reusing callers.
+// YaRN deliberately retains its separate unflagged/amplitude recipe.
+template.decl @llm.attention.rope_neox_rotate(%value: f32, %partner_value: f32, %sine: f32, %cosine: f32, %is_low_half: i1) -> (f32)
+
+template.def<@llm.attention.rope_neox_rotate> device @llm_attention_rope_neox_rotate(%value: f32, %partner_value: f32, %sine: f32, %cosine: f32, %is_low_half: i1) -> (f32) {
+  %own_cosine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %value, %cosine : f32
+  %partner_sine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %partner_value, %sine : f32
+  %rotated = scf.if %is_low_half -> (f32) {
+    %low = scalar.subf<reassoc|nnan|ninf|nsz> %own_cosine, %partner_sine : f32
+    scf.yield %low : f32
+  } else {
+    %high = scalar.addf<reassoc|nnan|ninf|nsz> %partner_sine, %own_cosine : f32
+    scf.yield %high : f32
+  }
+  template.return %rotated : f32
+}
+
 template.decl @llm.attention.rope_neox_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane0: index, %head_data: buffer) -> (f32)
 
 template.decl @llm.attention.rope_neox_factor_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %factor: f32, %head_data: buffer) -> (f32)
@@ -144,23 +176,8 @@ template.def<@llm.attention.rope_neox_factor_value> device @llm_attention_rope_n
     // rope_size<=head_size. Expose that branch-local footprint to native proof.
     %bounded_partner = index.assume %partner [range(%partner, 0, 255), lt(%partner, %head_size)] : index
     %partner_value = view.load %head_view[%bounded_partner] : view<[%head_size]xf32> -> f32
-    %pair_i32 = index.cast %pair : index to i32
-    %pair_f32 = scalar.uitofp %pair_i32 : i32 to f32
-    %position_f32 = scalar.sitofp %position : i32 to f32
-    %log_frequency = scalar.mulf %pair_f32, %log_frequency_step : f32
-    %frequency = template.apply<@llm.attention.rope_frequency>(%log_frequency) : (f32) -> (f32)
-    %unscaled_angle = scalar.mulf %position_f32, %frequency : f32
-    %angle = scalar.divf %unscaled_angle, %factor : f32
-    %sine, %cosine = template.apply<@llm.attention.rope_phase_sincos>(%angle) : (f32) -> (f32, f32)
-    %own_cosine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %value, %cosine : f32
-    %partner_sine = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %partner_value, %sine : f32
-    %rotated = scf.if %is_low_half -> (f32) {
-      %low = scalar.subf<reassoc|nnan|ninf|nsz> %own_cosine, %partner_sine : f32
-      scf.yield %low : f32
-    } else {
-      %high = scalar.addf<reassoc|nnan|ninf|nsz> %partner_sine, %own_cosine : f32
-      scf.yield %high : f32
-    }
+    %sine, %cosine = template.apply<@llm.attention.rope_neox_sincos>(%pair, %log_frequency_step, %position, %factor) : (index, f32, i32, f32) -> (f32, f32)
+    %rotated = template.apply<@llm.attention.rope_neox_rotate>(%value, %partner_value, %sine, %cosine, %is_low_half) : (f32, f32, f32, f32, i1) -> (f32)
     scf.yield %rotated : f32
   } else {
     scf.yield %value : f32

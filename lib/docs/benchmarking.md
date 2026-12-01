@@ -544,3 +544,14 @@ geometry is newly integrated/measured model adoption. Existing Gemma model
 bringup, numerical investigations and memory-reservation failures retain their
 own status; these subjects do not retry or qualify those workloads. Reference
 parity, model throughput and optimization gains remain separate evidence.
+
+The decoder sibling-preparation fixtures expose `bench_qk_one_{baseline,candidate}`
+and `bench_qk_full128_{baseline,candidate}` plus identical `_control` aliases.
+They time complete ordinary H128 Q16/K8 learned RMS/NeoX preparation and unchanged
+F16 KV publication at C1/A1 and C128/A128. Fixed-packet publication is an
+idempotent overwrite: independently checked first-call and twice-invoked dirty
+replay scenarios verify outputs, inactive zeros, read-only inputs and untouched
+cache/guards. No state reset is required inside these subjects. Setup/oracles
+are outside native timing. The maintained baseline alias uses the extracted
+shared helpers; a before/after source study must separately retain and measure
+the original provider when it needs the original compiler schedule.

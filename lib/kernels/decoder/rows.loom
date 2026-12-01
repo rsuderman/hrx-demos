@@ -75,6 +75,64 @@ kernel.def @llm.decoder.rmsnorm_active(%rows0: index, %width0: index) {
   kernel.return
 }
 
+// Full-head ordinary NeoX coefficients. Every operation/rounding boundary is
+// identical to rope_neox_factor_value with unit factor; siblings may reuse them.
+template.decl @llm.decoder.qk_coefficients(%h: index, %lane: index, %position: index, %rope_log_step: f32) -> (f32, f32)
+
+template.decl @llm.attention.rope_neox_sincos(%pair: index, %log_step: f32, %position: i32, %factor: f32) -> (f32, f32)
+
+template.decl @llm.attention.rope_neox_rotate(%value: f32, %partner: f32, %sine: f32, %cosine: f32, %low: i1) -> (f32)
+
+template.def<@llm.decoder.qk_coefficients> device @llm_decoder_qk_coefficients(%h: index, %lane: index, %position: index, %rope_log_step: f32) -> (f32, f32) {
+  %two = index.constant 2 : index
+  %half = index.div %h, %two : index
+  %pair = index.rem %lane, %half : index
+  %position32 = index.cast %position : index to i32
+  %factor = scalar.constant 1.0 : f32
+  %sine, %cosine = template.apply<@llm.attention.rope_neox_sincos>(%pair, %rope_log_step, %position32, %factor) : (index, f32, i32, f32) -> (f32, f32)
+  template.return %sine, %cosine : f32, f32
+}
+
+// A whole workgroup owns one complete head. Explicit heads is essential when
+// a combined launch's query grid also owns a differently sized key projection.
+// Scratch is H F32 values, disjoint from projections, gamma and output.
+template.decl @llm.decoder.prepare_qk_head(%rows: index, %heads: index, %h: index, %row: index, %head0: index, %lane: index, %valid: i1, %epsilon: f32, %sine: f32, %cosine: f32, %projection: buffer, %gamma: buffer, %output: buffer, %scratch: buffer)
+
+template.def<@llm.decoder.prepare_qk_head> device @llm_decoder_prepare_qk_head(%rows: index, %heads: index, %h: index, %row: index, %head0: index, %lane: index, %valid: i1, %epsilon: f32, %sine: f32, %cosine: f32, %projection: buffer, %gamma: buffer, %output: buffer, %scratch: buffer) {
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %origin = index.constant 0 : offset
+  %width = index.mul %heads, %h : index
+  %head_base = index.mul %head, %h : index
+  %element0 = index.add %head_base, %lane : index
+  %element = index.assume %element0 [lt(%element0, %width)] : index
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.if %valid {
+    %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
+    %h32 = index.cast %h : index to i32
+    %divisor = scalar.uitofp %h32 : i32 to f32
+    %normal = template.apply<@llm.attention.head_rms_value>(%raw, %divisor, %epsilon, %lane, %h, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
+    %normalized = buffer.view %scratch[%origin] : buffer -> view<[%h]xf32>
+    view.store %normal, %normalized[%lane] : f32, view<[%h]xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %two = index.constant 2 : index
+    %half = index.div %h, %two : index
+    %low = index.cmp ult, %lane, %half : index
+    %pair = index.rem %lane, %half : index
+    %high_lane = index.add %pair, %half : index
+    %partner0 = scf.select %low, %high_lane, %pair : index
+    %partner = index.assume %partner0 [range(%partner0, 0, 255), lt(%partner0, %h)] : index
+    %own = view.load %normalized[%lane] : view<[%h]xf32> -> f32
+    %other = view.load %normalized[%partner] : view<[%h]xf32> -> f32
+    %rotated = template.apply<@llm.attention.rope_neox_rotate>(%own, %other, %sine, %cosine, %low) : (f32, f32, f32, f32, i1) -> (f32)
+    view.store %rotated, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  } else {
+    %zero = scalar.constant 0.0 : f32
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  template.return
+}
+
 template.decl @llm.decoder.prepare_qk_rows(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
 
 template.def<@llm.decoder.prepare_qk_rows> device @llm.decoder.prepare_qk_rows_body(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer) {
@@ -90,33 +148,17 @@ template.def<@llm.decoder.prepare_qk_rows> device @llm.decoder.prepare_qk_rows_b
   %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
   %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 262144)] : index
   %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
-  %origin = index.constant 0 : offset
-  %width = index.mul %heads, %h : index
-  %head_base = index.mul %head, %h : index
-  %element0 = index.add %head_base, %lane : index
-  %element = index.assume %element0 [lt(%element0, %width)] : index
-  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
-  scf.if %valid {
-    %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
-    %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
-    %h32 = index.cast %h : index to i32
-    %divisor = scalar.uitofp %h32 : i32 to f32
-    %normal = template.apply<@llm.attention.head_rms_value>(%raw, %divisor, %epsilon, %lane, %h, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
-    %word = index.constant 4 : offset
-    %scratch_bytes = index.scale %h, %word : index, offset -> offset
-    %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
-    %normalized = buffer.view %scratch[%origin] : buffer -> view<[%h]xf32>
-    view.store %normal, %normalized[%lane] : f32, view<[%h]xf32>
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %two = index.constant 2 : index
-    %half = index.div %h, %two : index
-    %position32 = index.cast %position : index to i32
-    %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %half, %h, %rope_log_step, %position32, %lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
-    view.store %rotated, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  %sine, %cosine = scf.if %valid -> (f32, f32) {
+    %s, %c = template.apply<@llm.decoder.qk_coefficients>(%h, %lane, %position, %rope_log_step) : (index, index, index, f32) -> (f32, f32)
+    scf.yield %s, %c : f32, f32
   } else {
     %zero = scalar.constant 0.0 : f32
-    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+    scf.yield %zero, %zero : f32, f32
   }
+  %word = index.constant 4 : offset
+  %scratch_bytes = index.scale %h, %word : index, offset -> offset
+  %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+  template.apply<@llm.decoder.prepare_qk_head>(%rows, %heads, %h, %row, %head, %lane, %valid, %epsilon, %sine, %cosine, %projection, %gamma, %output, %scratch) : (index, index, index, index, index, index, i1, f32, f32, f32, buffer, buffer, buffer, buffer)
   template.return
 }
 
