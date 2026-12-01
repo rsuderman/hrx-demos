@@ -88,35 +88,7 @@ config.decl @ggml.linear_iq4_xs_q8_1_x4.output_capacity : index
 
 template.decl @llm.projection.canonical_quad_domain(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1)
 
-template.def<@llm.projection.canonical_quad_domain> @llm_projection_canonical_quad_domain(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1) {
-  %zero = index.constant 0 : index
-  %origin = index.constant 0 : offset
-  %four = index.constant 4 : index
-  %sixteen = index.constant 16 : index
-  %max_columns = index.constant 32768 : index
-  %dynamic = scalar.constant -1 : i32
-  %enough = index.cmp uge, %launch_rows, %four : index
-  %short = index.cmp ule, %launch_rows, %sixteen : index
-  %columns_fit = index.cmp ule, %output_width, %max_columns : index
-  %row_zero = index.cmp eq, %row_origin, %zero : index
-  %count_zero = index.cmp eq, %count_origin, %origin : offset
-  %count_dynamic = scalar.cmpi eq, %fixed_count, %dynamic : i32
-  %bounded_rows = scalar.andi %enough, %short : i1
-  %bounded_shape = scalar.andi %bounded_rows, %columns_fit : i1
-  %origins_zero = scalar.andi %row_zero, %count_zero : i1
-  %normal_count = scalar.andi %origins_zero, %count_dynamic : i1
-  %reuse = scalar.andi %bounded_shape, %normal_count : i1
-  template.return %reuse : i1
-}
-
 template.decl @llm.projection.canonical_quad_eligible(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1)
-
-template.def<@llm.projection.canonical_quad_eligible> @llm_projection_canonical_quad_eligible(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1) {
-  %domain = template.apply<@llm.projection.canonical_quad_domain>(%launch_rows, %row_capacity, %output_width, %row_origin, %fixed_count, %count_origin) : (index, index, index, index, i32, offset) -> (i1)
-  %full = index.cmp eq, %launch_rows, %row_capacity : index
-  %reuse = scalar.andi %domain, %full : i1
-  template.return %reuse : i1
-}
 
 kernel.decl @ggml_linear_q4k_q8_1_x4(%rows: index, %input_width$96: index, %output_width$97: index) launch(%capacity: index, %input_width$99: index, %output_width$100: index, %packed: buffer, %weight: buffer, %output: buffer)
 

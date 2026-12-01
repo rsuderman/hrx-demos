@@ -8,27 +8,7 @@ template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %r
 
 template.decl @llm.projection.bulk_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-func.def public pure inline @llm.projection.policy(%profile: index, %tag: index) -> (index) {
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %raw_policy = index.constant 2 : index
-  %q4 = index.constant 12 : index
-  %q6 = index.constant 14 : index
-  %is_f32 = index.cmp eq, %tag, %zero : index
-  %is_f16 = index.cmp eq, %tag, %one : index
-  %bf16 = index.constant 30 : index
-  %is_bf16 = index.cmp eq, %tag, %bf16 : index
-  %raw16 = scalar.ori %is_f16, %is_bf16 : i1
-  %raw = scalar.ori %is_f32, %raw16 : i1
-  %classic = index.cmp eq, %profile, %zero : index
-  %is_q4 = index.cmp eq, %tag, %q4 : index
-  %is_q6 = index.cmp eq, %tag, %q6 : index
-  %compatible_tag = scalar.ori %is_q4, %is_q6 : i1
-  %compatible = scalar.andi %classic, %compatible_tag : i1
-  %packed_policy = scf.select %compatible, %zero, %one : index
-  %policy = scf.select %raw, %raw_policy, %packed_policy : index
-  func.return %policy : index
-}
+func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
 
 kernel.decl @llm.projection.prepare_f32_prefix(%rows: index, %input_width: index) launch(%rows_arg: index, %width_arg: index, %count: buffer, %input: buffer, %output: buffer)
 

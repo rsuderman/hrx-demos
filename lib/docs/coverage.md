@@ -190,6 +190,13 @@ below summarize roles and do not grant unspecified aliasing or access regions.
 
 Numerical component ownership is explicit:
 
+- [Projection selection](../programs/projection/selection.loom) owns shared
+  format/method classification, short-row and bulk eligibility, row extents and
+  packing policy. Matrix, QKV and prepared/bulk adapters use these decisions
+  without changing their existing numerical methods. In particular, large
+  Q4_K/Q6_K matrix products retain scaled-F16 preparation while canonical packed
+  callers retain their packed route; explicit format-specific optimization
+  entrypoints remain separate pending adoption through this owner.
 - [Packed projection](../programs/projection/projection.loom) owns format dispatch
   and packing; [prepared rows](../programs/projection/prepared_rows.loom) owns
   per-operand policy, defined canonical input and shared policy-QKV preparation.

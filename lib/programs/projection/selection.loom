@@ -1,0 +1,236 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Shared shape/encoding policy only. Providers own arithmetic; callers own
+// preparation, allocation and post-ops. Existing public operation methods retain
+// their numerical contracts; no model name participates in selection.
+config.decl @llm.platform.projection.scaled_f16.row_alignment : %alignment: index where [range(%alignment, 1, 512)]
+
+template.decl @llm.projection.canonical_quad_domain(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1)
+
+template.decl @llm.projection.canonical_quad_eligible(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1)
+
+func.def public pure inline @llm.projection.raw_tag(%tag: index) -> (i1) {
+  %f32 = index.constant 0 : index
+  %f16 = index.constant 1 : index
+  %bf16 = index.constant 30 : index
+  %a = index.cmp eq, %tag, %f32 : index
+  %b = index.cmp eq, %tag, %f16 : index
+  %c = index.cmp eq, %tag, %bf16 : index
+  %ab = scalar.ori %a, %b : i1
+  %raw = scalar.ori %ab, %c : i1
+  func.return %raw : i1
+}
+
+func.def public pure inline @llm.projection.matrix_shared_input_tag(%tag: index) -> (i1) {
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %a = index.cmp eq, %tag, %q4 : index
+  %b = index.cmp eq, %tag, %q6 : index
+  %shared = scalar.ori %a, %b : i1
+  func.return %shared : i1
+}
+
+func.def public pure inline @llm.projection.matrix_is_small(%capacity: index) -> (i1) where [range(%capacity, 1, 512)] {
+  %cutoff = index.constant 16 : index
+  %small = index.cmp ule, %capacity, %cutoff : index
+  func.return %small : i1
+}
+
+func.def public pure inline @llm.projection.matrix_output_rows(%capacity: index) -> (index) where [range(%capacity, 1, 512)] {
+  %one = index.constant 1 : index
+  %tile = config.get @llm.platform.projection.scaled_f16.row_alignment : index
+  %bias = index.sub %tile, %one : index
+  %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
+  %rounded = index.add %capacity, %bias : index
+  %tiles = index.div %rounded, %tile : index
+  %padded = index.mul %tiles, %tile : index
+  %rows = scf.select %small, %capacity, %padded : index
+  func.return %rows : index
+}
+
+func.def public pure inline @llm.projection.policy(%profile: index, %tag: index) -> (index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %raw_policy = index.constant 2 : index
+  %raw = func.call pure @llm.projection.raw_tag(%tag) : (index) -> (i1)
+  %classic = index.cmp eq, %profile, %zero : index
+  %compatible_tag = func.call pure @llm.projection.matrix_shared_input_tag(%tag) : (index) -> (i1)
+  %compatible = scalar.andi %classic, %compatible_tag : i1
+  %packed_policy = scf.select %compatible, %zero, %one : index
+  %policy = scf.select %raw, %raw_policy, %packed_policy : index
+  func.return %policy : index
+}
+
+func.def public pure inline @llm.projection.bulk_shape(%rows: index, %width: index, %columns: index, %tag: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %sixteen = index.constant 16 : index
+  %q6 = index.constant 14 : index
+  %block = index.constant 256 : index
+  %max_rows = index.constant 512 : index
+  %max_width = index.constant 32768 : index
+  %q6_max = index.constant 27648 : index
+  %is_q6 = index.cmp eq, %tag, %q6 : index
+  %format = func.call pure @llm.projection.matrix_shared_input_tag(%tag) : (index) -> (i1)
+  %limit = scf.select %is_q6, %q6_max, %max_width : index
+  %bulk = index.cmp ugt, %rows, %sixteen : index
+  %row_bound = index.cmp ule, %rows, %max_rows : index
+  %kr = index.rem %width, %block : index
+  %ka = index.cmp eq, %kr, %zero : index
+  %kl = index.cmp uge, %width, %block : index
+  %ku = index.cmp ule, %width, %limit : index
+  %nl = index.cmp ugt, %columns, %zero : index
+  %nu = index.cmp ule, %columns, %max_width : index
+  %kb = scalar.andi %kl, %ku : i1
+  %nb = scalar.andi %nl, %nu : i1
+  %k = scalar.andi %ka, %kb : i1
+  %shape = scalar.andi %k, %nb : i1
+  %route = scalar.andi %bulk, %format : i1
+  %bounded = scalar.andi %route, %row_bound : i1
+  %eligible = scalar.andi %bounded, %shape : i1
+  func.return %eligible : i1
+}
+
+func.def pure inline @llm.projection.bulk_prefix(%policy: index, %rows: index, %capacity: index, %width: index, %columns: index, %tag: index, %begin: index, %fixed: i32, %origin: offset) -> (i1) {
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %zero_offset = index.constant 0 : offset
+  %dynamic = scalar.constant -1 : i32
+  %p = index.cmp ule, %policy, %one : index
+  %same = index.cmp eq, %rows, %capacity : index
+  %b = index.cmp eq, %begin, %zero : index
+  %f = scalar.cmpi eq, %fixed, %dynamic : i32
+  %o = index.cmp eq, %origin, %zero_offset : offset
+  %shape = func.call pure @llm.projection.bulk_shape(%rows, %width, %columns, %tag) : (index, index, index, index) -> (i1)
+  %a = scalar.andi %p, %same : i1
+  %c = scalar.andi %b, %f : i1
+  %d = scalar.andi %o, %shape : i1
+  %ac = scalar.andi %a, %c : i1
+  %result = scalar.andi %ac, %d : i1
+  func.return %result : i1
+}
+
+template.def<@llm.projection.canonical_quad_domain> @llm_projection_canonical_quad_domain(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1) {
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %four = index.constant 4 : index
+  %sixteen = index.constant 16 : index
+  %max_columns = index.constant 32768 : index
+  %dynamic = scalar.constant -1 : i32
+  %enough = index.cmp uge, %launch_rows, %four : index
+  %short = index.cmp ule, %launch_rows, %sixteen : index
+  %columns_fit = index.cmp ule, %output_width, %max_columns : index
+  %row_zero = index.cmp eq, %row_origin, %zero : index
+  %count_zero = index.cmp eq, %count_origin, %origin : offset
+  %count_dynamic = scalar.cmpi eq, %fixed_count, %dynamic : i32
+  %bounded_rows = scalar.andi %enough, %short : i1
+  %bounded_shape = scalar.andi %bounded_rows, %columns_fit : i1
+  %origins_zero = scalar.andi %row_zero, %count_zero : i1
+  %normal_count = scalar.andi %origins_zero, %count_dynamic : i1
+  %reuse = scalar.andi %bounded_shape, %normal_count : i1
+  template.return %reuse : i1
+}
+
+template.def<@llm.projection.canonical_quad_eligible> @llm_projection_canonical_quad_eligible(%launch_rows: index, %row_capacity: index, %output_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset) -> (i1) {
+  %domain = template.apply<@llm.projection.canonical_quad_domain>(%launch_rows, %row_capacity, %output_width, %row_origin, %fixed_count, %count_origin) : (index, index, index, index, i32, offset) -> (i1)
+  %full = index.cmp eq, %launch_rows, %row_capacity : index
+  %reuse = scalar.andi %domain, %full : i1
+  template.return %reuse : i1
+}
+
+func.def pure inline @llm.projection.packed_tag(%tag: index) -> (i1) {
+  %c0 = index.constant 2 : index
+  %t0 = index.cmp eq, %tag, %c0 : index
+  %c1 = index.constant 3 : index
+  %t1 = index.cmp eq, %tag, %c1 : index
+  %p1 = scalar.ori %t0, %t1 : i1
+  %c2 = index.constant 6 : index
+  %t2 = index.cmp eq, %tag, %c2 : index
+  %p2 = scalar.ori %p1, %t2 : i1
+  %c3 = index.constant 7 : index
+  %t3 = index.cmp eq, %tag, %c3 : index
+  %p3 = scalar.ori %p2, %t3 : i1
+  %c4 = index.constant 8 : index
+  %t4 = index.cmp eq, %tag, %c4 : index
+  %p4 = scalar.ori %p3, %t4 : i1
+  %c5 = index.constant 11 : index
+  %t5 = index.cmp eq, %tag, %c5 : index
+  %p5 = scalar.ori %p4, %t5 : i1
+  %c6 = index.constant 12 : index
+  %t6 = index.cmp eq, %tag, %c6 : index
+  %p6 = scalar.ori %p5, %t6 : i1
+  %c7 = index.constant 13 : index
+  %t7 = index.cmp eq, %tag, %c7 : index
+  %p7 = scalar.ori %p6, %t7 : i1
+  %c8 = index.constant 14 : index
+  %t8 = index.cmp eq, %tag, %c8 : index
+  %p8 = scalar.ori %p7, %t8 : i1
+  %c9 = index.constant 20 : index
+  %t9 = index.cmp eq, %tag, %c9 : index
+  %p9 = scalar.ori %p8, %t9 : i1
+  %c10 = index.constant 21 : index
+  %t10 = index.cmp eq, %tag, %c10 : index
+  %p10 = scalar.ori %p9, %t10 : i1
+  %c11 = index.constant 22 : index
+  %t11 = index.cmp eq, %tag, %c11 : index
+  %p11 = scalar.ori %p10, %t11 : i1
+  %c12 = index.constant 23 : index
+  %t12 = index.cmp eq, %tag, %c12 : index
+  %p12 = scalar.ori %p11, %t12 : i1
+  %c13 = index.constant 41 : index
+  %t13 = index.cmp eq, %tag, %c13 : index
+  %p13 = scalar.ori %p12, %t13 : i1
+  func.return %p13 : i1
+}
+
+// Internal operation intent, not a tuning flag for architecture authors.
+// matrix=0 retains direct prepared admission; matrix=1 retains the existing
+// ordinary matrix method. Return raw=0, packed=1, scaled-half=2, unsupported=3.
+func.def public pure inline @llm.projection.method(%matrix: index, %policy: index, %tag: index, %capacity: index) -> (index) where [range(%matrix, 0, 1), range(%capacity, 1, 512)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %bf16_tag = index.constant 30 : index
+  %matrix_method = index.cmp eq, %matrix, %one : index
+  %p0 = index.cmp eq, %policy, %zero : index
+  %p1 = index.cmp eq, %policy, %one : index
+  %p2 = index.cmp eq, %policy, %two : index
+  %raw = func.call pure @llm.projection.raw_tag(%tag) : (index) -> (i1)
+  %shared = func.call pure @llm.projection.matrix_shared_input_tag(%tag) : (index) -> (i1)
+  %packed = func.call pure @llm.projection.packed_tag(%tag) : (index) -> (i1)
+  %raw_policies = scalar.ori %p1, %p2 : i1
+  %direct_raw = scalar.andi %raw, %raw_policies : i1
+  %compatible = scalar.andi %shared, %p0 : i1
+  %canonical = scalar.andi %packed, %p1 : i1
+  %direct_packed = scalar.ori %compatible, %canonical : i1
+  %direct_quantized = scf.select %direct_packed, %one, %three : index
+  %direct = scf.select %direct_raw, %zero, %direct_quantized : index
+  %f32 = index.cmp eq, %tag, %zero : index
+  %bf16 = index.cmp eq, %tag, %bf16_tag : index
+  %matrix_raw = scalar.ori %f32, %bf16 : i1
+  %other = scf.select %packed, %one, %three : index
+  %raw_or_packed = scf.select %matrix_raw, %zero, %other : index
+  %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
+  %qk = scf.select %small, %one, %two : index
+  %ordinary = scf.select %shared, %qk, %raw_or_packed : index
+  %selected = scf.select %matrix_method, %ordinary, %direct : index
+  func.return %selected : index
+}
+
+template.decl @llm.projection.matrix_method_contract(%method: index)
+
+template.def<@llm.projection.matrix_method_contract> @llm_projection_matrix_method_contract(%method: index) where [range(%method, 0, 2)] {
+  template.return
+}
+
+// bulk_prepared previously fell through project_prepared for non-bulk shapes.
+// Preserve that operation's tighter row admission before delegating once.
+template.decl @llm.projection.prepared_packed_contract(%policy: index, %tag: index, %rows: index, %capacity: index)
+
+template.def<@llm.projection.prepared_packed_contract> @llm_projection_prepared_quantized_contract(%policy: index, %tag: index, %rows: index, %capacity: index) where [range(%policy, 0, 1), range(%tag, 2, 23), range(%rows, 1, 512), range(%capacity, 1, 512), le(%rows, %capacity)] {
+  template.return
+}
+
+template.def<@llm.projection.prepared_packed_contract> @llm_projection_prepared_q1_contract(%policy: index, %tag: index, %rows: index, %capacity: index) where [eq(%policy, 1), eq(%tag, 41), range(%rows, 1, 512), range(%capacity, 1, 512), le(%rows, %capacity)] {
+  template.return
+}

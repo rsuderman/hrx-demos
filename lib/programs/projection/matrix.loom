@@ -1,3 +1,9 @@
+func.decl pure @llm.projection.method(%matrix: index, %policy: index, %tag: index, %capacity: index) -> (index)
+
+func.decl pure @llm.projection.matrix_shared_input_tag(%tag: index) -> (i1)
+
+template.decl @llm.projection.matrix_method_contract(%method: index)
+
 template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
 
 template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
@@ -12,25 +18,11 @@ func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
 // The short-row route is shared policy, distinct from backend row alignment.
 config.decl @llm.platform.projection.scaled_f16.row_alignment : %alignment: index where [range(%alignment, 1, 512)]
 
-func.def public pure inline @llm.projection.matrix_is_small(%capacity: index) -> (i1) where [range(%capacity, 1, 512)] {
-  %cutoff = index.constant 16 : index
-  %small = index.cmp ule, %capacity, %cutoff : index
-  func.return %small : i1
-}
+func.decl pure @llm.projection.matrix_is_small(%capacity: index) -> (i1)
 
 // Allocation extent for the maintained short-row/scaled-F16 projection routes.
 // This is operation policy; architecture callers supply only their capacity.
-func.def public pure inline @llm.projection.matrix_output_rows(%capacity: index) -> (index) where [range(%capacity, 1, 512)] {
-  %one = index.constant 1 : index
-  %tile = config.get @llm.platform.projection.scaled_f16.row_alignment : index
-  %bias = index.sub %tile, %one : index
-  %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
-  %rounded = index.add %capacity, %bias : index
-  %tiles = index.div %rounded, %tile : index
-  %padded = index.mul %tiles, %tile : index
-  %rows = scf.select %small, %capacity, %padded : index
-  func.return %rows : index
-}
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
 
 // Split Q/K/V/O bindings and the associated raw F32 projection rows.
 // Callers own the logical rows and any gate or output projection storage.
@@ -106,45 +98,12 @@ template.def<@llm.projection.matrix> @llm_projection_matrix(%capacity: index, %i
   %one = index.constant 1 : index
   %origin = index.constant 0 : offset
   %dynamic = scalar.constant -1 : i32
-  %six = index.constant 6 : index
-  %two = index.constant 2 : index
-  %three = index.constant 3 : index
-  %twenty_three = index.constant 23 : index
-  %eight = index.constant 8 : index
-  %thirteen = index.constant 13 : index
-  %seven = index.constant 7 : index
-  %q5_0_only = index.cmp eq, %tag, %six : index
-  %q5_1 = index.cmp eq, %tag, %seven : index
-  %q5_0 = scalar.ori %q5_0_only, %q5_1 : i1
-  %q8_0 = index.cmp eq, %tag, %eight : index
-  %q5k = index.cmp eq, %tag, %thirteen : index
-  %q4_0 = index.cmp eq, %tag, %two : index
-  %q4_1 = index.cmp eq, %tag, %three : index
-  %iq4_xs = index.cmp eq, %tag, %twenty_three : index
-  %block32 = scalar.ori %q5_0, %q8_0 : i1
-  %classic_q4 = scalar.ori %q4_0, %q4_1 : i1
-  %classic = scalar.ori %block32, %classic_q4 : i1
-  %quantized = scalar.ori %classic, %q5k : i1
-  %twenty = index.constant 20 : index
-  %twenty_one = index.constant 21 : index
-  %eleven = index.constant 11 : index
-  %iq4_nl = index.cmp eq, %tag, %twenty : index
-  %twenty_two = index.constant 22 : index
-  %iq3_s_only = index.cmp eq, %tag, %twenty_one : index
-  %iq2_s = index.cmp eq, %tag, %twenty_two : index
-  %iq3_s = scalar.ori %iq3_s_only, %iq2_s : i1
-  %q3k = index.cmp eq, %tag, %eleven : index
-  %new_iq = scalar.ori %iq4_nl, %iq3_s : i1
-  %new_formats = scalar.ori %new_iq, %q3k : i1
-  %iq_formats = scalar.ori %new_formats, %iq4_xs : i1
-  %bf16_tag = index.constant 30 : index
-  %bf16 = index.cmp eq, %tag, %bf16_tag : index
-  %packed_canonical = scalar.ori %quantized, %iq_formats : i1
-  %forty_one = index.constant 41 : index
-  %q1 = index.cmp eq, %tag, %forty_one : index
-  %all_packed = scalar.ori %packed_canonical, %q1 : i1
+  %matrix_method = func.call pure @llm.projection.method(%one, %one, %tag, %capacity) : (index, index, index, index) -> (index)
+  template.apply<@llm.projection.matrix_method_contract>(%matrix_method) : (index)
+  %shared = func.call pure @llm.projection.matrix_shared_input_tag(%tag) : (index) -> (i1)
+  %no = scalar.constant false : i1
+  %canonical_only = scalar.cmpi eq, %shared, %no : i1
   %raw_f32 = index.cmp eq, %tag, %zero : index
-  %canonical_only = scalar.ori %all_packed, %bf16 : i1
   scf.if %raw_f32 {
     %raw_policy = index.constant 2 : index
     template.apply<@llm.projection.project_prepared>(%raw_policy, %capacity, %capacity, %input_width, %output_width, %tag, %weight_bytes, %dynamic, %origin, %count, %input, %input, %weight, %output) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
@@ -152,7 +111,7 @@ template.def<@llm.projection.matrix> @llm_projection_matrix(%capacity: index, %i
     scf.if %canonical_only {
       template.apply<@llm.projection.policy_rows>(%one, %capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
     } else {
-      %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
+      %small = index.cmp eq, %matrix_method, %one : index
       scf.if %small {
         %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
         %packet = index.constant 144 : offset
@@ -187,21 +146,14 @@ template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv(%capacity: i
   %one = index.constant 1 : index
   %origin = index.constant 0 : offset
   %dynamic = scalar.constant -1 : i32
-  %q4 = index.constant 12 : index
-  %q6 = index.constant 14 : index
-  %query_q4 = index.cmp eq, %query_tag, %q4 : index
-  %query_q6 = index.cmp eq, %query_tag, %q6 : index
-  %query_scaled = scalar.ori %query_q4, %query_q6 : i1
-  %key_q4 = index.cmp eq, %key_tag, %q4 : index
-  %key_q6 = index.cmp eq, %key_tag, %q6 : index
-  %key_scaled = scalar.ori %key_q4, %key_q6 : i1
-  %value_q4 = index.cmp eq, %value_tag, %q4 : index
-  %value_q6 = index.cmp eq, %value_tag, %q6 : index
-  %value_scaled = scalar.ori %value_q4, %value_q6 : i1
+  %query_scaled = func.call pure @llm.projection.matrix_shared_input_tag(%query_tag) : (index) -> (i1)
+  %key_scaled = func.call pure @llm.projection.matrix_shared_input_tag(%key_tag) : (index) -> (i1)
+  %value_scaled = func.call pure @llm.projection.matrix_shared_input_tag(%value_tag) : (index) -> (i1)
   %qk_scaled = scalar.andi %query_scaled, %key_scaled : i1
   %all_scaled = scalar.andi %qk_scaled, %value_scaled : i1
   scf.if %all_scaled {
-    %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
+    %matrix_method = func.call pure @llm.projection.method(%one, %one, %query_tag, %capacity) : (index, index, index, index) -> (index)
+    %small = index.cmp eq, %matrix_method, %one : index
     scf.if %small {
       %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
       %packet = index.constant 144 : offset

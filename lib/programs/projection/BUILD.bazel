@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "interface.loom",
+    "selection.loom",
     "contract.loom",
     "projection.loom",
     "rows.loom",
@@ -16,6 +17,12 @@ exports_files([
     "q5k_matrix.loom",
 ])
 
+# One shared definition owner, supplied by the existing packed closure.
+filegroup(
+    name = "selection_sources",
+    srcs = ["selection.loom"],
+)
+
 # Definition-owning fragments. Dependencies are supplied once by the final
 # architecture composition; a fragment never embeds another fragment.
 # Activation and residual definitions belong to their FFN/elementwise owners.
@@ -23,6 +30,7 @@ exports_files([
 filegroup(
     name = "packed_sources",
     srcs = [
+        ":selection_sources",
         "projection.loom",
         "//lib/kernels/experts:common.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_common.loom",

@@ -81,6 +81,7 @@ struct Input {
   int row_origin = 0;
   int count_origin = 0;
   bool residual_route = false;
+  bool bulk_prepared = false;
 };
 std::vector<Input> Inputs() {
   std::vector<Input> cases = {
@@ -552,6 +553,46 @@ std::vector<Input> Inputs() {
       }
     }
   }
+  // A prepared operation must not inherit the low-level packed API's 2048-row
+  // admission when it delegates to the common bulk selector.
+  for (int tag : {12, 14}) {
+    for (int rows : {512, 513, 2048}) {
+      Input v;
+      v.name = "direct_vs_prepared_q" + std::to_string(tag) + "_c" +
+               std::to_string(rows);
+      v.tag = tag;
+      v.width = 256;
+      v.columns = 7;
+      v.bytes = 7 * (tag == 12 ? 144 : 210);
+      v.rows = v.capacity = rows;
+      v.fixed_count = -1;
+      cases.push_back(v);
+      v.name += "_bulk_prepared";
+      v.bulk_prepared = true;
+      v.expected = rows <= 512;
+      cases.push_back(v);
+    }
+  }
+  // Canonical prepacked raw callers use policy1; raw policy2 is not the only
+  // valid typed route. Quantized policy2 must still be rejected.
+  for (int tag : {0, 1, 30, 12, 41}) {
+    for (int policy : {0, 1, 2}) {
+      Input v;
+      v.name = "bulk_prepared_q" + std::to_string(tag) + "_p" +
+               std::to_string(policy);
+      v.tag = tag;
+      v.policy = policy;
+      v.width = 256;
+      v.rows = v.capacity = 1;
+      v.columns = 7;
+      v.bytes = tag == 0 ? 7168 : tag == 12 ? 1008 : tag == 41 ? 252 : 3584;
+      v.bulk_prepared = true;
+      v.expected = tag == 12   ? policy <= 1
+                   : tag == 41 ? policy == 1
+                               : policy >= 1;
+      cases.push_back(v);
+    }
+  }
   return cases;
 }
 using Case = std::tuple<Input, bool>;
@@ -599,6 +640,9 @@ TEST_P(ProjectionMaterializationTest,
   if (input.prepacked_rows)
     source
         << "template.decl @llm.projection.canonical_rows_prepacked(%rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %raw: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)\n";
+  if (input.bulk_prepared)
+    source
+        << "template.decl @llm.projection.bulk_prepared(%policy:index,%rows:index,%capacity:index,%K:index,%N:index,%tag:index,%B:index,%fixed:i32,%origin:offset,%count:buffer,%raw:buffer,%packed:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
   if (input.prepared_dispatch)
     source
         << "template.decl @llm.projection.project_prepared(%policy:index,%rows:index,%capacity:index,%K:index,%N:index,%tag:index,%B:index,%fixed:i32,%origin:offset,%count:buffer,%raw:buffer,%packed:buffer,%weight:view<[%B]xi8>,%output:buffer)\n";
@@ -644,6 +688,9 @@ TEST_P(ProjectionMaterializationTest,
         << "  template.apply<@llm.projection."
         << (input.residual_route ? "matrix_add_residual" : "matrix")
         << ">(%rows,%width,%cols,%tag,%bytes,%count,%raw,%weight,%output) : (index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
+  } else if (input.bulk_prepared) {
+    source
+        << "  template.apply<@llm.projection.bulk_prepared>(%policy,%rows,%capacity,%width,%cols,%tag,%bytes,%fixed,%origin,%count,%raw,%packed,%weight,%output) : (index,index,index,index,index,index,index,i32,offset,buffer,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
   } else if (input.prepared_dispatch) {
     source
         << "  template.apply<@llm.projection.project_prepared>(%policy,%rows,%capacity,%width,%cols,%tag,%bytes,%fixed,%origin,%count,%raw,%packed,%weight,%output) : (index,index,index,index,index,index,index,i32,offset,buffer,buffer,buffer,view<[%bytes]xi8>,buffer)\n";
