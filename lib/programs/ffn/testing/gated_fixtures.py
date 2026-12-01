@@ -13,42 +13,68 @@ h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 h.out.clear()
 h.emit("// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n")
-h.emit("config.def @ggml.linear_q4k_q8_1_x4.token_capacity = 512 : index\n")
-h.emit("config.def @ggml.linear_q4k_q8_1_x4.output_capacity = 17408 : index\n")
-h.emit("config.def @ggml.quantize_q8_1_x4.group_capacity = 16384 : index\n")
+sys.path.insert(0, str(Path(__file__).parents[2] / "projection/testing/matrix"))
+from preparation_subjects_fixtures import scenario, bytes_of, bitwise_equal_kernel
+from canonical_fixtures import encoded_weight, fixture_config
+
+h.emit(fixture_config(tokens=512, groups=16384))
 h.emit(
     """kernel.decl @ggml_quantize_q8_1_x4_f32(%R:index,%K:index) launch(%C:index,%K:index,%input:buffer,%packed:buffer)
 kernel.decl @ggml_linear_q4k_q8_1_x4(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%packed:buffer,%weight:buffer,%output:buffer)
 kernel.decl @llm.projection.q4k_swiglu(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%packed:buffer,%gate:buffer,%up:buffer,%output:buffer)
 kernel.decl @llm.projection.q4k_swiglu_active(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%count:buffer,%packed:buffer,%gate:buffer,%up:buffer,%output:buffer)
+kernel.decl @ggml_linear_q5k_q8_1_x4(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%packed:buffer,%weight:buffer,%output:buffer)
+kernel.decl @ggml_linear_q6k_q8_1_x4(%R:index,%K:index,%N:index) launch(%C:index,%K:index,%N:index,%packed:buffer,%weight:buffer,%output:buffer)
+kernel.decl @llm.projection.canonical_swiglu(%gt:index,%ut:index,%R:index,%K:index,%N:index) launch(%gt:index,%ut:index,%C:index,%K:index,%N:index,%packed:buffer,%gate:buffer,%up:buffer,%output:buffer)
 kernel.decl @llm_ffn_swiglu_f32_prefill(%R:index,%N:index) launch(%N:index,%C:index,%gate:buffer,%up:buffer,%output:buffer)
 """
 )
 
 # Capacity may exceed the launched rows. The untouched tail and both guards
 # remain sentinels; non-power-of-two K exercises the dot helper's block tail.
-for case, (R, C, K, N) in enumerate(
-    (
-        (1, 1, 256, 256),
-        (1, 1, 1024, 3072),
-        (1, 4, 768, 256),
-        (4, 4, 1024, 256),
-        (16, 16, 2560, 256),
-        (1, 512, 1024, 3584),
-        (1, 4, 5120, 17408),
-        (1, 1, 256, 512),
-        (1, 1, 256, 13),
-    )
+for case, (R, C, K, N, GT, UT) in enumerate(
+    [
+        (1, 1, 256, 256, 12, 12),
+        (1, 1, 1024, 3072, 12, 12),
+        (1, 4, 768, 256, 12, 12),
+        (4, 4, 1024, 256, 12, 12),
+        (16, 16, 2560, 256, 12, 12),
+        (1, 512, 1024, 3584, 12, 12),
+        (1, 4, 5120, 17408, 12, 12),
+        (1, 1, 256, 512, 12, 12),
+        (1, 1, 256, 13, 12, 12),
+        (1, 1, 256, 256, 13, 13),
+        (1, 1, 256, 256, 12, 13),
+        (1, 1, 256, 256, 13, 12),
+        (1, 1, 256, 256, 12, 14),
+        (1, 1, 256, 256, 14, 12),
+        (1, 1, 256, 256, 14, 14),
+        (1, 1, 1024, 3584, 13, 13),
+        (4, 4, 256, 256, 13, 13),
+        (3, 4, 256, 256, 13, 12),
+        (4, 4, 256, 256, 14, 12),
+    ]
 ):
-    name = f"paired_q4_r{R}_c{C}_k{K}_n{N}"
-    W, P, O = K * N // 256 * 144, C * K // 128 * 144, C * N
+    name = (
+        f"paired_q4_r{R}_c{C}_k{K}_n{N}"
+        if GT == UT == 12
+        else f"paired_canonical_g{GT}_u{UT}_r{R}_k{K}_n{N}"
+    )
+    W, P, O = (
+        K
+        * N
+        // 256
+        * max({12: 144, 13: 176, 14: 210}[GT], {12: 144, 13: 176, 14: 210}[UT]),
+        C * K // 128 * 144,
+        C * N,
+    )
     args = "%input:buffer,%gate:buffer,%up:buffer,%output:buffer"
     tensor_types = f"tensor<{C*K}xf32>,tensor<{W}xi8>,tensor<{W}xi8>,tensor<{O}xf32>"
     body = h.prefix() + h.input_body(R, K, True).replace(
         "0.9921875", "0.0" if N == 512 else "0.9921875"
     )
-    body += h.weight_body(12, K, "gate", "gate", "g")
-    body += h.weight_body(12, K, "up", "up", "u")
+    body += h.weight_body(GT, K, "gate", "gate", "g")
+    body += h.weight_body(UT, K, "up", "up", "u")
     h.kernel(name + ".init", N, "%input:buffer,%gate:buffer,%up:buffer", body)
     h.reference(
         name + ".init",
@@ -81,13 +107,15 @@ for case, (R, C, K, N) in enumerate(
   kernel.launch @ggml_quantize_q8_1_x4_f32[%R,%K](%C,%K,%input,%packed) : [index,index](index,index,buffer,buffer)
 """
     fused = "  kernel.launch @llm.projection.q4k_swiglu[%R,%K,%N](%C,%K,%N,%packed,%gate,%up,%output) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer)\n"
-    separate = """  %g = buffer.alloca<global> align(256) %ob : buffer
+    separate = f"""  %g = buffer.alloca<global> align(256) %ob : buffer
   %u = buffer.alloca<global> align(256) %ob : buffer
-  kernel.launch @ggml_linear_q4k_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%gate,%g) : [index,index,index](index,index,index,buffer,buffer,buffer)
-  kernel.launch @ggml_linear_q4k_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%up,%u) : [index,index,index](index,index,index,buffer,buffer,buffer)
+  kernel.launch @ggml_linear_q{ {12:4,13:5,14:6}[GT] }k_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%gate,%g) : [index,index,index](index,index,index,buffer,buffer,buffer)
+  kernel.launch @ggml_linear_q{ {12:4,13:5,14:6}[UT] }k_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%up,%u) : [index,index,index](index,index,index,buffer,buffer,buffer)
   kernel.launch @llm_ffn_swiglu_f32_prefill[%R,%N](%N,%C,%g,%u,%output) : [index,index](index,index,buffer,buffer,buffer)
 """
-    if R == C == 1 and K <= 1024 and N % 256 == 0:
+    if (GT, UT) != (12, 12):
+        fused = f"  %gt = index.constant {GT} : index\n  %ut = index.constant {UT} : index\n  kernel.launch @llm.projection.canonical_swiglu[%gt,%ut,%R,%K,%N](%gt,%ut,%C,%K,%N,%packed,%gate,%up,%output) : [index,index,index,index,index](index,index,index,index,index,buffer,buffer,buffer,buffer)\n"
+    if GT == UT == 12 and R == C == 1 and K <= 1024 and N % 256 == 0:
         for active in (-1, 0, 1, 2):
             guarded = name + ".count_" + str(active).replace("-", "neg")
             h.emit(f"""command.def @{guarded}() launch({args},%count:buffer) {{
@@ -209,4 +237,61 @@ check.scenario @{name}_parity {{
   check.return
 }}
 """)
+# Reuse the existing guarded scenario/witness helpers for caller-contract tests.
+h.emit(bitwise_equal_kernel("q5.contract.equal"))
+h.emit(
+    "template.decl @llm.ffn.swiglu_packed(%policy:index,%R:index,%C:index,%K:index,%N:index,%gt:index,%ut:index,%gb:index,%ub:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%output:buffer)\n"
+)
+for capacity in (1, 512):
+    width, columns = 1024, 256
+    wire, _ = encoded_weight(13, width, columns)
+    for raw in (0, 1, -1, 513):
+        for value in (0.0, 1.0):
+            label = f"q5_contract_c{capacity}_n{'neg' if raw<0 else raw}_v{int(value)}"
+            count_bytes = bytes_of([raw, 0, 0], "i")
+            buffers = [
+                ("input", "f32", capacity * width, str(value)),
+                ("count", "i32", 3, "0"),
+                ("gate", "i8", len(wire), "0"),
+                ("up", "i8", len(wire), "0"),
+                ("candidate", "f32", capacity * columns, "-991.0"),
+                ("baseline", "f32", capacity * columns, "-991.0"),
+                ("flags", "i32", 256, "0"),
+            ]
+            command = f"""  %R = index.constant 1 : index
+  %C = index.constant {capacity} : index
+  %K = index.constant {width} : index
+  %N = index.constant {columns} : index
+  %tag = index.constant 13 : index
+  %policy = index.constant 1 : index
+  %wb = index.constant {len(wire)} : index
+  %zero = index.constant 0 : index
+  %o = index.constant 0 : offset
+  %fixed = scalar.constant -1 : i32
+  %pb = index.constant {capacity*width//128*144} : offset
+  %ob = index.constant {capacity*columns*4} : offset
+  %packed = buffer.alloca<global> align(256) %pb : buffer
+  %g = buffer.alloca<global> align(256) %ob : buffer
+  %u = buffer.alloca<global> align(256) %ob : buffer
+  %gw = buffer.view %gate[%o] : buffer -> view<[%wb]xi8>
+  %uw = buffer.view %up[%o] : buffer -> view<[%wb]xi8>
+  kernel.launch @ggml_quantize_q8_1_x4_f32[%R,%K](%C,%K,%input,%packed) : [index,index](index,index,buffer,buffer)
+  template.apply<@llm.ffn.swiglu_packed>(%policy,%R,%C,%K,%N,%tag,%tag,%wb,%wb,%zero,%fixed,%o,%count,%packed,%gw,%uw,%candidate) : (index,index,index,index,index,index,index,index,index,index,i32,offset,buffer,buffer,view<[%wb]xi8>,view<[%wb]xi8>,buffer)
+  kernel.launch @ggml_linear_q5k_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%gate,%g) : [index,index,index](index,index,index,buffer,buffer,buffer)
+  kernel.launch @ggml_linear_q5k_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%up,%u) : [index,index,index](index,index,index,buffer,buffer,buffer)
+  kernel.launch @llm_ffn_swiglu_f32_prefill[%R,%N](%N,%C,%g,%u,%baseline) : [index,index](index,index,buffer,buffer,buffer)
+  %bytes = index.constant {capacity*columns*4} : index
+  kernel.launch @q5.contract.equal[%bytes](%bytes,%candidate,%baseline,%flags) : [index](index,buffer,buffer,buffer)
+"""
+            h.emit(
+                scenario(
+                    label,
+                    buffers,
+                    {"gate": wire, "up": wire, "count": count_bytes},
+                    {"flags": bytes_of([1] * 256, "i")},
+                    command,
+                    unchecked=("candidate", "baseline"),
+                )
+            )
+
 Path(destination).write_text("".join(h.out))

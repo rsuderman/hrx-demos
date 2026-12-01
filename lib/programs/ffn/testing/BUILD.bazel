@@ -262,6 +262,9 @@ genrule(
     name = "gated_fixtures",
     srcs = [
         "gated_fixtures.py",
+        "//lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
         "//lib/kernels/qwen/testing/common:fixture_helpers.py",
     ],
     outs = ["gated_checks.loom"],

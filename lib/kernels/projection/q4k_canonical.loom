@@ -4,9 +4,7 @@
 // Independently maintained ordinary canonical Qwen closure.
 func.decl @ggml_q4k_q8_1_x4_row_lane_policy(%round_weight_scales: i1, %input_size: index, %weight: buffer, %weight_row_byte_base: offset, %q8_input: buffer, %q8_row_byte_base: offset, %lane: index) -> (f32)
 
-func.def public inline @llm.projection.q4k_canonical_row_offsets(%token_count: index, %input_size: index, %output_size: index) -> (index, index, index, index, index, index, i1, offset, offset) {
-  %token_capacity = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
-  %output_capacity = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
+func.def public inline @llm.projection.canonical_row_offsets(%token_count: index, %input_size: index, %output_size: index, %token_capacity: index, %output_capacity: index, %weight_block_bytes: offset) -> (index, index, index, index, index, index, i1, offset, offset) {
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 2048), le(%token_count, %token_capacity)] : index
   %bounded_input_size = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
   %bounded_output_size = index.assume %output_size [range(%output_size, 1, 262144), le(%output_size, %output_capacity)] : index
@@ -14,7 +12,7 @@ func.def public inline @llm.projection.q4k_canonical_row_offsets(%token_count: i
   %workgroup_size = index.constant 256 : index
   %c0 = index.constant 0 : index
   %c128 = index.constant 128 : index
-  %c144_bytes = index.constant 144 : offset
+  %q8_packet_bytes = index.constant 144 : offset
   %c256 = index.constant 256 : index
   %subgroups_per_workgroup = index.div %workgroup_size, %subgroup_size : index
   %channel_tile = kernel.workgroup.id<x> : index
@@ -28,12 +26,20 @@ func.def public inline @llm.projection.q4k_canonical_row_offsets(%token_count: i
   %safe_channel0 = scf.select %valid_channel, %channel0, %c0 : index
   %safe_channel = index.assume %safe_channel0 [lt(%safe_channel0, %output_capacity)] : index
   %q4_block_count = index.div %bounded_input_size, %c256 : index
-  %weight_row_bytes = index.scale %q4_block_count, %c144_bytes : index, offset -> offset
+  %weight_row_bytes = index.scale %q4_block_count, %weight_block_bytes : index, offset -> offset
   %weight_row_byte_base = index.scale %safe_channel, %weight_row_bytes : index, offset -> offset
   %q8_group_count = index.div %bounded_input_size, %c128 : index
-  %q8_row_bytes = index.scale %q8_group_count, %c144_bytes : index, offset -> offset
+  %q8_row_bytes = index.scale %q8_group_count, %q8_packet_bytes : index, offset -> offset
   %q8_row_byte_base = index.scale %token, %q8_row_bytes : index, offset -> offset
   func.return %bounded_token_count, %bounded_input_size, %bounded_output_size, %token, %lane, %channel0, %valid_channel, %weight_row_byte_base, %q8_row_byte_base : index, index, index, index, index, index, i1, offset, offset
+}
+
+func.def public inline @llm.projection.q4k_canonical_row_offsets(%token_count: index, %input_size: index, %output_size: index) -> (index, index, index, index, index, index, i1, offset, offset) {
+  %rows = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
+  %stride = index.constant 144 : offset
+  %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7, %r8 = func.call @llm.projection.canonical_row_offsets(%token_count, %input_size, %output_size, %rows, %columns, %stride) : (index, index, index, index, index, offset) -> (index, index, index, index, index, index, i1, offset, offset)
+  func.return %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7, %r8 : index, index, index, index, index, index, i1, offset, offset
 }
 
 template.decl @ggml.linear_q4k_q8_1_x4.body(%token_count: index, %input_size: index, %output_size: index, %q8_input: buffer, %weight: buffer) -> (f32, index, index, i1, index, index)

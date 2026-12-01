@@ -22,6 +22,43 @@ template.def<@llm.ffn.q4k_input_contract> @llm_ffn_q4k_input_contract(%width: in
   template.return
 }
 
+config.decl @ggml.linear_q5k_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q5k_q8_1_x4.output_capacity : index
+
+kernel.decl @llm.projection.q5k_swiglu(%rows: index, %width$47: index, %columns$48: index) launch(%capacity: index, %width$50: index, %columns$51: index, %packed: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+func.def pure inline @llm.ffn.canonical_q5_pair_eligible(%rows: index, %capacity: index, %width: index, %gt: index, %ut: index, %begin: index, %fixed: i32, %origin: offset) -> (i1) {
+  %one = index.constant 1 : index
+  %q5 = index.constant 13 : index
+  %zero = index.constant 0 : index
+  %o = index.constant 0 : offset
+  %one32 = scalar.constant 1 : i32
+  %r = index.cmp eq, %rows, %one : index
+  %capacity_limit = index.constant 512 : index
+  %positive_capacity = index.cmp uge, %capacity, %one : index
+  %bounded_capacity = index.cmp ule, %capacity, %capacity_limit : index
+  %c = scalar.andi %positive_capacity, %bounded_capacity : i1
+  %g = index.cmp eq, %gt, %q5 : index
+  %u = index.cmp eq, %ut, %q5 : index
+  %b = index.cmp eq, %begin, %zero : index
+  %dynamic = scalar.constant -1 : i32
+  %fixed_one = scalar.cmpi eq, %fixed, %one32 : i32
+  %fixed_dynamic = scalar.cmpi eq, %fixed, %dynamic : i32
+  %f = scalar.ori %fixed_one, %fixed_dynamic : i1
+  %at = index.cmp eq, %origin, %o : offset
+  %limit = index.constant 1024 : index
+  %k = index.cmp ule, %width, %limit : index
+  %rc = scalar.andi %r, %c : i1
+  %gu = scalar.andi %g, %u : i1
+  %bf = scalar.andi %b, %f : i1
+  %ak = scalar.andi %at, %k : i1
+  %shape = scalar.andi %rc, %gu : i1
+  %count = scalar.andi %bf, %ak : i1
+  %eligible = scalar.andi %shape, %count : i1
+  func.return %eligible : i1
+}
+
 template.decl @llm.ffn.swiglu_packed(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %ffn_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %activated: buffer)
 
 template.def<@llm.ffn.swiglu_packed> @llm_ffn_canonical_swiglu_packed(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %ffn_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %activated: buffer) where [eq(%policy, 1), range(%launch_rows, 1, 512), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 512), range(%ffn_width, 256, 32768), multiple_of(%ffn_width, 256)] {
@@ -46,14 +83,31 @@ template.def<@llm.ffn.swiglu_packed> @llm_ffn_canonical_swiglu_packed(%policy: i
     template.apply<@llm.projection.contract>(%up_bytes, %expected, %row_capacity, %rows_limit, %ffn_width, %width_limit) : (index, index, index, index, index, index)
     kernel.launch @llm.projection.q4k_swiglu[%launch_rows, %input_width, %ffn_width](%row_capacity, %input_width, %ffn_width, %packed, %gate, %up, %activated) : [index, index, index](index, index, index, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   } else {
-    %word = index.constant 4 : offset
-    %elements = index.mul %row_capacity, %ffn_width : index
-    %bytes = index.scale %elements, %word : index, offset -> offset
-    %gate_values = buffer.alloca<global> align(256) %bytes : buffer
-    %up_values = buffer.alloca<global> align(256) %bytes : buffer
-    template.apply<@llm.projection.bulk_packed>(%policy, %gate_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %gate_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
-    template.apply<@llm.projection.bulk_packed>(%policy, %up_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %up_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
-    kernel.launch @llm_ffn_swiglu_f32_prefill[%launch_rows, %ffn_width](%ffn_width, %row_capacity, %gate_values, %up_values, %activated) : [index, index](index, index, buffer, buffer, buffer)
+    %q5_pair = func.call pure @llm.ffn.canonical_q5_pair_eligible(%launch_rows, %row_capacity, %input_width, %gate_tag, %up_tag, %row_origin, %fixed_count, %count_origin) : (index, index, index, index, index, index, i32, offset) -> (i1)
+    scf.if %q5_pair {
+      // The singleton Q5 reference ignores count after packet preparation.
+      // Preserve its unconditional row-zero publication and untouched tail.
+      template.apply<@llm.ffn.q4k_input_contract>(%input_width) : (index)
+      %block = index.constant 256 : index
+      %stride = index.constant 176 : index
+      %blocks = index.div %input_width, %block : index
+      %row_bytes = index.mul %blocks, %stride : index
+      %expected = index.mul %ffn_width, %row_bytes : index
+      %rows_limit = config.get @ggml.linear_q5k_q8_1_x4.token_capacity : index
+      %width_limit = config.get @ggml.linear_q5k_q8_1_x4.output_capacity : index
+      template.apply<@llm.projection.contract>(%gate_bytes, %expected, %row_capacity, %rows_limit, %ffn_width, %width_limit) : (index, index, index, index, index, index)
+      template.apply<@llm.projection.contract>(%up_bytes, %expected, %row_capacity, %rows_limit, %ffn_width, %width_limit) : (index, index, index, index, index, index)
+      kernel.launch @llm.projection.q5k_swiglu[%launch_rows, %input_width, %ffn_width](%row_capacity, %input_width, %ffn_width, %packed, %gate, %up, %activated) : [index, index, index](index, index, index, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+    } else {
+      %word = index.constant 4 : offset
+      %elements = index.mul %row_capacity, %ffn_width : index
+      %bytes = index.scale %elements, %word : index, offset -> offset
+      %gate_values = buffer.alloca<global> align(256) %bytes : buffer
+      %up_values = buffer.alloca<global> align(256) %bytes : buffer
+      template.apply<@llm.projection.bulk_packed>(%policy, %gate_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %gate_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+      template.apply<@llm.projection.bulk_packed>(%policy, %up_tag, %launch_rows, %row_capacity, %input_width, %ffn_width, %up_bytes, %row_origin, %fixed_count, %count_origin, %count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+      kernel.launch @llm_ffn_swiglu_f32_prefill[%launch_rows, %ffn_width](%ffn_width, %row_capacity, %gate_values, %up_values, %activated) : [index, index](index, index, buffer, buffer, buffer)
+    }
   }
   template.return
 }

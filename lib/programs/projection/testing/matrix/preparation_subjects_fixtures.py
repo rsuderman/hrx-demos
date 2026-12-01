@@ -42,6 +42,7 @@ def scenario(
     inactive_numeric_zero=False,
     tolerances=None,
     initializers="",
+    unchecked=(),
 ):
     """Build checks with disjoint nonzero-origin views and whole-owner assertions.
 
@@ -82,7 +83,7 @@ def scenario(
         text.append(
             f"    %{role} = check.tensor.view %{role}_owner offset(16) : tensor<{size+2*guard}x{kind}> -> tensor<{size}x{kind}>\n"
         )
-        if role in approximate:
+        if role in approximate or role in unchecked:
             text.append(
                 f"    %{role}_head = check.tensor.view %{role}_owner offset(0) : tensor<{size+2*guard}x{kind}> -> tensor<{guard}x{kind}>\n"
             )
@@ -100,6 +101,14 @@ def scenario(
     )
     for role, kind, size, _ in buffers:
         guard = 16 // {"i8": 1, "i32": 4, "f32": 4, "f16": 2}[kind]
+        if role in unchecked:
+            # A separate exact comparison witness checks this complete payload.
+            # Keep allocation guards independent from that witness.
+            for edge in ("head", "tail"):
+                text.append(
+                    f"      check.expect.bitwise actual(%{role}_{edge}) expected(%{role}_{edge}) : tensor<{guard}x{kind}>\n"
+                )
+            continue
         if role in approximate:
             atol, rtol = (tolerances or {}).get(role, (0.0001, 0.0005))
             text.append(
@@ -129,6 +138,37 @@ def scenario(
     if benchmark:
         text.append(f"check.benchmark<@{name}> @bench_{name}\n")
     return "".join(text)
+
+
+def bitwise_equal_kernel(name):
+    """GPU byte comparison with one exact witness per lane."""
+    return """kernel.def @fixture.bitwise_equal(%bytes:index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one) : index
+} launch(%bytes:index,%a:buffer,%b:buffer,%flags:buffer) {
+  %o = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %step = index.constant 256 : index
+  %lane = kernel.workitem.id<x> : index
+  %av = buffer.view %a[%o] : buffer -> view<[%bytes]xi8>
+  %bv = buffer.view %b[%o] : buffer -> view<[%bytes]xi8>
+  %yes = scalar.constant true : i1
+  %same = scf.for %i = [%lane to %bytes step %step](%equal = %yes : i1) -> (i1) {
+    %x = view.load %av[%i] : view<[%bytes]xi8> -> i8
+    %y = view.load %bv[%i] : view<[%bytes]xi8> -> i8
+    %match = scalar.cmpi eq, %x, %y : i8
+    %next = scalar.andi %equal, %match : i1
+    scf.yield %next : i1
+  }
+  %one32 = scalar.constant 1 : i32
+  %zero32 = scalar.constant 0 : i32
+  %result = scf.select %same, %one32, %zero32 : i32
+  %out = buffer.view %flags[%o] : buffer -> view<256xi32>
+  view.store %result, %out[%lane] : i32, view<256xi32>
+  kernel.return
+}
+""".replace("@fixture.bitwise_equal", "@" + name)
 
 
 def q8_row(row, width):
