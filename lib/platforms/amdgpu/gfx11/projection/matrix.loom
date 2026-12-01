@@ -1,0 +1,20 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One component/selection binding for every compatible storage codec and tile.
+target.decl @llm.platform.projection.scaled_f16.wave32
+
+template.decl @llm.platform.projection.scaled_f16.product_store(%tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
+
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_matmul(%tag: index, %M: index, %N: index, %rows: index, %K: index, %columns: index, %depth: index, %factor: index, %arithmetic: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %row_tiles = index.div %rows, %M : index
+  %column_tiles = index.div %columns, %N : index
+  kernel.launch.config workgroups(%column_tiles, %row_tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tag: index, %M: index, %N: index, %rows: index, %K: index, %columns: index, %depth: index, %factor: index, %arithmetic: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer) {
+  %row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %K) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %arithmetic, %M, %N, %rows, %K, %columns, %row_bytes, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

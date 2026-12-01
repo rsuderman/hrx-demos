@@ -5,12 +5,14 @@ load("//build_tools:loom_merge.bzl", "loom_merge")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "matrix.loom",
     "block32_f16.loom",
     "config.loom",
     "q8_bulk.loom",
     "q4k.loom",
     "q5k.loom",
     "scaled_f16.loom",
+    "scaled_f16_contract.loom",
     "scaled_f16_tiles.loom",
     "q4k_q8_pair.loom",
     "q4k_q8_common.loom",
@@ -30,11 +32,14 @@ filegroup(
     name = "sources",
     srcs = [
         ":block32_sources",
+        "matrix.loom",
         "config.loom",
         "q4k.loom",
         "q5k.loom",
         "q8.loom",
         "scaled_f16.loom",
+        "scaled_f16_contract.loom",
+        "//lib/kernels/projection:storage_f16.loom",
         "scaled_f16_tiles.loom",
         "q6k.loom",
         "gated_q4k.loom",
@@ -63,6 +68,8 @@ filegroup(
     srcs = [
         "q8.loom",
         "scaled_f16.loom",
+        "scaled_f16_contract.loom",
+        "//lib/kernels/projection:storage_f16.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
     ],
 )
@@ -85,6 +92,8 @@ filegroup(
         "block32_f16.loom",
         "//lib/kernels/projection:block32_raw.loom",
         "scaled_f16.loom",
+        "scaled_f16_contract.loom",
+        "//lib/kernels/projection:storage_f16.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:sources",
     ],
 )

@@ -3,7 +3,9 @@
 // Thin raw-weight binding of the same complete body used by Q4_K and Q6_K.
 target.decl @llm.platform.projection.scaled_f16.wave32
 
-template.decl @llm.platform.projection.scaled_f16.body(%tag: index, %depth: index, %factor: index, %rows: index, %width: index, %columns: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+template.decl @llm.platform.projection.scaled_f16.product_store(%tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
 kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.raw_f16_scaled_store") @llm.platform.raw_f16_scaled_store(%rows: index, %width: index, %columns: index, %depth: index, %factor: index) {
   %one = index.constant 1 : index
@@ -14,7 +16,11 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.launch.config workgroups(%column_tiles, %row_tiles, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%rows: index, %width: index, %columns: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer) {
   %tag = index.constant 1 : index
-  template.apply<@llm.platform.projection.scaled_f16.body>(%tag, %depth, %factor, %rows, %width, %columns, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  %validated_width = index.assume %width [range(%width, 256, 65536), multiple_of(%width, 256)] : index
+  %matrix_tile = index.constant 64 : index
+  %matrix_accumulation = index.constant 0 : index
+  %matrix_row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %validated_width) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %matrix_accumulation, %matrix_tile, %matrix_tile, %rows, %validated_width, %columns, %matrix_row_bytes, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -27,6 +33,10 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   %column_tiles = index.div %columns, %tile : index
   kernel.launch.config workgroups(%column_tiles, %row_tiles, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%tag: index, %rows: index, %width: index, %columns: index, %depth: index, %factor: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer) {
-  template.apply<@llm.platform.projection.scaled_f16.body>(%tag, %depth, %factor, %rows, %width, %columns, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  %validated_width = index.assume %width [range(%width, 256, 65536), multiple_of(%width, 256)] : index
+  %matrix_tile = index.constant 64 : index
+  %matrix_accumulation = index.constant 0 : index
+  %matrix_row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %validated_width) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %matrix_accumulation, %matrix_tile, %matrix_tile, %rows, %validated_width, %columns, %matrix_row_bytes, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

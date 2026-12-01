@@ -3,7 +3,9 @@
 // Explicit Q8 scaled-F16 product; preserve its original admission and half codec.
 target.decl @llm.platform.projection.scaled_f16.wave32
 
-template.decl @llm.platform.projection.scaled_f16.body(%tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.product_store(%tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
 kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q8_scaled_f16_store") @llm.platform.q8_scaled_f16_store(%rows: index, %input_width: index, %n: index) {
   %c1 = index.constant 1 : index
@@ -17,6 +19,9 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   %tag = index.constant 8 : index
   %depth = index.constant 1 : index
   %factor = index.constant 4 : index
-  template.apply<@llm.platform.projection.scaled_f16.body>(%tag, %depth, %factor, %rows_arg, %k, %n_arg, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  %matrix_tile = index.constant 64 : index
+  %matrix_accumulation = index.constant 0 : index
+  %matrix_row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %k) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %matrix_accumulation, %matrix_tile, %matrix_tile, %rows_arg, %k, %n_arg, %matrix_row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

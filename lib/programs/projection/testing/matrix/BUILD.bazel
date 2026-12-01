@@ -1093,3 +1093,52 @@ loom_provider_checks(
         "//lib/kernels/elementwise:residual_row.loom",
     ],
 )
+
+# Cross-product coverage exercises one format/tile-parameterized kernel, never
+# per-codec copies of a matmul schedule. Format data/oracles remain independent.
+genrule(
+    name = "codec_tile_fixtures",
+    srcs = [],
+    outs = ["codec_tile_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location codec_tile_fixtures.py) $@",
+    tools = [
+        "codec_tile_fixtures.py",
+        "canonical_fixtures.py",
+        "classic_fixtures.py",
+        "q5_1_fixtures.py",
+        "q3k_fixtures.py",
+        "iq2_s_fixtures.py",
+        "iq3_s_fixtures.py",
+        "iq4_nl_fixtures.py",
+        "iq4_xs_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+)
+
+[loom_merge(
+    name = "codec_tiles_" + form,
+    testonly = True,
+    srcs = [
+        ":codec_tile_fixtures",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/kernels/projection:raw_f16_staging.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "codec_tiles_" + form + "_test",
+    srcs = [":codec_tiles_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]

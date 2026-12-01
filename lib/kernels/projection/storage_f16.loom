@@ -1,0 +1,268 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Storage metadata and bridges for one tiled-half contraction. These bindings
+// own no K-loop, launch geometry or model policy. Existing wire decoders are
+// reused; conversion to F16 is explicit and does not change packed-row defaults.
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
+
+template.def<@ggml.qk.row_bytes> @ggml_qk_row_bytes(%tag: index, %width: index) -> (offset) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c18 = index.constant 18 : index
+  %c20 = index.constant 20 : index
+  %c22 = index.constant 22 : index
+  %c24 = index.constant 24 : index
+  %c32 = index.constant 32 : index
+  %c34 = index.constant 34 : index
+  %c82 = index.constant 82 : index
+  %c110 = index.constant 110 : index
+  %c128 = index.constant 128 : index
+  %c136 = index.constant 136 : index
+  %c144 = index.constant 144 : index
+  %c176 = index.constant 176 : index
+  %c210 = index.constant 210 : index
+  %c256 = index.constant 256 : index
+  %block, %size = scf.lookup %tag {
+    0 = (%c1, %c4),
+    1 = (%c1, %c2),
+    2 = (%c32, %c18),
+    3 = (%c32, %c20),
+    6 = (%c32, %c22),
+    7 = (%c32, %c24),
+    8 = (%c32, %c34),
+    11 = (%c256, %c110),
+    12 = (%c256, %c144),
+    13 = (%c256, %c176),
+    14 = (%c256, %c210),
+    20 = (%c32, %c18),
+    21 = (%c256, %c110),
+    22 = (%c256, %c82),
+    23 = (%c256, %c136),
+    30 = (%c1, %c2),
+    41 = (%c128, %c18)
+  } default(%c0, %c0) : index, index
+  %safe_block = index.assume %block [range(%block, 1, 256)] : index
+  %validated_width = index.assume %width [range(%width, 64, 65536), multiple_of(%width, %safe_block)] : index
+  %blocks = index.div %validated_width, %safe_block : index
+  %size_bytes = index.cast %size : index to offset
+  %bytes = index.scale %blocks, %size_bytes : index, offset -> offset
+  template.return %bytes : offset
+}
+
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+template.decl @ggml.block32.word(%tag: index, %weight: buffer, %row_origin: offset, %block: index, %word: index) -> (vector<4xi8>, f32, f32)
+
+func.def inline @ggml_block32_staged_half(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %thirty_two = index.constant 32 : index
+  %block = index.div %column, %thirty_two : index
+  %within = index.rem %column, %thirty_two : index
+  %first_word = index.div %within, %four : index
+  %empty = vector.splatf 0.0 : vector<16xf32>
+  %values = scf.for %i = [%zero to %four step %one](%bank = %empty : vector<16xf32>) -> (vector<16xf32>) unroll {
+    %word = index.add %first_word, %i : index
+    %codes, %d, %m = template.apply<@ggml.block32.word>(%tag, %weight, %row_origin, %block, %word) : (index, buffer, offset, index, index) -> (vector<4xi8>, f32, f32)
+    %next = scf.for %j = [%zero to %four step %one](%b = %bank : vector<16xf32>) -> (vector<16xf32>) unroll {
+      %code = vector.extract %codes[%j] : vector<4xi8> -> i8
+      %value = scalar.sitofp %code : i8 to f32
+      %scaled = scalar.mulf %value, %d : f32
+      %q4_0 = index.constant 2 : index
+      %signed_codes = index.cmp eq, %tag, %q4_0 : index
+      // Q4_0 has no additive term. Adding +0 would erase a negative zero.
+      %affine = scf.if %signed_codes -> (f32) {
+        scf.yield %scaled : f32
+      } else {
+        %sum = scalar.addf %scaled, %m : f32
+        scf.yield %sum : f32
+      }
+      %index = index.madd %i, %four, %j : index
+      %updated = vector.insert %affine into %b[%index] : f32, vector<16xf32>
+      scf.yield %updated : vector<16xf32>
+    }
+    scf.yield %next : vector<16xf32>
+  }
+  %half = vector.fptrunc %values : vector<16xf32> to vector<16xf16>
+  func.return %half : vector<16xf16>
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_classic_staged_half_2(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 2)] {
+  %half = func.call @ggml_block32_staged_half(%tag, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+  template.return %half : vector<16xf16>
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_classic_staged_half_3(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 3)] {
+  %half = func.call @ggml_block32_staged_half(%tag, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+  template.return %half : vector<16xf16>
+}
+
+template.def<@ggml.qk.f16_fma16> device @ggml_classic_staged_half_7(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 7)] {
+  %half = func.call @ggml_block32_staged_half(%tag, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+  template.return %half : vector<16xf16>
+}
+
+func.decl @ggml_q3_k_values(%weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_staged_half_11(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 11)] {
+  %block_width = index.constant 256 : index
+  %block_bytes = index.constant 110 : offset
+  %thirty_two = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %zero = index.constant 0 : index
+  %block = index.div %column, %block_width : index
+  %within = index.rem %column, %block_width : index
+  %group = index.div %within, %thirty_two : index
+  %add = index.scale %block, %block_bytes : index, offset -> offset
+  %origin = index.add %row_origin, %add : offset
+  %values = func.call @ggml_q3_k_values(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xf32>)
+  %position = index.rem %within, %thirty_two : index
+  %first = index.cmp eq, %position, %zero : index
+  %slice = scf.if %first -> (vector<16xf32>) {
+    %low = vector.slice %values[0] : vector<32xf32> -> vector<16xf32>
+    scf.yield %low : vector<16xf32>
+  } else {
+    %high = vector.slice %values[16] : vector<32xf32> -> vector<16xf32>
+    scf.yield %high : vector<16xf32>
+  }
+  %half = vector.fptrunc %slice : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}
+
+func.decl @ggml_iq4_nl_values(%weight: buffer, %origin: offset) -> (vector<32xf32>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_staged_half_20(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 20)] {
+  %block_width = index.constant 32 : index
+  %block_bytes = index.constant 18 : offset
+  %thirty_two = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %zero = index.constant 0 : index
+  %block = index.div %column, %block_width : index
+  %within = index.rem %column, %block_width : index
+  %group = index.div %within, %thirty_two : index
+  %add = index.scale %block, %block_bytes : index, offset -> offset
+  %origin = index.add %row_origin, %add : offset
+  %values = func.call @ggml_iq4_nl_values(%weight, %origin) : (buffer, offset) -> (vector<32xf32>)
+  %position = index.rem %within, %thirty_two : index
+  %first = index.cmp eq, %position, %zero : index
+  %slice = scf.if %first -> (vector<16xf32>) {
+    %low = vector.slice %values[0] : vector<32xf32> -> vector<16xf32>
+    scf.yield %low : vector<16xf32>
+  } else {
+    %high = vector.slice %values[16] : vector<32xf32> -> vector<16xf32>
+    scf.yield %high : vector<16xf32>
+  }
+  %half = vector.fptrunc %slice : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}
+
+func.decl @ggml_iq3_s_values(%weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_staged_half_21(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 21)] {
+  %block_width = index.constant 256 : index
+  %block_bytes = index.constant 110 : offset
+  %thirty_two = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %zero = index.constant 0 : index
+  %block = index.div %column, %block_width : index
+  %within = index.rem %column, %block_width : index
+  %group = index.div %within, %thirty_two : index
+  %add = index.scale %block, %block_bytes : index, offset -> offset
+  %origin = index.add %row_origin, %add : offset
+  %values = func.call @ggml_iq3_s_values(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xf32>)
+  %position = index.rem %within, %thirty_two : index
+  %first = index.cmp eq, %position, %zero : index
+  %slice = scf.if %first -> (vector<16xf32>) {
+    %low = vector.slice %values[0] : vector<32xf32> -> vector<16xf32>
+    scf.yield %low : vector<16xf32>
+  } else {
+    %high = vector.slice %values[16] : vector<32xf32> -> vector<16xf32>
+    scf.yield %high : vector<16xf32>
+  }
+  %half = vector.fptrunc %slice : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}
+
+func.decl @ggml_iq2_s_values(%weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_staged_half_22(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 22)] {
+  %block_width = index.constant 256 : index
+  %block_bytes = index.constant 82 : offset
+  %thirty_two = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %zero = index.constant 0 : index
+  %block = index.div %column, %block_width : index
+  %within = index.rem %column, %block_width : index
+  %group = index.div %within, %thirty_two : index
+  %add = index.scale %block, %block_bytes : index, offset -> offset
+  %origin = index.add %row_origin, %add : offset
+  %values = func.call @ggml_iq2_s_values(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xf32>)
+  %position = index.rem %within, %thirty_two : index
+  %first = index.cmp eq, %position, %zero : index
+  %slice = scf.if %first -> (vector<16xf32>) {
+    %low = vector.slice %values[0] : vector<32xf32> -> vector<16xf32>
+    scf.yield %low : vector<16xf32>
+  } else {
+    %high = vector.slice %values[16] : vector<32xf32> -> vector<16xf32>
+    scf.yield %high : vector<16xf32>
+  }
+  %half = vector.fptrunc %slice : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}
+
+func.decl @ggml_iq4_xs_values(%weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_staged_half_23(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 23)] {
+  %block_width = index.constant 256 : index
+  %block_bytes = index.constant 136 : offset
+  %thirty_two = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %zero = index.constant 0 : index
+  %block = index.div %column, %block_width : index
+  %within = index.rem %column, %block_width : index
+  %group = index.div %within, %thirty_two : index
+  %add = index.scale %block, %block_bytes : index, offset -> offset
+  %origin = index.add %row_origin, %add : offset
+  %values = func.call @ggml_iq4_xs_values(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xf32>)
+  %position = index.rem %within, %thirty_two : index
+  %first = index.cmp eq, %position, %zero : index
+  %slice = scf.if %first -> (vector<16xf32>) {
+    %low = vector.slice %values[0] : vector<32xf32> -> vector<16xf32>
+    scf.yield %low : vector<16xf32>
+  } else {
+    %high = vector.slice %values[16] : vector<32xf32> -> vector<16xf32>
+    scf.yield %high : vector<16xf32>
+  }
+  %half = vector.fptrunc %slice : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}
+
+func.decl @ggml_q1_0_values32(%weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_staged_half_41(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 41)] {
+  %block_width = index.constant 128 : index
+  %block_bytes = index.constant 18 : offset
+  %thirty_two = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %zero = index.constant 0 : index
+  %block = index.div %column, %block_width : index
+  %within = index.rem %column, %block_width : index
+  %group = index.div %within, %thirty_two : index
+  %add = index.scale %block, %block_bytes : index, offset -> offset
+  %origin = index.add %row_origin, %add : offset
+  %values = func.call @ggml_q1_0_values32(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xf32>)
+  %position = index.rem %within, %thirty_two : index
+  %first = index.cmp eq, %position, %zero : index
+  %slice = scf.if %first -> (vector<16xf32>) {
+    %low = vector.slice %values[0] : vector<32xf32> -> vector<16xf32>
+    scf.yield %low : vector<16xf32>
+  } else {
+    %high = vector.slice %values[16] : vector<32xf32> -> vector<16xf32>
+    scf.yield %high : vector<16xf32>
+  }
+  %half = vector.fptrunc %slice : vector<16xf32> to vector<16xf16>
+  template.return %half : vector<16xf16>
+}

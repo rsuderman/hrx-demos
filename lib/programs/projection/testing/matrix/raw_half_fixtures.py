@@ -90,6 +90,8 @@ def pack(values, kind):
 
 
 DECL = """
+kernel.decl @llm.platform.raw_scaled_f16_store(%tag:index,%rows:index,%width:index,%columns:index,%depth:index,%factor:index) launch(%tag:index,%rows:index,%width:index,%columns:index,%depth:index,%factor:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)
+kernel.decl @llm.platform.raw_f16_scaled_store(%rows:index,%width:index,%columns:index,%depth:index,%factor:index) launch(%rows:index,%width:index,%columns:index,%depth:index,%factor:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)
 template.decl @ggml.qk.f16_fma16(%tag:index,%weight:buffer,%origin:offset,%column:index) -> (vector<16xf16>)
 template.decl @ggml.qk.f16_block_bytes(%tag:index) -> (offset)
 template.decl @llm.projection.raw_scaled_f16_prepared(%tag:index,%rows:index,%width:index,%columns:index,%bytes:index,%depth:index,%factor:index,%count:buffer,%input:buffer,%scales:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
@@ -367,6 +369,22 @@ def negatives():
                 ("physical576", 576, 256, 64, size, 1, 4, True),
             )
         ]
+    # Public kernel bindings retain the old K256 contract independently of
+    # the operation wrapper and the new generic contraction's broader domain.
+    cells += [
+        (
+            f"direct_t{tag}_width128",
+            tag,
+            64,
+            128,
+            64,
+            128 * 64 * (4 if tag == 0 else 2),
+            1,
+            4,
+            "identity" if tag == 1 else "direct",
+        )
+        for tag in (0, 1, 30)
+    ]
     for name, tag, c, k, n, b, d, f, prepared in cells:
         command = f"""  %C = index.constant {c} : index
   %K = index.constant {k} : index
@@ -378,7 +396,11 @@ def negatives():
   %origin = index.constant 0 : offset
   %w = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
 """
-        if prepared:
+        if prepared == "direct":
+            command += "  kernel.launch @llm.platform.raw_scaled_f16_store[%tag,%C,%K,%N,%depth,%factor](%tag,%C,%K,%N,%depth,%factor,%count,%input,%scales,%weight,%product) : [index,index,index,index,index,index](index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer)\n"
+        elif prepared == "identity":
+            command += "  kernel.launch @llm.platform.raw_f16_scaled_store[%C,%K,%N,%depth,%factor](%C,%K,%N,%depth,%factor,%count,%input,%scales,%weight,%product) : [index,index,index,index,index](index,index,index,index,index,buffer,buffer,buffer,buffer,buffer)\n"
+        elif prepared:
             command += "  template.apply<@llm.projection.raw_scaled_f16_prepared>(%tag,%C,%K,%N,%B,%depth,%factor,%count,%input,%scales,%w,%product) : (index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%B]xi8>,buffer)\n"
         else:
             command += "  template.apply<@llm.projection.raw_scaled_f16_matrix>(%C,%K,%N,%tag,%B,%depth,%factor,%count,%input,%w,%product) : (index,index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)\n"

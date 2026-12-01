@@ -4,7 +4,9 @@
 // Target/fragment layout and tile ownership are platform implementation policy.
 target.decl @llm.platform.projection.scaled_f16.wave32
 
-template.decl @llm.platform.projection.scaled_f16.body(%tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.product_store(%tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
 kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_store") @llm.platform.q4k_scaled_f16_store(%rows: index, %input_width: index, %n: index) {
   %c1 = index.constant 1 : index
@@ -17,11 +19,12 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   %tag = index.constant 12 : index
   %depth = index.constant 1 : index
   %factor = index.constant 4 : index
-  template.apply<@llm.platform.projection.scaled_f16.body>(%tag, %depth, %factor, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  %matrix_tile = index.constant 64 : index
+  %matrix_accumulation = index.constant 0 : index
+  %matrix_row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %k_arg) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %matrix_accumulation, %matrix_tile, %matrix_tile, %rows_arg, %k_arg, %n_arg, %matrix_row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
-
-template.decl @llm.platform.projection.scaled_f16.tiled_body(%tag: index, %depth: index, %factor: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
 // Explicit large-tile provider; normal model routing retains the64tile.
 kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_store_m128") @llm.platform.q4k_scaled_f16_store_m128(%rows: index, %input_width: index, %n: index) {
@@ -38,7 +41,9 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   %factor = index.constant 4 : index
   %M = index.constant 128 : index
   %N = index.constant 128 : index
-  template.apply<@llm.platform.projection.scaled_f16.tiled_body>(%tag, %depth, %factor, %M, %N, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  %matrix_accumulation = index.constant 0 : index
+  %matrix_row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %k_arg) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %matrix_accumulation, %M, %N, %rows_arg, %k_arg, %n_arg, %matrix_row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -57,6 +62,8 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   %factor = index.constant 1 : index
   %M = index.constant 256 : index
   %N = index.constant 128 : index
-  template.apply<@llm.platform.projection.scaled_f16.tiled_body>(%tag, %depth, %factor, %M, %N, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  %matrix_accumulation = index.constant 0 : index
+  %matrix_row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %k_arg) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %matrix_accumulation, %M, %N, %rows_arg, %k_arg, %n_arg, %matrix_row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

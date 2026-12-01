@@ -1611,3 +1611,45 @@ Q/K coefficient helpers; different steps and unsupported policies retain direct
 computation. SOURCE/bytecode tests compare every generated frequency bit, late
 phase outputs and mismatched-step fallback against the original device motif.
 Position-dependent coefficient staging is not part of this checkpoint.
+
+## Regular tiled matmul motif
+
+The gfx11 regular scaled-half providers invoke
+`llm.platform.projection.scaled_f16.product_store` with one argument convention.
+It delegates the complete cooperative staging and K64 loop to
+`scaled_f16.contract`, returning a repeated F32 fragment bank before publication.
+The old `body`, `strided_body` and `tiled_body` symbols are compatibility adapters,
+not independent numerical schedules. Paired and routed products retain their
+own outer schedules and existing shared fragment primitives.
+
+Output tiles 64x64, 128x128 and 256x128 bind the same contraction. Tile dimensions
+and fragment read-ahead/unroll are specialization operands; they do not identify
+models or weight encodings. The initial wave grid remains 4x2 wave32, with a K64
+panel and 72-half LDS pitch. Other tile combinations are not admitted by the
+current tile contract. Staging uses respectively 18,432, 36,864 and 55,296 bytes;
+accumulator banks hold respectively 16, 64 and 128 F32 values per lane before
+other temporaries. Larger tiles are not presumed faster.
+
+The tag/tile-parameterized `llm.platform.regular_matmul` binding covers these
+stored encodings at legal physical block alignment and tile extents:
+
+| Stored encodings | Tiled operand representation |
+| --- | --- |
+| Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 | Existing block32 values, staged as F16 |
+| Q3_K, Q4_K, Q5_K, Q6_K | Existing K-block values, staged as F16 |
+| IQ2_S, IQ3_S, IQ4_NL, IQ4_XS, Q1_0 | Existing codebook/sign/scale values, staged as F16 |
+| F16, BF16, F32 | Identity or explicit conversion to F16 |
+
+Storage decoding and tile choice are independent: one codec binding supplies all
+three tile schedules, with explicit physical row stride. This is an F16-operand,
+F32-accumulator method, not native BF16/F32 arithmetic. Existing rounding and
+block32 accumulation contracts remain distinct. Existing model arithmetic and
+route eligibility are unchanged; component availability does not automatically
+select this method or larger tiles for a model. In particular, packed-row
+projections remain available and are not silently replaced by staged-half math.
+
+The matrix `codec_tiles` suite covers every encoding/tile combination in SOURCE
+and bytecode, with independent wire/logical references, exact decoder staging,
+output/input guards and inactive rows. Product comparisons use the maintained
+WMMA numerical policy. Existing long-reduction, exceptional-value and finite
+block32 suites remain separate controls.
