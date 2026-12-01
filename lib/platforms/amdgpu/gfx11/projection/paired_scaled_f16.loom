@@ -7,6 +7,10 @@ template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offs
 
 template.decl @llm.platform.gfx11.mma_f16_pair_16x32x64(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
 
+template.decl @llm.platform.projection.scaled_f16.base64_coordinates(%rows: index, %n: index) -> (index, index, index, index, index)
+
+template.decl @llm.platform.projection.scaled_f16.base64_stage_coordinates(%workitem: index, %row_origin: index, %out_origin: index, %rows: index, %n: index) -> (index, index, index, index)
+
 template.decl @llm.platform.projection.paired_scaled_f16.body(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer)
 
 template.decl @llm.platform.projection.paired_scaled_f16.impl(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer)
@@ -37,38 +41,13 @@ template.def<@llm.platform.projection.paired_scaled_f16.impl> device @llm_paired
   %up_block_bytes = template.apply<@ggml.qk.f16_block_bytes>(%up_tag) : (index) -> (offset)
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
   %c16 = index.constant 16 : index
-  %c32 = index.constant 32 : index
   %c64 = index.constant 64 : index
   %c256 = index.constant 256 : index
   %nibble_mask = vector.splati 252645135 : vector<4xi32>
   %stage_bytes = index.constant 9216 : offset
-  %row_tile_count = index.div %rows, %c64 : index
-  %out_tile_count = index.div %n, %c64 : index
-  %row_group_id = kernel.workgroup.id<y> : index
-  %out_group_id = kernel.workgroup.id<x> : index
-  %row_group = index.assume %row_group_id [lt(%row_group_id, %row_tile_count)] : index
-  %out_group = index.assume %out_group_id [lt(%out_group_id, %out_tile_count)] : index
-  %workitem_id = kernel.workitem.id<x> : index
-  %workitem = index.assume %workitem_id [range(%workitem_id, 0, 255)] : index
-  %subgroup = kernel.subgroup.id : index
-  %lane = kernel.subgroup.lane.id : index
-  %lane_row = index.rem %lane, %c16 : index
-  %bounded_subgroup = index.assume %subgroup [range(%subgroup, 0, 7)] : index
-  %wave_row_group = index.div %bounded_subgroup, %c2 : index
-  %wave_out_group = index.rem %bounded_subgroup, %c2 : index
-  %wave_row = index.mul %wave_row_group, %c16 : index
-  %wave_out = index.mul %wave_out_group, %c32 : index
-  %w_row0 = index.add %wave_out, %lane_row : index
-  %w_row1 = index.add %w_row0, %c16 : index
-  %row_origin = index.mul %row_group, %c64 : index
-  %out_origin = index.mul %out_group, %c64 : index
-  %result_row = index.add %row_origin, %wave_row : index
-  %result_col0 = index.add %out_origin, %wave_out : index
-  %result_col1 = index.add %result_col0, %c16 : index
+  %workitem, %wave_row, %wave_out, %row_origin, %out_origin = template.apply<@llm.platform.projection.scaled_f16.base64_coordinates>(%rows, %n) : (index, index) -> (index, index, index, index, index)
   %blocks = index.div %k, %c256 : index
   %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
   %up_row_bytes = index.scale %blocks, %up_block_bytes : index, offset -> offset
@@ -95,14 +74,7 @@ template.def<@llm.platform.projection.paired_scaled_f16.impl> device @llm_paired
   %lhs_tile = buffer.view %x_stage[%lhs_origin] : buffer -> view<16x72xf16>
   %gate_tile = buffer.view %w_stage[%rhs_origin] : buffer -> view<32x72xf16>
   %up_tile = buffer.view %w2_stage[%rhs_origin] : buffer -> view<32x72xf16>
-  // Thread t stages 16 values: row t/4, columns (t%4)*16.
-  %stage_row = index.div %workitem, %c4 : index
-  %stage_quarter = index.rem %workitem, %c4 : index
-  %stage_col = index.mul %stage_quarter, %c16 : index
-  %x_row = index.add %row_origin, %stage_row : index
-  %bounded_x_row = index.assume %x_row [lt(%x_row, %rows)] : index
-  %w_out_row = index.add %out_origin, %stage_row : index
-  %bounded_w_out_row = index.assume %w_out_row [lt(%w_out_row, %n)] : index
+  %stage_row, %stage_col, %bounded_x_row, %bounded_w_out_row = template.apply<@llm.platform.projection.scaled_f16.base64_stage_coordinates>(%workitem, %row_origin, %out_origin, %rows, %n) : (index, index, index, index, index) -> (index, index, index, index)
   %w_row_origin = index.scale %bounded_w_out_row, %row_bytes : index, offset -> offset
   %up_row_origin = index.scale %bounded_w_out_row, %up_row_bytes : index, offset -> offset
   %zero8 = vector.splatf 0.0 : vector<8xf32>
