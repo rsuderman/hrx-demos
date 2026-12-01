@@ -116,3 +116,29 @@ func.def @loomify.request.encode_ordinary_plan(%plan: buffer, %inputs: buffer, %
   view.store %output_count, %header[2] : i32, view<3xi32>
   func.return %output_count : i32
 }
+
+// Admit text-only publication before touching proposals or progress.
+func.def inline @loomify.request.begin_ordinary_publication(%count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %proposal_counts: buffer, %progress: buffer) {
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %origin = index.constant 0 : offset
+  %no_verified = scalar.cmpi eq, %verified, %zero32 : i32
+  %no_next = scalar.cmpi eq, %continues, %zero32 : i32
+  %single = scalar.cmpi eq, %count, %one32 : i32
+  %ordinary_mode = scalar.andi %no_verified, %no_next : i1
+  %ordinary_single = scalar.andi %ordinary_mode, %single : i1
+  %no_first_media = scalar.cmpi eq, %first_media_count, %zero32 : i32
+  %no_next_media = scalar.cmpi eq, %next_media_count, %zero32 : i32
+  %no_media = scalar.andi %no_first_media, %no_next_media : i1
+  %continuations = buffer.view %next_speculative[%origin] : buffer -> view<1xi32>
+  %continuation_flag = view.load %continuations[0] : view<1xi32> -> i32
+  %no_speculation = scalar.cmpi eq, %continuation_flag, %zero32 : i32
+  %text_ordinary = scalar.andi %ordinary_single, %no_media : i1
+  %valid = scalar.andi %text_ordinary, %no_speculation : i1
+  func.call @loomify.request.check(%valid) : (i1)
+  %proposal_count_view = buffer.view %proposal_counts[%origin] : buffer -> view<1xi32>
+  view.store %zero32, %proposal_count_view[0] : i32, view<1xi32>
+  %bytes = buffer.length %progress
+  buffer.fill %zero32, %progress[%origin], %bytes : i32
+  func.return
+}

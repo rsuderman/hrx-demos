@@ -48,30 +48,14 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   func.return %outputs, %transfer_plan, %transfer_offset, %transfer_length : i32, buffer, i64, i64
 }
 
+func.decl @loomify.request.begin_ordinary_publication(%count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %proposal_counts: buffer, %progress: buffer)
+
 func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_plan: buffer, %count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %ordinary: buffer, %first_results: buffer, %next_results: buffer, %progress: buffer, %proposal_counts: buffer) {
   %zero32 = scalar.constant 0 : i32
   %one32 = scalar.constant 1 : i32
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %no_verify = scalar.cmpi eq, %verified, %zero32 : i32
-  %no_next = scalar.cmpi eq, %continues, %zero32 : i32
-  %single = scalar.cmpi eq, %count, %one32 : i32
-  %ordinary_mode = scalar.andi %no_verify, %no_next : i1
-  %ordinary_single = scalar.andi %ordinary_mode, %single : i1
-  %no_first_media = scalar.cmpi eq, %first_media_count, %zero32 : i32
-  %no_next_media = scalar.cmpi eq, %next_media_count, %zero32 : i32
-  %no_media = scalar.andi %no_first_media, %no_next_media : i1
-  %continuations = buffer.view %next_speculative[%origin] : buffer -> view<1xi32>
-  %continuation_flag = view.load %continuations[0] : view<1xi32> -> i32
-  %no_speculation = scalar.cmpi eq, %continuation_flag, %zero32 : i32
-  %text_ordinary = scalar.andi %ordinary_single, %no_media : i1
-  %valid = scalar.andi %text_ordinary, %no_speculation : i1
-  func.call @loomify.request.check(%valid) : (i1)
-  %proposal_count_view = buffer.view %proposal_counts[%origin] : buffer -> view<1xi32>
-  view.store %zero32, %proposal_count_view[0] : i32, view<1xi32>
-  %bytes = buffer.length %progress
-  buffer.fill %zero32, %progress[%origin], %bytes : i32
+  func.call @loomify.request.begin_ordinary_publication(%count, %first_media_count, %next_media_count, %verified, %continues, %next_speculative, %proposal_counts, %progress) : (i32, i32, i32, i32, i32, buffer, buffer, buffer)
   %requests = buffer.view %plan[%origin] : buffer -> view<32x9xi32>
   %ids = buffer.view %ordinary[%origin] : buffer -> view<16xi32>
   %published = buffer.view %progress[%origin] : buffer -> view<16x21xi32>
