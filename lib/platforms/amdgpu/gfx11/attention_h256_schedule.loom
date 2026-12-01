@@ -3,6 +3,38 @@
 // Exact maintained H256/F16 wave64 schedule; model configuration belongs to the caller.
 func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
 
+// Consume the caller's tile mask and stage half probabilities for the following PV.
+template.decl @llm.attention.stage_online_softmax_h256(%score_stage_view: view<64x24xf32>, %probability_transposed_layout: encoding<layout>, %probability_stage_view: view<16x64xf16, %probability_transposed_layout>, %lane: index, %query_row0: index, %query_row1: index, %query_row2: index, %query_row3: index, %valid: vector<4xi1>, %current_max: vector<4xf32>, %current_sum: vector<4xf32>, %negative_f32x4: vector<4xf32>, %c0_f32x4: vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>)
+
+template.def<@llm.attention.stage_online_softmax_h256> device @llm_attention_stage_online_softmax_h256(%score_stage_view: view<64x24xf32>, %probability_transposed_layout: encoding<layout>, %probability_stage_view: view<16x64xf16, %probability_transposed_layout>, %lane: index, %query_row0: index, %query_row1: index, %query_row2: index, %query_row3: index, %valid: vector<4xi1>, %current_max: vector<4xf32>, %current_sum: vector<4xf32>, %negative_f32x4: vector<4xf32>, %c0_f32x4: vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+  %raw_score0 = view.load %score_stage_view[%lane, %query_row0] : view<64x24xf32> -> f32
+  %raw_score1 = view.load %score_stage_view[%lane, %query_row1] : view<64x24xf32> -> f32
+  %raw_score2 = view.load %score_stage_view[%lane, %query_row2] : view<64x24xf32> -> f32
+  %raw_score3 = view.load %score_stage_view[%lane, %query_row3] : view<64x24xf32> -> f32
+  %raw_scores = vector.from_elements %raw_score0, %raw_score1, %raw_score2, %raw_score3 : vector<4xf32>
+  %masked_scores = vector.select %valid, %raw_scores, %negative_f32x4 : vector<4xf32>
+  %block_max = kernel.subgroup.reduce<maxnumf> %masked_scores : vector<4xf32>
+  %next_max = vector.maxnumf %current_max, %block_max : vector<4xf32>
+  %score_delta = vector.subf<reassoc|nnan|nsz> %masked_scores, %next_max : vector<4xf32>
+  %raw_probability = vector.expf<afn> %score_delta : vector<4xf32>
+  %probability = vector.select %valid, %raw_probability, %c0_f32x4 : vector<4xf32>
+  %block_sum = kernel.subgroup.reduce<addf> %probability : vector<4xf32>
+  %old_delta = vector.subf<reassoc|nnan|ninf|nsz> %current_max, %next_max : vector<4xf32>
+  %old_scale = vector.expf<afn> %old_delta : vector<4xf32>
+  %scaled_current_sum = vector.mulf<reassoc|nnan|ninf|nsz|contract> %current_sum, %old_scale : vector<4xf32>
+  %next_sum = vector.addf<reassoc|nnan|ninf|nsz> %scaled_current_sum, %block_sum : vector<4xf32>
+  %probability_f16 = vector.fptrunc %probability : vector<4xf32> to vector<4xf16>
+  %probability0 = vector.extract %probability_f16[0] : vector<4xf16> -> f16
+  %probability1 = vector.extract %probability_f16[1] : vector<4xf16> -> f16
+  %probability2 = vector.extract %probability_f16[2] : vector<4xf16> -> f16
+  %probability3 = vector.extract %probability_f16[3] : vector<4xf16> -> f16
+  view.store %probability0, %probability_stage_view[%query_row0, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
+  view.store %probability1, %probability_stage_view[%query_row1, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
+  view.store %probability2, %probability_stage_view[%query_row2, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
+  view.store %probability3, %probability_stage_view[%query_row3, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
+  template.return %next_max, %next_sum, %old_scale : vector<4xf32>, vector<4xf32>, vector<4xf32>
+}
+
 template.decl @llm.attention.prefill_wmma_h256(%shape_kv_size: index, %shape_attention_width: index, %query_heads: index, %key_heads: index, %c256: index, %attention_scale: f32, %logical_capacity: index, %query_tile: index, %query_head: index, %workitem: index, %subgroup: index, %lane: index, %control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %control_origin: offset, %token_begin: index, %key_cache_origin: offset, %value_cache_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index)
 
 template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmma_h256(%shape_kv_size: index, %shape_attention_width: index, %query_heads: index, %key_heads: index, %c256: index, %attention_scale: f32, %logical_capacity: index, %query_tile: index, %query_head: index, %workitem: index, %subgroup: index, %lane: index, %control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %control_origin: offset, %token_begin: index, %key_cache_origin: offset, %value_cache_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index) where [eq(%c256, 256)] {
@@ -156,31 +188,7 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
     %valid2 = scalar.andi %query_valid2, %causal2 : i1
     %valid3 = scalar.andi %query_valid3, %causal3 : i1
     %valid = vector.from_elements %valid0, %valid1, %valid2, %valid3 : vector<4xi1>
-    %raw_score0 = view.load %score_stage_view[%lane, %query_row0] : view<64x24xf32> -> f32
-    %raw_score1 = view.load %score_stage_view[%lane, %query_row1] : view<64x24xf32> -> f32
-    %raw_score2 = view.load %score_stage_view[%lane, %query_row2] : view<64x24xf32> -> f32
-    %raw_score3 = view.load %score_stage_view[%lane, %query_row3] : view<64x24xf32> -> f32
-    %raw_scores = vector.from_elements %raw_score0, %raw_score1, %raw_score2, %raw_score3 : vector<4xf32>
-    %masked_scores = vector.select %valid, %raw_scores, %negative_f32x4 : vector<4xf32>
-    %block_max = kernel.subgroup.reduce<maxnumf> %masked_scores : vector<4xf32>
-    %next_max = vector.maxnumf %current_max, %block_max : vector<4xf32>
-    %score_delta = vector.subf<reassoc|nnan|nsz> %masked_scores, %next_max : vector<4xf32>
-    %raw_probability = vector.expf<afn> %score_delta : vector<4xf32>
-    %probability = vector.select %valid, %raw_probability, %c0_f32x4 : vector<4xf32>
-    %block_sum = kernel.subgroup.reduce<addf> %probability : vector<4xf32>
-    %old_delta = vector.subf<reassoc|nnan|ninf|nsz> %current_max, %next_max : vector<4xf32>
-    %old_scale = vector.expf<afn> %old_delta : vector<4xf32>
-    %scaled_current_sum = vector.mulf<reassoc|nnan|ninf|nsz|contract> %current_sum, %old_scale : vector<4xf32>
-    %next_sum = vector.addf<reassoc|nnan|ninf|nsz> %scaled_current_sum, %block_sum : vector<4xf32>
-    %probability_f16 = vector.fptrunc %probability : vector<4xf32> to vector<4xf16>
-    %probability0 = vector.extract %probability_f16[0] : vector<4xf16> -> f16
-    %probability1 = vector.extract %probability_f16[1] : vector<4xf16> -> f16
-    %probability2 = vector.extract %probability_f16[2] : vector<4xf16> -> f16
-    %probability3 = vector.extract %probability_f16[3] : vector<4xf16> -> f16
-    view.store %probability0, %probability_stage_view[%query_row0, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
-    view.store %probability1, %probability_stage_view[%query_row1, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
-    view.store %probability2, %probability_stage_view[%query_row2, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
-    view.store %probability3, %probability_stage_view[%query_row3, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
+    %next_max, %next_sum, %old_scale = template.apply<@llm.attention.stage_online_softmax_h256>(%score_stage_view, %probability_transposed_layout, %probability_stage_view, %lane, %query_row0, %query_row1, %query_row2, %query_row3, %valid, %current_max, %current_sum, %negative_f32x4, %c0_f32x4) : (view<64x24xf32>, encoding<layout>, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, index, vector<4xi1>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>)
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
 
     %old_scale_f16 = vector.fptrunc %old_scale : vector<4xf32> to vector<4xf16>
@@ -281,31 +289,7 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
     %tail_valid2 = scalar.andi %tail_lane_valid, %tail_valid_query2 : i1
     %tail_valid3 = scalar.andi %tail_lane_valid, %tail_valid_query3 : i1
     %tail_valid = vector.from_elements %tail_valid0, %tail_valid1, %tail_valid2, %tail_valid3 : vector<4xi1>
-    %tail_score0 = view.load %score_stage_view[%lane, %query_row0] : view<64x24xf32> -> f32
-    %tail_score1 = view.load %score_stage_view[%lane, %query_row1] : view<64x24xf32> -> f32
-    %tail_score2 = view.load %score_stage_view[%lane, %query_row2] : view<64x24xf32> -> f32
-    %tail_score3 = view.load %score_stage_view[%lane, %query_row3] : view<64x24xf32> -> f32
-    %tail_scores = vector.from_elements %tail_score0, %tail_score1, %tail_score2, %tail_score3 : vector<4xf32>
-    %masked_tail_scores = vector.select %tail_valid, %tail_scores, %negative_f32x4 : vector<4xf32>
-    %block_max = kernel.subgroup.reduce<maxnumf> %masked_tail_scores : vector<4xf32>
-    %next_max = vector.maxnumf %current_max, %block_max : vector<4xf32>
-    %score_delta = vector.subf<reassoc|nnan|nsz> %masked_tail_scores, %next_max : vector<4xf32>
-    %raw_probability = vector.expf<afn> %score_delta : vector<4xf32>
-    %probability = vector.select %tail_valid, %raw_probability, %c0_f32x4 : vector<4xf32>
-    %block_sum = kernel.subgroup.reduce<addf> %probability : vector<4xf32>
-    %old_delta = vector.subf<reassoc|nnan|ninf|nsz> %current_max, %next_max : vector<4xf32>
-    %old_scale = vector.expf<afn> %old_delta : vector<4xf32>
-    %scaled_current_sum = vector.mulf<reassoc|nnan|ninf|nsz|contract> %current_sum, %old_scale : vector<4xf32>
-    %next_sum = vector.addf<reassoc|nnan|ninf|nsz> %scaled_current_sum, %block_sum : vector<4xf32>
-    %probability_f16 = vector.fptrunc %probability : vector<4xf32> to vector<4xf16>
-    %probability0 = vector.extract %probability_f16[0] : vector<4xf16> -> f16
-    %probability1 = vector.extract %probability_f16[1] : vector<4xf16> -> f16
-    %probability2 = vector.extract %probability_f16[2] : vector<4xf16> -> f16
-    %probability3 = vector.extract %probability_f16[3] : vector<4xf16> -> f16
-    view.store %probability0, %probability_stage_view[%query_row0, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
-    view.store %probability1, %probability_stage_view[%query_row1, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
-    view.store %probability2, %probability_stage_view[%query_row2, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
-    view.store %probability3, %probability_stage_view[%query_row3, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
+    %next_max, %next_sum, %old_scale = template.apply<@llm.attention.stage_online_softmax_h256>(%score_stage_view, %probability_transposed_layout, %probability_stage_view, %lane, %query_row0, %query_row1, %query_row2, %query_row3, %tail_valid, %current_max, %current_sum, %negative_f32x4, %c0_f32x4) : (view<64x24xf32>, encoding<layout>, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, index, vector<4xi1>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>)
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
 
     scf.for %load_iteration = [%c0 to %c16 step %c1] unroll {
