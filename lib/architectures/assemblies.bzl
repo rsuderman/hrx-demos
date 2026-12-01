@@ -200,7 +200,7 @@ ASSEMBLIES = [
             "//lib/programs/projection:packed_sources",
             "//lib/programs/projection:prepared_rows_sources",
             "//lib/programs/projection:matrix_sources",
-            "//lib/programs/ffn:matrix_swiglu.loom",
+            "//lib/programs/ffn:matrix_swiglu_sources",
             "//lib/programs/ffn:matrix_gate_up_sources",
             "//lib/programs/ffn:gate_up_sources",
             "//lib/programs/ffn:direct_routed_sources",

@@ -53,8 +53,8 @@ genrule(
     cmd = "$(LOOMIFY_PYTHON) $(location //lib/programs/projection/testing:fixture_config.py) $@ --tokens=512",
 )
 
-[loom_merge(
-    name = "matrix_provider_" + format,
+filegroup(
+    name = "matrix_provider_sources",
     testonly = True,
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -63,6 +63,12 @@ genrule(
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
     ],
+)
+
+[loom_merge(
+    name = "matrix_provider_" + format,
+    testonly = True,
+    srcs = [":matrix_provider_sources"],
     output_format = format,
 ) for format in [
     "text",
@@ -1143,3 +1149,29 @@ genrule(
     "text",
     "bc",
 ]]
+
+# Fused normalization must preserve the complete original packet, not just dots.
+genrule(
+    name = "normalization_packet_fixtures",
+    testonly = True,
+    srcs = [
+        "normalization_packet_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        "canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["normalization_packet_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location normalization_packet_fixtures.py) $@",
+)
+
+loom_provider_checks(
+    name = "normalization_packet",
+    checks = [":normalization_packet_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "normalization_packet_provider",
+    provider_srcs = [
+        ":matrix_provider_sources",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/projection:rmsnorm_scaled_f16.loom",
+    ],
+)

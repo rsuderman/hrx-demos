@@ -4,17 +4,9 @@
 // outside the snapshot active prefix need not be defined or allocated beyond T.
 func.decl @llm.projection.scaled_f16_factors(%maximum: f32) -> (f32, f32)
 
-func.def inline @llm.projection.prepare_scaled_f16_body(%capacity_arg: index, %padded_arg: index, %width_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
-  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
-  %padded = index.assume %padded_arg [range(%padded_arg, 1, 512), le(%capacity, %padded_arg)] : index
-  %width = index.assume %width_arg [range(%width_arg, 64, 32768), multiple_of(%width_arg, 64)] : index
-  %row_id = kernel.workgroup.id<x> : index
-  %row = index.assume %row_id [lt(%row_id, %padded)] : index
-  %lane = kernel.workitem.id<x> : index
+// One bounded active-prefix predicate for packet producers and consumers.
+func.def inline @llm.projection.packet_row_live(%row: index, %capacity: index, %count_origin: offset, %count: buffer) -> (i1) {
   %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %step = index.constant 256 : index
-  %origin = index.constant 0 : offset
   %control = buffer.view %count[%count_origin] : buffer -> view<3xi32>
   %active32 = view.load %control[%zero] : view<3xi32> -> i32
   %zero32 = scalar.constant 0 : i32
@@ -27,17 +19,35 @@ func.def inline @llm.projection.prepare_scaled_f16_body(%capacity_arg: index, %p
   %in_capacity = index.cmp ult, %row, %capacity : index
   %in_active = index.cmp ult, %row, %active : index
   %live = scalar.andi %in_capacity, %in_active : i1
+  func.return %live : i1
+}
+
+// Separate source and destination row coordinates so a producer can publish one
+// normalized F32 row in workgroup storage without changing packet arithmetic.
+func.def inline @llm.projection.prepare_scaled_f16_row(%capacity_arg: index, %padded_arg: index, %width_arg: index, %source_rows_arg: index, %source_row_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %padded = index.assume %padded_arg [range(%padded_arg, 1, 512), le(%capacity, %padded_arg)] : index
+  %width = index.assume %width_arg [range(%width_arg, 64, 32768), multiple_of(%width_arg, 64)] : index
+  %source_rows = index.assume %source_rows_arg [range(%source_rows_arg, 1, 512)] : index
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %padded)] : index
+  %lane = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %step = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %live = func.call @llm.projection.packet_row_live(%row, %capacity, %count_origin, %count) : (index, index, offset, buffer) -> (i1)
   %zero_f32 = scalar.constant 0.0 : f32
   %zero_f16 = scalar.constant 0.0 : f16
   %destination = buffer.view %output[%origin] : buffer -> view<[%padded]x[%width]xf16>
   %metadata = buffer.view %scales[%origin] : buffer -> view<[%padded]x2xf32>
   scf.if %live {
     // Guard before loading, including padded rows beyond the input allocation.
-    %source_row = index.assume %row [lt(%row, %capacity)] : index
-    %source = buffer.view %input[%origin] : buffer -> view<[%capacity]x[%width]xf32>
+    %source_row = index.assume %source_row_arg [lt(%source_row_arg, %source_rows)] : index
+    %source = buffer.view %input[%origin] : buffer -> view<[%source_rows]x[%width]xf32>
     %local = scf.for %column = [%lane to %width step %step](%maximum = %zero_f32 : f32) -> (f32) {
       %bounded = index.assume %column [lt(%column, %width)] : index
-      %value = view.load %source[%source_row, %bounded] : view<[%capacity]x[%width]xf32> -> f32
+      %value = view.load %source[%source_row, %bounded] : view<[%source_rows]x[%width]xf32> -> f32
       %magnitude = scalar.absf %value : f32
       %next = scalar.maxnumf %maximum, %magnitude : f32
       scf.yield %next : f32
@@ -46,7 +56,7 @@ func.def inline @llm.projection.prepare_scaled_f16_body(%capacity_arg: index, %p
     %scale, %inverse = func.call @llm.projection.scaled_f16_factors(%maximum) : (f32) -> (f32, f32)
     scf.for %column = [%lane to %width step %step] {
       %bounded = index.assume %column [lt(%column, %width)] : index
-      %value = view.load %source[%source_row, %bounded] : view<[%capacity]x[%width]xf32> -> f32
+      %value = view.load %source[%source_row, %bounded] : view<[%source_rows]x[%width]xf32> -> f32
       %scaled = scalar.mulf %value, %scale : f32
       %half = scalar.fptrunc %scaled : f32 to f16
       view.store %half, %destination[%row, %bounded] : f16, view<[%padded]x[%width]xf16>
@@ -67,6 +77,12 @@ func.def inline @llm.projection.prepare_scaled_f16_body(%capacity_arg: index, %p
       view.store %zero_f32, %metadata[%row, %one] : f32, view<[%padded]x2xf32>
     }
   }
+  func.return
+}
+
+func.def inline @llm.projection.prepare_scaled_f16_body(%capacity_arg: index, %padded_arg: index, %width_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  %row = kernel.workgroup.id<x> : index
+  func.call @llm.projection.prepare_scaled_f16_row(%capacity_arg, %padded_arg, %width_arg, %capacity_arg, %row, %count_origin, %count, %input, %scales, %output) : (index, index, index, index, index, offset, buffer, buffer, buffer, buffer)
   func.return
 }
 

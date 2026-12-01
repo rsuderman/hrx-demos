@@ -187,50 +187,55 @@ protected:
                  : -1;
     };
     std::vector<std::vector<int64_t>> prepared, selected;
+    size_t fused_preparations = 0;
     bool found = false;
-    std::function<void(const loom_region_t *)> walk =
-        [&](const loom_region_t *region) {
-          for (size_t b = 0; b < region->block_count; ++b)
-            for (const auto *op = region->blocks[b]->first_op; op;
-                 op = op->next_op) {
-              if (loom_kernel_launch_isa(op)) {
-                const auto name_view = loom_string_table_get(
-                    &view.module->strings,
-                    view.module->symbols
-                        .entries[loom_kernel_launch_callee(op).symbol_id]
-                        .name_id);
-                const std::string name(name_view.data, name_view.size);
-                const bool prep = name == "llm.projection.prepare_scaled_f16";
-                const bool store =
-                    name == "llm.platform.q4k_scaled_f16_store" ||
-                    name == "llm.platform.q6k_scaled_f16_store";
-                const bool gated = name == "llm.platform.q4k_scaled_f16_swiglu";
-                if (prep || store || gated) {
-                  const auto workloads = loom_kernel_launch_workloads(op);
-                  ASSERT_EQ(workloads.count, 3u) << name;
-                  std::vector<int64_t> shape;
-                  for (size_t i = 0; i < workloads.count; ++i)
-                    shape.push_back(constant(workloads.values[i]));
-                  const auto args = loom_kernel_launch_arguments(op);
-                  ASSERT_EQ(args.count, gated ? 9u : 8u) << name;
-                  if (prep) {
-                    prepared.push_back(shape);
-                    EXPECT_EQ(allocation(args.values[6]), shape[1] * 8);
-                    EXPECT_EQ(allocation(args.values[7]),
-                              shape[1] * shape[2] * 2);
-                  } else {
-                    selected.push_back(shape);
-                    EXPECT_EQ(allocation(args.values[args.count - 1]),
-                              shape[0] * shape[2] * 4);
-                    for (size_t i = 0; i < 3; ++i)
-                      EXPECT_EQ(constant(args.values[i]), shape[i]);
-                  }
-                }
+    std::function<void(const loom_region_t *)> walk = [&](const loom_region_t
+                                                              *region) {
+      for (size_t b = 0; b < region->block_count; ++b)
+        for (const auto *op = region->blocks[b]->first_op; op;
+             op = op->next_op) {
+          if (loom_kernel_launch_isa(op)) {
+            const auto name_view = loom_string_table_get(
+                &view.module->strings,
+                view.module->symbols
+                    .entries[loom_kernel_launch_callee(op).symbol_id]
+                    .name_id);
+            const std::string name(name_view.data, name_view.size);
+            const bool prep = name == "llm.projection.prepare_scaled_f16";
+            const bool fused_prep = name == "llm.projection.rmsnorm_scaled_f16";
+            const bool store = name == "llm.platform.q4k_scaled_f16_store" ||
+                               name == "llm.platform.q6k_scaled_f16_store";
+            const bool gated = name == "llm.platform.q4k_scaled_f16_swiglu";
+            if (prep || fused_prep || store || gated) {
+              const auto workloads = loom_kernel_launch_workloads(op);
+              ASSERT_EQ(workloads.count, 3u) << name;
+              std::vector<int64_t> shape;
+              for (size_t i = 0; i < workloads.count; ++i)
+                shape.push_back(constant(workloads.values[i]));
+              const auto args = loom_kernel_launch_arguments(op);
+              ASSERT_EQ(args.count, fused_prep ? 10u : gated ? 9u : 8u) << name;
+              if (prep || fused_prep) {
+                prepared.push_back(shape);
+                fused_preparations += fused_prep;
+                const size_t scales = fused_prep ? 8u : 6u;
+                EXPECT_EQ(allocation(args.values[scales]), shape[1] * 8);
+                EXPECT_EQ(allocation(args.values[scales + 1]),
+                          shape[1] * shape[2] * 2);
+                for (size_t i = 0; i < 3; ++i)
+                  EXPECT_EQ(constant(args.values[i]), shape[i]);
+              } else {
+                selected.push_back(shape);
+                EXPECT_EQ(allocation(args.values[args.count - 1]),
+                          shape[0] * shape[2] * 4);
+                for (size_t i = 0; i < 3; ++i)
+                  EXPECT_EQ(constant(args.values[i]), shape[i]);
               }
-              for (size_t i = 0; i < op->region_count; ++i)
-                walk(loom_op_regions(op)[i]);
             }
-        };
+          }
+          for (size_t i = 0; i < op->region_count; ++i)
+            walk(loom_op_regions(op)[i]);
+        }
+    };
     for (size_t i = 0; i < view.module->symbols.count; ++i) {
       const auto &symbol = view.module->symbols.entries[i];
       const auto name =
@@ -242,6 +247,7 @@ protected:
       }
     }
     ASSERT_TRUE(found) << root;
+    EXPECT_EQ(fused_preparations, ffn ? 1u : 0u);
     // Shapes come from the existing Qwen3ModelFacts fixture, while every
     // allocation/launch above is in the actual maintained architecture caller.
     EXPECT_EQ(prepared, (std::vector<std::vector<int64_t>>{
