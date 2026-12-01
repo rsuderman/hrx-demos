@@ -62,14 +62,16 @@ causal descriptor and paged-cache contracts remain. Other head groups and raw
 consumers without the selected product keep the original H128 default; H64
 selection is unchanged. SOURCE/bytecode operation checks cover direct fallback,
 eligible selection, missing reachable bodies and strict production requirements.
-For singleton QH16/KH8 with capacity at least1354, a valid count1 descriptor with
+For singleton QH16/KH8 with capacity at least128, a valid count1 descriptor with
 at least128 visible keys instead selects context partitions per query head and
-a stable max-rescaled merge. At capacities at least2048, the selected operation
-uses `max(8,min(ceil(visible/32),64))` packed slots per head, reserving532,480B
-of call-local partial storage. Its eight-slot path preserves the original
-partition intervals and addressing; the fixed-eight entry points and66,560B
-provider remain available for smaller capacities and other consumers. Other
-contexts retain wave32 through complementary device-derived launch counts.
+a stable max-rescaled merge. The selected operation uses
+`max(8,min(ceil(visible/32),64))` packed slots per head. Call-local partial storage
+reserves the capacity-derived maximum of16 heads times130 F32 values per slot:
+66,560B at capacity128,133,120B at512, and532,480B at2048 or larger. Its eight-slot
+path preserves the original partition intervals and addressing; fixed-eight
+entry points remain available to direct consumers. Short visible histories and
+invalid descriptors retain wave32 through complementary device-derived launch
+counts; other geometries and multirow schedules retain their existing providers.
 Every consumed partial slot is overwritten before merge, with no persistent
 state or required external clear. This keeps F32 Q/output, F16 KV,
 scale/reduction policies and logical-versus-physical cache bounds unchanged.

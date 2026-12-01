@@ -81,6 +81,25 @@ CASES = [
     ("excess_count", 128, 256, 0, 2, 8, False),
     ("capacity_tail", 128, 256, 128, 1, 8, False),
     ("dirty_append_reset", 128, 256, 63, 1, 8, True),
+    # Short allocated contexts exercise the production template's own bounded
+    # scratch, separately from the direct adaptive arm's 64-slot test buffer.
+    ("adaptive_c127_tail", 127, 0, 126, 1, 8, False),
+    ("adaptive_c128_tail", 128, 0, 127, 1, 8, False),
+    ("adaptive_c512_short32", 512, 512, 31, 1, 8, False),
+    ("adaptive_c512_before", 512, 512, 126, 1, 8, False),
+    ("adaptive_c512_at", 512, 512, 127, 1, 8, False),
+    ("adaptive_c512_after", 512, 512, 128, 1, 8, False),
+    ("adaptive_c512_v256", 512, 512, 255, 1, 8, False),
+    ("adaptive_c512_v257", 512, 512, 256, 1, 8, False),
+    ("adaptive_c512_tail", 512, 0, 511, 1, 8, False),
+    ("adaptive_c512_pool", 512, 1024, 256, 1, 8, False),
+    ("adaptive_c2048_v257", 2048, 2048, 256, 1, 8, False),
+    ("adaptive_c512_zero", 512, 512, 0, 0, 8, False),
+    ("adaptive_c512_negative_count", 512, 512, 127, -1, 8, False),
+    ("adaptive_c512_negative_base", 512, 512, -1, 1, 8, False),
+    ("adaptive_c512_excess_count", 512, 512, 127, 2, 8, False),
+    ("adaptive_c512_invalid_base", 512, 512, 512, 1, 8, False),
+    ("adaptive_c512_dirty", 512, 1024, 126, 1, 8, True),
     ("adaptive_short32", 4096, 4096, 31, 1, 8, False),
     ("adaptive_control256", 4096, 4096, 255, 1, 8, False),
     ("adaptive_parts9", 4096, 4096, 256, 1, 8, False),
@@ -228,6 +247,7 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
             (
                 {
                     "adaptive_dirty": [(255, 1), (256, 1), (0, 0), (2175, 1)],
+                    "adaptive_c512_dirty": [(126, 1), (127, 1), (0, 0), (128, 1)],
                     "dirty_context": [(1352, 1), (1353, 1), (0, 0), (1354, 1)],
                     "dirty_threshold": [(510, 1), (511, 1), (0, 0), (512, 1)],
                     "dirty_small128": [(126, 1), (127, 1), (0, 0), (128, 1)],
@@ -476,7 +496,7 @@ kernel.def @{n}.snapshot() {{
                 if stage:
                     base, active = stages[stage]
                     lines.append(
-                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
+                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty', 'adaptive_c512_dirty') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
                 if arm == "scalar":
                     lines.append(
@@ -549,7 +569,7 @@ kernel.def @{n}.snapshot() {{
             if dirty:
                 for stage, (base, active) in enumerate(stages[1:], 1):
                     lines.append(
-                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty') and stage==3) else 'false'} : i1\n  func.call @{n}.step(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
+                        f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty', 'adaptive_c512_dirty') and stage==3) else 'false'} : i1\n  func.call @{n}.step(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
             lines.append("  func.return\n}\n")
             lines.append(f"""check.scenario @{n}.{arm}.case {{
@@ -617,6 +637,11 @@ kernel.def @{n}.snapshot() {{
                         )
             lines.append("    }\n  }\n  check.return\n}\n")
             if (tag.startswith("parity_") and tag.endswith("_2k")) or tag in (
+                "adaptive_c512_short32",
+                "adaptive_c512_at",
+                "adaptive_c512_v257",
+                "adaptive_c512_tail",
+                "adaptive_c2048_v257",
                 "adaptive_short32",
                 "adaptive_control256",
                 "adaptive_target2176",
@@ -634,6 +659,10 @@ kernel.def @{n}.snapshot() {{
                 "small256",
             ):
                 lines.append(f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}\n")
+                if tag == "adaptive_c512_v257" and arm == "wave32":
+                    lines.append(
+                        f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}_alias\n"
+                    )
     lines.append("""
 kernel.def @context.selector_probe() {
   %one = index.constant 1 : index

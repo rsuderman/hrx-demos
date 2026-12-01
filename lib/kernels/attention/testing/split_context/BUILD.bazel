@@ -35,6 +35,8 @@ genrule(
 
 [loom_test(
     name = "context_" + form + "_test",
+    # The complete matrix has 468 scenarios per form, including short contexts.
+    size = "medium",
     srcs = [":module_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],

@@ -816,32 +816,33 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         EXPECT_EQ(count, context_split ? 3u : 1u);
       }
 }
-TEST_P(LinkedConfigTest, H128SplitCapacityGatePreservesSmallCapacityWave32) {
-  for (const int capacity : {1353, 1354, 2047, 2048}) {
+TEST_P(LinkedConfigTest, H128SplitCapacityGateUsesBoundedAdaptiveScratch) {
+  for (const int capacity :
+       {127, 128, 129, 255, 256, 257, 511, 512, 513, 1353, 1354, 2047, 2048}) {
+    SCOPED_TRACE(capacity);
     auto module = Link(H128Root(1, 16, 8, capacity), H128Products(true));
     ASSERT_NE(module, nullptr);
     const auto text = Text(module.get());
-    EXPECT_EQ(text.find("kernel.launch @llm.attention.split_context_h128[") !=
-                  std::string::npos,
-              capacity >= 1354 && capacity < 2048);
+    EXPECT_EQ(text.find("kernel.launch @llm.attention.split_context_h128["),
+              std::string::npos);
+    EXPECT_EQ(text.find("kernel.launch @llm.attention.combine_context_h128["),
+              std::string::npos);
     EXPECT_EQ(
         text.find(
             "kernel.launch @llm.attention.split_context_h128_adaptive[") !=
             std::string::npos,
-        capacity >= 2048);
-    EXPECT_EQ(text.find("kernel.launch @llm.attention.combine_context_h128[") !=
-                  std::string::npos,
-              capacity >= 1354 && capacity < 2048);
+        capacity >= 128);
     EXPECT_EQ(
         text.find(
             "kernel.launch @llm.attention.combine_context_h128_adaptive[") !=
             std::string::npos,
-        capacity >= 2048);
+        capacity >= 128);
     EXPECT_EQ(text.find("buffer.alloca<global>") != std::string::npos,
-              capacity >= 1354);
-    if (capacity >= 1354)
-      EXPECT_EQ(FirstAllocation(module.get()),
-                capacity >= 2048 ? 532480 : 66560);
+              capacity >= 128);
+    if (capacity >= 128) {
+      const int parts = std::max(8, std::min(64, (capacity + 31) / 32));
+      EXPECT_EQ(FirstAllocation(module.get()), 16 * parts * 130 * 4);
+    }
   }
 }
 TEST_P(LinkedConfigTest, H128SelectedProductRequiresItsConcreteBody) {
