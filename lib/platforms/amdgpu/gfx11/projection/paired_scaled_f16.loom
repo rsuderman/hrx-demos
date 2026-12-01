@@ -1,15 +1,10 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // One complete dense paired full-K owner; independent static format adapters.
-template.decl @ggml.qk.f16_block_bytes(%tag: index) -> (offset)
-
-template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
 
 template.decl @llm.platform.gfx11.mma_f16_pair_16x32x64(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
 
-template.decl @llm.platform.projection.scaled_f16.base64_coordinates(%rows: index, %n: index) -> (index, index, index, index, index)
-
-template.decl @llm.platform.projection.scaled_f16.base64_stage_coordinates(%workitem: index, %row_origin: index, %out_origin: index, %rows: index, %n: index) -> (index, index, index, index)
+template.decl @llm.platform.projection.scaled_f16.panel_tile_contract(%products: index, %m: index, %n: index, %rows: index, %columns: index)
 
 template.decl @llm.platform.projection.paired_scaled_f16.body(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer)
 
@@ -30,128 +25,30 @@ template.def<@llm.platform.projection.paired_scaled_f16.body> device @llm_paired
   template.return
 }
 
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
+
+template.decl @llm.platform.projection.scaled_f16.panel_product_store(%products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
+
 template.def<@llm.platform.projection.paired_scaled_f16.impl> device @llm_paired_scaled_f16_impl(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer) {
   %rows = index.assume %rows_arg [range(%rows_arg, 64, 8192), multiple_of(%rows_arg, 64)] : index
   %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
   %n = index.assume %n_arg [range(%n_arg, 64, 262144), multiple_of(%n_arg, 64)] : index
-  %origin = index.constant 0 : offset
-  %two = index.constant 2 : offset
-  %sixteen = index.constant 16 : offset
-  %block_bytes = template.apply<@ggml.qk.f16_block_bytes>(%gate_tag) : (index) -> (offset)
-  %up_block_bytes = template.apply<@ggml.qk.f16_block_bytes>(%up_tag) : (index) -> (offset)
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c8 = index.constant 8 : index
-  %c16 = index.constant 16 : index
-  %c64 = index.constant 64 : index
-  %c256 = index.constant 256 : index
-  %nibble_mask = vector.splati 252645135 : vector<4xi32>
-  %stage_bytes = index.constant 9216 : offset
-  %workitem, %wave_row, %wave_out, %row_origin, %out_origin = template.apply<@llm.platform.projection.scaled_f16.base64_coordinates>(%rows, %n) : (index, index) -> (index, index, index, index, index)
-  %blocks = index.div %k, %c256 : index
-  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
-  %up_row_bytes = index.scale %blocks, %up_block_bytes : index, offset -> offset
-  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
-  // 64x64 output tile with the full row stride n.
-  %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>
-  %tile_first = index.madd %row_origin, %n, %out_origin : index
-  %four = index.constant 4 : offset
-  %tile_offset = index.scale %tile_first, %four : index, offset -> offset
-  %y_view = buffer.view %y[%tile_offset] : buffer -> view<64x64xf32, %y_layout>
-  %bounded_wave_row = index.assume %wave_row [range(%wave_row, 0, 48)] : index
-  %bounded_wave_out = index.assume %wave_out [range(%wave_out, 0, 32)] : index
-  %wave_out1 = index.add %bounded_wave_out, %c16 : index
-  %x_stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-  %x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<64x72xf16>
-  %w_stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-  %w_stage_view = buffer.view %w_stage[%origin] : buffer -> view<64x72xf16>
-  %w2_stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-  %w2_stage_view = buffer.view %w2_stage[%origin] : buffer -> view<64x72xf16>
-  %tile_stride = index.constant 72 : index
-  %lds_row_bytes = index.constant 144 : offset
-  %lhs_origin = index.scale %bounded_wave_row, %lds_row_bytes : index, offset -> offset
-  %rhs_origin = index.scale %bounded_wave_out, %lds_row_bytes : index, offset -> offset
-  %lhs_tile = buffer.view %x_stage[%lhs_origin] : buffer -> view<16x72xf16>
-  %gate_tile = buffer.view %w_stage[%rhs_origin] : buffer -> view<32x72xf16>
-  %up_tile = buffer.view %w2_stage[%rhs_origin] : buffer -> view<32x72xf16>
-  %stage_row, %stage_col, %bounded_x_row, %bounded_w_out_row = template.apply<@llm.platform.projection.scaled_f16.base64_stage_coordinates>(%workitem, %row_origin, %out_origin, %rows, %n) : (index, index, index, index, index) -> (index, index, index, index)
-  %w_row_origin = index.scale %bounded_w_out_row, %row_bytes : index, offset -> offset
-  %up_row_origin = index.scale %bounded_w_out_row, %up_row_bytes : index, offset -> offset
-  %zero8 = vector.splatf 0.0 : vector<8xf32>
-  %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
-  %k_steps = index.div %k, %c64 : index
-  %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
-  // The packet is immutable for prepare plus all sibling projections. Both
-  // row_origin and active are workgroup-uniform, including the barrier branch.
-  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
-  %active32 = view.load %control[%c0] : view<3xi32> -> i32
-  %active = index.cast %active32 : i32 to index
-  %tile_live = index.cmp ult, %row_origin, %active : index
-  scf.if %tile_live {
-    %x_scale = view.load %s_view[%bounded_x_row, %c0] : view<[%rows]x2xf32> -> f32
-    %x_scales = vector.splat %x_scale : vector<16xf32>
-    %g0_raw, %g1_raw, %u0_raw, %u1_raw = scf.for %step = [%c0 to %k_steps step %c1](%g0_acc = %init : vector<8xf32>, %g1_acc = %init : vector<8xf32>, %u0_acc = %init : vector<8xf32>, %u1_acc = %init : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
-      %k_origin = index.mul %step, %c64 : index
-      %x_col = index.add %k_origin, %stage_col : index
-      %x_half = vector.load %x_view[%bounded_x_row, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>
-      vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
-      %w_col = index.add %k_origin, %stage_col : index
+  %paired = index.constant 2 : index
+  %ordinary = index.constant 0 : index
+  %tile = index.constant 64 : index
+  %gate_bytes = template.apply<@ggml.qk.row_bytes>(%gate_tag, %k) : (index, index) -> (offset)
+  %up_bytes = template.apply<@ggml.qk.row_bytes>(%up_tag, %k) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.panel_product_store>(%paired, %gate_tag, %up_tag, %depth, %factor, %ordinary, %tile, %tile, %rows, %k, %n, %gate_bytes, %up_bytes, %count, %x, %scales, %w, %w2, %y) : (index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
 
-      %deq0 = template.apply<@ggml.qk.f16_fma16>(%gate_tag, %w, %w_row_origin, %w_col) : (index, buffer, offset, index) -> (vector<16xf16>)
-      vector.store %deq0, %w_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
+template.decl @llm.platform.projection.scaled_f16.panel_step(%products: index, %accumulation: index, %stride: index, %depth: index, %factor: index, %lhs: view<16x[%stride]xf16>, %rhs: view<32x[%stride]xf16>, %up: view<32x[%stride]xf16>, %a0: vector<8xf32>, %a1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
 
-      %deq1 = template.apply<@ggml.qk.f16_fma16>(%up_tag, %w2, %up_row_origin, %w_col) : (index, buffer, offset, index) -> (vector<16xf16>)
-      vector.store %deq1, %w2_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
-      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-      %ng0_3, %ng1_3, %nu0_3, %nu1_3 = template.apply<@llm.platform.gfx11.mma_f16_pair_16x32x64>(%tile_stride, %tile_stride, %tile_stride, %depth, %factor, %lhs_tile, %gate_tile, %up_tile, %g0_acc, %g1_acc, %u0_acc, %u1_acc) : (index, index, index, index, index, view<16x72xf16>, view<32x72xf16>, view<32x72xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
-      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-      scf.yield %ng0_3, %ng1_3, %nu0_3, %nu1_3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
-    }
-    %inv_bytes = index.constant 4096 : offset
-    %inv_tile = buffer.alloca<workgroup> align(16) %inv_bytes : buffer
-    %inv_view = buffer.view %inv_tile[%origin] : buffer -> view<64x16xf32>
-    %writer = index.cmp ult, %workitem, %c64 : index
-    scf.if %writer {
-      %inv_row_value = index.add %row_origin, %workitem : index
-      %inv_row = index.assume %inv_row_value [lt(%inv_row_value, %rows)] : index
-      %inverse = view.load %s_view[%inv_row, %c1] : view<[%rows]x2xf32> -> f32
-      %inverse16 = vector.splat %inverse : vector<16xf32>
-      %bw = index.assume %workitem [range(%workitem, 0, 63)] : index
-      vector.store %inverse16, %inv_view[%bw, %c0] : vector<16xf32>, view<64x16xf32>
-    }
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %inv_frag = vector.fragment.load<result> %inv_view[%wave_row, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>
-    %g0 = vector.mulf %g0_raw, %inv_frag : vector<8xf32>
-    %g1 = vector.mulf %g1_raw, %inv_frag : vector<8xf32>
-    %u0 = vector.mulf %u0_raw, %inv_frag : vector<8xf32>
-    %u1 = vector.mulf %u1_raw, %inv_frag : vector<8xf32>
-    %sg0 = vector.siluf<afn> %g0 : vector<8xf32>
-    %sg1 = vector.siluf<afn> %g1 : vector<8xf32>
-    %act0 = vector.mulf %sg0, %u0 : vector<8xf32>
-    %act1 = vector.mulf %sg1, %u1 : vector<8xf32>
-    // prepare_scaled_f16 writes a finite positive 2^e inverse for every
-    // active row, including exceptional input values, and zero only otherwise.
-    // The loaded inverse fragment already carries the exact result-row mapping.
-    // Select after the original math: zero multiplication cannot suppress NaNs
-    // from finite encoded weights that overflow during half staging.
-    %result_live = vector.cmpf ogt, %inv_frag, %zero8 : vector<8xf32> -> vector<8xi1>
-    %stored0 = vector.select %result_live, %act0, %zero8 : vector<8xf32>
-    %stored1 = vector.select %result_live, %act1, %zero8 : vector<8xf32>
-    vector.fragment.store<result> %stored0, %y_view[%bounded_wave_row, %bounded_wave_out] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>
-    vector.fragment.store<result> %stored1, %y_view[%bounded_wave_row, %wave_out1] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>
-  } else {
-    // Every result in this tile is inactive, but callers still consume the
-    // complete padded output. Store all 4096 values without reading inputs,
-    // inverse scales or weights. Each lane owns 16 disjoint scalar results.
-    %tile_elements = index.constant 4096 : index
-    %zero_f32 = scalar.constant 0.0 : f32
-    scf.for %element = [%workitem to %tile_elements step %c256] {
-      %local_row0 = index.div %element, %c64 : index
-      %local_col0 = index.rem %element, %c64 : index
-      %local_row = index.assume %local_row0 [range(%local_row0, 0, 63)] : index
-      %local_col = index.assume %local_col0 [range(%local_col0, 0, 63)] : index
-      view.store %zero_f32, %y_view[%local_row, %local_col] : f32, view<64x64xf32, %y_layout>
-    }
-  }
+template.def<@llm.platform.projection.scaled_f16.panel_step> device @llm_scaled_f16_paired_step(%products: index, %accumulation: index, %stride: index, %depth: index, %factor: index, %lhs: view<16x[%stride]xf16>, %rhs: view<32x[%stride]xf16>, %up: view<32x[%stride]xf16>, %a0: vector<8xf32>, %a1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) where [eq(%products, 2), eq(%accumulation, 0), eq(%depth, 1), range(%factor, 1, 4)] {
+  %g0, %g1, %v0, %v1 = template.apply<@llm.platform.gfx11.mma_f16_pair_16x32x64>(%stride, %stride, %stride, %depth, %factor, %lhs, %rhs, %up, %a0, %a1, %u0, %u1) : (index, index, index, index, index, view<16x[%stride]xf16>, view<32x[%stride]xf16>, view<32x[%stride]xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+  template.return %g0, %g1, %v0, %v1 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+}
+
+template.def<@llm.platform.projection.scaled_f16.panel_tile_contract> @llm_paired_panel_tile(%products: index, %m: index, %n: index, %rows: index, %columns: index) where [eq(%products, 2), range(%m, 64, 128), multiple_of(%m, 64), range(%n, 64, 128), multiple_of(%n, 64), multiple_of(%rows, %m), multiple_of(%columns, %n)] {
   template.return
 }

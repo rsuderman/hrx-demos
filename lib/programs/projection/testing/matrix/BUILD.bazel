@@ -1110,15 +1110,7 @@ genrule(
     cmd = "$(LOOMIFY_PYTHON) $(location codec_tile_fixtures.py) $@",
     tools = [
         "codec_tile_fixtures.py",
-        "canonical_fixtures.py",
-        "classic_fixtures.py",
-        "q5_1_fixtures.py",
-        "q3k_fixtures.py",
-        "iq2_s_fixtures.py",
-        "iq3_s_fixtures.py",
-        "iq4_nl_fixtures.py",
-        "iq4_xs_fixtures.py",
-        "//lib/programs/projection/testing:fixture_config.py",
+        ":codec_fixture_helpers",
     ],
 )
 
@@ -1175,3 +1167,59 @@ loom_provider_checks(
         "//lib/kernels/projection:rmsnorm_scaled_f16.loom",
     ],
 )
+
+filegroup(
+    name = "codec_fixture_helpers",
+    srcs = [
+        "codec_tile_fixtures.py",
+        "canonical_fixtures.py",
+        "classic_fixtures.py",
+        "q5_1_fixtures.py",
+        "q3k_fixtures.py",
+        "iq2_s_fixtures.py",
+        "iq3_s_fixtures.py",
+        "iq4_nl_fixtures.py",
+        "iq4_xs_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+)
+
+genrule(
+    name = "paired_codec_tile_fixtures",
+    testonly = True,
+    outs = ["paired_codec_tile_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location paired_codec_tile_fixtures.py) $@",
+    tools = [
+        "paired_codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+)
+
+[loom_merge(
+    name = "paired_codec_tiles_" + form,
+    testonly = True,
+    srcs = [
+        ":paired_codec_tile_fixtures",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/kernels/projection:raw_f16_staging.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "paired_codec_tiles_" + form + "_test",
+    size = "medium",
+    srcs = [":paired_codec_tiles_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]

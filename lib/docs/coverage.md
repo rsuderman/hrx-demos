@@ -1616,10 +1616,12 @@ Position-dependent coefficient staging is not part of this checkpoint.
 
 The gfx11 regular scaled-half providers invoke
 `llm.platform.projection.scaled_f16.product_store` with one argument convention.
-It delegates the complete cooperative staging and K64 loop to
-`scaled_f16.contract`, returning a repeated F32 fragment bank before publication.
+It delegates cooperative staging and the K64 loop to
+`scaled_f16.panel_contract`, returning a repeated F32 fragment bank before
+publication. `scaled_f16.contract` remains the single-product compatibility view.
 The old `body`, `strided_body` and `tiled_body` symbols are compatibility adapters,
-not independent numerical schedules. Paired and routed products retain their
+not independent numerical schedules. Regular and paired products share the
+complete panel schedule and publication owner. Routed products retain their
 own outer schedules and existing shared fragment primitives.
 
 Output tiles 64x64, 128x128 and 256x128 bind the same contraction. Tile dimensions
@@ -1653,3 +1655,38 @@ and bytecode, with independent wire/logical references, exact decoder staging,
 output/input guards and inactive rows. Product comparisons use the maintained
 WMMA numerical policy. Existing long-reduction, exceptional-value and finite
 block32 suites remain separate controls.
+
+
+## Configurable paired matmul and SwiGLU
+
+`llm.platform.paired_matmul` supplies independent gate/up encoding tags and
+physical row strides to the same full-K panel owner used by regular products.
+The internal product count specializes to one or two; it is not a runtime
+collection of matmuls. The paired fragment step uses the existing shared-LHS
+`mma_f16_pair_16x32x64` primitive, rather than invoking two complete ordinary
+matmuls. The legacy Q4 and three ordered Q4/Q6 pair bindings remain thin admission
+and ABI adapters over that owner.
+
+The common publication restores each accumulator's inverse scale, then applies
+`siluf<afn>(gate) * up`, and masks inactive values after math. It reuses the retired
+activation stage for inverse scales after the panel retirement barrier. Regular
+count validation and paired preparation/count semantics remain distinct; shared
+implementation does not change either contract. Canonical packed dots,
+nonnegative-parts accumulation, other activation formulas and routed experts are
+not silently converted into this ordinary staged-half paired method.
+
+Paired output tiles are compile-time dimensions, independent of the same17weight
+encodings listed above. The component admits64x64,64x128,128x64 and128x128,
+using27,648,46,080,36,864 and55,296bytes of LDS, respectively. The paired footprint
+is144*(M+2*N), not the ordinary144*(M+N). A256x128 pair would require73,728bytes
+and is not admitted on this64KiB schedule. Larger legal tiles can use more
+registers and run slower on small problems; component availability is not a
+tuning recommendation. Existing production selection remains64x64 and the old
+format/arithmetic eligibility remains operation-owned.
+
+The `paired_codec_tiles` SOURCE/bytecode suite exercises each encoding in both
+RHS roles against a fixed anchor, distinct gate/up channel data, all four tiles,
+two row workgroups, inactive/edge/full counts, complete results, exact inactive
+zeros/guards and immutable operands. It reuses the regular fixture's independent
+wire/logical encoders. Existing exceptional-value, real-shape, paired arithmetic,
+regular17codec and nonnegative block32 checks remain regression controls.
