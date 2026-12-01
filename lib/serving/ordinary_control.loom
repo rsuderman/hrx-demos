@@ -102,36 +102,12 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
   func.return
 }
 
+func.decl @loomify.request.require_ordinary_epoch(%control_state: buffer, %workload: i32, %proposes: i32, %verifies: i32, %span_count: i32, %output_count: i32, %next_span_count: i32, %next_workload: i32, %next_proposes: i32, %first_media_count: i32, %next_media_count: i32) -> (i32, i32)
+
 func.def public @epoch(%control_state: buffer, %workload: i32, %proposes: i32, %verifies: i32, %span_count: i32, %output_count: i32, %next_span_count: i32, %next_workload: i32, %next_proposes: i32, %first_media_count: i32, %next_media_count: i32, %residual: ptr<@HalBuffer>, %metadata: ptr<@HalBuffer>, %origins: ptr<@HalBuffer>, %state: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %outputs: ptr<@HalBuffer>, %carry: ptr<@HalBuffer>, %committed: ptr<@HalBuffer>, %results: ptr<@HalBuffer>, %draft_cache: ptr<@HalBuffer>, %draft_origins: ptr<@HalBuffer>, %next_results: ptr<@HalBuffer>) -> (i64) {
   %zero = scalar.constant 0 : i32
   %one = scalar.constant 1 : i32
-  %no_proposal = scalar.cmpi eq, %proposes, %zero : i32
-  %no_verify = scalar.cmpi eq, %verifies, %zero : i32
-  %no_next_span = scalar.cmpi eq, %next_span_count, %zero : i32
-  %no_next_workload = scalar.cmpi eq, %next_workload, %zero : i32
-  %no_next_proposal = scalar.cmpi eq, %next_proposes, %zero : i32
-  %one_span = scalar.cmpi eq, %span_count, %one : i32
-  %outputs_fit = scalar.cmpi ule, %output_count, %one : i32
-  %first_text = scalar.cmpi eq, %first_media_count, %zero : i32
-  %next_text = scalar.cmpi eq, %next_media_count, %zero : i32
-  %ordinary = scalar.andi %no_proposal, %no_verify : i1
-  %no_next_packet = scalar.andi %no_next_span, %no_next_workload : i1
-  %no_continuation = scalar.andi %no_next_packet, %no_next_proposal : i1
-  %text = scalar.andi %first_text, %next_text : i1
-  %bounded = scalar.andi %one_span, %outputs_fit : i1
-  %ordinary_text = scalar.andi %ordinary, %text : i1
-  %bounded_packet = scalar.andi %bounded, %no_continuation : i1
-  %valid_packet = scalar.andi %ordinary_text, %bounded_packet : i1
-  %state_origin = index.constant 0 : offset
-  %commands = buffer.view %control_state[%state_origin] : buffer -> view<3xi32>
-  %prefill_stage = view.load %commands[0] : view<3xi32> -> i32
-  %decode_stage = view.load %commands[1] : view<3xi32> -> i32
-  %capacity = view.load %commands[2] : view<3xi32> -> i32
-  %positive = scalar.cmpi sgt, %workload, %zero : i32
-  %fits = scalar.cmpi ule, %workload, %capacity : i32
-  %valid_workload = scalar.andi %positive, %fits : i1
-  %valid = scalar.andi %valid_packet, %valid_workload : i1
-  func.call @loomify.request.check(%valid) : (i1)
+  %prefill_stage, %decode_stage = func.call @loomify.request.require_ordinary_epoch(%control_state, %workload, %proposes, %verifies, %span_count, %output_count, %next_span_count, %next_workload, %next_proposes, %first_media_count, %next_media_count) : (buffer, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> (i32, i32)
   %shape_stage = func.call @ordinary.shape_stage(%control_state, %workload, %prefill_stage) : (buffer, i32, i32) -> (i32)
   %singleton = scalar.cmpi eq, %workload, %one : i32
   %stage = scf.select %singleton, %decode_stage, %shape_stage : i32

@@ -142,3 +142,37 @@ func.def inline @loomify.request.begin_ordinary_publication(%count: i32, %first_
   buffer.fill %zero32, %progress[%origin], %bytes : i32
   func.return
 }
+
+// Validate admission before the caller chooses and executes its stage.
+func.def inline @loomify.request.require_ordinary_epoch(%control_state: buffer, %workload: i32, %proposes: i32, %verifies: i32, %span_count: i32, %output_count: i32, %next_span_count: i32, %next_workload: i32, %next_proposes: i32, %first_media_count: i32, %next_media_count: i32) -> (i32, i32) {
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %no_proposal = scalar.cmpi eq, %proposes, %zero : i32
+  %no_verify = scalar.cmpi eq, %verifies, %zero : i32
+  %no_next_span = scalar.cmpi eq, %next_span_count, %zero : i32
+  %no_next_workload = scalar.cmpi eq, %next_workload, %zero : i32
+  %no_next_proposal = scalar.cmpi eq, %next_proposes, %zero : i32
+  %one_span = scalar.cmpi eq, %span_count, %one : i32
+  %outputs_fit = scalar.cmpi ule, %output_count, %one : i32
+  %first_text = scalar.cmpi eq, %first_media_count, %zero : i32
+  %next_text = scalar.cmpi eq, %next_media_count, %zero : i32
+  %ordinary = scalar.andi %no_proposal, %no_verify : i1
+  %no_next_packet = scalar.andi %no_next_span, %no_next_workload : i1
+  %no_continuation = scalar.andi %no_next_packet, %no_next_proposal : i1
+  %text = scalar.andi %first_text, %next_text : i1
+  %bounded = scalar.andi %one_span, %outputs_fit : i1
+  %ordinary_text = scalar.andi %ordinary, %text : i1
+  %bounded_packet = scalar.andi %bounded, %no_continuation : i1
+  %valid_packet = scalar.andi %ordinary_text, %bounded_packet : i1
+  %state_origin = index.constant 0 : offset
+  %commands = buffer.view %control_state[%state_origin] : buffer -> view<3xi32>
+  %prefill_stage = view.load %commands[0] : view<3xi32> -> i32
+  %decode_stage = view.load %commands[1] : view<3xi32> -> i32
+  %capacity = view.load %commands[2] : view<3xi32> -> i32
+  %positive = scalar.cmpi sgt, %workload, %zero : i32
+  %fits = scalar.cmpi ule, %workload, %capacity : i32
+  %valid_workload = scalar.andi %positive, %fits : i1
+  %valid = scalar.andi %valid_packet, %valid_workload : i1
+  func.call @loomify.request.check(%valid) : (i1)
+  func.return %prefill_stage, %decode_stage : i32, i32
+}
