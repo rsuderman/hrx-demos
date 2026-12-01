@@ -316,4 +316,30 @@ for capacity in (4096, 4097, 8192, 131072):
 """,
         )
 
+# Count disagreement must clear the checked count even for a valid descriptor.
+# An omitted output accepts slot -1 only with a zero output count.
+for name, input_count, output_count, slot, admitted in (
+    ("count_mismatch", 2, 1, 0, 0),
+    ("omitted_output", 1, 0, -1, 1),
+    ("missing_selected_output", 1, 1, -1, 0),
+):
+    descriptor = [1, 0, 0, 0, slot]
+    case(
+        f"packet_{name}",
+        dict(
+            count=struct.pack("<3i", input_count, 9, 11),
+            epoch=struct.pack("<3i", 1, 1, output_count)
+            + struct.pack("<5i", *descriptor),
+        ),
+        dict(
+            checked_count=integer_bits([admitted, 0, 0]),
+            checked_epoch=[-99.0] * 3 + integer_bits([admitted, *descriptor[1:]]),
+        ),
+        """ %rows = index.constant 2 : index
+ %capacity = index.constant 1 : index
+ %origin = index.constant 12 : offset
+ kernel.launch @loomify.phi3.validate_chunk[%rows,%capacity](%rows,%capacity,%origin,%count,%epoch,%checked_count,%checked_epoch) : [index,index](index,index,offset,buffer,buffer,buffer,buffer)
+""",
+    )
+
 Path(sys.argv[1]).write_text("".join(text))

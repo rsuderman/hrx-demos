@@ -39,3 +39,25 @@ func.def public inline @llm.epoch.valid_chunk(%rows: index, %capacity: index, %o
   %valid = scalar.andi %e, %f : i1
   func.return %valid : i1
 }
+
+// Publish the admitted count to the count packet and descriptor word zero.
+// Model callers copy their remaining packet fields in their own order.
+func.def public inline @llm.epoch.write_checked_chunk_count(%rows: index, %capacity: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer) {
+  %valid = func.call @llm.epoch.valid_chunk(%rows, %capacity, %origin, %epoch) : (index, index, offset, buffer) -> (i1)
+  %zero = index.constant 0 : offset
+  %source = buffer.view %epoch[%origin] : buffer -> view<5xi32>
+  %input_count = buffer.view %count[%zero] : buffer -> view<3xi32>
+  %target_count = buffer.view %checked_count[%zero] : buffer -> view<3xi32>
+  %target = buffer.view %checked_epoch[%origin] : buffer -> view<5xi32>
+  %n = view.load %source[0] : view<5xi32> -> i32
+  %cn = view.load %input_count[0] : view<3xi32> -> i32
+  %matching = scalar.cmpi eq, %n, %cn : i32
+  %safe = scalar.andi %valid, %matching : i1
+  %zero32 = scalar.constant 0 : i32
+  %safe_n = scf.select %safe, %n, %zero32 : i32
+  view.store %safe_n, %target_count[0] : i32, view<3xi32>
+  view.store %zero32, %target_count[1] : i32, view<3xi32>
+  view.store %zero32, %target_count[2] : i32, view<3xi32>
+  view.store %safe_n, %target[0] : i32, view<5xi32>
+  func.return
+}

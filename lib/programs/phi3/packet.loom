@@ -1,27 +1,14 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-func.decl @llm.epoch.valid_chunk(%rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1)
+func.decl @llm.epoch.write_checked_chunk_count(%rows: index, %capacity: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer)
 
 kernel.def @loomify.phi3.validate_chunk(%rows: index, %capacity: index) {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%rows: index, %capacity: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer) {
-  %valid = func.call @llm.epoch.valid_chunk(%rows, %capacity, %origin, %epoch) : (index, index, offset, buffer) -> (i1)
-  %zero = index.constant 0 : offset
+  func.call @llm.epoch.write_checked_chunk_count(%rows, %capacity, %origin, %count, %epoch, %checked_count, %checked_epoch) : (index, index, offset, buffer, buffer, buffer, buffer)
   %source = buffer.view %epoch[%origin] : buffer -> view<5xi32>
-  %input_count = buffer.view %count[%zero] : buffer -> view<3xi32>
-  %target_count = buffer.view %checked_count[%zero] : buffer -> view<3xi32>
   %target = buffer.view %checked_epoch[%origin] : buffer -> view<5xi32>
-  %n = view.load %source[0] : view<5xi32> -> i32
-  %cn = view.load %input_count[0] : view<3xi32> -> i32
-  %matching = scalar.cmpi eq, %n, %cn : i32
-  %safe = scalar.andi %valid, %matching : i1
-  %zero32 = scalar.constant 0 : i32
-  %safe_n = scf.select %safe, %n, %zero32 : i32
-  view.store %safe_n, %target_count[0] : i32, view<3xi32>
-  view.store %zero32, %target_count[1] : i32, view<3xi32>
-  view.store %zero32, %target_count[2] : i32, view<3xi32>
-  view.store %safe_n, %target[0] : i32, view<5xi32>
   %one = index.constant 1 : index
   %five = index.constant 5 : index
   scf.for %i = [%one to %five step %one] {
