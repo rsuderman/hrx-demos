@@ -5,6 +5,33 @@
 #include "lib/loomify/configuration_internal.h"
 
 namespace hrx::loomify_gguf::internal {
+bool BindCanonicalFfnProjections(Producer &p,
+                                 const model::LayerDescriptor &layer,
+                                 uint64_t hidden, ConfigRows &rows,
+                                 std::initializer_list<uint32_t> formats,
+                                 const char *encoding_error) {
+  const auto width = layer.feed_forward_width;
+  const char *roles[] = {"ffn_gate", "ffn_up", "ffn_down"};
+  CanonicalProjectionFacts operands[3];
+  for (size_t i = 0; i < 3; ++i) {
+    if (formats.size()) {
+      const auto *tensor = Role(layer.tensors, roles[i]);
+      if (!tensor || std::find(formats.begin(), formats.end(),
+                               tensor->storage_type) == formats.end())
+        return Fail(p.error, encoding_error);
+    }
+    if (!p.CanonicalProjection(layer.tensors, roles[i], i == 2 ? width : hidden,
+                               i == 2 ? hidden : width, layer.index,
+                               &operands[i]))
+      return false;
+  }
+  AppendFfnRow(rows,
+               {hidden, width, operands[0].storage_tag, operands[1].storage_tag,
+                operands[2].storage_tag, operands[0].weight_bytes,
+                operands[1].weight_bytes, operands[2].weight_bytes});
+  return true;
+}
+
 bool BindFfnProjections(Producer &producer, const model::LayerDescriptor &layer,
                         uint64_t hidden,
                         std::initializer_list<uint32_t> down_formats,

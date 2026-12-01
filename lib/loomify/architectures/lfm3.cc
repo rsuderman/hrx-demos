@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/configuration_internal.h"
@@ -74,15 +75,7 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
          {"input_norm", "attention_post_norm", "ffn_norm", "ffn_post_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, l.index))
         return false;
-    CanonicalProjectionFacts g, u, d;
-    if (!p.CanonicalProjection(l.tensors, "ffn_gate", E, F, l.index, &g) ||
-        !p.CanonicalProjection(l.tensors, "ffn_up", E, F, l.index, &u) ||
-        !p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d))
-      return false;
-    if (!BuildFfnConfig(p,
-                        {E, F, g.storage_tag, u.storage_tag, d.storage_tag,
-                         g.weight_bytes, u.weight_bytes, d.weight_bytes},
-                        ffn))
+    if (!BindCanonicalFfnProjections(p, l, E, ffn))
       return false;
     if (l.kind == model::LayerKind::kShortConvolution) {
       if (l.kv_heads || l.attention_ordinal || l.attention_window ||

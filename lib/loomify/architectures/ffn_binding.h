@@ -21,6 +21,14 @@ bool BindFfnProjections(Producer &producer, const model::LayerDescriptor &layer,
                         uint64_t hidden,
                         std::initializer_list<uint32_t> down_formats,
                         std::vector<std::vector<uint64_t>> &rows);
+
+// Canonical admission for all three operands, with an optional family
+// whitelist.
+bool BindCanonicalFfnProjections(
+    Producer &, const model::LayerDescriptor &, uint64_t hidden,
+    std::vector<std::vector<uint64_t>> &rows,
+    std::initializer_list<uint32_t> formats = {},
+    const char *encoding_error = "unsupported FFN projection encoding");
 } // namespace hrx::loomify_gguf::internal
 
 #endif

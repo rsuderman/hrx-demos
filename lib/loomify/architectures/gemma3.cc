@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/configuration_internal.h"
 #include "lib/loomify/architectures/layer_values.h"
@@ -38,6 +39,8 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
   if (!QH || QH > 32 || !KH || KH > QH || QH % KH)
     return Fail(error, "unsupported Gemma3 head grouping");
   const auto Q = QH * H, KV = KH * H;
+  const std::initializer_list<uint32_t> formats{6, 8, 12, 14, 20, 21, 22, 30};
+  const char *encoding_error = "unsupported Gemma3 projection encoding";
   std::vector<std::vector<uint64_t>> ffn, attention, window;
   double localbase = 0, globalbase = m.rope.base;
   for (size_t i = 0; i < m.layers.size(); ++i) {
@@ -65,18 +68,12 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
              {"query", E, Q},
              {"key", E, KV},
              {"value", E, KV},
-             {"attention_output", Q, E},
-             {"ffn_gate", E, F},
-             {"ffn_up", E, F},
-             {"ffn_down", F, E}}) {
+             {"attention_output", Q, E}}) {
       CanonicalProjectionFacts projection;
       const auto *tensor = Role(l.tensors, std::get<0>(shape));
-      if (!tensor ||
-          (tensor->storage_type != 6 && tensor->storage_type != 8 &&
-           tensor->storage_type != 12 && tensor->storage_type != 14 &&
-           tensor->storage_type != 20 && tensor->storage_type != 21 &&
-           tensor->storage_type != 22 && tensor->storage_type != 30))
-        return Fail(error, "unsupported Gemma3 projection encoding");
+      if (!tensor || std::find(formats.begin(), formats.end(),
+                               tensor->storage_type) == formats.end())
+        return Fail(error, encoding_error);
       if (!p.CanonicalProjection(l.tensors, std::get<0>(shape),
                                  std::get<1>(shape), std::get<2>(shape),
                                  l.index, &projection))
@@ -85,9 +82,6 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
     const auto &q = *Role(l.tensors, "query"), &k = *Role(l.tensors, "key"),
                &v = *Role(l.tensors, "value"),
                &o = *Role(l.tensors, "attention_output");
-    const auto &g = *Role(l.tensors, "ffn_gate"),
-               &u = *Role(l.tensors, "ffn_up"),
-               &d = *Role(l.tensors, "ffn_down");
     const AttentionValues attention_values{E,
                                            Q,
                                            KV,
@@ -103,15 +97,7 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
                                            o.byte_size};
     if (!BuildAttentionConfig(p, attention_values, attention))
       return false;
-    const FfnValues ffn_values{E,
-                               F,
-                               g.storage_type,
-                               u.storage_type,
-                               d.storage_type,
-                               g.byte_size,
-                               u.byte_size,
-                               d.byte_size};
-    if (!BuildFfnConfig(p, ffn_values, ffn))
+    if (!BindCanonicalFfnProjections(p, l, E, ffn, formats, encoding_error))
       return false;
     window.push_back({l.attention_window, l.attention_window ? 1u : 0u});
   }

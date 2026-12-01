@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/architectures/lfm2.h"
@@ -88,15 +89,7 @@ bool EmitLfm2Backbone(const model::ModelDescriptor &m, const std::string &asset,
         if (Role(l.tensors, role))
           return Fail(error, "unexpected dense LFM2MoE role");
     } else {
-      CanonicalProjectionFacts g, u, d;
-      if (!p.CanonicalProjection(l.tensors, "ffn_gate", E, F, l.index, &g) ||
-          !p.CanonicalProjection(l.tensors, "ffn_up", E, F, l.index, &u) ||
-          !p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d))
-        return false;
-      if (!BuildFfnConfig(p,
-                          {E, F, g.storage_tag, u.storage_tag, d.storage_tag,
-                           g.weight_bytes, u.weight_bytes, d.weight_bytes},
-                          ffn))
+      if (!BindCanonicalFfnProjections(p, l, E, ffn))
         return false;
       experts.push_back(std::vector<uint64_t>(6, 0));
       for (const char *role : {"expert_router", "expert_correction_bias",
