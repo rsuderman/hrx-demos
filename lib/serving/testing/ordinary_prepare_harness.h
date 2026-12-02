@@ -21,7 +21,6 @@ struct OrdinaryPreparationCase {
   const char *terminal_marker;
   int64_t recurrent_state_bytes = 0;
   const char *decode_root = nullptr;
-  bool specialized_shapes = false;
 };
 using Capacity = std::array<int64_t, 2>;
 

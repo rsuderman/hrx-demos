@@ -23,7 +23,7 @@ def main():
     base = 768 + 4 * max(T, 129)
     out = h.Emit()
     out.add(
-        f"config.def @decode_fixture.capacity = {T} : index\nconfig.def @decode_fixture.cache_base = {base} : offset"
+        f"config.def @decode_fixture.capacity = {T} : index\nconfig.def @loomify.serving.token_capacity = {T} : index\nconfig.def @decode_fixture.cache_base = {base} : offset"
     )
     root = "generated.decode_fixture_epoch"
     decode = "generated.decode_fixture_decode_epoch"

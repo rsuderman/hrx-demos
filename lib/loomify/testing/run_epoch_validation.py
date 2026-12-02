@@ -117,7 +117,7 @@ def gemma_window_witness(module, windows):
     text = module.read_text()
     roots = dict(
         re.findall(
-            r"^command.def[^\n]*@(generated\.gemma3_(?:decode_)?epoch)\([^\n]*\{\n(.*?)^}",
+            r"^command.def[^\n]*@(generated\.gemma3_(?:(?:decode_)?epoch|t[0-9]+_epoch))\([^\n]*\{\n(.*?)^}",
             text,
             re.M | re.S,
         )
@@ -142,34 +142,50 @@ def gemma_window_witness(module, windows):
     assert windows and windows[0] > 0 and 0 in windows
     last = len(windows) - 1
     fallback = windows[last]
-    arms = {
-        int(i): int(value)
-        for i, value in re.findall(r"%c(\d+)_0 = index.constant (\d+) : index", body)
+    constants = {
+        name: int(value)
+        for name, value in re.findall(r"(%[\w$]+) = index.constant (\d+) : index", body)
     }
-    assert arms, "missing per-layer Gemma window selections"
-    first = min(arms)
+    selections = {
+        int(layer): (int(result), selected, previous)
+        for result, layer, selected, previous in re.findall(
+            r"%v(\d+)_0 = scf.select %is(\d+), (%[\w$]+), (%[\w$]+) : index", body
+        )
+    }
+    assert selections, "missing per-layer Gemma window selections"
+    first = min(selections)
     assert 0 <= first < last
     assert all(value == fallback for value in windows[:first]), windows[:first]
-    assert arms == {i: windows[i] for i in range(first, last)}, arms
-    assert f"%v{first}_0 = index.constant {fallback} : index" in body
+    assert set(selections) == set(range(first, last)), selections
+    assert constants.get(f"%v{first}_0") == fallback
     for i in range(first, last):
-        assert f"%l{i} = index.constant {i} : index" in body
+        assert constants.get(f"%l{i}") == i
         assert f"%is{i} = index.cmp eq, %layer, %l{i} : index" in body
-        assert f"%v{i + 1}_0 = scf.select %is{i}, %c{i}_0, %v{i}_0 : index" in body, (
+        result, selected, previous = selections[i]
+        assert result == i + 1 and previous == f"%v{i}_0", (
             i,
             "disconnected layer window selection",
         )
+        # Native CSE may share each equal window constant across many arms.
+        assert constants.get(selected) == windows[i], (i, selected)
     # Check the complete actual window consumer, including the global fallback,
     # bounded local retention and the causal loop's exclusive upper bound.
-    assert f"%windowed = index.cmp ne, %v{last}_0, %c0 : index" in body
+    windowed = re.search(
+        rf"%windowed = index.cmp ne, %v{last}_0, (%[\w$]+) : index", body
+    )
+    assert windowed and constants.get(windowed[1]) == 0
     assert (
         f"%requested = scf.select %windowed, %v{last}_0, %context_count : index" in body
     )
     assert "%shorter = index.cmp ult, %requested, %context_count : index" in body
     assert "%retained = scf.select %shorter, %requested, %context_count : index" in body
     assert "%key_begin = index.sub %context_count, %retained : index" in body
-    assert re.search(
-        r"scf.for %token(?:\$\d+)? = \[%key_begin to %context_count step %c1\]", body
+    traversal = re.search(
+        r"scf.for %token(?:\$\d+)? = \[%key_begin to %context_count step (%[\w$]+)\]",
+        body,
+    )
+    assert (
+        traversal and constants.get(traversal[1]) == 1
     ), "window retention does not feed actual attention traversal"
     return {
         "module_sha256": h.digest(module.read_bytes()),
@@ -209,7 +225,27 @@ def main():
     parser.add_argument(
         "--ordinary-shapes",
         action="store_true",
-        help="exercise finite Qwen3 shape roots with retained maxT storage",
+        help="exercise shared ordinary shape roots with retained maxT storage",
+    )
+    parser.add_argument(
+        "--ordinary-offsets-only",
+        action="store_true",
+        help="bounded retained-backing B2/N3 bucket witness without repeating the shape sequence",
+    )
+    parser.add_argument(
+        "--ordinary-shapes-reference",
+        action="store_true",
+        help="run the shared shape sequence through original prefill/decode roots",
+    )
+    parser.add_argument(
+        "--benchmark-tool",
+        type=Path,
+        help="optional pinned loom-benchmark for qualified short-row comparisons",
+    )
+    parser.add_argument(
+        "--benchmark-linker",
+        type=Path,
+        help="matching loom-link for benchmark fixture composition",
     )
     parser.add_argument(
         "--source-module",
@@ -234,6 +270,14 @@ def main():
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
+    assert bool(args.benchmark_tool) == bool(args.benchmark_linker)
+    assert not args.benchmark_tool or (
+        args.ordinary_shapes and not args.ordinary_shapes_reference
+    )
+    assert not args.ordinary_offsets_only or (
+        args.ordinary_shapes and not args.ordinary_shapes_reference
+    )
+    assert not args.ordinary_shapes_reference or args.ordinary_shapes
     assert not args.phi_preflight or args.phi_late_history
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert sys.byteorder == "little"
@@ -281,8 +325,9 @@ def validate(args):
     assert not args.phi_late_history or (family == "phi3" and context >= 4097)
     tokens_capacity = layout["tokens"]
     if args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
-        assert qwen if args.specialized_qwen else family == "qwen3"
-        assert tokens_capacity == 128 and context == 512
+        assert qwen if args.specialized_qwen else family in ("qwen3", "llama", "gemma3")
+        assert tokens_capacity == 128
+        assert context == (local_window + 64 if gemma else 512)
         assert not args.decode_root or args.decode_root == layout["decode_root"]
     else:
         assert tokens_capacity in ((8, 17) if gemma4 else (8,))
@@ -302,7 +347,7 @@ def validate(args):
         )
         assert not args.decode_root or args.decode_root == layout["decode_root"]
     hidden = layout["hidden"]
-    assert not args.ordinary_shapes or (family == "qwen3" and args.decode_root)
+    assert not args.ordinary_shapes or (not qwen and args.decode_root)
     facts = {
         key: int(value)
         for key, value in re.findall(
@@ -603,9 +648,9 @@ def validate(args):
         # Independently reflect every selected public root before reusing a bank.
         # A different layout must be handled explicitly, never fed normal-root bytes.
         other_roots = [("decode", args.decode_root)] if args.decode_root else []
-        if args.ordinary_shapes:
+        if args.ordinary_shapes and not args.ordinary_shapes_reference:
             other_roots += [
-                (f"shape-{bucket}", f"generated.qwen3_t{bucket}_epoch")
+                (f"shape-{bucket}", f"generated.{family}_t{bucket}_epoch")
                 for bucket in (2, 4, 8, 16, 32, 64, 128, 256)
                 if bucket < tokens_capacity
             ]
@@ -677,12 +722,16 @@ def validate(args):
                 else root
             )
             execution_rows = 1 if case_root != root else tokens_capacity
-            if args.ordinary_shapes and case_root == root and begin == 0:
+            if (
+                args.ordinary_shapes
+                and not args.ordinary_shapes_reference
+                and case_root == root
+            ):
                 bucket = 2
-                while bucket < len(tokens):
+                while bucket < begin + len(tokens):
                     bucket *= 2
                 if bucket < tokens_capacity:
-                    case_root = f"generated.qwen3_t{bucket}_epoch"
+                    case_root = f"generated.{family}_t{bucket}_epoch"
                     execution_rows = bucket
             specialized = execution_rows < tokens_capacity
             if specialized:
@@ -931,11 +980,107 @@ def validate(args):
                 comparison["written_kv_sha256"] = observations[name][2]
             record["comparisons"].append(comparison)
             publish()
+            if (
+                args.benchmark_tool
+                and form == "loombc"
+                and name in ("small_shape_3", "small_shape_9", "small_shape_33")
+            ):
+                # The correctness invocation above has completed. Both timing
+                # arms read identical initial state; the complete authored epoch,
+                # including packing and publication, is the measured operation.
+                reference = (
+                    fixture.replace("@actual_epoch", "@reference_epoch")
+                    .replace("@noop", "@reference_noop")
+                    .replace("@" + case_root, "@" + root)
+                )
+                benchmark_source = case / "benchmark.loom"
+                benchmark_source.write_text(
+                    fixture
+                    + reference
+                    + "\ncheck.benchmark<@reference_epoch> @baseline\ncheck.benchmark<@reference_epoch> @control\ncheck.benchmark<@actual_epoch> @candidate\n"
+                )
+                merged = case / "benchmark.loombc"
+                link_command = [
+                    str(args.benchmark_linker),
+                    str(benchmark_source),
+                    str(module),
+                    "--mode=merge",
+                    "--to=bc",
+                    "--output=" + str(merged),
+                ]
+                with (case / "benchmark-link.log").open("w") as log:
+                    subprocess.run(
+                        link_command,
+                        env=env,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        check=True,
+                        pass_fds=(fd,),
+                    )
+                command = [
+                    str(args.benchmark_tool),
+                    str(merged),
+                    "--device=amdgpu",
+                    "--interleave=ABABA",
+                    "--repetitions=3",
+                    "--iterations=10",
+                    "--warmup-iterations=3",
+                    "--min-time-ms=300",
+                    "--warmup-time-ms=200",
+                    "--stable-p90-to-p50-ppm=0",
+                    "--batch-size=1",
+                    "--input-ring-count=1",
+                    "--profile-final-batch=false",
+                ]
+                for label, pair in (
+                    ("calibration", "@baseline,@control"),
+                    ("benchmark", "@baseline,@candidate"),
+                ):
+                    invocation = command + [
+                        "--compare=" + pair,
+                        "--output=" + str(case / (label + ".json")),
+                    ]
+                    with (case / (label + ".log")).open("w") as log:
+                        subprocess.run(
+                            invocation,
+                            env=env,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            check=True,
+                            pass_fds=(fd,),
+                            timeout=args.execution_timeout,
+                        )
+                comparison["benchmark"] = {
+                    "command": invocation,
+                    "calibration": str(case / "calibration.json"),
+                    "result": str(case / "benchmark.json"),
+                }
+                publish()
             for path in captures.glob("*.npy"):
                 path.unlink()
             for path in case.glob("arg*.npy"):
                 path.unlink()
             return proof, actual[4]
+
+        if args.ordinary_offsets_only:
+            canonical, _ = run(
+                "offset_reference", 0, 0, 11, [100, 101, 102], initial_state
+            )
+            offset, _ = run("offset_bucket", 2, 7, 11, [100, 101, 102], initial_state)
+            assert canonical == offset, (form, "B2/N3 bucket8 vs B0/N3 bucket4")
+            record.setdefault("offset_validation", []).append(
+                {
+                    "form": form,
+                    "input_begin": 2,
+                    "live_rows": 3,
+                    "workload": 5,
+                    "execution_rows": 8,
+                    "capacity": tokens_capacity,
+                    "passed": True,
+                }
+            )
+            os.close(fd)
+            continue
 
         if args.phi_late_history:
             # Defined zero keys plus distinct finite early/far V bands. Every
@@ -1070,7 +1215,7 @@ def validate(args):
                     "small_tail_after_partial", 0, 7, 147, [300, 301, 302], state
                 )
                 next_position = 150
-                for live in (2, 5, 9):
+                for live in (2, 3, 5, 9, 33):
                     run(
                         f"small_shape_{live}",
                         0,

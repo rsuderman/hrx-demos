@@ -247,7 +247,7 @@ public:
         marker);
     EXPECT_EQ(observed.effective_prefill, t);
     size_t stage_count = 2;
-    if (case_.specialized_shapes)
+    if (case_.decode_root)
       for (int64_t bucket = 2; bucket < t; bucket *= 2)
         ++stage_count;
     EXPECT_EQ(observed.shared, stage_count);
@@ -260,10 +260,10 @@ public:
     EXPECT_NE(observed.stages[0].id, observed.stages[1].id);
     std::vector<int32_t> expected_commands{observed.stages[0].id,
                                            observed.stages[1].id, int32_t(t)};
-    if (case_.specialized_shapes) {
+    {
       size_t next_stage = 2;
       for (int64_t bucket = 2; bucket < 512; bucket *= 2) {
-        if (bucket < t) {
+        if (case_.decode_root && bucket < t) {
           const auto &stage = observed.stages[next_stage++];
           EXPECT_EQ(stage.root, std::string("generated.") + case_.name + "_t" +
                                     std::to_string(bucket) + "_epoch");
@@ -329,7 +329,7 @@ void CheckPreparationRecords(const OrdinaryPreparationCase &test_case,
             bytecode ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT);
         ASSERT_TRUE(reloaded);
         PreparationRequest request;
-        if (test_case.specialized_shapes)
+        if (test_case.decode_root)
           request.stage_id_stride = 17;
         request.prefill = capacity[0];
         request.context = capacity[1];

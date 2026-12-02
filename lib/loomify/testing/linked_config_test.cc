@@ -7,6 +7,8 @@
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/configuration_fixture.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
+#include "lib/loomify/testing/gemma3_fixture.h"
+#include "lib/loomify/testing/publication_fixture.h"
 #include "loomc/artifact.h"
 #include "loomc/compile.h"
 #include "loomc/context.h"
@@ -466,8 +468,10 @@ protected:
                 const auto name = loom_string_table_get(
                     &view.module->strings,
                     view.module->symbols.entries[symbol].name_id);
-                if (std::string(name.data, name.size) ==
-                    "llm.embedding.ordinary_f32_kernel") {
+                if (std::set<std::string>{"llm.embedding.ordinary_f32_kernel",
+                                          "llm.token_embedding_epoch_f32",
+                                          "gemma3_token_embedding_epoch_q8_f32"}
+                        .count(std::string(name.data, name.size))) {
                   const auto workloads = loom_kernel_launch_workloads(op);
                   ASSERT_EQ(workloads.count, 1u);
                   const auto *value = loom_value_def_op(
@@ -944,6 +948,97 @@ TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
             name);
   }
 }
+TEST_P(LinkedConfigTest, EveryOrdinaryBucketResolvesItsExecutionOwner) {
+  struct Family {
+    const char *name, *owner;
+  };
+  for (const auto &family :
+       std::vector<Family>{{"inkling2_loop", "inkling2_loop"},
+                           {"smollm3", "smollm3"},
+                           {"gemma4", "gemma4"},
+                           {"gpt-oss", "gpt-oss"},
+                           {"minicpm3", "minicpm3"},
+                           {"qwen2vl", "qwen2"},
+                           {"qwen3vl", "qwen3"},
+                           {"muse-glimmer", "muse-glimmer"},
+                           {"flint", "flint"},
+                           {"mellum", "mellum"},
+                           {"laguna", "laguna"},
+                           {"phi3", "phi3"},
+                           {"lfm2", "lfm2"},
+                           {"lfm2moe", "lfm2"},
+                           {"spark2_5", "spark2_5"},
+                           {"lfm3", "lfm3"},
+                           {"qwen2", "qwen2"},
+                           {"mistral3", "mistral3"},
+                           {"qwen3", "qwen3"},
+                           {"qwen3moe", "qwen3"},
+                           {"llama", "llama"},
+                           {"gemma3", "gemma3"}}) {
+    SCOPED_TRACE(family.name);
+    const auto *assembly = SelectArchitecture(family.name);
+    ASSERT_NE(assembly, nullptr);
+    ASSERT_EQ(assembly->roots.size(), 10u);
+    const auto path =
+        Fragment((std::string("lib/architectures/") + family.name).c_str(),
+                 "implementation");
+    loomc_module_t *raw = nullptr;
+    loomc_result_t *diagnostics = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(
+        context.get(), workspace.get(), loomc_make_cstring_view(path.c_str()),
+        nullptr, loomc_allocator_system(), &raw, &diagnostics)));
+    Owner<loomc_result_t, loomc_result_release> parsed(diagnostics,
+                                                       loomc_result_release);
+    ASSERT_TRUE(diagnostics && loomc_result_succeeded(diagnostics))
+        << Diagnostics(diagnostics);
+    Module module(raw, loomc_module_release);
+    loomc_module_interop_view_t view{};
+    loomc_result_t *converted = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_get_interop_view(
+        module.get(), loomc_allocator_system(), &view, &converted)));
+    Owner<loomc_result_t, loomc_result_release> inspected(converted,
+                                                          loomc_result_release);
+    ASSERT_TRUE(converted && loomc_result_succeeded(converted))
+        << Diagnostics(converted);
+    std::map<std::string, const loom_op_t *> definitions;
+    for (size_t i = 0; i < view.module->symbols.count; ++i) {
+      const auto &symbol = view.module->symbols.entries[i];
+      const auto name =
+          loom_string_table_get(&view.module->strings, symbol.name_id);
+      if (symbol.defining_op)
+        definitions.emplace(std::string(name.data, name.size),
+                            symbol.defining_op);
+    }
+    const auto owner = std::string("loomify.") + family.owner + ".execute";
+    ASSERT_TRUE(definitions.count(owner)) << owner;
+    ASSERT_TRUE(loom_command_def_isa(definitions.at(owner)));
+    EXPECT_EQ(loom_command_def_specialization_count(definitions.at(owner)), 1);
+    for (size_t i = 2, rows = 2; i < assembly->roots.size(); ++i, rows *= 2) {
+      const auto root_name = std::string("generated.") + family.name + "_t" +
+                             std::to_string(rows) + "_epoch";
+      EXPECT_EQ(assembly->roots[i], root_name);
+      ASSERT_TRUE(definitions.count(root_name)) << root_name;
+      const auto *root = definitions.at(root_name);
+      ASSERT_TRUE(loom_command_def_isa(root));
+      size_t calls = 0;
+      const auto *body = loom_command_def_body(root);
+      for (size_t b = 0; b < body->block_count; ++b)
+        for (const auto *op = body->blocks[b]->first_op; op; op = op->next_op)
+          if (loom_command_launch_isa(op)) {
+            const auto callee = loom_command_launch_callee(op).symbol_id;
+            const auto name = loom_string_table_get(
+                &view.module->strings,
+                view.module->symbols.entries[callee].name_id);
+            EXPECT_EQ(std::string(name.data, name.size), owner);
+            EXPECT_EQ(loom_command_launch_specializations(op).count, 1u);
+            EXPECT_EQ(loom_command_launch_bindings(op).count, 7u);
+            ++calls;
+          }
+      EXPECT_EQ(calls, 1u);
+    }
+  }
+}
+
 TEST_P(LinkedConfigTest, OrdinarySingletonSelectsOneRowProjectionRequests) {
   for (const bool q1 : {false, true}) {
     auto descriptor = hrx::loomify_gguf::testing::Qwen3ModelFacts();
@@ -999,7 +1094,7 @@ TEST_P(LinkedConfigTest, OrdinarySingletonSelectsOneRowProjectionRequests) {
 TEST_P(LinkedConfigTest, OrdinaryShapesSelectActualExecutionRowsAndPolicy) {
   struct Shape {
     uint32_t capacity, bucket, rows;
-    bool eligible = true;
+    bool full_profile = true;
   };
   for (const auto &shape : std::vector<Shape>{{1, 256, 1},
                                               {17, 32, 17},
@@ -1011,13 +1106,13 @@ TEST_P(LinkedConfigTest, OrdinaryShapesSelectActualExecutionRowsAndPolicy) {
                                               {128, 128, 128},
                                               {129, 256, 129},
                                               {512, 256, 256},
-                                              {128, 2, 128, false}}) {
+                                              {128, 2, 2, false}}) {
     SCOPED_TRACE(::testing::Message() << shape.capacity << "/" << shape.bucket);
     ConfigurationFacts facts;
     std::string error;
     ASSERT_TRUE(DeriveConfiguration(
-        shape.eligible ? hrx::loomify_gguf::testing::Qwen3ShapeModelFacts()
-                       : hrx::loomify_gguf::testing::Qwen3ModelFacts(),
+        shape.full_profile ? hrx::loomify_gguf::testing::Qwen3ShapeModelFacts()
+                           : hrx::loomify_gguf::testing::Qwen3ModelFacts(2560),
         "fixture", {shape.capacity, 1024}, &facts, &error))
         << error;
     facts.source +=
@@ -1043,6 +1138,40 @@ TEST_P(LinkedConfigTest, OrdinaryShapesSelectActualExecutionRowsAndPolicy) {
                 std::to_string(shape.capacity) + "-" +
                 std::to_string(shape.bucket),
             false, {}, root);
+  }
+}
+
+TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
+  for (const auto &descriptor :
+       {hrx::loomify_gguf::testing::LlamaModelFacts(),
+        hrx::loomify_gguf::testing::gemma3::ModelFacts()}) {
+    for (uint32_t rows : {2u, 4u, 16u, 64u}) {
+      SCOPED_TRACE(descriptor.family);
+      SCOPED_TRACE(rows);
+      ConfigurationFacts facts;
+      std::string error;
+      ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {128, 1024},
+                                      &facts, &error))
+          << error;
+      facts.source += hrx::loomify_gguf::testing::StopFacts({});
+      const auto root = "generated." + descriptor.family + "_t" +
+                        std::to_string(rows) + "_epoch";
+      const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+      ASSERT_NE(platform, nullptr);
+      std::vector<std::string> products{
+          Fragment(("lib/architectures/" + descriptor.family).c_str(),
+                   "implementation"),
+          Product(platform->targets)};
+      for (const auto *provider : platform->products)
+        products.push_back(Product(provider));
+      loomc_module_t *raw = nullptr;
+      ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
+                                         facts.source, products, {root.c_str()},
+                                         true, &raw, &error))
+          << error;
+      Module module(raw, loomc_module_release);
+      CheckExecutionRows(module.get(), rows);
+    }
   }
 }
 

@@ -5,36 +5,6 @@
 #include "lib/loomify/assembly_registry.h"
 
 namespace hrx::loomify_gguf::internal {
-namespace {
-// Initial bounded consumer class. This admits numerical facts, never a model
-// name or file identity. Other Qwen3 products retain their original row route.
-bool ShapeExecutionProfile(const model::ModelDescriptor &m) {
-  if (m.embedding_width != 1024 || m.vocabulary_size != 151936 ||
-      m.layers.size() != 28 || m.key_head_width != 128 ||
-      (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear") ||
-      m.rope.scaling_factor != 1 || !m.output_tied_to_embedding ||
-      Role(m.globals, "token_embedding")->storage_type != 14 ||
-      Role(m.globals, "output")->storage_type != 14)
-    return false;
-  constexpr uint32_t value_and_down[] = {14, 14, 14, 12, 12, 14, 12, 12, 14, 12,
-                                         12, 14, 12, 12, 14, 12, 12, 14, 12, 12,
-                                         14, 12, 12, 14, 14, 14, 14, 14};
-  for (size_t i = 0; i < m.layers.size(); ++i) {
-    const auto &layer = m.layers[i];
-    if (layer.query_heads != 16 || layer.kv_heads != 8 ||
-        layer.feed_forward_width != 3072)
-      return false;
-    for (const char *role :
-         {"query", "key", "attention_output", "ffn_gate", "ffn_up"})
-      if (Role(layer.tensors, role)->storage_type != 12)
-        return false;
-    for (const char *role : {"value", "ffn_down"})
-      if (Role(layer.tensors, role)->storage_type != value_and_down[i])
-        return false;
-  }
-  return true;
-}
-} // namespace
 bool EmitQwen3Ordinary(const model::ModelDescriptor &m,
                        const std::string &asset, const ConfigurationSettings &s,
                        ConfigurationFacts *out, std::string *error,
@@ -106,10 +76,6 @@ bool EmitQwen3Ordinary(const model::ModelDescriptor &m,
 bool EmitQwen3(const model::ModelDescriptor &m, const std::string &asset,
                const ConfigurationSettings &s, ConfigurationFacts *out,
                std::string *error) {
-  if (!EmitQwen3Ordinary(m, asset, s, out, error, "qwen3"))
-    return false;
-  out->source += std::string("config.def @qwen3.model.specialized_shapes = ") +
-                 (ShapeExecutionProfile(m) ? "1" : "0") + " : index\n";
-  return true;
+  return EmitQwen3Ordinary(m, asset, s, out, error, "qwen3");
 }
 } // namespace hrx::loomify_gguf::internal

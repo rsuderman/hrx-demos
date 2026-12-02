@@ -651,7 +651,7 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
     ASSERT_NE(selected, nullptr);
     EXPECT_EQ(selected, SelectArchitecture(expected.family));
     const bool qwen = std::string(expected.family) == "qwen35";
-    const bool shapes = std::string(expected.family) == "qwen3";
+    const bool shapes = !qwen;
     ASSERT_EQ(selected->roots.size(), shapes ? 10u : 2u);
     EXPECT_STREQ(selected->roots[0], expected.root);
     const auto decode =
@@ -661,7 +661,8 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
     EXPECT_STREQ(selected->roots[1], selected->decode_root);
     if (shapes)
       for (size_t i = 2, rows = 2; i < selected->roots.size(); ++i, rows *= 2) {
-        const auto root = "generated.qwen3_t" + std::to_string(rows) + "_epoch";
+        const auto root = std::string("generated.") + expected.family + "_t" +
+                          std::to_string(rows) + "_epoch";
         EXPECT_STREQ(selected->roots[i], root.c_str());
       }
     EXPECT_EQ(selected->context_capacity_limit, expected.limit);
@@ -1404,22 +1405,21 @@ TEST(ConfigurationFactsTest, LlamaQ8FactsKeepActualRootBindingAndCapacities) {
   }
 }
 
-TEST(ConfigurationFactsTest, ShapeExecutionPreservesUnqualifiedQwen3Routes) {
-  const auto check = [](const model::ModelDescriptor &descriptor, int enabled) {
+TEST(ConfigurationFactsTest, ShapeExecutionHasNoCheckpointConfiguration) {
+  const auto check = [](const model::ModelDescriptor &descriptor) {
     ConfigurationFacts facts;
     std::string error;
     ASSERT_TRUE(
         DeriveConfiguration(descriptor, "fixture", {128, 512}, &facts, &error))
         << error;
-    EXPECT_EQ(Scalars(facts.source).at("qwen3.model.specialized_shapes").first,
-              std::to_string(enabled));
+    EXPECT_EQ(facts.source.find("specialized_shapes"), std::string::npos);
   };
   auto admitted = testing::Qwen3ShapeModelFacts();
   admitted.name = "independent checkpoint with the same numerical products";
-  check(admitted, 1);
+  check(admitted);
   auto fewer_layers = admitted;
   fewer_layers.layers.pop_back();
-  check(fewer_layers, 0);
+  check(fewer_layers);
   auto other_policy = admitted;
   for (auto &binding : other_policy.layers[0].tensors)
     if (binding.role == "value") {
@@ -1428,10 +1428,10 @@ TEST(ConfigurationFactsTest, ShapeExecutionPreservesUnqualifiedQwen3Routes) {
           12, binding.tensor.normalized_extents[0],
           binding.tensor.normalized_extents[1], &binding.tensor.byte_size));
     }
-  check(other_policy, 0);
+  check(other_policy);
   auto none_rope = admitted;
   none_rope.rope.scaling_kind = "none";
-  check(none_rope, 1);
+  check(none_rope);
   ConfigurationFacts linear_facts, none_facts;
   std::string error;
   ASSERT_TRUE(DeriveConfiguration(admitted, "fixture", {128, 512},
@@ -1446,8 +1446,8 @@ TEST(ConfigurationFactsTest, ShapeExecutionPreservesUnqualifiedQwen3Routes) {
   other_rope.rope.yarn_low = 1;
   other_rope.rope.yarn_high = 31;
   other_rope.rope.yarn_amplitude = 1.1f;
-  check(other_rope, 0);
-  check(testing::Qwen3ModelFacts(), 0);
+  check(other_rope);
+  check(testing::Qwen3ModelFacts());
 }
 
 } // namespace

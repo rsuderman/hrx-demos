@@ -172,7 +172,7 @@ struct Arguments {
     return Buffer(types, data.data(), data.size() * sizeof(T), write);
   }
 };
-enum class Family { kLlama, kQwen, kGemma, kQwen3, kQwen3Fallback };
+enum class Family { kLlama, kQwen, kGemma, kQwen3 };
 struct Product {
   const char *name;
   const char *variable;
@@ -234,10 +234,6 @@ protected:
         GetParam().family == Family::kLlama   ? std::vector<int32_t>{91, 92, 93}
         : GetParam().family == Family::kGemma ? std::vector<int32_t>{1, 106}
                                               : std::vector<int32_t>{});
-    if (GetParam().family == Family::kQwen3 ||
-        GetParam().family == Family::kQwen3Fallback)
-      facts += std::string("config.def @qwen3.model.specialized_shapes = ") +
-               (GetParam().family == Family::kQwen3 ? "1" : "0") + " : index\n";
     const auto provider =
         std::filesystem::absolute("lib/serving/request_check.loom").string();
     std::string error;
@@ -454,7 +450,7 @@ protected:
   }
   iree_status_t Issue(std::array<int32_t, 10> controls, int32_t capacity = 8) {
     std::vector<int32_t> state{101, 102, capacity};
-    if (GetParam().family == Family::kQwen3)
+    if (GetParam().family != Family::kQwen)
       for (int32_t bucket = 2, id = 203; bucket < 512; bucket *= 2, id += 17)
         state.push_back(bucket < capacity ? id : 101);
     const auto original_state = state;
@@ -475,7 +471,8 @@ protected:
     return status;
   }
   iree_status_t Step() {
-    std::vector<int32_t> state{101, 102, 8};
+    std::vector<int32_t> state{101, 102, 8,   203, 220, 101,
+                               101, 101, 101, 101, 101};
     Arguments args;
     if (!args.Buffer(types_, state))
       return iree_make_status(IREE_STATUS_INTERNAL);
@@ -581,9 +578,9 @@ TEST_P(EpochControlTest, ActualRequireEnforcesOrdinaryHostContract) {
     runner_.Reset(true, true);
     ASSERT_TRUE(Ok(Issue(active)));
     EXPECT_EQ(runner_.executes, 1);
-    EXPECT_EQ(runner_.stage,
-              GetParam().family == Family::kQwen3 && workload == 3 ? 220
-                                                                   : stage);
+    EXPECT_EQ(runner_.stage, GetParam().family != Family::kQwen && workload == 3
+                                 ? 220
+                                 : stage);
     EXPECT_EQ(runner_.feedbacks, 1);
   }
   runner_.Reset(true, false);
@@ -612,24 +609,18 @@ TEST_P(EpochControlTest, ActualRequireEnforcesOrdinaryHostContract) {
   }
   runner_.Reset();
   Reject(Step());
-  if (GetParam().family == Family::kQwen3) {
+  if (GetParam().family != Family::kQwen) {
     // Independent expected IDs: the recording runner need not return ordinals.
     struct ShapeCase {
       int32_t capacity, live, stage;
     };
-    for (const auto &shape : std::vector<ShapeCase>{{1, 1, 102},
-                                                    {17, 9, 254},
-                                                    {17, 17, 101},
-                                                    {128, 2, 203},
-                                                    {128, 3, 220},
-                                                    {128, 5, 237},
-                                                    {128, 9, 254},
-                                                    {128, 17, 271},
-                                                    {128, 65, 101},
-                                                    {129, 65, 305},
-                                                    {129, 129, 101},
-                                                    {512, 129, 322},
-                                                    {512, 512, 101}}) {
+    for (const auto &shape : std::vector<ShapeCase>{
+             {1, 1, 102},    {2, 2, 101},     {3, 2, 203},     {3, 3, 101},
+             {17, 9, 254},   {64, 33, 101},   {96, 64, 288},   {96, 65, 101},
+             {96, 96, 101},  {256, 129, 101}, {17, 17, 101},   {128, 2, 203},
+             {128, 3, 220},  {128, 5, 237},   {128, 9, 254},   {128, 17, 271},
+             {128, 65, 101}, {129, 65, 305},  {129, 129, 101}, {512, 129, 322},
+             {512, 512, 101}}) {
       SCOPED_TRACE(::testing::Message() << shape.capacity << "/" << shape.live);
       auto active = issue;
       active[0] = shape.live;
@@ -659,11 +650,8 @@ INSTANTIATE_TEST_SUITE_P(
         Product{"GemmaBytecode", "LOOMIFY_EPOCH_HOST_GEMMA_BC", Family::kGemma},
         Product{"Qwen3Source", "LOOMIFY_EPOCH_HOST_QWEN3_SOURCE",
                 Family::kQwen3},
-        Product{"Qwen3Bytecode", "LOOMIFY_EPOCH_HOST_QWEN3_BC", Family::kQwen3},
-        Product{"Qwen3FallbackSource", "LOOMIFY_EPOCH_HOST_QWEN3_SOURCE",
-                Family::kQwen3Fallback},
-        Product{"Qwen3FallbackBytecode", "LOOMIFY_EPOCH_HOST_QWEN3_BC",
-                Family::kQwen3Fallback}),
+        Product{"Qwen3Bytecode", "LOOMIFY_EPOCH_HOST_QWEN3_BC",
+                Family::kQwen3}),
     [](const ::testing::TestParamInfo<Product> &info) {
       return info.param.name;
     });

@@ -17,8 +17,7 @@ const OrdinaryPreparationCase kCase{
     "generated.qwen3_epoch",
     "<|im_end|>",
     0,
-    "generated.qwen3_decode_epoch",
-    true};
+    "generated.qwen3_decode_epoch"};
 
 TEST(Qwen3PreparationTest, SingletonStagesSelectOneRowExecution) {
   CheckReturnedCommandStages(kCase);
@@ -42,12 +41,17 @@ TEST(Qwen3PreparationTest, MissingLiveConfigCannotLink) {
   CheckMissingPreparationConfig(kCase);
 }
 
-TEST(Qwen3PreparationTest, UnqualifiedGeometryRetainsOriginalCommandsAndState) {
+TEST(Qwen3PreparationTest, DifferentGeometryUsesSharedBuckets) {
   auto fallback = kCase;
   fallback.model = +[]() { return Qwen3ModelFacts(); };
   fallback.layers = 2;
-  fallback.specialized_shapes = false;
-  CheckPreparationRecords(fallback, {{8, 64}, {17, 128}, {128, 512}});
+  CheckPreparationRecords(fallback, {{1, 64},
+                                     {2, 64},
+                                     {3, 64},
+                                     {64, 128},
+                                     {96, 128},
+                                     {256, 512},
+                                     {512, 512}});
 }
 } // namespace
 } // namespace hrx::loomify_gguf::testing

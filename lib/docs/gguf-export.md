@@ -138,11 +138,15 @@ context C between T and131072. It uses Serve's existing packed-epoch path with
 one span. Physical KV pool capacity rounds C up to64 tokens. The native prepare
 program checks that requested capacities match the generated program. The text
 control policy retains the existing Llama chat framing and end-of-generation
-mapping. Isolated Serve step execution is explicitly rejected. Its sole numerical
-request root is `generated.llama_epoch`, with the same seven-buffer request role
-as `generated.qwen_epoch`. Both retain reserved native stage slots0/1 with T/1
-tags, followed by shape stages at2+shape. Llama stages register its family epoch;
-the bounded experimental Qwen one-token route is described below. Existing cold
+mapping. Isolated Serve step execution is explicitly rejected. Its generated numerical roots share one row-parameterized model body. Reserved native
+stage slots0/1 retain T/1 tags and returned native stage IDs. Every ordinary
+assembly additionally registers the global2/4/8/16/32/64/128/256 buckets strictly
+below its configured T. Singleton work uses decode; larger work uses the smallest
+fitting bucket, falling back to the configured prefill root. Buckets at or above T
+alias the prefill ID in the fresh44-byte control record, so non-power-of-two
+capacities never register an oversized stage. Public roots retain the assembly's
+family identity, including assemblies that reuse another execution backbone.
+Existing cold
 allocation, view/origin and cache geometry are retained.
 
 Each `lib/architectures/<family>/epoch.loom` owns the public numerical epoch root,

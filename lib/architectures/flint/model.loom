@@ -28,3 +28,10 @@ command.def @loomify.flint.decode_model() launch(%parameters: buffer, %residual:
   command.launch @loomify.qwen3.decode_model(%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
+
+command.decl @loomify.qwen3.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
+
+command.def @loomify.flint.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer) {
+  command.launch @loomify.qwen3.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

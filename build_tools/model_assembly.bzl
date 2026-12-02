@@ -19,9 +19,6 @@ _SHAPE_ROWS = [2, 4, 8, 16, 32, 64, 128, 256]
 def _shape_root(family, rows):
     return "generated." + family + "_t" + str(rows) + "_epoch"
 
-def _shape_guard(entry):
-    return "  %shape_flag = config.get @" + entry.family + ".model.specialized_shapes : index\n  %shape_zero = index.constant 0 : index\n  %shape_enabled = index.cmp ne, %shape_flag, %shape_zero : index\n"
-
 def _identifier(value):
     if not value or value[0] not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_":
         fail("invalid assembly identifier: " + value)
@@ -45,7 +42,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, specialized_shapes = False, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
@@ -63,8 +60,7 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publ
         unsupported = unsupported,
         publisher_symbol = publisher_symbol or family + "_publish_epoch_id",
         source_facts_symbol = source_facts_symbol,
-        specialized_shapes = specialized_shapes,
-        roots = ["generated." + family + "_epoch"] + (["generated." + family + "_decode_epoch"] if specialized_decode else []) + ([_shape_root(family, rows) for rows in _SHAPE_ROWS] if specialized_shapes else []),
+        roots = ["generated." + family + "_epoch"] + (["generated." + family + "_decode_epoch"] if specialized_decode else []) + ([_shape_root(family, rows) for rows in _SHAPE_ROWS] if specialized_decode else []),
         decode_root = "generated." + family + "_decode_epoch" if specialized_decode else None,
         products = ["//lib/architectures/" + family + ":" + name for name in ["implementation", "prepare_library", "execution"]],
         ordinary = True,
@@ -95,7 +91,7 @@ def _validate_reuse(entry, families):
     target = families.get(_model_command_family(entry))
     if not target or not target.ordinary or target.family == entry.family or target.execution_backbone or target.model_command_family:
         fail("reuse requires a distinct ordinary family with its own model commands: " + entry.family)
-    if entry.specialized_shapes or (entry.decode_root and not target.decode_root):
+    if entry.decode_root and not target.decode_root:
         fail("incompatible roots for reused model commands: " + entry.family)
     if entry.runtime_pool_keys != target.runtime_pool_keys:
         fail("incompatible runtime pool keys for reused model commands: " + entry.family)
@@ -140,8 +136,6 @@ def validate_assemblies(entries):
                 fail("duplicate assembly product: " + product)
             products[product] = True
         if entry.ordinary:
-            if entry.specialized_shapes and not entry.decode_root:
-                fail("shape execution requires the singleton execution seam")
             _identifier(entry.publisher_symbol)
             if entry.publication == "host_managed":
                 fail("host-managed assembly requires custom products")
@@ -279,77 +273,57 @@ func.def public inline @ordinary.epoch_root(%tokens: i64) -> (buffer) {
     return source
 
 def _shape_preparation(entry):
-    enabled = entry.specialized_shapes
     source = "func.decl @ordinary_declare_stage(%root: buffer, %tokens: i64, %weights: buffer, %pool: i64) -> (i32)\n"
-    if enabled:
-        source += "config.decl @" + entry.family + ".model.specialized_shapes : index\n"
-    source += "func.def public inline @ordinary.state_bytes() -> (offset) {\n  %normal = index.constant 12 : offset\n"
-    if enabled:
-        source += _shape_guard(entry) + "  %expanded = index.constant 44 : offset\n  %bytes = scf.select %shape_enabled, %expanded, %normal : offset\n"
-    else:
-        source += "  %bytes = index.constant 12 : offset\n"
-    source += "  func.return %bytes : offset\n}\n"
-    for rows in _SHAPE_ROWS if enabled else []:
+    source += "func.def public inline @ordinary.state_bytes() -> (offset) {\n  %bytes = index.constant 44 : offset\n  func.return %bytes : offset\n}\n"
+    for rows in _SHAPE_ROWS if entry.decode_root else []:
         source += "global.rodata.def @ordinary_shape_" + str(rows) + ' = bytes("' + _hex_ascii(_shape_root(entry.family, rows)) + '")\n'
     source += "func.def @ordinary.prepare_shapes(%state: buffer, %capacity: i64, %fallback: i32, %weights: buffer, %pool: i64) -> (i32) {\n  %count0 = scalar.constant 0 : i32\n"
-    if enabled:
-        source += _shape_guard(entry) + "  %total = scf.if %shape_enabled -> (i32) {\n"
-        source += "  %origin = index.constant 0 : offset\n  %commands = buffer.view %state[%origin] : buffer -> view<11xi32>\n"
-        for i, rows in enumerate(_SHAPE_ROWS):
-            suffix = str(rows)
-            source += "  %rows" + suffix + " = scalar.constant " + suffix + " : i64\n"
+    source += "  %origin = index.constant 0 : offset\n  %commands = buffer.view %state[%origin] : buffer -> view<11xi32>\n"
+    for i, rows in enumerate(_SHAPE_ROWS):
+        suffix = str(rows)
+        source += "  %rows" + suffix + " = scalar.constant " + suffix + " : i64\n"
+        if entry.decode_root:
             source += "  %needed" + suffix + " = scalar.cmpi ult, %rows" + suffix + ", %capacity : i64\n"
             source += "  %stage" + suffix + " = scf.if %needed" + suffix + " -> (i32) {\n"
             source += "    %root = global.load @ordinary_shape_" + suffix + " : buffer\n"
             source += "    %stage = func.call @ordinary_declare_stage(%root, %rows" + suffix + ", %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)\n    scf.yield %stage : i32\n  } else {\n    scf.yield %fallback : i32\n  }\n"
-            source += "  %slot" + suffix + " = index.constant " + str(i + 3) + " : index\n"
-            source += "  view.store %stage" + suffix + ", %commands[%slot" + suffix + "] : i32, view<11xi32>\n"
             source += "  %increment" + suffix + " = scalar.extui %needed" + suffix + " : i1 to i32\n"
             source += "  %count" + str(i + 1) + " = scalar.addi %count" + str(i) + ", %increment" + suffix + " : i32\n"
-        source += "  scf.yield %count8 : i32\n  } else {\n    scf.yield %count0 : i32\n  }\n  func.return %total : i32\n}\n"
-    else:
-        source += "  func.return %count0 : i32\n}\n"
+        source += "  %slot" + suffix + " = index.constant " + str(i + 3) + " : index\n"
+        stage = "%stage" + suffix if entry.decode_root else "%fallback"
+        source += "  view.store " + stage + ", %commands[%slot" + suffix + "] : i32, view<11xi32>\n"
+    source += "  func.return " + ("%count8" if entry.decode_root else "%count0") + " : i32\n}\n"
     return source
 
 def _shape_epoch(entry, rows):
     return _BANNER + """config.decl @loomify.serving.token_capacity : index
-config.decl @FAMILY.model.specialized_shapes : index
-command.decl @loomify.FAMILY.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
+command.decl @loomify.COMMAND_FAMILY.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
 kernel.decl @PUBLISHER() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 command.def public @ROOT() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %output_ids: buffer) {
   %capacity = config.get @loomify.serving.token_capacity : index
-  %shape_flag = config.get @FAMILY.model.specialized_shapes : index
-  %zero = index.constant 0 : index
-  %eligible = index.cmp ne, %shape_flag, %zero : index
   %bucket = index.constant ROWS : index
   %bounded = index.cmp ult, %bucket, %capacity : index
-  %fits = scalar.andi %eligible, %bounded : i1
-  %rows = scf.select %fits, %bucket, %capacity : index
+  %rows = scf.select %bounded, %bucket, %capacity : index
   %selected_bytes = index.constant 16 : offset
   %selected_ids = buffer.alloca<global> align(256) %selected_bytes : buffer
-  command.launch @loomify.FAMILY.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.COMMAND_FAMILY.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @PUBLISHER(%epoch, %selected_ids, %output_ids) : (buffer, buffer, buffer)
   command.return
 }
-""".replace("FAMILY", entry.family).replace("PUBLISHER", entry.publisher_symbol).replace("ROOT", _shape_root(entry.family, rows)).replace("ROWS", str(rows))
+""".replace("COMMAND_FAMILY", _model_command_family(entry)).replace("FAMILY", entry.family).replace("PUBLISHER", entry.publisher_symbol).replace("ROOT", _shape_root(entry.family, rows)).replace("ROWS", str(rows))
 
 def _shape_control(entry):
-    source = "config.decl @" + entry.family + ".model.specialized_shapes : index\n" if entry.specialized_shapes else ""
-    source += "func.def @ordinary.shape_stage(%state: buffer, %workload: i32, %fallback: i32) -> (i32) {\n"
+    source = "func.def @ordinary.shape_stage(%state: buffer, %workload: i32, %fallback: i32) -> (i32) {\n"
     previous = "%fallback"
-    if entry.specialized_shapes:
-        source += _shape_guard(entry) + "  %result = scf.if %shape_enabled -> (i32) {\n"
-        source += "  %origin = index.constant 0 : offset\n  %commands = buffer.view %state[%origin] : buffer -> view<11xi32>\n"
-        for i in range(len(_SHAPE_ROWS) - 1, -1, -1):
-            rows = str(_SHAPE_ROWS[i])
-            source += "  %rows" + rows + " = scalar.constant " + rows + " : i32\n"
-            source += "  %fits" + rows + " = scalar.cmpi ule, %workload, %rows" + rows + " : i32\n"
-            source += "  %slot" + rows + " = index.constant " + str(i + 3) + " : index\n"
-            source += "  %stage" + rows + " = view.load %commands[%slot" + rows + "] : view<11xi32> -> i32\n"
-            source += "  %selected" + rows + " = scf.select %fits" + rows + ", %stage" + rows + ", " + previous + " : i32\n"
-            previous = "%selected" + rows
-        source += "  scf.yield " + previous + " : i32\n  } else {\n    scf.yield %fallback : i32\n  }\n"
-        previous = "%result"
+    source += "  %origin = index.constant 0 : offset\n  %commands = buffer.view %state[%origin] : buffer -> view<11xi32>\n"
+    for i in range(len(_SHAPE_ROWS) - 1, -1, -1):
+        rows = str(_SHAPE_ROWS[i])
+        source += "  %rows" + rows + " = scalar.constant " + rows + " : i32\n"
+        source += "  %fits" + rows + " = scalar.cmpi ule, %workload, %rows" + rows + " : i32\n"
+        source += "  %slot" + rows + " = index.constant " + str(i + 3) + " : index\n"
+        source += "  %stage" + rows + " = view.load %commands[%slot" + rows + "] : view<11xi32> -> i32\n"
+        source += "  %selected" + rows + " = scf.select %fits" + rows + ", %stage" + rows + ", " + previous + " : i32\n"
+        previous = "%selected" + rows
     return source + "  func.return " + previous + " : i32\n}\n"
 
 def _epoch(entry, decode = False):
@@ -415,7 +389,7 @@ def ordinary_products(entry, assemblies = []):
     if entry.decode_root:
         _write_loom(name = "ordinary_decode_epoch_source", out = "generated_decode_epoch.loom", content = _epoch(entry, decode = True))
         architecture_srcs.append(":ordinary_decode_epoch_source")
-    if entry.specialized_shapes:
+    if entry.decode_root:
         for rows in _SHAPE_ROWS:
             name = "ordinary_t" + str(rows) + "_epoch_source"
             _write_loom(name = name, out = "generated_t" + str(rows) + "_epoch.loom", content = _shape_epoch(entry, rows))
