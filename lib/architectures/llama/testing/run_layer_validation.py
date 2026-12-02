@@ -156,6 +156,8 @@ def main():
         ("q17-pos255", 1, 17, 239, False),
         ("q16-pos256", 1, 16, 241, False),
         ("q17-pos256", 1, 17, 240, False),
+        # Every active query uses the long-position arithmetic regime.
+        ("q17-all-long", 1, 17, 256, False),
     ]
     continuation = {}
     first_result = None

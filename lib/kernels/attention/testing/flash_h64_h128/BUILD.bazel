@@ -1,0 +1,196 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "provider_" + form,
+    testonly = True,
+    srcs = [
+        "programs.loom",
+        "//lib/kernels/llama:configured_provider_sources",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/kernels/attention:descriptor.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "first_case",
+    checks = [":fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)
+
+# Preserve all 66 precision trials while each hardware leaf keeps its normal
+# 60-second budget. Each case tuple's three policy checks stay in one group.
+[genrule(
+    name = "precision_" + str(group) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["precision_" + str(group) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --precision --precision-group=" + str(group) + " --precision-groups=6 $@",
+) for group in range(6)]
+
+[loom_checks(
+    name = "precision_" + str(group),
+    checks = [":precision_" + str(group) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for group in range(6)]
+
+[test_suite(
+    name = "precision_" + form + "_test",
+    tests = [":precision_" + str(group) + "_" + form + "_test" for group in range(6)],
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_merge(
+    name = "continuation_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":provider_" + form,
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/programs/attention:decode_global.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "continuation_c" + str(rows) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["continuation_c" + str(rows) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --continuation --native-packet --rows=" + str(rows) + " $@",
+) for rows in [
+    1,
+    16,
+    17,
+    32,
+    128,
+    512,
+]]
+
+[loom_checks(
+    name = "continuation_c" + str(rows),
+    checks = [":continuation_c" + str(rows) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "continuation_provider",
+) for rows in [
+    1,
+    16,
+    17,
+    32,
+    128,
+    512,
+]]
+
+genrule(
+    name = "route_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["route_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --routes $@",
+)
+
+loom_checks(
+    name = "routes",
+    checks = [":route_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "continuation_provider",
+)
+
+genrule(
+    name = "full_chunk_route_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["full_chunk_route_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --routes --full-chunk-routes $@",
+)
+
+loom_checks(
+    name = "full_chunk_routes",
+    checks = [":full_chunk_route_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "continuation_provider",
+)
+
+# Keep the original padded control binding/origin for matched region timing;
+# the separate native-packet checks above prove the strict3-word caller extent.
+[genrule(
+    name = "continuation_region_c" + str(rows) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["continuation_region_c" + str(rows) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --continuation --rows=" + str(rows) + " $@",
+) for rows in [
+    17,
+    32,
+    128,
+]]
+
+[loom_checks(
+    name = "continuation_region_c" + str(rows),
+    checks = [":continuation_region_c" + str(rows) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "continuation_provider",
+) for rows in [
+    17,
+    32,
+    128,
+]]
+
+# Native test-module rules are package-private. Export only the existing
+# complete-region artifacts needed by the maintained benchmark package.
+[alias(
+    name = "continuation_region_c128_module_" + form,
+    testonly = True,
+    actual = ":continuation_region_c128_" + form + "_test_module",
+    visibility = ["//benchmarks/attention:__pkg__"],
+) for form in [
+    "text",
+    "bc",
+]]

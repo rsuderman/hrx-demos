@@ -229,3 +229,14 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Complete native vs production-adapter continuation evaluation, including
+# selection preparation, native exclusion/fallback and inactive output zeros.
+[alias(
+    name = "h128_gqa3_continuation_c128_" + form,
+    testonly = True,
+    actual = "//lib/kernels/attention/testing/flash_h64_h128:continuation_region_c128_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

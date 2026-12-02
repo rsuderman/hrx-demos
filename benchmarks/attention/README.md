@@ -177,3 +177,44 @@ host queue-completion operation scores, not full-model throughput or bandwidth.
 Short ring1 touches16KiB; long ring1 touches2MiB, and ring32 touches64MiB with
 batch64. State/origin/invalid/empty/padding/output-ownership proofs live in the
 existing native projection/partition/adapter SOURCE/BC access fixtures.
+
+## Bounded H128/GQA3 continuation
+
+`h128_gqa3_continuation_c128_{text,bc}` aliases the maintained independent
+oracle and actual Llama production-adapter fixtures. Both arms evaluate complete
+attention from prepared F32 Q and mapped F16 KV to F32 output. The candidate
+includes count preparation, complementary native/bulk submissions and required
+inactive output zeros. Q/K/V preparation/publication and output projection are
+outside this unchanged evaluator boundary. No timing runner is implemented here.
+
+The first route admits only phase0 C128/count128/base256 with H128/Q24/K8,
+logical/physical capacity512. Other counts/bases retain native full-C evaluation;
+static C1/C32 and legacy phase1 retain their original path. This bounds a first
+Llama milestone; it does not qualify H64/general GQA WMMA or other families and
+feature policies. Geometry and control facts select the route, never a model name.
+
+Use native `loom-benchmark` with the following benchmark suffixes. Prefix each
+with `@bench_baseline_` and `@bench_candidate_` for matched A/B; use the baseline
+`_control` suffix for identical-implementation A/A.
+
+| Point | Suffix | Streaming rings | Actually touched working set |
+| --- | --- | ---: | ---: |
+| Selected full continuation | `c128_a128_n128_b256` | 16 | 72 MiB |
+| Native fresh control | `c128_a128_n128_b0` | 20 | 70 MiB |
+| Native routed lower edge | `c128_a65_n65_b256` | 20 | 70.3125 MiB |
+
+Set both `--input-ring-count` and `--input-ring-min-bytes=67108864`, and verify
+the effective ring status in the native report. Use ring1 separately for hot
+diagnostics. These lower bounds count the visible KV union, active Q reads and
+full-C output writes; physical bindings also contain untouched cache/Q space.
+Inputs are deterministic synthetic fixtures at the actual geometry, not captured
+checkpoint activations. The native tool owns matched warmup, batching, interleave
+and statistics under the shared benchmark contract and canonical GPU lease.
+
+Ordinary T128/B0 routing maps N17 to C32 and N65..128 to C128. The retained
+callable direct C128/N17 case is a different domain: its historical hot regression
+remains a negative result, not an ordinary N17 measurement. Preserve full/fresh/
+lower-edge uncertainty and every historical loss; this inventory implies neither
+a universally optimal crossover nor an every-count timing gate. Actual generated
+model route/state/reset/trueBC checks and source-bound performance qualification
+remain separate requirements before production adoption.

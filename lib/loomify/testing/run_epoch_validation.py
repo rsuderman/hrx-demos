@@ -274,6 +274,11 @@ def main():
         action="store_true",
         help="bounded nongated T8/C4096 actual singleton decode feedback/reset witness",
     )
+    parser.add_argument(
+        "--llama-continuation",
+        action="store_true",
+        help="actual Llama P128/C512 three-chunk continuation and predicted feedback",
+    )
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
@@ -341,7 +346,15 @@ def validate(args):
         assert not args.benchmark_tool
 
     tokens_capacity = layout["tokens"]
-    if args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
+    if args.llama_continuation:
+        assert family == "llama" and tokens_capacity == 128 and context == 512
+        assert (
+            not args.specialized_qwen
+            and not args.ordinary_shapes
+            and not args.phi_late_history
+        )
+        assert args.decode_root == layout["decode_root"]
+    elif args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
         assert (
             qwen
             if args.specialized_qwen
@@ -1285,6 +1298,52 @@ def validate(args):
                 "active reset replay",
             )
             del history
+            os.close(fd)
+            continue
+
+        if args.llama_continuation:
+            # These are the maintained runner's existing valid-ID seed pattern.
+            # A full third chunk crosses native's absolute256 arithmetic bound.
+            chunks = [[100 + 100 * part + i for i in range(128)] for part in range(3)]
+
+            def predicted(proof):
+                assert proof[2] is not None
+                token = struct.unpack("<i", bytes.fromhex(proof[2]))[0]
+                assert 0 <= token < vocabulary and token != eos, (
+                    form,
+                    "fixed feedback workload terminated; do not feed EOS or skip a step",
+                )
+                return token
+
+            _, state = run("llama_prefix0", 0, 0, 0, chunks[0], initial_state)
+            _, state = run("llama_prefix128", 0, 0, 128, chunks[1], state)
+            bulk, bulk_state = run("llama_continuation256", 0, 7, 256, chunks[2], state)
+            d1, state = run("llama_decode384", 0, 0, 384, [predicted(bulk)], bulk_state)
+            _, state = run("llama_decode385", 0, 7, 385, [predicted(d1)], state)
+            # Restore exact visible inputs and replay the original three chunks;
+            # compare to chunk3 BEFORE dependent decode changed its state.
+            _, replay = run("llama_reset_prefix0", 0, 0, 0, chunks[0], initial_state)
+            _, replay = run("llama_reset_prefix128", 0, 0, 128, chunks[1], replay)
+            reset, replay = run(
+                "llama_reset_continuation256", 0, 7, 256, chunks[2], replay
+            )
+            assert reset == bulk and state_digest(replay) == state_digest(bulk_state), (
+                form,
+                "three-chunk initial-state reset/replay",
+            )
+            record.setdefault("llama_continuation", []).append(
+                {
+                    "form": form,
+                    "prompt_tokens": 384,
+                    "full_chunks": 3,
+                    "selected_continuation_base": 256,
+                    "selected_continuation_count": 128,
+                    "dependent_decode_steps": 2,
+                    "reset_replay_matches": True,
+                    "numerical_scope": "actual generated command/state/IDs; independent arithmetic remains operation-owned",
+                }
+            )
+            publish()
             os.close(fd)
             continue
 

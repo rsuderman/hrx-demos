@@ -46,6 +46,7 @@ loom_merge(
     name = "attention_h128_implementation" + ("_text" if form == "text" else ""),
     srcs = [
         "attention_h128_rows.loom",
+        "attention_flash_h64_h128.loom",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
     ],
@@ -67,3 +68,5 @@ loom_merge(
         "//lib/programs/attention:decode_native_h64.loom",
     ],
 )
+
+exports_files(["attention_flash_h64_h128.loom"])

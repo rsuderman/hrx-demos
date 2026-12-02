@@ -1,0 +1,686 @@
+#!/usr/bin/env python3
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+"""Independent original-policy and donor32K anchors over one actual Llama geometry.
+
+The device subject imports maintained kernels. Host references reconstruct logical
+Q/K/V and both visible arithmetic policies, without reading a device result.
+"""
+
+import importlib.util
+from functools import lru_cache
+import math
+from pathlib import Path
+import struct
+import sys
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def half(x):
+    return struct.unpack("<e", struct.pack("<e", x))[0]
+
+
+SCALE = f32(1 / math.sqrt(128))
+C, QH, KH, H, CAPACITY = 32, 24, 8, 128, 512
+
+
+def key(token, head):
+    return ((token * 3 + head) % 13 - 6) / 64, ((token + head * 5) % 11 - 5) / 64
+
+
+def value(token, head, d):
+    return ((token * 7 + head * 3 + d) % 17 - 8) / 128
+
+
+def query(row, head):
+    return (row % 7 - 3) / 16 + 2**-14, (head % 5 - 2) / 32
+
+
+def dimensions(profile):
+    if profile == "dense":
+        return list(range(H))
+    return (
+        [16 * f + f % 3 for f in range(8)]
+        if profile == "channels"
+        else (
+            [0] if profile in ("underflow", "query_residual", "normalized") else [0, 64]
+        )
+    )
+
+
+def query_values(row, head, profile):
+    if profile == "dense":
+        return [
+            (((row + 1) * (d + 3) + head * 7) % 31 - 15) / 64 + 2**-17 * (d % 3 - 1)
+            for d in range(H)
+        ]
+    if profile == "channels":
+        return [
+            (row % 7 - 3 + head % 3 + f % 5) / 32 + (2**-14 if f == 0 else 0)
+            for f in range(8)
+        ]
+    if profile == "query_residual":
+        return [f32(1 + 2**-11 + 2**-23)]
+    if profile == "normalized":
+        return [0.0]
+    if profile == "underflow":
+        return [f32(1 / SCALE)]
+    return query(row, head)
+
+
+def key_values(token, head, profile):
+    if profile == "dense":
+        return [(((token + 1) * (d + 1) + head * 11) % 29 - 14) / 32 for d in range(H)]
+    if profile == "channels":
+        return [
+            ((token * (f + 1) + head * (f + 2) + f) % 13 - 6) / 128 for f in range(8)
+        ]
+    if profile == "query_residual":
+        return [16.0 if token == 0 else -16.0]
+    if profile == "normalized":
+        return [0.0]
+    if profile == "underflow":
+        return [0.0 if token == 0 else -18.0]
+    return key(token, head)
+
+
+def column_count(profile):
+    return (
+        17
+        if profile in ("channels", "dense")
+        else (1 if profile in ("underflow", "query_residual", "normalized") else 4)
+    )
+
+
+def logical_value(token, head, d, profile):
+    if profile == "dense":
+        return ((token * 7 + head * 3 + d) % 17 - 8) / 4
+    if profile == "query_residual":
+        return 1.0 if token == 0 else -1.0
+    if profile == "normalized":
+        return 1.0 if token == 0 else 0.0
+    return (
+        (0.0 if token == 0 else 1.0)
+        if profile == "underflow"
+        else value(token, head, d)
+    )
+
+
+@lru_cache(maxsize=None)
+def reference(row, head, base, count, staged, precise=False, profile="base"):
+    p = base + row
+    q = query_values(row, head, profile)
+    if staged and not precise:
+        q = tuple(map(half, q))
+    scores = [
+        f32(
+            f32(math.fsum(x * y for x, y in zip(q, key_values(t, head // 3, profile))))
+            * SCALE
+        )
+        for t in range(p + 1)
+    ]
+    if staged and precise:
+        components = [(half(x), half(f32(x - half(x)))) for x in q]
+        scores = []
+        dims = dimensions(profile)
+        groups = [
+            [j for j, dim in enumerate(dims) if first <= dim < first + 16]
+            for first in range(0, H, 16)
+        ]
+        for t in range(p + 1):
+            acc = 0.0
+            kvals = key_values(t, head // 3, profile)
+            # Match the source contraction groups:16 highQ products, then
+            # 16 residualQ products per fragment. Exact host sums are an
+            # independent contraction anchor, not an ISA-rounding emulator.
+            for group in groups:
+                for part in (0, 1):
+                    dot = math.fsum(components[j][part] * kvals[j] for j in group)
+                    acc = f32(acc + dot)
+            scores.append(f32(acc * SCALE))
+    columns = column_count(profile)
+    values = [
+        [logical_value(t, head // 3, d, profile) for d in range(columns)]
+        for t in range(p + 1)
+    ]
+    if not staged:
+        m = max(scores)
+        weights = [f32(math.exp(f32(s - m))) for s in scores]
+        denominator = f32(math.fsum(weights))
+        probabilities = [f32(w / denominator) for w in weights]
+        small = p < 256 and count <= 3
+        blas = p < 256 and count > 16
+        result = []
+        for d in range(columns):
+            acc = 0.0
+            if small:
+                for first in range(0, len(values), 2):
+                    products = [
+                        half(half(probabilities[t]) * values[t][d])
+                        for t in range(first, min(first + 2, len(values)))
+                    ]
+                    acc = f32(acc + f32(sum(products)))
+            else:
+                for t, prob in enumerate(probabilities):
+                    acc = f32(acc + (half(prob) if blas else prob) * values[t][d])
+            result.append(half(acc) if blas else acc)
+        return result
+    if precise and p < 256 and count > 16:
+        # Same32-key score/max/sum pass as device; normalize BEFORE half P,
+        # then preserve the existing final output-half boundary.
+        m, denominator = -3e38, 0.0
+        for first in range(0, len(scores), 32):
+            block = scores[first : first + 32]
+            new_m = max(m, *block)
+            alpha = f32(math.exp(f32(m - new_m)))
+            weights = [f32(math.exp(f32(x - new_m))) for x in block]
+            denominator = f32(f32(denominator * alpha) + f32(math.fsum(weights)))
+            m = new_m
+        probabilities = [
+            half(f32(f32(math.exp(f32(x - m))) / denominator)) for x in scores
+        ]
+        result = []
+        for d in range(columns):
+            acc = 0.0
+            for t, prob in enumerate(probabilities):
+                acc = f32(acc + prob * values[t][d])
+            result.append(half(acc))
+        return result
+    # Donor probabilities are UNNORMALIZED halves for PV only; denominator
+    # always uses unrounded F32 probabilities, and rescales once per32 keys.
+    m, denominator, numerator = -3e38, 0.0, [0.0] * columns
+    for first in range(0, len(scores), 32):
+        block = scores[first : first + 32]
+        new_m = max(m, *block)
+        alpha = f32(math.exp(f32(m - new_m)))
+        weights = [f32(math.exp(f32(s - new_m))) for s in block]
+        denominator = f32(f32(denominator * alpha) + f32(math.fsum(weights)))
+        for d in range(columns):
+            acc = f32(numerator[d] * alpha)
+            if precise:
+                # PV likewise contracts16 highP products then16 residualP
+                # products; retain the native-policy oracle independently.
+                for block in range(0, len(weights), 16):
+                    high = [half(f32(4096 * w)) for w in weights[block : block + 16]]
+                    low = [
+                        half(f32(f32(4096 * w) - hi))
+                        for w, hi in zip(weights[block : block + 16], high)
+                    ]
+                    for parts in (high, low):
+                        dot = math.fsum(
+                            part * values[first + block + j][d]
+                            for j, part in enumerate(parts)
+                        )
+                        acc = f32(acc + dot)
+            else:
+                for i, weight in enumerate(weights):
+                    acc = f32(acc + half(weight) * values[first + i][d])
+            numerator[d] = acc
+        m = new_m
+    return [f32(x / f32(denominator * (4096 if precise else 1))) for x in numerator]
+
+
+def pack(values, kind="f"):
+    return struct.pack("<" + kind * len(values), *values)
+
+
+def emit(
+    helper,
+    raw,
+    destination,
+    precise=False,
+    continuation=False,
+    native_packet=False,
+    precision_group=0,
+    precision_groups=1,
+):
+    assert precision_groups > 0 and 0 <= precision_group < precision_groups
+    assert precision_groups == 1 or (precise and not continuation)
+    out = helper.Emit()
+    args = ["control", "map", "query", "cache", "output"]
+    out.add(
+        "kernel.decl @llama32_attention_rows(%C:index) launch(%layer:index,%cache_base:offset,%phase:index,%co:offset,%begin:index,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+    )
+    out.add(
+        "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3(%C:index,%KH:index) launch(%C:index,%KH:index,%capacity:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+    )
+    out.add(
+        "func.decl @llm.attention.flash_prefill_counts(%C:index,%KH:index,%capacity:index,%minimum_active:index,%minimum_position:index,%co:offset,%control:buffer) -> (index,index)"
+    )
+    out.add(
+        "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3_bulk(%C:index,%launch_kh:index) launch(%C:index,%KH:index,%capacity:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+    )
+    out.add(
+        "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%C:index,%launch_kh:index,%prefix_limit:index) launch(%C:index,%KH:index,%prefix_limit:index,%capacity:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+    )
+    if continuation:
+        out.add(
+            "template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%co:offset,%cache_base:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+        )
+    # Native3word packet has no trailing epoch fields; preserve its opaque word.
+    control_words = 3 if native_packet else 9
+    ko, vo, co, mo = 64, 64 + CAPACITY * KH * H * 2, (0 if native_packet else 16), 16
+    cache_bytes = vo + CAPACITY * KH * H * 2 + 64
+    mapping = [3, 6, 1, 4, 7, 2, 5, 0]
+    profiles = (
+        ["base", "channels", "underflow", "query_residual", "normalized"]
+        if precise
+        else ["base"]
+    )
+    if continuation and C == 32:
+        profiles.append("dense")
+    for profile in profiles:
+        cache = bytearray(b"\xcd" * cache_bytes)
+        dims = dimensions(profile)
+        columns = column_count(profile)
+        for t in range(CAPACITY):
+            physical = mapping[t // 64] * 64 + t % 64
+            for head in range(KH):
+                ks = [0.0] * H
+                for d, x in zip(dims, key_values(t, head, profile)):
+                    ks[d] = x
+                offset = (physical * KH + head) * H * 2
+                struct.pack_into("<128e", cache, ko + offset, *ks)
+                struct.pack_into(
+                    "<128e",
+                    cache,
+                    vo + offset,
+                    *[logical_value(t, head, d % columns, profile) for d in range(H)],
+                )
+        raw.blob_initializer(out, "flash.cache." + profile, [(0, bytes(cache))])
+    cases = [
+        (32, 256),
+        (17, 256),
+        (32, CAPACITY - 24),
+        (17, 240),
+        (16, 256),
+        (0, 0),
+        (-1, 0),
+        (33, 0),
+        (32, -1),
+        (32, CAPACITY),
+        (32, CAPACITY - 8),
+    ]
+    cases = [(n, b, "base") for n, b in cases]
+    if precise:
+        cases += [
+            (32, 0, "base"),
+            (17, 0, "base"),
+            (32, 240, "base"),
+            (17, 256, "channels"),
+            (32, 240, "channels"),
+            (32, 256, "underflow"),
+            (32, 247, "base"),
+            (32, 247, "channels"),
+            (32, 256, "query_residual"),
+            (32, 0, "normalized"),
+            (32, 0, "channels"),
+        ]
+    if continuation and C != 32:
+        if C >= 128:
+            cases = [
+                (C, 256, "base"),
+                (17, 256, "base"),
+                (C, CAPACITY - 24, "base"),
+                (16, 256, "base"),
+                (17, 0, "base"),
+                (C + 1, 0, "base"),
+            ]
+        else:
+            cases = [
+                (C, 256, "base"),
+                (17, 256, "base"),
+                (C, CAPACITY - 8, "base"),
+                (16, 256, "base"),
+                (0, 0, "base"),
+                (-1, 0, "base"),
+                (C + 1, 0, "base"),
+                (C, -1, "base"),
+                (C, CAPACITY, "base"),
+                (min(C, 17), 0, "base"),
+            ]
+        cases = list(dict.fromkeys(cases))
+        if C == 128:
+            cases += [
+                # Retain the already-measured ordinary C128 lower-edge control.
+                (65, 256, "base"),
+                (127, 256, "base"),
+                (128, 255, "base"),
+                (128, 384, "base"),
+                (128, 0, "base"),
+            ]
+    if continuation and C == 32:
+        cases.append((32, 256, "dense"))
+    for case_index, (count, base, profile) in enumerate(cases):
+        if case_index % precision_groups != precision_group:
+            continue
+        active = (
+            min(count, CAPACITY - base)
+            if 0 < count <= C and 0 <= base < CAPACITY
+            else 0
+        )
+        q = [math.nan] * (C * QH * H)
+        for r in range(active):
+            for head in range(QH):
+                at = (r * QH + head) * H
+                q[at : at + H] = [0.0] * H
+                for d, x in zip(dimensions(profile), query_values(r, head, profile)):
+                    q[at + d] = x
+        for route in ["baseline", "candidate"]:
+            name = f"{route}_c{C}_a{active}_n{count}_b{base}".replace("-", "m")
+            if profile != "base":
+                name += "_" + profile
+            expected = [0.0] * len(q)
+            legacy = [0.0] * len(q)
+            staged = route == "candidate" and (
+                (C == 128 and active == 128 and base == 256)
+                if continuation
+                else (active > 16 and (precise or base >= 256))
+            )
+            for r in range(active):
+                for head in range(QH):
+                    v = reference(
+                        r,
+                        head,
+                        base,
+                        count,
+                        staged,
+                        precise=precise,
+                        profile=profile,
+                    )
+                    old = reference(r, head, base, count, False, profile=profile)
+                    start = (r * QH + head) * H
+                    expected[start : start + H] = [v[d % len(v)] for d in range(H)]
+                    legacy[start : start + H] = [old[d % len(old)] for d in range(H)]
+            assert all(
+                abs(a - b) <= 3e-6 + 1e-5 * abs(b) for a, b in zip(expected, legacy)
+            ), name
+            # Frozen native region allowance, not fitted to device observations.
+            # Keep candidate's staged-policy and baseline-policy checks separate.
+            raw.blob_initializer(out, name + ".gold", [(0, pack(expected))])
+            raw.blob_initializer(out, name + ".legacy", [(0, pack(legacy))])
+            raw.blob_initializer(out, name + ".q", [(0, pack(q))])
+            out.func(name + ".init", args)
+            out.add(f"  func.call @flash.cache.{profile}(%cache):(buffer)")
+            out.add(f"  func.call @{name}.q(%query):(buffer)")
+            out.view("control", control_words, "i32")
+            words = (
+                [count, base, 0x13579BDF] if native_packet else [count, base, 0, 0, 1]
+            )
+            for i, word in enumerate(words):
+                out.put("control", i + co // 4, word, control_words, "i32")
+            out.view("map", 12, "i32")
+            for i, block in enumerate(mapping):
+                out.put("map", i + 4, block if active else -1, 12, "i32")
+            out.end()
+            for suffix in ["expected", "legacy_expected"]:
+                out.func(name + "." + suffix, args)
+                out.add(
+                    f'  func.call @{name}.{ "gold" if suffix == "expected" else "legacy"}(%output):(buffer)'
+                )
+                out.end()
+            body = "\n".join(
+                f"  %{k}=index.constant {v}:{typ}"
+                for k, v, typ in [
+                    ("C", C, "index"),
+                    ("KH", KH, "index"),
+                    ("minimum_active", 17, "index"),
+                    ("minimum_position", 0 if precise else 256, "index"),
+                    ("prefix_limit", 256, "index"),
+                    ("capacity", CAPACITY, "index"),
+                    ("pool", CAPACITY, "index"),
+                    ("stride", KH * H * 2, "offset"),
+                    ("ko", ko, "offset"),
+                    ("vo", vo, "offset"),
+                    ("co", co, "offset"),
+                    ("mo", mo, "offset"),
+                    ("origin", 0, "offset"),
+                    ("zero", 0, "index"),
+                ]
+            )
+            if route == "baseline":
+                body += "\n  kernel.launch @llama32_attention_rows[%C](%zero,%ko,%zero,%co,%zero,%mo,%control,%map,%query,%cache,%output):[index](index,offset,index,offset,index,offset,buffer,buffer,buffer,buffer,buffer)"
+            else:
+                body += f"\n  %small,%bulk=func.call readonly @llm.attention.flash_prefill_counts(%C,%KH,%capacity,%minimum_active,%minimum_position,%co,%control):(index,index,index,index,index,offset,buffer) -> (index,index)\n  kernel.launch @llama32_attention_rows[%small](%zero,%ko,%zero,%co,%zero,%mo,%control,%map,%query,%cache,%output):[index](index,offset,index,offset,index,offset,buffer,buffer,buffer,buffer,buffer)\n  %scale=scalar.constant {SCALE}:f32\n  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_bulk[%C,%bulk](%C,%KH,%capacity,%pool,%scale,%stride,%ko,%vo,%mo,%co,%origin,%origin,%control,%map,%query,%cache,%output):[index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
+            if precise and route == "candidate":
+                body = body.replace(
+                    "flash_prefill_h128_gqa3_bulk[%C,%bulk](%C,%KH,",
+                    "flash_prefill_h128_gqa3_precise_bulk[%C,%bulk,%prefix_limit](%C,%KH,%prefix_limit,",
+                )
+                body = body.replace(
+                    ":[index,index](index,index,index,index,f32,offset",
+                    ":[index,index,index](index,index,index,index,index,f32,offset",
+                )
+            if continuation and route == "candidate":
+                # Exercise the production adapter, not copied selection glue.
+                body = "\n".join(
+                    f"  %{k}=index.constant {v}:{typ}"
+                    for k, v, typ in [
+                        ("C", C, "index"),
+                        ("zero", 0, "index"),
+                        ("co", co, "offset"),
+                        ("ko", ko, "offset"),
+                        ("mo", mo, "offset"),
+                    ]
+                )
+                body += "\n  template.apply<@loomify.llama.attend_rows>(%zero,%zero,%C,%co,%ko,%mo,%control,%map,%query,%cache,%output):(index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
+            out.command(name + ".actual", args, body)
+            out.scenario(
+                name,
+                [
+                    ("control", control_words, "i32", 99),
+                    ("map", 12, "i32", 99),
+                    ("query", len(q), "f32", "99.0"),
+                    ("cache", cache_bytes // 4, "i32", 99),
+                    ("output", len(q), "f32", "99.0"),
+                ],
+                args,
+                approx={"output": (3e-6, 1e-5)},
+            )
+            # The second scenario checks candidate against original production
+            # policy independently of its staged-half conformance gold.
+            if route == "candidate":
+                alias = name + "_legacy_policy"
+                out.func(alias + ".init", args)
+                out.add(
+                    f"  func.call @{name}.init("
+                    + ",".join("%" + a for a in args)
+                    + "):(buffer,buffer,buffer,buffer,buffer)"
+                )
+                out.end()
+                out.func(alias + ".expected", args)
+                out.add(f"  func.call @{name}.legacy(%output):(buffer)")
+                out.end()
+                out.command(alias + ".actual", args, body)
+                out.scenario(
+                    alias,
+                    [
+                        ("control", control_words, "i32", 99),
+                        ("map", 12, "i32", 99),
+                        ("query", len(q), "f32", "99.0"),
+                        ("cache", cache_bytes // 4, "i32", 99),
+                        ("output", len(q), "f32", "99.0"),
+                    ],
+                    args,
+                    approx={"output": (3e-6, 1e-5)},
+                )
+            out.add(f"check.benchmark<@{name}> @bench_{name}")
+            if route == "baseline":
+                out.add(f"check.benchmark<@{name}> @bench_{name}_control")
+    Path(destination).write_text("".join(out.lines))
+
+
+def emit_routes(helper, destination, full_chunk=False):
+    """Capture actual GPU-selected complementary extents, outside any score."""
+    out = helper.Emit()
+    out.add(
+        "func.decl readonly @llm.attention.flash_prefill_counts(%C:index,%KH:index,%capacity:index,%minimum_active:index,%minimum_position:index,%co:offset,%control:buffer) -> (index,index)"
+    )
+    if full_chunk:
+        out.add(
+            "func.decl readonly @llm.attention.flash_prefill_full_chunk_counts(%C:index,%KH:index,%capacity:index,%required_base:index,%co:offset,%control:buffer) -> (index,index)"
+        )
+    out.add("""
+kernel.def @flash.fixture.mark_route(%groups:index) {
+  %one=index.constant 1:index
+  kernel.launch.config workgroups(%one,%groups,%one) workgroup_size(%one,%one,%one):index
+} launch(%slot0:index,%markers:buffer) {
+  %slot=index.assume %slot0 [range(%slot0,0,1)]:index
+  %zero=index.constant 0:index
+  %gid=kernel.workgroup.id<y>:index
+  %first=index.cmp eq,%gid,%zero:index
+  scf.if %first {
+    %origin=index.constant 0:offset
+    %view=buffer.view %markers[%origin]:buffer -> view<2xi32>
+    %one=scalar.constant 1:i32
+    view.store %one,%view[%slot]:i32,view<2xi32>
+  }
+  kernel.return
+}
+""")
+    args = ["control", "markers"]
+    cases = [
+        (32, 32, 256),
+        (32, 32, 0),
+        (32, 17, 256),
+        (32, 16, 256),
+        (32, 0, 0),
+        (32, -1, 0),
+        (32, 33, 256),
+        (32, 32, -1),
+        (32, 32, 512),
+        (32, 32, 488),
+        (32, 32, 504),
+        (17, 17, 256),
+        (128, 128, 256),
+        (512, 512, 256),
+        (16, 16, 256),
+        (1, 1, 256),
+    ]
+    if full_chunk:
+        cases = [
+            (128, 128, 256),
+            (128, 127, 256),
+            (128, 129, 256),
+            (128, 17, 256),
+            (128, 128, 0),
+            (128, 128, 255),
+            (128, 128, 384),
+            (128, 128, 488),
+            (128, 0, 0),
+            (128, -1, 256),
+            (128, 128, -1),
+        ]
+    cases = [
+        (rows, count, base, origin)
+        for rows, count, base in cases
+        for origin in ([0, 16] if full_chunk else [0])
+    ]
+    for rows, count, base, origin in cases:
+        name = f"route_c{rows}_n{count}_b{base}".replace("-", "m")
+        if full_chunk:
+            name += f"_co{origin}"
+        active = (
+            min(count, CAPACITY - base)
+            if 0 < count <= rows and 0 <= base < CAPACITY
+            else 0
+        )
+        selected = (
+            active == rows and base == 256
+            if full_chunk
+            else active >= 17 and base >= 256
+        )
+        control_words = 3 if origin == 0 else 9
+        out.func(name + ".init", args)
+        out.view("control", control_words, "i32")
+        for i, v in enumerate([count, base, 0x13579BDF]):
+            out.put("control", i + origin // 4, v, control_words, "i32")
+        out.view("markers", 2, "i32")
+        for i in range(2):
+            out.put("markers", i, 0, 2, "i32")
+        out.end()
+        out.func(name + ".expected", args)
+        out.view("markers", 2, "i32")
+        for i, v in enumerate([int(not selected), int(selected)]):
+            out.put("markers", i, v, 2, "i32")
+        out.end()
+        body = "\n".join(
+            f" %{k}=index.constant {v}:{typ}"
+            for k, v, typ in [
+                ("C", rows, "index"),
+                ("KH", 8, "index"),
+                ("capacity", CAPACITY, "index"),
+                ("minimum_active", 17, "index"),
+                ("minimum_position", 256, "index"),
+                ("co", origin, "offset"),
+                ("zero", 0, "index"),
+                ("one", 1, "index"),
+            ]
+        )
+        if full_chunk:
+            body += "\n %small,%bulk=func.call readonly @llm.attention.flash_prefill_full_chunk_counts(%C,%KH,%capacity,%minimum_position,%co,%control):(index,index,index,index,offset,buffer) -> (index,index)"
+        else:
+            body += "\n %small,%bulk=func.call readonly @llm.attention.flash_prefill_counts(%C,%KH,%capacity,%minimum_active,%minimum_position,%co,%control):(index,index,index,index,index,offset,buffer) -> (index,index)"
+        body += "\n kernel.launch @flash.fixture.mark_route[%small](%zero,%markers):[index](index,buffer)\n kernel.launch @flash.fixture.mark_route[%bulk](%one,%markers):[index](index,buffer)"
+        out.command(name + ".actual", args, body)
+        out.scenario(
+            name,
+            [("control", control_words, "i32", 99), ("markers", 2, "i32", 99)],
+            args,
+        )
+    Path(destination).write_text("".join(out.lines))
+
+
+if __name__ == "__main__":
+    files = {Path(p).name: p for p in sys.argv[1:-1]}
+    C = int(
+        next(
+            (arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--rows=")),
+            "32",
+        )
+    )
+    if "--routes" in sys.argv:
+        emit_routes(
+            load(files["fixtures.py"], "helpers"),
+            sys.argv[-1],
+            full_chunk="--full-chunk-routes" in sys.argv,
+        )
+        raise SystemExit(0)
+    emit(
+        load(files["fixtures.py"], "helpers"),
+        load(files["real_weight_fixtures.py"], "raw"),
+        sys.argv[-1],
+        precise="--precision" in sys.argv[1:-1] or "--continuation" in sys.argv[1:-1],
+        continuation="--continuation" in sys.argv[1:-1],
+        native_packet="--native-packet" in sys.argv[1:-1],
+        precision_group=int(
+            next(
+                (
+                    a.split("=", 1)[1]
+                    for a in sys.argv
+                    if a.startswith("--precision-group=")
+                ),
+                "0",
+            )
+        ),
+        precision_groups=int(
+            next(
+                (
+                    a.split("=", 1)[1]
+                    for a in sys.argv
+                    if a.startswith("--precision-groups=")
+                ),
+                "1",
+            )
+        ),
+    )
