@@ -77,6 +77,7 @@ public:
   void Emit(LoomText instruction);
   void Emit(IfRegion region);
   void Emit(ForRegion region);
+  void Append(LoomBlock block);
 
   void Write(std::string &out, size_t depth,
              const std::vector<std::string> &value_names,
@@ -167,6 +168,7 @@ public:
   LoomModuleBuilder WithSymbolSuffix(std::string_view suffix) const;
   void Merge(const LoomModuleBuilder &other);
 
+  std::string_view LiteralBytes(const SymbolRef &symbol) const;
   const std::vector<LoomLiteral> &Literals() const { return literals_; }
   const std::vector<LoomMacroGroup> &MacroGroups() const { return macros_; }
   const std::string &Error() const { return error_; }

@@ -426,11 +426,15 @@ void Lowering::Fail(size_t offset, const std::string &message) {
 void Lowering::BeginFunctionOperands() {
   external_values_.clear();
   nested_lookups_.clear();
+  integer_boxes_.clear();
   function_operands_ = {};
 }
 
 void Lowering::OperandLine(LoomText line) {
-  function_->Prelude().Emit(std::move(line));
+  // A statically discarded arm may need fresh operands during validation.
+  // Keep their definitions in that arm rather than the live prelude.
+  auto &owner = validation_literals_ ? *body_ : function_->Prelude();
+  owner.Emit(std::move(line));
 }
 
 ValueId Lowering::I64(int64_t value) {
@@ -441,6 +445,7 @@ ValueId Lowering::I64(int64_t value) {
   const auto name = Fresh();
   OperandLine(name + " = scalar.constant " + std::to_string(value) + " : i64");
   operands.emplace(value, name);
+  function_operands_.integer_constants.emplace(name, value);
   return name;
 }
 
@@ -456,11 +461,65 @@ ValueId Lowering::Bool(bool value) {
   return name;
 }
 
+std::optional<bool> Lowering::ConstantBool(ValueId value) const {
+  for (const auto &[truth, operand] : function_operands_.booleans)
+    if (operand == value)
+      return truth;
+  return std::nullopt;
+}
+
+std::optional<int64_t> Lowering::ConstantInteger(ValueId value) const {
+  const auto found = function_operands_.integer_constants.find(value);
+  if (found == function_operands_.integer_constants.end())
+    return std::nullopt;
+  return found->second;
+}
+
+std::optional<int64_t> Lowering::ConstantIntegral(const Value &value) const {
+  if (const auto boolean = ConstantBool(value.native_predicate))
+    return *boolean ? 1 : 0;
+  if (!value.native_integer_present.empty())
+    return std::nullopt;
+  return ConstantInteger(value.native_integer);
+}
+
+std::optional<double>
+Lowering::ConstantFloatingOperand(const Value &value) const {
+  // The runtime checks this bound before any mixed numeric operation.
+  constexpr int64_t exact_limit = 1LL << 53;
+  if (const auto integer = ConstantIntegral(value)) {
+    if (*integer >= -exact_limit && *integer <= exact_limit)
+      return static_cast<double>(*integer);
+    return std::nullopt;
+  }
+  if (value.known == KnownKind::Floating)
+    if (const auto text = ConstantText(value.data)) {
+      double number = 0;
+      const auto parsed =
+          std::from_chars(text->data(), text->data() + text->size(), number);
+      if (parsed.ec == std::errc{} &&
+          parsed.ptr == text->data() + text->size() && std::isfinite(number))
+        return number;
+    }
+  return std::nullopt;
+}
+
+std::optional<std::string_view> Lowering::ConstantText(ValueId value) const {
+  const auto found = function_operands_.literal_text.find(value);
+  if (found == function_operands_.literal_text.end())
+    return std::nullopt;
+  return found->second;
+}
+
 ValueId Lowering::Literal(std::string_view bytes) {
-  auto &owner = canonical_macros_ ? macro_module_ : module_;
+  auto &owner = validation_literals_ ? *validation_literals_
+                : canonical_macros_  ? macro_module_
+                                     : module_;
+  const auto role = validation_literals_ ? "validation_literal."
+                    : frame_.macro       ? "macro_literal."
+                                         : "literal.";
   const auto symbol = owner.InternLiteral(
-      bytes, SymbolPrefix() + (frame_.macro ? "macro_literal." : "literal.") +
-                 std::to_string(owner.Literals().size()));
+      bytes, SymbolPrefix() + role + std::to_string(owner.Literals().size()));
   auto &operands = function_operands_.literals;
   const auto loaded = operands.find(symbol.name);
   if (loaded != operands.end())
@@ -468,6 +527,7 @@ ValueId Lowering::Literal(std::string_view bytes) {
   const auto value = Fresh();
   OperandLine(value + " = global.load " + symbol + " : buffer");
   operands.emplace(symbol.name, value);
+  function_operands_.literal_text.emplace(value, owner.LiteralBytes(symbol));
   return value;
 }
 
@@ -480,6 +540,13 @@ Value Lowering::String(std::string_view text) {
 }
 
 Value Lowering::Boolean(ValueId condition) {
+  if (const auto truth = ConstantBool(condition))
+    return {Literal(""),
+            Tag(*truth ? ValueTag::True : ValueTag::False),
+            KnownKind::Boolean,
+            false,
+            {},
+            condition};
   const auto yes = Tag(ValueTag::True), no = Tag(ValueTag::False),
              kind = Fresh();
   Line(kind + " = scf.select " + condition + ", " + yes + ", " + no + " : i64");
@@ -542,12 +609,23 @@ Value Lowering::FloatingLiteral(std::string_view text, size_t offset) {
 ValueId Lowering::Call(const std::string &name,
                        const std::vector<ValueId> &arguments,
                        const std::vector<std::string> &types,
-                       const std::string &result_type) {
-  Declare(name, types, {result_type});
+                       const std::string &result_type,
+                       const std::vector<std::string> &argument_names) {
+  if (!dormant_branch_)
+    module_.Declare({name}, {types, {result_type}, argument_names});
   const auto value = Fresh();
   Line(value + " = func.call " + SymbolRef{name} + "(" + Join(arguments) +
        ") : (" + Join(types) + ") -> (" + result_type + ")");
   return value;
+}
+
+ValueId Lowering::TextEqual(ValueId left, ValueId right) {
+  const auto a = ConstantText(left), b = ConstantText(right);
+  if (a && b)
+    return Bool(*a == *b);
+  // Match the declaration shared with generated Serve controls.
+  return Call("text.equal", {left, right}, {"buffer", "buffer"}, "i1",
+              {"a", "b"});
 }
 
 Value Lowering::Pair(const std::string &name,
@@ -614,17 +692,25 @@ Lowering::Bindings(const std::vector<ValueId> &values,
 void Lowering::Declare(const std::string &name,
                        const std::vector<std::string> &types,
                        const std::vector<std::string> &results) {
-  module_.Declare({name}, {types, results});
+  if (!dormant_branch_)
+    module_.Declare({name}, {types, results});
 }
 
-// Materialize at the consumer, never memoizing a region-local SSA name into
-// a Value that may also be used by a sibling branch.
-
+// Reuse materialization only when its SSA definition dominates this use.
 ValueId Lowering::Data(const Value &value) {
   if (!value.data.empty())
     return value.data;
-  if (value.native_integer_present.empty())
-    return Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
+  const auto identity =
+      std::make_pair(value.native_integer, value.native_integer_present);
+  if (const auto found = integer_boxes_.find(identity);
+      found != integer_boxes_.end())
+    return found->second;
+  if (value.native_integer_present.empty()) {
+    const auto text =
+        Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
+    integer_boxes_.emplace(identity, text);
+    return text;
+  }
   const auto result = Fresh();
   auto yes = CaptureBranch([&] {
     const auto text =
@@ -637,10 +723,28 @@ ValueId Lowering::Data(const Value &value) {
                        {{result, "buffer"}},
                        std::move(yes),
                        std::move(no)});
+  integer_boxes_.emplace(identity, result);
   return result;
 }
 
+std::optional<bool> Lowering::ConstantTruth(const Value &value) const {
+  if (value.known == KnownKind::None || value.known == KnownKind::Undefined ||
+      value.known == KnownKind::Callable)
+    return false;
+  if (const auto integer = ConstantIntegral(value))
+    return *integer != 0;
+  if (value.known == KnownKind::String)
+    if (const auto text = ConstantText(value.data))
+      return !text->empty();
+  if (value.known == KnownKind::Floating)
+    if (const auto number = ConstantFloatingOperand(value))
+      return *number != 0.0;
+  return std::nullopt;
+}
+
 ValueId Lowering::Truth(Value value) {
+  if (const auto truth = ConstantTruth(value))
+    return Bool(*truth);
   if (!value.native_predicate.empty())
     return value.native_predicate;
   if (!value.native_integer.empty()) {
@@ -656,6 +760,8 @@ ValueId Lowering::Truth(Value value) {
   // native predicates cannot escape. Read the dominating merged tag directly.
   if (value.known == KnownKind::Boolean)
     return Compare("eq", value.kind, Tag(ValueTag::True));
+  if (value.known == KnownKind::String)
+    return Compare("ne", BufferLength(value.data), I64(0));
   return Call("jinja.truth", {Data(value), value.kind}, {"buffer", "i64"},
               "i1");
 }
@@ -663,11 +769,21 @@ ValueId Lowering::Truth(Value value) {
 ValueId Lowering::ToString(Value value) {
   if (value.known == KnownKind::String)
     return value.data;
+  if (value.known == KnownKind::None)
+    return Literal("None");
+  if (value.known == KnownKind::Undefined)
+    return Literal("");
+  if (const auto boolean = ConstantBool(value.native_predicate))
+    return Literal(*boolean ? "True" : "False");
+  if (const auto integer = ConstantIntegral(value))
+    return Literal(std::to_string(*integer));
   return Call("jinja.string", {Data(value), value.kind}, {"buffer", "i64"},
               "buffer");
 }
 
 ValueId Lowering::ToInteger(Value value) {
+  if (const auto integer = ConstantIntegral(value))
+    return I64(*integer);
   if (!value.native_integer.empty()) {
     if (!value.native_integer_present.empty())
       Require(value.native_integer_present,
@@ -679,18 +795,48 @@ ValueId Lowering::ToInteger(Value value) {
 }
 
 ValueId Lowering::Concat(ValueId left, ValueId right) {
+  const auto a = ConstantText(left), b = ConstantText(right);
+  if (a && b)
+    return Literal(std::string(*a) + std::string(*b));
   return Call("jinja.join", {left, right}, {"buffer", "buffer"}, "buffer");
 }
 
 ValueId Lowering::Compare(const std::string &predicate, ValueId a, ValueId b) {
+  const auto left = ConstantInteger(a), right = ConstantInteger(b);
+  if (left && right) {
+    if (predicate == "eq")
+      return Bool(*left == *right);
+    if (predicate == "ne")
+      return Bool(*left != *right);
+    if (predicate == "slt")
+      return Bool(*left < *right);
+    if (predicate == "sle")
+      return Bool(*left <= *right);
+    if (predicate == "sgt")
+      return Bool(*left > *right);
+    if (predicate == "sge")
+      return Bool(*left >= *right);
+  }
   const auto result = Fresh();
   Line(result + " = scalar.cmpi " + predicate + ", " + a + ", " + b + " : i64");
   return result;
 }
 
 ValueId Lowering::Not(ValueId condition) {
+  if (const auto truth = ConstantBool(condition))
+    return Bool(!*truth);
   const auto no = Bool(false), result = Fresh();
   Line(result + " = scalar.cmpi eq, " + condition + ", " + no + " : i1");
+  return result;
+}
+
+ValueId Lowering::Or(ValueId left, ValueId right) {
+  if (const auto truth = ConstantBool(left))
+    return *truth ? left : right;
+  if (const auto truth = ConstantBool(right))
+    return *truth ? right : left;
+  const auto result = Fresh();
+  Line(result + " = scalar.ori " + left + ", " + right + " : i1");
   return result;
 }
 
@@ -698,11 +844,16 @@ void Lowering::Require(ValueId condition, ValueId diagnostic) {
   module_.Declare(
       {"require"},
       {{"i32", "buffer"}, {}, {"condition", "diagnostic"}, "input", false});
-  const auto yes = Fresh(), no = Fresh(), condition32 = Fresh();
-  Line(yes + " = scalar.constant 1 : i32");
-  Line(no + " = scalar.constant 0 : i32");
-  Line(condition32 + " = scf.select " + condition + ", " + yes + ", " + no +
-       " : i32");
+  auto &operands = function_operands_;
+  if (operands.require_true.empty()) {
+    operands.require_true = Fresh();
+    operands.require_false = Fresh();
+    OperandLine(operands.require_true + " = scalar.constant 1 : i32");
+    OperandLine(operands.require_false + " = scalar.constant 0 : i32");
+  }
+  const auto condition32 = Fresh();
+  Line(condition32 + " = scf.select " + condition + ", " +
+       operands.require_true + ", " + operands.require_false + " : i32");
   Line("func.call " + SymbolRef{"require"} + "(" + condition32 + ", " +
        diagnostic + ") : (i32, buffer)");
 }

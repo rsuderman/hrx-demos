@@ -180,52 +180,114 @@ size_t Lowering::NamespaceId(const Node &node) const {
   return namespace_ids_.at(&node);
 }
 
-void Lowering::GatherNamespaces(const std::vector<Node> &nodes) {
-  // Namespace values originate only at constructors or direct name aliases.
-  // Unite every alias edge, including shadowed names in different frames:
-  // this may retain extra fields, but every possible write reaches its
-  // constructor's group. Runtime bindings still use the original identities.
-  std::map<std::string, std::set<std::string>> fields;
-  std::vector<std::pair<std::string, std::string>> aliases;
-  const auto gather = [&](const auto &self,
-                          const std::vector<Node> &body) -> void {
+void Lowering::GatherNamespaceIds(const std::vector<Node> &nodes) {
+  for (const auto &node : nodes) {
+    if (Constructor(node)) {
+      const auto id = namespace_nodes_.size();
+      namespace_ids_.emplace(&node, id);
+      namespace_nodes_.push_back(&node);
+      auto &fields = namespace_fields_[id];
+      for (size_t i = 1; i < node.expression.args.size(); ++i)
+        if (const auto field = KeywordAt(node.expression, i); !field.empty())
+          fields.emplace(field);
+    }
+    GatherNamespaceIds(node.body);
+    GatherNamespaceIds(node.otherwise);
+  }
+}
+
+void Lowering::GatherNamespaceFields(const std::vector<Node> &nodes) {
+  using BindingIds = std::map<std::string, std::set<size_t>>;
+  const auto prebind = [&](const auto &self, const std::vector<Node> &body,
+                           BindingIds &bindings) -> void {
     for (const auto &node : body) {
-      if (Constructor(node)) {
-        namespace_ids_.emplace(&node, namespace_nodes_.size());
-        namespace_nodes_.push_back(&node);
-        auto &target = fields[node.text];
-        for (size_t i = 1; i < node.expression.args.size(); ++i)
-          if (const auto keyword = KeywordAt(node.expression, i);
-              !keyword.empty())
-            target.emplace(keyword);
+      if (Constructor(node) && !closed_region_constructors_.count(&node))
+        bindings[node.text].insert(NamespaceId(node));
+      if (node.kind == Node::Kind::If) {
+        self(self, node.body, bindings);
+        self(self, node.otherwise, bindings);
       }
-      if (node.kind == Node::Kind::Set) {
-        const auto dot = node.text.find('.');
-        if (dot != std::string::npos)
-          fields[node.text.substr(0, dot)].insert(node.text.substr(dot + 1));
-        else if (node.expression.kind == Expr::Kind::Name)
-          aliases.emplace_back(node.text, node.expression.text);
-      }
-      self(self, node.body);
-      self(self, node.otherwise);
     }
   };
-  gather(gather, nodes);
-  bool changed;
-  do {
-    changed = false;
-    for (const auto &[left, right] : aliases) {
-      auto &a = fields[left], &b = fields[right];
-      const auto before = a.size() + b.size();
-      a.insert(b.begin(), b.end());
-      b.insert(a.begin(), a.end());
-      changed |= before != a.size() + b.size();
+  const auto visit = [&](const auto &self, const std::vector<Node> &body,
+                         BindingIds &bindings) -> void {
+    for (const auto &node : body) {
+      switch (node.kind) {
+      case Node::Kind::Set: {
+        const auto dot = node.text.find('.');
+        if (Constructor(node)) {
+          bindings[node.text] = {NamespaceId(node)};
+        } else if (dot != std::string::npos) {
+          const auto target = bindings.find(node.text.substr(0, dot));
+          if (target != bindings.end())
+            for (const auto id : target->second)
+              namespace_fields_.at(id).insert(node.text.substr(dot + 1));
+        } else if (node.expression.kind == Expr::Kind::Name) {
+          if (const auto alias = bindings.find(node.expression.text);
+              alias != bindings.end())
+            bindings[node.text] = alias->second;
+        }
+        break;
+      }
+      case Node::Kind::If: {
+        prebind(prebind, node.body, bindings);
+        prebind(prebind, node.otherwise, bindings);
+        auto yes = bindings, no = bindings;
+        self(self, node.body, yes);
+        self(self, node.otherwise, no);
+        if (const auto closed = closed_region_roots_.find(&node);
+            closed != closed_region_roots_.end()) {
+          for (const auto &root : closed->second.first)
+            yes[root] = bindings[root];
+          for (const auto &root : closed->second.second)
+            no[root] = bindings[root];
+        }
+        // Distinct identities at a join are diagnosed during lowering.
+        // Collect all candidates so the analysis does not depend on arm order.
+        bindings = std::move(yes);
+        for (const auto &[name, ids] : no)
+          bindings[name].insert(ids.begin(), ids.end());
+        break;
+      }
+      case Node::Kind::For: {
+        auto iteration = bindings;
+        const auto comma = node.text.find(',');
+        iteration.erase(node.text.substr(0, comma));
+        if (comma != std::string::npos)
+          iteration.erase(node.text.substr(comma + 1));
+        // A filtered loop lowers its accepted body as a branch.
+        if (node.predicate)
+          prebind(prebind, node.body, iteration);
+        self(self, node.body, iteration);
+        auto otherwise = bindings;
+        self(self, node.otherwise, otherwise);
+        break;
+      }
+      case Node::Kind::Capture:
+      case Node::Kind::Generation: {
+        auto inner = bindings;
+        self(self, node.body, inner);
+        break;
+      }
+      case Node::Kind::Macro:
+      case Node::Kind::Text:
+      case Node::Kind::Output:
+        break;
+      }
     }
-  } while (changed);
-  // Keep an entry even for fieldless constructors, so every use of an
-  // identity has the same ordered layout, including macro ABI transport.
-  for (size_t id = 0; id < namespace_nodes_.size(); ++id)
-    namespace_fields_[id] = fields[namespace_nodes_[id]->text];
+  };
+  BindingIds module;
+  visit(visit, nodes, module);
+  for (const auto &[name, macro] : macros_) {
+    BindingIds local;
+    for (const auto &[binding, id] : module_bindings_)
+      local[binding].insert(id);
+    for (const auto &parameter : macro->parameters)
+      local.erase(parameter);
+    for (const auto &root : macro_captures_.at(name).closed_local_roots)
+      local.erase(root);
+    visit(visit, macro->body, local);
+  }
 }
 
 void Lowering::Prebind(const std::vector<Node> &nodes, State &state) {
@@ -383,6 +445,55 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
     if (!state.locals.count(name))
       state.locals[name] = Name(name, state, node.offset, false);
   State yes = state, no = state;
+  const auto choice = ConstantBool(condition);
+  auto yes_body =
+      CaptureBranch([&] { EmitNodes(node.body, yes); }, !choice || *choice);
+  auto no_body =
+      CaptureBranch([&] { EmitNodes(otherwise, no); }, !choice || !*choice);
+  if (failed_)
+    return;
+  if (const auto regions = closed_region_roots_.find(&node);
+      regions != closed_region_roots_.end()) {
+    const auto restore = [&](State &branch,
+                             const std::set<std::string> &roots) {
+      for (const auto &root : roots) {
+        const auto incoming = state.bindings.find(root);
+        if (incoming == state.bindings.end())
+          branch.bindings.erase(root);
+        else
+          branch.bindings[root] = incoming->second;
+      }
+    };
+    restore(yes, regions->second.first);
+    restore(no, regions->second.second);
+  }
+  if (yes.bindings != no.bindings) {
+    Fail(node.offset, "conditional namespace aliases have ambiguous identity");
+    return;
+  }
+  if (choice) {
+    // Keep the selected source values, while retaining tuple provenance from
+    // both arms for the same compile-time domain checks as dynamic branches.
+    auto &chosen = *choice ? yes : no;
+    for (const auto &name : names) {
+      auto value = chosen.locals.at(name);
+      value.tuple_data =
+          yes.locals.at(name).tuple_data || no.locals.at(name).tuple_data;
+      state.locals[name] = value;
+      if (state.module_frame)
+        state.module_locals[name] = value;
+    }
+    state.output = chosen.output;
+    state.output_pieces = std::move(chosen.output_pieces);
+    state.queued_extent = chosen.queued_extent;
+    state.pair_first = chosen.pair_first;
+    state.pair_second = chosen.pair_second;
+    state.pair_count = chosen.pair_count;
+    state.bindings = std::move(chosen.bindings);
+    state.namespaces = std::move(chosen.namespaces);
+    body_->Append(*choice ? std::move(yes_body) : std::move(no_body));
+    return;
+  }
   std::vector<ValueId> outputs;
   std::vector<std::string> types;
   if (TextOutput(state)) {
@@ -407,17 +518,17 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
       outputs.push_back(Fresh());
       types.push_back("i64");
     }
-  auto yes_body = CaptureBranch([&] { EmitNodes(node.body, yes); });
-  auto no_body = CaptureBranch([&] { EmitNodes(otherwise, no); });
   const auto changed = ChangedNamespaces(state, yes, no);
   auto merged =
       NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
   {
     ScopedValue current(body_, &yes_body);
+    ScopedValue boxes(integer_boxes_, integer_boxes_);
     Yield(yes, names, types, changed);
   }
   {
     ScopedValue current(body_, &no_body);
+    ScopedValue boxes(integer_boxes_, integer_boxes_);
     Yield(no, names, types, changed);
   }
   body_->Emit(IfRegion{condition, Bindings(outputs, types), std::move(yes_body),
@@ -429,23 +540,6 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
     state.pair_second = outputs[pair_begin + 1];
     state.pair_count = outputs[pair_begin + 2];
   }
-  if (const auto regions = closed_region_roots_.find(&node);
-      regions != closed_region_roots_.end()) {
-    const auto restore = [&](State &branch,
-                             const std::set<std::string> &roots) {
-      for (const auto &root : roots) {
-        const auto incoming = state.bindings.find(root);
-        if (incoming == state.bindings.end())
-          branch.bindings.erase(root);
-        else
-          branch.bindings[root] = incoming->second;
-      }
-    };
-    restore(yes, regions->second.first);
-    restore(no, regions->second.second);
-  }
-  if (yes.bindings != no.bindings)
-    Fail(node.offset, "conditional namespace aliases have ambiguous identity");
   state.bindings = yes.bindings;
   MergeNamespaces(state, std::move(merged), yes, no);
   for (auto &[name, result] : results) {
@@ -638,6 +732,17 @@ void Lowering::EmitLoop(const Node &node, State &state) {
         row.tuple_data = row.tuple_data || items_rows;
         inner.bindings.erase(targets[0]);
         inner.locals[targets[0]] = row;
+      } else if (items_rows) {
+        Declare("jinja.next_member", {"buffer"},
+                {"buffer", "i64", "buffer", "i64"});
+        const Value first{Fresh(), Fresh()}, second{Fresh(), Fresh()};
+        Line(first.data + ", " + first.kind + ", " + second.data + ", " +
+             second.kind + " = func.call " + SymbolRef{"jinja.next_member"} +
+             "(" + Data(row) + ") : (buffer) -> (buffer, i64, buffer, i64)");
+        inner.bindings.erase(targets[0]);
+        inner.bindings.erase(targets[1]);
+        inner.locals[targets[0]] = TupleResult(first, row);
+        inner.locals[targets[1]] = TupleResult(second, row);
       } else {
         const auto view =
             Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
@@ -718,6 +823,7 @@ void Lowering::EmitLoop(const Node &node, State &state) {
           NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
       {
         ScopedValue current(body_, &yes_body);
+        ScopedValue boxes(integer_boxes_, integer_boxes_);
         std::vector<ValueId> values;
         std::vector<std::string> value_types;
         NamespaceValues(NamespaceSubset(branch, changed), &values,

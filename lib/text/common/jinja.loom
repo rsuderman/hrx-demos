@@ -485,6 +485,23 @@ func.def public inline @jinja.member(%source: buffer, %members: buffer, %count_v
   func.return %value, %kind : buffer, i64
 }
 
+// Item loops already hold a materialized JSON pair. Parse the row once and
+// project both values from the same checked member table.
+func.def public @jinja.next_member(%row: buffer) -> (buffer, i64, buffer, i64) {
+  %members, %type, %length = func.call @members(%row) : (buffer) -> (buffer, i32, i64)
+  %array_kind = scalar.constant 3 : i32
+  %array = scalar.cmpi eq, %type, %array_kind : i32
+  %two = scalar.constant 2 : i64
+  %pair = scalar.cmpi eq, %length, %two : i64
+  %valid = scalar.andi %array, %pair : i1
+  func.call @jinja.check(%valid) : (i1)
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %key, %key_kind = func.call @jinja.member(%row, %members, %two, %zero) : (buffer, buffer, i64, i64) -> (buffer, i64)
+  %value, %value_kind = func.call @jinja.member(%row, %members, %two, %one) : (buffer, buffer, i64, i64) -> (buffer, i64)
+  func.return %key, %key_kind, %value, %value_kind : buffer, i64, buffer, i64
+}
+
 // Finite signed64 integer/boolean reduction. Keep the original scalar winner
 // rather than its comparison scratch, including the first value on numeric ties.
 func.def public @jinja.min(%value: buffer, %kind: i64) -> (buffer, i64) {
@@ -1218,6 +1235,36 @@ func.def public @jinja.equal(%a: buffer, %ak: i64, %b: buffer, %bk: i64) -> (i1)
   func.return %result : i1
 }
 
+// Jinja considers the empty string a substring even of the empty buffer.
+func.def public @jinja.string_contains(%text: buffer, %needle: buffer) -> (i1) {
+  %zero = index.constant 0 : offset
+  %length = buffer.length %needle
+  %empty = index.cmp eq, %length, %zero : offset
+  %result = scf.if %empty -> (i1) {
+    %true = scalar.constant true : i1
+    scf.yield %true : i1
+  } else {
+    %text_length = buffer.length %text
+    %fits = index.cmp ule, %length, %text_length : offset
+    %found = scf.if %fits -> (i1) {
+      %full = index.cmp eq, %length, %text_length : offset
+      %match = scf.if %full -> (i1) {
+        %equal = func.call @text.equal(%text, %needle) : (buffer, buffer) -> (i1)
+        scf.yield %equal : i1
+      } else {
+        %at, %found = func.call @text.find(%text, %zero, %needle) : (buffer, offset, buffer) -> (offset, i1)
+        scf.yield %found : i1
+      }
+      scf.yield %match : i1
+    } else {
+      %false = scalar.constant false : i1
+      scf.yield %false : i1
+    }
+    scf.yield %found : i1
+  }
+  func.return %result : i1
+}
+
 func.def public @jinja.contains(%container: buffer, %kind: i64, %item: buffer, %item_kind: i64) -> (i1) {
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
@@ -1246,27 +1293,7 @@ func.def public @jinja.contains(%container: buffer, %kind: i64, %item: buffer, %
     %found = scf.if %string -> (i1) {
       %key_valid = scalar.cmpi eq, %item_kind, %zero64 : i64
       func.call @jinja.check(%key_valid) : (i1)
-      %length = buffer.length %container
-      %needle = buffer.length %item
-      %fits = index.cmp ule, %needle, %length : offset
-      %found = scf.if %fits -> (i1) {
-        %zero = index.constant 0 : offset
-        %one = index.constant 1 : offset
-        %last = index.sub %length, %needle : offset
-        %end = index.add %last, %one : offset
-        %false = scalar.constant false : i1
-        %found = scf.for %p = [%zero to %end step %one](%prior = %false : i1) -> (i1) {
-          %comparison = buffer.compare %container[%p], %item[%zero], %needle
-          %zero32 = scalar.constant 0 : i32
-          %same = scalar.cmpi eq, %comparison, %zero32 : i32
-          %next = scalar.ori %prior, %same : i1
-          scf.yield %next : i1
-        }
-        scf.yield %found : i1
-      } else {
-        %false = scalar.constant false : i1
-        scf.yield %false : i1
-      }
+      %found = func.call @jinja.string_contains(%container, %item) : (buffer, buffer) -> (i1)
       scf.yield %found : i1
     } else {
       %found = scf.if %array -> (i1) {

@@ -193,11 +193,21 @@ private:
   ValueId Fresh();
   void Line(LoomText line);
   // Lower each arm once before choosing its namespace result signature.
-  template <typename Emit> LoomBlock CaptureBranch(Emit emit) {
+  template <typename Emit>
+  LoomBlock CaptureBranch(Emit emit, bool live = true) {
     LoomBlock branch;
     ScopedValue body(body_, &branch);
     ScopedValue lookups(nested_lookups_, nested_lookups_);
-    emit();
+    ScopedValue boxes(integer_boxes_, integer_boxes_);
+    if (live || dormant_branch_) {
+      emit();
+    } else {
+      LoomModuleBuilder literals;
+      ScopedValue validation(validation_literals_, &literals);
+      ScopedValue dormant(dormant_branch_, true);
+      ScopedValue operands(function_operands_, function_operands_);
+      emit();
+    }
     return branch;
   }
   void Fail(size_t offset, const std::string &message);
@@ -206,6 +216,12 @@ private:
   ValueId I64(int64_t value);
   ValueId Tag(ValueTag tag) { return I64(static_cast<int64_t>(tag)); }
   ValueId Bool(bool value);
+  std::optional<bool> ConstantBool(ValueId value) const;
+  std::optional<int64_t> ConstantInteger(ValueId value) const;
+  std::optional<int64_t> ConstantIntegral(const Value &value) const;
+  std::optional<double> ConstantFloatingOperand(const Value &value) const;
+  std::optional<std::string_view> ConstantText(ValueId value) const;
+  std::optional<bool> ConstantTruth(const Value &value) const;
   ValueId Literal(std::string_view bytes);
   Value Undefined();
   Value String(std::string_view text);
@@ -216,7 +232,9 @@ private:
   Value FloatingLiteral(std::string_view text, size_t offset);
   ValueId Call(const std::string &name, const std::vector<ValueId> &arguments,
                const std::vector<std::string> &types,
-               const std::string &result_type);
+               const std::string &result_type,
+               const std::vector<std::string> &argument_names = {});
+  ValueId TextEqual(ValueId left, ValueId right);
   Value Pair(const std::string &name, const std::vector<ValueId> &arguments,
              const std::vector<std::string> &types);
   void SetKnownResultKind(Value &value, KnownKind known);
@@ -252,6 +270,7 @@ private:
   void AppendOutput(State &state, ValueId piece);
   ValueId Compare(const std::string &predicate, ValueId a, ValueId b);
   ValueId Not(ValueId condition);
+  ValueId Or(ValueId left, ValueId right);
   Value Get(Value subject, ValueId key, bool used = true);
   static Value TupleResult(Value result, const Value &source);
   void Require(ValueId condition, ValueId diagnostic);
@@ -298,7 +317,8 @@ private:
   static State NamespaceSubset(const State &state, const std::set<size_t> &ids);
   static bool Constructor(const Node &node);
   size_t NamespaceId(const Node &node) const;
-  void GatherNamespaces(const std::vector<Node> &nodes);
+  void GatherNamespaceIds(const std::vector<Node> &nodes);
+  void GatherNamespaceFields(const std::vector<Node> &nodes);
   void Prebind(const std::vector<Node> &nodes, State &state);
   void ResetLoopNamespaces(const std::vector<Node> &nodes, State &state);
   void NamespaceValues(const State &state, std::vector<ValueId> *values,
@@ -325,6 +345,7 @@ private:
     const auto yield = [&](LoomBlock &block, const State &branch,
                            std::vector<ValueId> values) {
       ScopedValue current(body_, &block);
+      ScopedValue boxes(integer_boxes_, integer_boxes_);
       auto arm_types = value_types;
       NamespaceValues(NamespaceSubset(branch, changed), &values, &arm_types);
       EmitYield(values, arm_types);
@@ -335,9 +356,26 @@ private:
                          std::move(yes_body), std::move(no_body)});
     MergeNamespaces(state, std::move(merged), yes, no);
   }
+  // Both arms are always lowered for diagnostics. Keep only the executable
+  // arm's operations and state when the predicate is known.
+  template <typename T, typename Yes, typename No>
+  std::pair<T, T> FoldBranches(bool take_yes, State &state, Yes yes_fn,
+                               No no_fn) {
+    State yes = state, no = state;
+    T a, b;
+    auto yes_body = CaptureBranch([&] { a = yes_fn(yes); }, take_yes);
+    auto no_body = CaptureBranch([&] { b = no_fn(no); }, !take_yes);
+    body_->Append(take_yes ? std::move(yes_body) : std::move(no_body));
+    state = take_yes ? std::move(yes) : std::move(no);
+    return {std::move(a), std::move(b)};
+  }
   template <typename Yes, typename No>
   ValueId SelectPredicate(ValueId condition, State &state, Yes yes_fn,
                           No no_fn) {
+    if (const auto choice = ConstantBool(condition)) {
+      const auto [a, b] = FoldBranches<ValueId>(*choice, state, yes_fn, no_fn);
+      return *choice ? a : b;
+    }
     const auto result = Fresh();
     SelectBranches(
         condition, state, {result}, {"i1"},
@@ -347,6 +385,12 @@ private:
   }
   template <typename Yes, typename No>
   Value SelectValue(ValueId condition, State &state, Yes yes_fn, No no_fn) {
+    if (const auto choice = ConstantBool(condition)) {
+      const auto [a, b] = FoldBranches<Value>(*choice, state, yes_fn, no_fn);
+      auto result = *choice ? a : b;
+      result.tuple_data = a.tuple_data || b.tuple_data;
+      return result;
+    }
     Value result{Fresh(), Fresh()};
     Value a, b;
     SelectBranches(
@@ -386,7 +430,7 @@ private:
   Value Replace(const Value &subject, const std::vector<Value> &arguments,
                 bool method);
 
-  std::string MacroIdentity() const;
+  std::string MacroIdentity(const std::set<std::string> &reachable) const;
 
   SymbolRef MacroSymbol(const std::string &name);
   bool InlineEffectfulMacro(const std::string &name) const;
@@ -462,16 +506,24 @@ private:
            std::pair<std::set<std::string>, std::set<std::string>>>
       closed_region_roots_;
   bool canonical_macros_ = false;
+  bool dormant_branch_ = false;
+  LoomModuleBuilder *validation_literals_ = nullptr;
+  std::map<std::optional<std::string>, std::set<std::string>>
+      emitted_macro_calls_;
   std::set<std::string> called_macros_, external_bindings_, protected_bindings_;
   std::map<std::string, std::set<std::string>> macro_external_bindings_,
       macro_protected_bindings_;
   std::map<ValueId, std::string> external_values_;
   const Expr *items_expression_ = nullptr;
   std::map<std::tuple<ValueId, ValueId, ValueId>, Value> nested_lookups_;
+  std::map<std::pair<ValueId, ValueId>, ValueId> integer_boxes_;
   struct FunctionOperands {
+    ValueId require_true, require_false;
     std::map<int64_t, ValueId> integers;
+    std::map<ValueId, int64_t> integer_constants;
     std::map<bool, ValueId> booleans;
     std::map<std::string, ValueId> literals;
+    std::map<ValueId, std::string_view> literal_text;
   } function_operands_;
 };
 

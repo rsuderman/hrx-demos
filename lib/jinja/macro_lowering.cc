@@ -40,15 +40,18 @@ bool Lowering::AnalyzeBindings(const Template &ast,
     return false;
   for (const auto &site : source_macros->macro_calls)
     macro_calls_.at(site.owner->text).insert(site.expression->args[0].text);
-  GatherNamespaces(ast.body);
+  GatherNamespaceIds(ast.body);
   SummarizeMacroObservations();
   DiscoverClosedRegions(ast.body);
   for (const auto &[name, node] : macros_)
     DiscoverClosedRegions(node->body, node->parameters);
   GatherModule(ast.body);
+  if (failed_)
+    return false;
   for (const auto &[name, node] : macros_)
     AnalyzeCaptures(name);
   CloseCaptures();
+  GatherNamespaceFields(ast.body);
   return !failed_;
 }
 
@@ -501,16 +504,49 @@ void Lowering::CloseCaptures() {
 }
 
 void Lowering::EmitMacroFragment() {
-  {
-    ScopedValue canonical(canonical_macros_, true);
-    for (const auto &[name, macro] : macros_)
-      EmitMacro(*macro);
+  std::set<std::string> reachable;
+  const auto prefix = SymbolPrefix();
+  ScopedValue canonical(canonical_macros_, true);
+  auto pending = emitted_macro_calls_[std::nullopt];
+  while (!pending.empty()) {
+    const auto name = *pending.begin();
+    pending.erase(pending.begin());
+    if (!reachable.insert(name).second)
+      continue;
+    EmitMacro(*macros_.at(name));
+    if (failed_)
+      return;
+    const auto &edges = emitted_macro_calls_[name];
+    pending.insert(edges.begin(), edges.end());
   }
-  module_.DefineMacros(std::string(kMacroPrefix), SymbolPrefix(),
-                       MacroIdentity(), std::move(macro_module_));
+  if (!reachable.empty() && !macro_module_.Error().empty()) {
+    Fail(0, macro_module_.Error());
+    return;
+  }
+  // Run the same lowering checks on uncalled bodies without publishing their
+  // functions, imports, literals or helper requirements.
+  {
+    ScopedValue definitions(macro_module_);
+    ScopedValue declarations(module_);
+    ScopedValue dormant(dormant_branch_, true);
+    for (const auto &[name, macro] : macros_)
+      if (!reachable.count(name)) {
+        EmitMacro(*macro);
+        if (failed_)
+          return;
+      }
+    if (!macro_module_.Error().empty())
+      Fail(0, macro_module_.Error());
+    if (!module_.Error().empty())
+      Fail(0, module_.Error());
+  }
+  if (!reachable.empty() && !failed_)
+    module_.DefineMacros(std::string(kMacroPrefix), prefix,
+                         MacroIdentity(reachable), std::move(macro_module_));
 }
 
-std::string Lowering::MacroIdentity() const {
+std::string
+Lowering::MacroIdentity(const std::set<std::string> &reachable) const {
   std::ostringstream identity;
   const auto text = [&](std::string_view value) {
     identity << value.size() << ':' << value;
@@ -520,13 +556,13 @@ std::string Lowering::MacroIdentity() const {
     for (const auto &value : values)
       text(value);
   };
-  for (const auto &[name, node] : macros_) {
+  for (const auto &name : reachable) {
     identity << "\nmacro:";
     text(name);
     const auto &capture = macro_captures_.at(name);
     names("values", capture.values);
     names("closed", capture.closed_local_roots);
-    names("calls", macro_calls_.at(name));
+    names("calls", emitted_macro_calls_.at(name));
     for (const auto &worker : capture.workers) {
       const auto &input = *FindInput(worker);
       identity << "\ninput:" << static_cast<int>(input.kind) << ':'
@@ -576,6 +612,8 @@ Value Lowering::MacroCall(const Expr &expr, State &state) {
   const auto &name = expr.args[0].text;
   if (!frame_.macro)
     called_macros_.insert(name);
+  if (!dormant_branch_)
+    emitted_macro_calls_[frame_.macro].insert(name);
   const auto &macro = *macros_.at(name);
   const auto &captures = macro_captures_.at(name);
   if (!frame_.macro && !state.defined_macros.count(name)) {

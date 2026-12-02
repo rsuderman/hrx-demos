@@ -248,6 +248,9 @@ TEST(TemplateSelectorTest,
                                 selector.entrypoint, &combined, &diagnostic))
       << diagnostic.message;
   combined.entrypoint = "test.renderer_and_selector";
+  if (combined.source.find("func.decl @text.equal(") == std::string::npos)
+    combined.source +=
+        "func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)\n";
   combined.source += R"(
 func.def public @test.renderer_and_selector(%environment: buffer) -> (i64, i64) {
   %rendered = func.call @jinja.evaluate(%environment) : (buffer) -> (buffer)
@@ -259,8 +262,7 @@ func.def public @test.renderer_and_selector(%environment: buffer) -> (i64, i64) 
   func.call @require(%flag, %diagnostic) : (i32, buffer)
   %recipe = func.call @jinja.render_format_recipe(%environment) : (buffer) -> (buffer)
   %expected_recipe = buffer.constant utf8("recipe-B") : buffer
-  %string = scalar.constant 0 : i64
-  %recipe_matches = func.call @jinja.equal(%recipe, %string, %expected_recipe, %string) : (buffer, i64, buffer, i64) -> (i1)
+  %recipe_matches = func.call @text.equal(%recipe, %expected_recipe) : (buffer, buffer) -> (i1)
   %recipe_flag = scalar.extui %recipe_matches : i1 to i32
   func.call @require(%recipe_flag, %diagnostic) : (i32, buffer)
   %id, %mode = func.call @jinja.select_format(%environment) : (buffer) -> (i64, i64)

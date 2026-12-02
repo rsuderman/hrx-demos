@@ -719,10 +719,10 @@ TEST(JinjaCompilerTest, ProvenProducerTagsReachJsonConsumersDirectly) {
            {"value|reject('equalto','x')|join(',')", "reject_equalto", 0},
            {"value|join(',')", "join_values", 0},
            {"value|sort(attribute='type')", "sort_type", 3},
-           {"'abcd'[1:]", "slice", 0},
-           {"'abcd'[::-1]", "reverse_slice", 0},
-           {"('abcd'|list)[1:]", "slice", 3},
-           {"true+false", "add", 1}}) {
+           {"(value|string)[1:]", "slice", 0},
+           {"(value|string)[::-1]", "reverse_slice", 0},
+           {"(value|string|list)[1:]", "slice", 3},
+           {"(value is true) + (other is false)", "add", 1}}) {
     SCOPED_TRACE(item.expression);
     GeneratedTemplate generated;
     Diagnostic diagnostic;
@@ -863,24 +863,197 @@ TEST_P(JinjaExecutionTest, KnownResultKindsKeepDynamicAndScopedSemantics) {
 TEST(JinjaCompilerTest, NativeScalarConsumersAvoidTextRoundtrip) {
   GeneratedTemplate output;
   Diagnostic diagnostic;
-  ASSERT_TRUE(CompileTemplate(
-      "{% set value = (1 + 2) - 1 %}{% if not (value > 4) %}yes{% endif %}",
-      "native-scalars.jinja", &output, &diagnostic))
+  ASSERT_TRUE(CompileTemplate("{% set number = ((value - 1) + 2) - 1 %}"
+                              "{% if not (number > 4) %}yes{% endif %}",
+                              "native-scalars.jinja", &output, &diagnostic))
       << diagnostic.message;
-  for (const char *helper :
-       {"@jinja.integer(", "@jinja.tointeger(", "@jinja.truth("})
+  for (const char *helper : {"@jinja.integer(", "@jinja.truth("})
     EXPECT_EQ(output.source.find(helper), std::string::npos) << helper;
   EXPECT_NE(output.source.find("@jinja.add_integer("), std::string::npos);
-  ASSERT_TRUE(CompileTemplate("{{ 1 + 2 }}", "native-output.jinja", &output,
-                              &diagnostic))
+  ASSERT_TRUE(CompileTemplate("{{ (value - 1) + 2 }}", "native-output.jinja",
+                              &output, &diagnostic))
       << diagnostic.message;
   EXPECT_NE(output.source.find("func.call @jinja.integer("), std::string::npos);
-  EXPECT_EQ(output.source.find("@jinja.tointeger("), std::string::npos);
   ASSERT_TRUE(CompileTemplate("{{ value - 1 }}", "dynamic-number.jinja",
                               &output, &diagnostic))
       << diagnostic.message;
   EXPECT_NE(output.source.find("func.call @jinja.tointeger("),
             std::string::npos);
+}
+
+TEST(JinjaCompilerTest, SpecializesKnownScalarsAndSmallStringMembership) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{{ (role|trim)|default('missing') == 'user' }}|"
+      "{{ (role|string if flag else 'user') == 'user' }}|"
+      "{{ role in ['user','assistant'] }}|{{ (needle|string) in (text|string) }}|"
+      "{{ (flag is true) == (other is false) }}|"
+      "{{ (role|string)|default('fallback', true) is string }}",
+      "specialized-scalars.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(generated.source.find("func.call @text.equal("), std::string::npos);
+  EXPECT_NE(generated.source.find("func.call @jinja.string_contains("),
+            std::string::npos);
+  for (const char *helper :
+       {"@jinja.equal(", "@jinja.contains(", "@jinja.default("})
+    EXPECT_EQ(generated.source.find(helper), std::string::npos) << helper;
+}
+
+TEST(JinjaCompilerTest, FoldsConstantsAndElidesValidatedDeadOperations) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{% if ('a' + 'b' == 'ab') and (3 + 1 > 2) %}"
+      "{{ true }}{{ -8 % 3 }}{{ '' in '' }}{{ True == 1 }}{{ False == 0.0 }}"
+      "{% else %}{{ raise_exception('unreachable') }}{% endif %}"
+      "{{ 'ok' if true else raise_exception('unreachable') }}",
+      "constant-folding.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_FALSE(std::regex_search(generated.source,
+                                 std::regex("scf.select [^\n]+ : i64")));
+  for (const char *operation :
+       {"scf.if ", "func.call @jinja.equal(", "func.call @jinja.add_integer(",
+        "func.call @jinja.remainder(", "func.call @text.equal("})
+    EXPECT_EQ(generated.source.find(operation), std::string::npos) << operation;
+  for (const auto &literal : generated.literals)
+    EXPECT_NE(literal.bytes, "unreachable");
+  for (const auto *source : {
+           "{% if false %}{{ unknown_call() }}{% endif %}",
+           "{{ 'chosen' if true else unknown_call() }}",
+           "{% macro unused() %}{{ unknown_call() }}{% endmacro %}ok",
+       }) {
+    const auto previous = generated.source;
+    EXPECT_FALSE(
+        CompileTemplate(source, "reject-dead.jinja", &generated, &diagnostic));
+    EXPECT_EQ(generated.source, previous);
+    EXPECT_NE(diagnostic.message.find("unknown_call"), std::string::npos);
+  }
+}
+
+TEST(JinjaCompilerTest, EmitsOnlyTheReachableMacroGraph) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{% macro unused() %}{{ x|sort(attribute='type')|tojson }}{% endmacro %}"
+      "{% macro leaf() %}used{% endmacro %}"
+      "{% macro entry() %}{{ leaf() }}"
+      "{% if false %}{{ unused() }}{% endif %}{% endmacro %}"
+      "{{ entry() }}",
+      "reachable-macros.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(generated.source.find("func.def @jinja.macro.leaf("),
+            std::string::npos);
+  EXPECT_NE(generated.source.find("func.def @jinja.macro.entry("),
+            std::string::npos);
+  EXPECT_EQ(generated.source.find("@jinja.macro.unused("), std::string::npos);
+  EXPECT_EQ(generated.source.find("@jinja.sort_type("), std::string::npos);
+  EXPECT_EQ(generated.helper_requirements.size(), 3u);
+}
+
+TEST(JinjaCompilerTest, HoistsRequireOperandsAndReusesDominatingIntegerBoxes) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(
+      "{% set n = value - 1 %}{{ n|tojson }}{{ n|tojson }}"
+      "{% if flag %}{{ n|tojson }}{% else %}{{ n|tojson }}{% endif %}",
+      "dominating-operands.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  for (const char *operation :
+       {R"(func.call @jinja\.integer\()", "scalar.constant 1 : i32",
+        "scalar.constant 0 : i32"}) {
+    const std::regex pattern(operation);
+    EXPECT_EQ(
+        std::distance(std::sregex_iterator(generated.source.begin(),
+                                           generated.source.end(), pattern),
+                      std::sregex_iterator()),
+        1)
+        << operation;
+  }
+
+  ASSERT_TRUE(CompileTemplate(
+      "{% set n = value - 1 %}"
+      "{% if flag %}{{ n|tojson }}{% else %}{{ n|tojson }}{% endif %}"
+      "{{ n|tojson }}",
+      "sibling-operands.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  const std::regex box(R"(func.call @jinja\.integer\()");
+  EXPECT_EQ(std::distance(std::sregex_iterator(generated.source.begin(),
+                                               generated.source.end(), box),
+                          std::sregex_iterator()),
+            3);
+}
+
+TEST_P(JinjaExecutionTest, SpecializedScalarsKeepResultAndValidationSemantics) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{{ (role|trim)|default('x') == 'user' }}|"
+      "{{ role in ['user','assistant'] }}|{{ missing in [''] }}|"
+      "{{ needle in [''] }}|{{ '' in '' }}|{{ True == 1 }}|{{ False == 0.0 }}|"
+      "{% if '' or None or (3 - 3) %}bad{% else %}{{ 'a' ~ 'b' }}{% endif %}|"
+      "{{ 'x' if true else raise_exception('unreachable') }}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"role":"user","needle":false})", &output)));
+  EXPECT_EQ(output, "True|True|False|False|True|True|True|ab|x");
+  ASSERT_TRUE(
+      Ok(evaluator.Evaluate(R"({"role":" user ","needle":""})", &output)));
+  EXPECT_EQ(output, "True|False|False|True|True|True|True|ab|x");
+
+  for (const auto *source : {
+           "{{ 'known'|default(raise_exception('eager fallback')) }}",
+           "{{ 'known'|default('fallback', raise_exception('eager option')) }}",
+           "{{ 9223372036854775807 + 1 }}",
+           "{{ 1 % 0 }}",
+       }) {
+    SCOPED_TRACE(source);
+    Evaluator rejected;
+    ASSERT_TRUE(rejected.Init(source, GetParam(), 0));
+    output = "sentinel";
+    EXPECT_NE(
+        StatusText(rejected.Evaluate("{}", &output)).find("INVALID_ARGUMENT"),
+        std::string::npos);
+    EXPECT_EQ(output, "sentinel");
+  }
+}
+
+TEST_P(JinjaExecutionTest, ItemsPairsParseOncePerRowAndPreserveStorage) {
+  const std::string source =
+      "{% for k,v in data.items() %}{{ k }}={{ v|tojson }};"
+      "{% if loop.previtem is defined %}from {{ loop.previtem[0] }};{% endif %}"
+      "{% if loop.nextitem is defined %}to {{ loop.nextitem[0] }};{% endif %}"
+      "{% endfor %}|"
+      "{% for k,v in data|dictsort if k != 'z' %}{{ k }}={{ v|tojson }};{% endfor %}|"
+      "{% for k,v in missing|items %}bad{% else %}empty{% endfor %}";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "items-pairs.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  const std::regex unpack(R"(func.call @jinja\.next_member\()");
+  EXPECT_EQ(std::distance(std::sregex_iterator(generated.source.begin(),
+                                               generated.source.end(), unpack),
+                          std::sregex_iterator()),
+            3);
+  // The environment and each materialized outer array are parsed once.
+  // next_member owns the single row parse.
+  const std::regex parse(R"(func.call @members\()");
+  EXPECT_EQ(std::distance(std::sregex_iterator(generated.source.begin(),
+                                               generated.source.end(), parse),
+                          std::sregex_iterator()),
+            4);
+  EXPECT_EQ(generated.source.find("func.call @jinja.iteration("),
+            std::string::npos);
+  EXPECT_EQ(generated.source.find("func.call @jinja.length("),
+            std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"data":{"z":{"n":2},"a":[1.0, false]}})", &output)));
+  EXPECT_EQ(output,
+            R"(z={"n": 2};to a;a=[1.0, false];from z;|a=[1.0, false];|empty)");
 }
 
 TEST_P(JinjaExecutionTest, NativeScalarsPreserveFormattingAndRegionScopes) {
@@ -993,7 +1166,10 @@ TEST_P(JinjaExecutionTest, NamespaceFieldsKeepUnrelatedMacroSignaturesFixed) {
         " %}"
         "{% macro update() %}{% set target.value=target.value~'!' %}"
         "{{ target.value }}{% endmacro %}"
-        "{{ update() }}|{{ target.value }}|{{ other.extra }}";
+        "{% macro local() %}{% set target=namespace(shadow='S') %}"
+        "{% set target.localonly='!' %}{{ target.shadow }}{{ target.localonly }}"
+        "{% endmacro %}"
+        "{{ update() }}|{{ target.value }}|{{ other.extra }}|{{ local() }}";
     GeneratedTemplate generated;
     Diagnostic diagnostic;
     ASSERT_TRUE(CompileTemplate(source, "namespace-fields.jinja", &generated,
@@ -1014,7 +1190,7 @@ TEST_P(JinjaExecutionTest, NamespaceFieldsKeepUnrelatedMacroSignaturesFixed) {
     ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
     std::string output;
     ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
-    EXPECT_EQ(output, "T!|T!|O");
+    EXPECT_EQ(output, "T!|T!|O|S!");
   }
 }
 
@@ -1047,6 +1223,19 @@ TEST_P(JinjaExecutionTest,
       GetParam(), 0));
   ASSERT_TRUE(Ok(empty.Evaluate(R"({"flag":true})", &output)));
   EXPECT_EQ(output, "yes");
+}
+
+TEST_P(JinjaExecutionTest, FilteredLoopCollectsPreboundNamespaceFields) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% for row in rows if row %}"
+      "{% if ns is defined %}{% set ns.late='x' %}{% endif %}"
+      "{% set ns=namespace(other='ok') %}"
+      "{{ ns.other }}:{{ ns.late|default('missing') }};{% endfor %}",
+      GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"rows":[true,false,true]})", &output)));
+  EXPECT_EQ(output, "ok:missing;ok:missing;");
 }
 
 TEST_P(JinjaExecutionTest,

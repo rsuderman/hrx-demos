@@ -204,6 +204,11 @@ void LoomBlock::Emit(ForRegion region) {
   entries_.emplace_back(std::make_shared<const ForRegion>(std::move(region)));
 }
 
+void LoomBlock::Append(LoomBlock block) {
+  for (auto &entry : block.entries_)
+    entries_.push_back(std::move(entry));
+}
+
 void LoomBlock::Write(std::string &out, size_t depth,
                       const std::vector<std::string> &value_names,
                       const ValueAliases &values,
@@ -363,6 +368,11 @@ SymbolRef LoomModuleBuilder::InternLiteral(std::string_view bytes,
   SymbolRef symbol{std::move(suggested_name)};
   AddLiteral({symbol, std::string(bytes)});
   return symbol;
+}
+
+std::string_view
+LoomModuleBuilder::LiteralBytes(const SymbolRef &symbol) const {
+  return literal_symbols_.at(symbol.name);
 }
 
 void LoomModuleBuilder::AddLiteral(LoomLiteral literal) {

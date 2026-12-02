@@ -13,6 +13,62 @@
 
 namespace hrx::jinja::internal {
 
+namespace {
+
+std::optional<ValueTag> ExactTag(KnownKind kind) {
+  switch (kind) {
+  case KnownKind::String:
+    return ValueTag::String;
+  case KnownKind::Integer:
+  case KnownKind::Floating:
+    return ValueTag::Number;
+  case KnownKind::Mapping:
+    return ValueTag::Mapping;
+  case KnownKind::List:
+  case KnownKind::Tuple:
+    return ValueTag::List;
+  case KnownKind::None:
+    return ValueTag::None;
+  case KnownKind::Undefined:
+    return ValueTag::Undefined;
+  case KnownKind::Callable:
+    return ValueTag::Callable;
+  case KnownKind::Unknown:
+  case KnownKind::Boolean:
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+bool DisjointEqualityKinds(KnownKind a, KnownKind b) {
+  const auto a_tag = ExactTag(a), b_tag = ExactTag(b);
+  if (a_tag && b_tag)
+    return *a_tag != *b_tag;
+  if (b == KnownKind::Boolean)
+    return a_tag && *a_tag != ValueTag::Number;
+  return a == KnownKind::Boolean && b_tag && *b_tag != ValueTag::Number;
+}
+
+std::optional<int64_t> FoldIntegerBinary(std::string_view op, int64_t a,
+                                         int64_t b) {
+  int64_t result;
+  if (op == "+" && !__builtin_add_overflow(a, b, &result))
+    return result;
+  if (op == "-" && !__builtin_sub_overflow(a, b, &result))
+    return result;
+  if (op == "%" && b != 0) {
+    if (b == -1)
+      return 0;
+    result = a % b;
+    if (result != 0 && (result < 0) != (b < 0))
+      result += b;
+    return result;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
 Value Lowering::Get(Value subject, ValueId key, bool used) {
   if (used)
     UseExternal(subject);
@@ -189,6 +245,9 @@ Value Lowering::Expression(const Expr &expr, State &state) {
     if (expr.text == "+")
       return Integer(ToInteger(value));
     if (expr.text == "-") {
+      if (const auto integer = ConstantIntegral(value);
+          integer && *integer != std::numeric_limits<int64_t>::min())
+        return Integer(I64(-*integer));
       const auto scalar = ToInteger(value), zero = I64(0), negated = Fresh();
       Require(Compare("ne", scalar, I64(std::numeric_limits<int64_t>::min())),
               Literal("template integer negation exceeds signed range"));
@@ -210,13 +269,52 @@ Value Lowering::Expression(const Expr &expr, State &state) {
             return expr.text == "or" ? Expression(expr.args[1], branch) : left;
           });
     }
-    const auto right = Expression(expr.args[1], state);
-    if (expr.text == "+") {
-      if (left.tuple_data || right.tuple_data) {
-        Fail(expr.offset,
-             "tuple-derived addition is outside the supported list domain");
-        return Undefined();
+    const bool membership = expr.text == "in" || expr.text == "not in";
+    const auto &right_expr = expr.args[1];
+    if (membership && decision_facts_.empty() &&
+        right_expr.kind == Kind::List && right_expr.args.size() <= 8 &&
+        std::all_of(right_expr.args.begin(), right_expr.args.end(),
+                    [](const Expr &item) {
+                      return item.kind == Kind::String &&
+                             Utf8PrefixLength(item.text) == item.text.size();
+                    })) {
+      auto contains = Bool(false);
+      if (left.known == KnownKind::String)
+        if (const auto value = ConstantText(left.data)) {
+          const bool found = std::any_of(
+              right_expr.args.begin(), right_expr.args.end(),
+              [&](const auto &item) { return *value == item.text; });
+          return Boolean(Bool(found != (expr.text == "not in")));
+        }
+      if ((left.known == KnownKind::Unknown ||
+           left.known == KnownKind::String) &&
+          !right_expr.args.empty()) {
+        for (const auto &item : right_expr.args)
+          contains = Or(contains, TextEqual(Data(left), Literal(item.text)));
+        if (left.known == KnownKind::Unknown) {
+          const auto is_string =
+              Compare("eq", left.kind, Tag(ValueTag::String));
+          const auto matches = Fresh();
+          Line(matches + " = scalar.andi " + is_string + ", " + contains +
+               " : i1");
+          contains = matches;
+        }
       }
+      return Boolean(expr.text == "not in" ? Not(contains) : contains);
+    }
+    const auto right = Expression(right_expr, state);
+    if (expr.text == "+" && (left.tuple_data || right.tuple_data)) {
+      Fail(expr.offset,
+           "tuple-derived addition is outside the supported list domain");
+      return Undefined();
+    }
+    const auto a_integer = ConstantIntegral(left);
+    const auto b_integer = ConstantIntegral(right);
+    if (a_integer && b_integer)
+      if (const auto result =
+              FoldIntegerBinary(expr.text, *a_integer, *b_integer))
+        return Integer(I64(*result));
+    if (expr.text == "+") {
       if ((left.known == KnownKind::Integer || !left.native_integer.empty()) &&
           (right.known == KnownKind::Integer || !right.native_integer.empty()))
         return Integer(Call("jinja.add_integer",
@@ -249,6 +347,15 @@ Value Lowering::Expression(const Expr &expr, State &state) {
                           {ToInteger(left), ToInteger(right)}, {"i64", "i64"},
                           "i64"));
     if (expr.text == "==" || expr.text == "!=") {
+      if (a_integer && b_integer)
+        return Boolean(Bool((*a_integer == *b_integer) == (expr.text == "==")));
+      if (left.known == KnownKind::Floating ||
+          right.known == KnownKind::Floating) {
+        const auto a = ConstantFloatingOperand(left);
+        const auto b = ConstantFloatingOperand(right);
+        if (a && b)
+          return Boolean(Bool((*a == *b) == (expr.text == "==")));
+      }
       // Direct ordinals retain native integers, including an explicit
       // Undefined presence bit for an absent current call. No text is needed
       // to compare two proven signed integers (or two absent values).
@@ -273,15 +380,40 @@ Value Lowering::Expression(const Expr &expr, State &state) {
         }
         return Boolean(expr.text == "!=" ? Not(equal) : equal);
       }
-      auto equal =
-          Call("jinja.equal", {Data(left), left.kind, Data(right), right.kind},
-               {"buffer", "i64", "buffer", "i64"}, "i1");
+      ValueId equal;
+      if (left.known == KnownKind::String && right.known == KnownKind::String) {
+        equal = TextEqual(left.data, right.data);
+      } else if (left.known == KnownKind::Boolean &&
+                 right.known == KnownKind::Boolean)
+        equal = Compare("eq", left.kind, right.kind);
+      else if (DisjointEqualityKinds(left.known, right.known))
+        equal = Bool(false);
+      else if (left.known == right.known &&
+               (left.known == KnownKind::None ||
+                left.known == KnownKind::Undefined ||
+                left.known == KnownKind::Callable))
+        equal = Bool(true);
+      else
+        equal = Call("jinja.equal",
+                     {Data(left), left.kind, Data(right), right.kind},
+                     {"buffer", "i64", "buffer", "i64"}, "i1");
       return Boolean(expr.text == "!=" ? Not(equal) : equal);
     }
-    if (expr.text == "in" || expr.text == "not in") {
-      auto contains = Call("jinja.contains",
-                           {Data(right), right.kind, Data(left), left.kind},
-                           {"buffer", "i64", "buffer", "i64"}, "i1");
+    if (membership) {
+      ValueId contains;
+      if (left.known == KnownKind::String && right.known == KnownKind::String) {
+        const auto needle = ConstantText(left.data);
+        const auto text = ConstantText(right.data);
+        if (needle && text)
+          contains = Bool(text->find(*needle) != std::string_view::npos);
+        else
+          contains = Call("jinja.string_contains", {right.data, left.data},
+                          {"buffer", "buffer"}, "i1");
+      } else {
+        contains = Call("jinja.contains",
+                        {Data(right), right.kind, Data(left), left.kind},
+                        {"buffer", "i64", "buffer", "i64"}, "i1");
+      }
       return Boolean(expr.text == "not in" ? Not(contains) : contains);
     }
     const std::map<std::string, std::string> predicates = {
@@ -289,6 +421,17 @@ Value Lowering::Expression(const Expr &expr, State &state) {
     const auto predicate = predicates.find(expr.text);
     if (predicate != predicates.end() && (left.known == KnownKind::Floating ||
                                           right.known == KnownKind::Floating)) {
+      const auto a = ConstantFloatingOperand(left);
+      const auto b = ConstantFloatingOperand(right);
+      if (a && b) {
+        if (expr.text == "<")
+          return Boolean(Bool(*a < *b));
+        if (expr.text == "<=")
+          return Boolean(Bool(*a <= *b));
+        if (expr.text == ">")
+          return Boolean(Bool(*a > *b));
+        return Boolean(Bool(*a >= *b));
+      }
       const std::map<std::string, int64_t> modes{
           {"<", 0}, {"<=", 1}, {">", 2}, {">=", 3}};
       return Boolean(Call("jinja.floating_order",
@@ -519,7 +662,9 @@ Value Lowering::Test(const Expr &expr, State &state) {
   const auto value = Expression(expr.args[0], state);
   std::vector<ValueTag> kinds;
   if (expr.text == "defined")
-    return Boolean(Compare("ne", value.kind, Tag(ValueTag::Undefined)));
+    return Boolean(value.known == KnownKind::Unknown
+                       ? Compare("ne", value.kind, Tag(ValueTag::Undefined))
+                       : Bool(value.known != KnownKind::Undefined));
   if (expr.text == "undefined")
     kinds = {ValueTag::Undefined};
   else if (expr.text == "none")
@@ -545,12 +690,28 @@ Value Lowering::Test(const Expr &expr, State &state) {
     Fail(expr.offset, "unsupported value test: " + expr.text);
     return Undefined();
   }
-  auto condition = Bool(false);
-  for (ValueTag kind : kinds) {
-    const auto matches = Compare("eq", value.kind, Tag(kind)), next = Fresh();
-    Line(next + " = scalar.ori " + condition + ", " + matches + " : i1");
-    condition = next;
+  std::optional<ValueTag> known = ExactTag(value.known);
+  if (value.known == KnownKind::Boolean) {
+    if (const auto truth = ConstantBool(value.native_predicate))
+      known = *truth ? ValueTag::True : ValueTag::False;
+    else {
+      const bool accepts_true =
+          std::find(kinds.begin(), kinds.end(), ValueTag::True) != kinds.end();
+      const bool accepts_false =
+          std::find(kinds.begin(), kinds.end(), ValueTag::False) != kinds.end();
+      if (accepts_true == accepts_false)
+        return Boolean(Bool(accepts_true));
+      return Boolean(
+          Compare("eq", value.kind,
+                  Tag(accepts_true ? ValueTag::True : ValueTag::False)));
+    }
   }
+  if (known)
+    return Boolean(
+        Bool(std::find(kinds.begin(), kinds.end(), *known) != kinds.end()));
+  auto condition = Bool(false);
+  for (ValueTag kind : kinds)
+    condition = Or(condition, Compare("eq", value.kind, Tag(kind)));
   return Boolean(condition);
 }
 
@@ -577,7 +738,7 @@ Value Lowering::Filter(const Expr &expr, State &state) {
       return Undefined();
     }
     const auto input = Expression(subject.args[0], state);
-    uses_collections_ = true;
+    uses_collections_ |= !dormant_branch_;
     auto result = Pair("jinja.map_upper_list", {Data(input), input.kind},
                        {"buffer", "i64"});
     SetKnownResultKind(result, KnownKind::List);
@@ -644,7 +805,7 @@ Value Lowering::Filter(const Expr &expr, State &state) {
       Fail(expr.offset, expr.text + " supports no filter arguments");
       return Undefined();
     }
-    uses_casing_ = true;
+    uses_casing_ |= !dormant_branch_;
     return {Call("jinja." + expr.text, {Data(value), value.kind},
                  {"buffer", "i64"}, "buffer"),
             Tag(ValueTag::String), KnownKind::String};
@@ -658,7 +819,7 @@ Value Lowering::Filter(const Expr &expr, State &state) {
            "sort supports only literal attribute='type' with default ordering");
       return Undefined();
     }
-    uses_collections_ = true;
+    uses_collections_ |= !dormant_branch_;
     auto result = TupleResult(
         Pair("jinja.sort_type", {Data(value), value.kind}, {"buffer", "i64"}),
         value);
@@ -674,11 +835,13 @@ Value Lowering::Filter(const Expr &expr, State &state) {
           "dictsort supports literal case_sensitive and immediate loop consumption only");
       return Undefined();
     }
-    uses_collections_ = true;
-    return TupleResult(
+    uses_collections_ |= !dormant_branch_;
+    auto result = TupleResult(
         Pair(sensitive ? "jinja.dictsort_sensitive" : "jinja.dictsort",
              {Data(value), value.kind}, {"buffer", "i64"}),
         value);
+    SetKnownResultKind(result, KnownKind::List);
+    return result;
   }
   if (expr.text == "min") {
     if (expr.args.size() != 1 ||
@@ -747,10 +910,12 @@ Value Lowering::Filter(const Expr &expr, State &state) {
            "items views are supported only as immediate loop iterables");
       return Undefined();
     }
-    return TupleResult(Pair("jinja.items",
-                            {Data(value), value.kind, Bool(true)},
-                            {"buffer", "i64", "i1"}),
-                       value);
+    auto result =
+        TupleResult(Pair("jinja.items", {Data(value), value.kind, Bool(true)},
+                         {"buffer", "i64", "i1"}),
+                    value);
+    SetKnownResultKind(result, KnownKind::List);
+    return result;
   }
   if (expr.text == "default" || expr.text == "d") {
     internal::DefaultFilterArguments arguments;
@@ -771,10 +936,25 @@ Value Lowering::Filter(const Expr &expr, State &state) {
       fallback = String("");
     if (!arguments.boolean)
       boolean = Boolean(Bool(false));
-    auto result = Pair("jinja.default",
-                       {Data(value), value.kind, Data(fallback), fallback.kind,
-                        Data(boolean), boolean.kind},
-                       {"buffer", "i64", "buffer", "i64", "buffer", "i64"});
+    // Arguments have already been evaluated in source order. The helper does
+    // not coerce its option when the subject is Undefined.
+    const auto enabled = ConstantTruth(boolean);
+    Value result;
+    if (value.known == KnownKind::Undefined)
+      result = fallback;
+    else if (value.known != KnownKind::Unknown && enabled) {
+      result = *enabled
+                   ? SelectValue(
+                         Truth(value), state, [&](State &) { return value; },
+                         [&](State &) { return fallback; })
+                   : value;
+    } else {
+      result = Pair("jinja.default",
+                    {Data(value), value.kind, Data(fallback), fallback.kind,
+                     Data(boolean), boolean.kind},
+                    {"buffer", "i64", "buffer", "i64", "buffer", "i64"});
+      SetKnownResultKind(result, MergeKind(value, fallback));
+    }
     result.tuple_data = value.tuple_data || fallback.tuple_data;
     return result;
   }
@@ -861,10 +1041,12 @@ Value Lowering::Function(const Expr &expr, State &state) {
              "items views are supported only as immediate loop iterables");
         return Undefined();
       }
-      return TupleResult(Pair("jinja.items",
-                              {Data(subject), subject.kind, Bool(false)},
-                              {"buffer", "i64", "i1"}),
-                         subject);
+      auto result = TupleResult(Pair("jinja.items",
+                                     {Data(subject), subject.kind, Bool(false)},
+                                     {"buffer", "i64", "i1"}),
+                                subject);
+      SetKnownResultKind(result, KnownKind::List);
+      return result;
     }
     if ((method.text == "startswith" || method.text == "endswith") &&
         args.size() == 1)
