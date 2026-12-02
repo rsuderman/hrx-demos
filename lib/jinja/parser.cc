@@ -89,7 +89,7 @@ std::string Newlines(std::string_view s) {
   }
   return out;
 }
-void RStrip(std::string *s) {
+void RStrip(std::string_view *s) {
   while (!s->empty()) {
     size_t begin = s->size() - 1;
     while (begin && (static_cast<unsigned char>((*s)[begin]) & 0xc0) == 0x80)
@@ -97,7 +97,7 @@ void RStrip(std::string *s) {
     uint32_t cp = 0;
     if (!CodePoint(*s, begin, &cp) || !UnicodeSpace(cp))
       break;
-    s->resize(begin);
+    s->remove_suffix(s->size() - begin);
   }
 }
 
@@ -367,6 +367,7 @@ private:
     parent->keywords.push_back(std::move(keyword));
   }
   bool String(size_t *at, std::string *out) {
+    const size_t opening = *at;
     char quote = source_[(*at)++];
     while (*at < end_) {
       char c = source_[(*at)++];
@@ -382,7 +383,7 @@ private:
         continue;
       }
       if (*at == end_)
-        return Error(*at - 1, "unterminated string escape");
+        return Error(opening, "unterminated string literal");
       char escaped = source_[(*at)++];
       switch (escaped) {
       case '\n':
@@ -453,7 +454,7 @@ private:
         }
       }
     }
-    return Error(*at, "unterminated string literal");
+    return Error(opening, "unterminated string literal");
   }
 
   bool Conditional(Expr *out) {
@@ -763,7 +764,7 @@ public:
     if (!Scan())
       return false;
     Template parsed;
-    if (!Nodes({}, &parsed.body, 0))
+    if (!Nodes({}, &parsed.body, 0, 0))
       return false;
     if (position_ != segments_.size())
       return Error(segments_[position_].begin, "unexpected closing block");
@@ -788,6 +789,77 @@ private:
     } else
       segments_.push_back({Segment::Text, Newlines(source), begin, end});
   }
+  size_t AfterWhitespace(size_t cursor) const {
+    while (cursor < source_.size()) {
+      uint32_t cp;
+      const size_t count = CodePoint(source_, cursor, &cp);
+      if (!count || !UnicodeSpace(cp))
+        break;
+      cursor += count;
+    }
+    return cursor;
+  }
+  size_t AfterNewline(size_t cursor) const {
+    if (cursor < source_.size() && source_[cursor] == '\r')
+      ++cursor;
+    if (cursor < source_.size() && source_[cursor] == '\n')
+      ++cursor;
+    return cursor;
+  }
+  void LiteralBeforeTag(size_t begin, size_t end, char kind, char control) {
+    auto literal = source_.substr(begin, end - begin);
+    if (control == '-') {
+      RStrip(&literal);
+    } else if (control != '+' && kind != '{') {
+      size_t line = end;
+      while (line > begin && source_[line - 1] != '\r' &&
+             source_[line - 1] != '\n')
+        --line;
+      const bool at_line_start =
+          line == 0 || source_[line - 1] == '\r' || source_[line - 1] == '\n';
+      if (at_line_start && AfterWhitespace(line) == end)
+        literal.remove_suffix(end - line);
+    }
+    Literal(literal, begin, begin + literal.size());
+  }
+  struct RawTag {
+    size_t end = std::string_view::npos;
+    char left = 0;
+    char right = 0;
+  };
+  RawTag FindRawTag(size_t open, std::string_view keyword,
+                    bool allow_right_plus) const {
+    size_t content = open + 2;
+    const char left = content < source_.size() ? source_[content] : 0;
+    if (left == '-' || left == '+')
+      ++content;
+    content = AfterWhitespace(content);
+    if (source_.substr(content, keyword.size()) != keyword)
+      return {};
+    size_t close = AfterWhitespace(content + keyword.size());
+    const char right = close < source_.size() ? source_[close] : 0;
+    if (right == '-' || (allow_right_plus && right == '+'))
+      ++close;
+    if (source_.substr(close, 2) != "%}")
+      return {};
+    return {close + 2, left, right};
+  }
+  bool ScanRaw(size_t open, const RawTag &raw, size_t *cursor) {
+    const size_t begin = raw.right == '-' ? AfterWhitespace(raw.end) : raw.end;
+    for (size_t close = source_.find("{%", begin);
+         close != std::string_view::npos;
+         close = source_.find("{%", close + 2)) {
+      const auto tag = FindRawTag(close, "endraw", true);
+      if (tag.end == std::string_view::npos)
+        continue;
+      LiteralBeforeTag(begin, close, '%', tag.left);
+      *cursor = tag.right == '-'   ? AfterWhitespace(tag.end)
+                : tag.right == '+' ? tag.end
+                                   : AfterNewline(tag.end);
+      return true;
+    }
+    return Error(open, "missing endraw");
+  }
   bool Scan() {
     // Jinja removes one final source newline before lexing. Doing this after
     // scanning could accidentally strip an earlier literal newline when a
@@ -811,48 +883,31 @@ private:
         Literal(source_.substr(cursor), cursor, source_.size());
         break;
       }
-      Literal(source_.substr(cursor, open - cursor), cursor, open);
-      char kind = source_[open + 1];
-      bool trim_left = open + 2 < source_.size() && source_[open + 2] == '-';
-      if (open + 2 < source_.size() && source_[open + 2] == '+')
+      const char kind = source_[open + 1];
+      const char control = open + 2 < source_.size() ? source_[open + 2] : 0;
+      if (kind == '%') {
+        const auto raw = FindRawTag(open, "raw", false);
+        if (raw.end != std::string_view::npos) {
+          LiteralBeforeTag(cursor, open, kind, raw.left);
+          if (!ScanRaw(open, raw, &cursor))
+            return false;
+          continue;
+        }
+      }
+      if (control == '+')
         return Error(open + 2,
                      "explicit plus whitespace control is not supported");
-      if (!segments_.empty() && segments_.back().kind == Segment::Text) {
-        auto &prior = segments_.back().text;
-        if (trim_left)
-          RStrip(&prior);
-        else if (kind != '{') {
-          size_t line = prior.find_last_of('\n');
-          line = line == std::string::npos ? 0 : line + 1;
-          size_t source_line = open;
-          while (source_line && source_[source_line - 1] != '\n' &&
-                 source_[source_line - 1] != '\r')
-            --source_line;
-          bool only_indent = true;
-          for (size_t i = source_line; i < open;) {
-            uint32_t cp;
-            size_t n = CodePoint(source_, i, &cp);
-            if (!n || !UnicodeSpace(cp)) {
-              only_indent = false;
-              break;
-            }
-            i += n;
-          }
-          if (only_indent)
-            prior.resize(line);
-        }
-        if (prior.empty())
-          segments_.pop_back();
-      }
-      size_t content = open + 2 + (trim_left ? 1 : 0);
+      LiteralBeforeTag(cursor, open, kind, control);
+      const size_t content = open + 2 + (control == '-' ? 1 : 0);
       const std::string close = kind == '{' ? "}}" : kind == '%' ? "%}" : "#}";
       size_t at = content;
       char quote = 0;
+      size_t quote_begin = 0;
       std::vector<char> brackets;
-      for (; at + 1 < source_.size(); ++at) {
+      for (; at < source_.size(); ++at) {
         char c = source_[at];
         if (kind != '#' && quote) {
-          if (c == '\\') {
+          if (c == '\\' && at + 1 < source_.size()) {
             ++at;
             continue;
           }
@@ -862,6 +917,7 @@ private:
         }
         if (kind != '#' && (c == '\'' || c == '"')) {
           quote = c;
+          quote_begin = at;
           continue;
         }
         if (brackets.empty() && source_.substr(at, 2) == close)
@@ -869,10 +925,16 @@ private:
         if (kind != '#') {
           if (c == '(' || c == '[' || c == '{')
             brackets.push_back(c);
-          else if ((c == ')' || c == ']' || c == '}') && !brackets.empty())
+          else if (c == ')' || c == ']' || c == '}') {
+            const char expected = c == ')' ? '(' : c == ']' ? '[' : '{';
+            if (brackets.empty() || brackets.back() != expected)
+              return Error(at, "mismatched closing bracket");
             brackets.pop_back();
+          }
         }
       }
+      if (quote)
+        return Error(quote_begin, "unterminated string literal");
       if (at + 1 >= source_.size())
         return Error(open, "unterminated template tag");
       bool trim_right = at > content && source_[at - 1] == '-';
@@ -884,22 +946,10 @@ private:
         segments_.push_back({kind == '{' ? Segment::Output : Segment::Statement,
                              "", content, finish});
       cursor = at + 2;
-      if (trim_right) {
-        while (cursor < source_.size()) {
-          uint32_t cp;
-          size_t n = CodePoint(source_, cursor, &cp);
-          if (!n || !UnicodeSpace(cp))
-            break;
-          cursor += n;
-        }
-      } else if (kind != '{' && cursor < source_.size()) {
-        if (source_[cursor] == '\r') {
-          ++cursor;
-          if (cursor < source_.size() && source_[cursor] == '\n')
-            ++cursor;
-        } else if (source_[cursor] == '\n')
-          ++cursor;
-      }
+      if (trim_right)
+        cursor = AfterWhitespace(cursor);
+      else if (kind != '{')
+        cursor = AfterNewline(cursor);
     }
     return true;
   }
@@ -918,8 +968,8 @@ private:
     return at == s.end || Error(at, "unexpected block arguments");
   }
   bool Nodes(std::initializer_list<std::string_view> stop,
-             std::vector<Node> *out, size_t depth) {
-    if (depth > 64)
+             std::vector<Node> *out, size_t depth, size_t elif_depth) {
+    if (depth > 64 || depth + elif_depth > 256)
       return Error(position_ < segments_.size() ? segments_[position_].begin
                                                 : source_.size(),
                    "template block nesting exceeds compiler limit");
@@ -953,7 +1003,7 @@ private:
         ++position_;
         if (capture) {
           node.kind = Node::Kind::Capture;
-          if (!Nodes({"endset"}, &node.body, depth + 1))
+          if (!Nodes({"endset"}, &node.body, depth + 1, elif_depth))
             return false;
           if (position_ == segments_.size())
             return Error(s.begin, "missing endset");
@@ -963,14 +1013,14 @@ private:
           node.end = segments_[position_++].end;
         }
       } else if (keyword.first == "if") {
-        if (!If(&node, depth))
+        if (!If(&node, depth, elif_depth))
           return false;
       } else if (keyword.first == "generation") {
         node.kind = Node::Kind::Generation;
         if (!EmptyTail(s, keyword.second))
           return false;
         ++position_;
-        if (!Nodes({"endgeneration"}, &node.body, depth + 1))
+        if (!Nodes({"endgeneration"}, &node.body, depth + 1, elif_depth))
           return false;
         if (position_ == segments_.size())
           return Error(s.begin, "missing endgeneration");
@@ -984,7 +1034,7 @@ private:
                  .ParseMacro(&node.text, &node.parameters, &node.defaults))
           return false;
         ++position_;
-        if (!Nodes({"endmacro"}, &node.body, depth + 1))
+        if (!Nodes({"endmacro"}, &node.body, depth + 1, elif_depth))
           return false;
         if (position_ == segments_.size())
           return Error(s.begin, "missing endmacro");
@@ -998,7 +1048,7 @@ private:
                  .ParseFor(&node.text, &node.expression, &node.predicate))
           return false;
         ++position_;
-        if (!Nodes({"else", "endfor"}, &node.body, depth + 1))
+        if (!Nodes({"else", "endfor"}, &node.body, depth + 1, elif_depth))
           return false;
         if (position_ == segments_.size())
           return Error(s.begin, "missing endfor");
@@ -1007,7 +1057,7 @@ private:
           return false;
         if (closing.first == "else") {
           ++position_;
-          if (!Nodes({"endfor"}, &node.otherwise, depth + 1))
+          if (!Nodes({"endfor"}, &node.otherwise, depth + 1, elif_depth))
             return false;
           if (position_ == segments_.size())
             return Error(s.begin, "missing endfor");
@@ -1023,42 +1073,45 @@ private:
     }
     return true;
   }
-  bool If(Node *node, size_t depth) {
-    const Segment &s = segments_[position_];
-    auto keyword = Keyword(s);
-    node->kind = Node::Kind::If;
-    node->offset = s.begin;
-    if (!ExpressionParser(source_, keyword.second, s.end, diagnostic_)
-             .Parse(&node->expression))
-      return false;
-    ++position_;
-    if (!Nodes({"elif", "else", "endif"}, &node->body, depth + 1))
-      return false;
-    if (position_ == segments_.size())
-      return Error(s.begin, "missing endif");
-    auto closing = Keyword(segments_[position_]);
-    if (closing.first == "elif") {
-      Node nested;
-      if (!If(&nested, depth + 1))
-        return false;
-      node->end = nested.end;
-      node->otherwise.push_back(std::move(nested));
-      return true;
-    }
-    if (!EmptyTail(segments_[position_], closing.second))
-      return false;
-    if (closing.first == "else") {
-      ++position_;
-      if (!Nodes({"endif"}, &node->otherwise, depth + 1))
+  bool If(Node *node, size_t depth, size_t elif_depth) {
+    std::vector<Node *> branches;
+    for (;;) {
+      const Segment &s = segments_[position_++];
+      const auto keyword = Keyword(s);
+      node->kind = Node::Kind::If;
+      node->offset = s.begin;
+      branches.push_back(node);
+      if (!ExpressionParser(source_, keyword.second, s.end, diagnostic_)
+               .Parse(&node->expression) ||
+          !Nodes({"elif", "else", "endif"}, &node->body, depth + 1, elif_depth))
         return false;
       if (position_ == segments_.size())
         return Error(s.begin, "missing endif");
-      closing = Keyword(segments_[position_]);
+      auto closing = Keyword(segments_[position_]);
+      if (closing.first == "elif") {
+        // A flat chain does not consume syntactic block depth. It still adds
+        // an If level to the AST traversed by recursive analysis and lowering.
+        ++elif_depth;
+        node = &node->otherwise.emplace_back();
+        continue;
+      }
       if (!EmptyTail(segments_[position_], closing.second))
         return false;
+      if (closing.first == "else") {
+        ++position_;
+        if (!Nodes({"endif"}, &node->otherwise, depth + 1, elif_depth))
+          return false;
+        if (position_ == segments_.size())
+          return Error(s.begin, "missing endif");
+        closing = Keyword(segments_[position_]);
+        if (!EmptyTail(segments_[position_], closing.second))
+          return false;
+      }
+      const size_t end = segments_[position_++].end;
+      for (auto *branch : branches)
+        branch->end = end;
+      return true;
     }
-    node->end = segments_[position_++].end;
-    return true;
   }
   std::string_view source_;
   Diagnostic *diagnostic_;

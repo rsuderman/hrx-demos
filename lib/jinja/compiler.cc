@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -310,7 +311,7 @@ public:
     }
     if (!macros_.empty())
       for (const auto &name : module_names_)
-        state.module_locals[name] = External(name, false);
+        state.module_locals[name] = External(name, false, 0);
     if (selector_ && !decisions_) {
       state.pair_first = state.pair_second = state.pair_count = I64(0);
     }
@@ -482,9 +483,9 @@ private:
     if (found != external_values_.end())
       RecordExternal(found->second);
   }
-  Value External(const std::string &name, bool used) {
+  Value External(const std::string &name, bool used, size_t offset) {
     if (WorkerIndex(name) != 4 && !worker_values_.count(name)) {
-      Fail(0, "missing adaptation worker capture: " + name);
+      Fail(offset, "missing adaptation worker capture: " + name);
       return Undefined();
     }
     auto value = worker_values_.count(name) ? worker_values_.at(name)
@@ -687,12 +688,12 @@ private:
     return {Literal(text), I64(1), known, false,
             known == KnownKind::Integer ? I64(scalar) : std::string{}};
   }
-  Value FloatingLiteral(std::string_view text) {
+  Value FloatingLiteral(std::string_view text, size_t offset) {
     double value = 0;
     const auto parsed =
         std::from_chars(text.data(), text.data() + text.size(), value);
     if (parsed.ec != std::errc{} || !std::isfinite(value)) {
-      Fail(0, "floating literal must be finite binary64");
+      Fail(offset, "floating literal must be finite binary64");
       return Undefined();
     }
     // Python repr uses fixed notation in [1e-4,1e16), and always retains
@@ -705,7 +706,7 @@ private:
     const auto formatted =
         std::to_chars(bytes, bytes + sizeof(bytes), value, style);
     if (formatted.ec != std::errc{}) {
-      Fail(0, "cannot format finite floating literal");
+      Fail(offset, "cannot format finite floating literal");
       return Undefined();
     }
     std::string spelling(bytes, formatted.ptr);
@@ -1489,7 +1490,7 @@ private:
           continue;
         }
         if (!state.locals.count(node.text))
-          state.locals[node.text] = Name(node.text, state, 0, false);
+          state.locals[node.text] = Name(node.text, state, node.offset, false);
         state.bindings[node.text] = node.offset;
       }
       if (node.kind == Node::Kind::If) {
@@ -1669,7 +1670,7 @@ private:
                      object.may_read_external_fallback);
         });
   }
-  Value Name(const std::string &name, State &state, size_t offset = 0,
+  Value Name(const std::string &name, State &state, size_t offset,
              bool used = true) {
     if (name == "range") {
       Fail(offset,
@@ -1708,7 +1709,7 @@ private:
            " : i64");
       return {Data(capability), kind};
     }
-    return External(name, used);
+    return External(name, used, offset);
   }
 
   Value Choice(const std::string &condition, const Expr &yes, const Expr &no,
@@ -1767,7 +1768,7 @@ private:
     case Kind::Integer:
       return IntegerLiteral(expr.text);
     case Kind::Floating:
-      return FloatingLiteral(expr.text);
+      return FloatingLiteral(expr.text, expr.offset);
     case Kind::Boolean:
       return Boolean(Bool(expr.text == "true" || expr.text == "True"));
     case Kind::None:
@@ -1778,7 +1779,8 @@ private:
       if (expr.args[0].kind == Kind::Floating &&
           (expr.text == "+" || expr.text == "-"))
         return FloatingLiteral(expr.text == "-" ? "-" + expr.args[0].text
-                                                : expr.args[0].text);
+                                                : expr.args[0].text,
+                               expr.args[0].offset);
       if (expr.args[0].kind == Kind::Integer &&
           (expr.text == "+" || expr.text == "-")) {
         const auto &integer = expr.args[0].text;
@@ -2555,7 +2557,7 @@ private:
     for (const auto &capture : captures.values) {
       const auto found = state.module_locals.find(capture);
       const auto value = found == state.module_locals.end()
-                             ? External(capture, false)
+                             ? External(capture, false, expr.offset)
                              : found->second;
       const auto namespace_binding = state.bindings.find(capture);
       if (namespace_binding == state.bindings.end() ||
@@ -2813,7 +2815,7 @@ private:
     }
     if (name == "strftime_now" && expr.args.size() == 2 &&
         expr.args[1].kind == Expr::Kind::String) {
-      const auto capability = Name(name, state);
+      const auto capability = Name(name, state, expr.offset);
       Require(Compare("eq", capability.kind, I64(8)),
               Literal("strftime_now is undefined"));
       const Value object{Data(capability), I64(2), KnownKind::Mapping};
@@ -2891,7 +2893,7 @@ private:
         ++it;
     for (const auto &name : names)
       if (!state.locals.count(name))
-        state.locals[name] = Name(name, state, 0, false);
+        state.locals[name] = Name(name, state, node.offset, false);
     State yes = state, no = state;
     std::vector<std::string> outputs, types;
     if (TextOutput(state)) {
@@ -3371,7 +3373,8 @@ private:
             } else {
               const auto previous = state.bindings.find(node.text);
               if (previous == state.bindings.end())
-                state.locals[node.text] = Name(node.text, state, 0, false);
+                state.locals[node.text] =
+                    Name(node.text, state, node.offset, false);
             }
           }
           state.bindings[node.text] = node.offset;
@@ -3526,8 +3529,9 @@ public:
     if (failed_)
       return false;
     if (!found_) {
-      Fail(0, "no literal default declaration found for external name '" +
-                  std::string(variable_) + "'");
+      Fail(first_use_.value_or(0),
+           "no literal default declaration found for external name '" +
+               std::string(variable_) + "'");
       return false;
     }
     *out = std::move(value_);
@@ -3536,7 +3540,7 @@ public:
 
 private:
   void Fail(size_t offset, std::string message) {
-    if (!failed_) {
+    if (!failed_ && diagnostic_) {
       diagnostic_->offset = offset;
       diagnostic_->message = std::move(message);
     }
@@ -3573,7 +3577,12 @@ private:
       CheckShadowing(node.otherwise);
     }
   }
+  void RecordFirstUse(const Expr &expr) {
+    if (!first_use_ && expr.kind == Expr::Kind::Name && expr.text == variable_)
+      first_use_ = expr.offset;
+  }
   void ReadExpression(const Expr &expr) {
+    RecordFirstUse(expr);
     if (expr.kind == Expr::Kind::Filter &&
         (expr.text == "default" || expr.text == "d") && !expr.args.empty() &&
         expr.args[0].kind == Expr::Kind::Name &&
@@ -3604,6 +3613,9 @@ private:
   void ReadNodes(const std::vector<Node> &nodes) {
     for (const auto &node : nodes) {
       ReadExpression(node.expression);
+      if (node.predicate && !first_use_)
+        VisitSyntax(*node.predicate,
+                    [&](const Expr &expr) { RecordFirstUse(expr); });
       for (const auto &value : node.defaults)
         ReadExpression(value);
       ReadNodes(node.body);
@@ -3613,6 +3625,7 @@ private:
   std::string_view variable_;
   Diagnostic *diagnostic_;
   std::string value_;
+  std::optional<size_t> first_use_;
   bool found_ = false;
   bool failed_ = false;
 };
@@ -3651,8 +3664,10 @@ bool internal::BindDefaultFilter(const Expr &expression,
     if (slot && *slot)
       error = "default received multiple values for an argument";
     if (!error.empty()) {
-      diagnostic->offset = argument.offset;
-      diagnostic->message = std::move(error);
+      if (diagnostic) {
+        diagnostic->offset = argument.offset;
+        diagnostic->message = std::move(error);
+      }
       return false;
     }
     *slot = &argument;

@@ -12,7 +12,9 @@ void LocateDiagnostic(std::string_view source, std::string_view name,
   diagnostic->line = 1;
   diagnostic->column = 1;
   for (size_t i = 0; i < diagnostic->offset; ++i) {
-    if (source[i] == '\n') {
+    if (source[i] == '\n' && i && source[i - 1] == '\r')
+      continue;
+    if (source[i] == '\n' || source[i] == '\r') {
       ++diagnostic->line;
       diagnostic->column = 1;
     } else {

@@ -400,6 +400,52 @@ TEST_P(JinjaExecutionTest, CaseSensitiveDictsortRetainsDefaultOrder) {
   ASSERT_TRUE(iree_status_is_ok(status)) << StatusText(status);
   EXPECT_EQ(output, "AZab|aAbZ|aAbZ");
 }
+TEST_P(JinjaExecutionTest, CommentAndRawWhitespaceMatchesJinja) {
+  const std::pair<std::string_view, std::string_view> cases[] = {
+      {"hello {# c #}\n  {% if true %}x{% endif %}", "hello x"},
+      {"hello {# c #}\n  {%- if true %}x{% endif %}", "hello x"},
+      {"X\n  {% raw %}\n  {{foo}}\n  {% endraw %}\nY", "X\n\n  {{foo}}\nY"},
+      {"X \n {%- raw -%}\n {{ invalid[ }} \n {%- endraw -%}\n Y",
+       "X{{ invalid[ }}Y"},
+      {"{% raw %}{{ x }}{% endraw +%}\nY", "{{ x }}\nY"},
+  };
+  for (const auto &[source, expected] : cases) {
+    SCOPED_TRACE(source);
+    Evaluator evaluator;
+    ASSERT_TRUE(evaluator.Init(source, GetParam(), 0));
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+    EXPECT_EQ(output, expected);
+  }
+}
+
+TEST_P(JinjaExecutionTest, LongFlatElifChainReachesFinalArm) {
+  std::string source = "{% if selector == 0 %}0";
+  for (int n = 1; n < 70; ++n) {
+    const auto value = std::to_string(n);
+    source += "{% elif selector == " + value + " %}" + value;
+  }
+  source += "{% else %}fallback{% endif %}";
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(source, GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"selector":69})", &output)));
+  EXPECT_EQ(output, "69");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"selector":70})", &output)));
+  EXPECT_EQ(output, "fallback");
+}
+
+TEST(JinjaCompilerTest, FloatingDiagnosticPointsToOriginalBytes) {
+  const std::string source = u8"first\r\né\r{{ -1e999 }}";
+  GeneratedTemplate output;
+  Diagnostic diagnostic;
+  ASSERT_FALSE(CompileTemplate(source, "float.jinja", &output, &diagnostic));
+  EXPECT_EQ(diagnostic.message, "floating literal must be finite binary64");
+  EXPECT_EQ(diagnostic.offset, source.find("1e999"));
+  EXPECT_EQ(diagnostic.line, 3u);
+  EXPECT_EQ(diagnostic.column, 5u);
+}
+
 TEST(JinjaCompilerTest, RejectsMalformedFloatingAndDuplicateSortOptions) {
   for (const char *source :
        {"{{1e999}}", "{{1.}}", "{{1e+}}",
@@ -2956,8 +3002,8 @@ TEST(JinjaCompilerTest, MalformedLocationUsesOriginalBytesAndKeepsProduct) {
   EXPECT_EQ(diagnostic.message, "unterminated template tag");
   EXPECT_EQ(diagnostic.source_name, "malformed.jinja");
   EXPECT_EQ(diagnostic.offset, 9u);
-  EXPECT_EQ(diagnostic.line, 2u);
-  EXPECT_EQ(diagnostic.column, 4u);
+  EXPECT_EQ(diagnostic.line, 3u);
+  EXPECT_EQ(diagnostic.column, 1u);
   EXPECT_FALSE(CompileTemplate(source, "null.jinja", nullptr, &diagnostic));
   EXPECT_EQ(diagnostic.message,
             "chat template compilation needs an output slot");
@@ -2983,8 +3029,8 @@ TEST(JinjaCompilerTest, DiagnosticLocatorClampsAndCanBeAppliedRepeatedly) {
     EXPECT_EQ(diagnostic.message, "preserved");
     EXPECT_EQ(diagnostic.source_name, "original.jinja");
     EXPECT_EQ(diagnostic.offset, 6u);
-    EXPECT_EQ(diagnostic.line, 2u);
-    EXPECT_EQ(diagnostic.column, 4u);
+    EXPECT_EQ(diagnostic.line, 3u);
+    EXPECT_EQ(diagnostic.column, 1u);
   }
   LocateDiagnostic(source, "original.jinja", nullptr);
 }
@@ -3062,6 +3108,18 @@ TEST(JinjaTemplateDefaultTest, RejectsUnavailableFactsAndPreservesOutput) {
     EXPECT_GE(diagnostic.column, 1u);
     EXPECT_LE(diagnostic.offset, std::string_view(source).size());
   }
+}
+
+TEST(JinjaTemplateDefaultTest, MissingDeclarationLocatesPredicateUse) {
+  const std::string source =
+      "header\r{% for x in things if flag %}x{% endfor %}";
+  std::string value = "preserved";
+  Diagnostic diagnostic;
+  EXPECT_FALSE(ReadTemplateStringDefault(source, "default.jinja", "flag",
+                                         &value, &diagnostic));
+  EXPECT_EQ(value, "preserved");
+  EXPECT_EQ(diagnostic.offset, source.find("flag"));
+  EXPECT_EQ(diagnostic.line, 2u);
 }
 
 TEST(JinjaTemplateDefaultTest, RejectsNullOutputAndReportsOriginalLocation) {

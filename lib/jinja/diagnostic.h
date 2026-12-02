@@ -15,8 +15,8 @@ struct Diagnostic {
 };
 
 // Attaches original-source name and one-based byte line/column, clamping offset
-// to the source size. LF starts a line; other bytes, including CR, advance the
-// column. Preserves the message, accepts null, and can be applied repeatedly.
+// to the source size. LF, CRLF and standalone CR each start a line.
+// Preserves the message, accepts null, and can be applied repeatedly.
 void LocateDiagnostic(std::string_view source, std::string_view source_name,
                       Diagnostic *diagnostic);
 

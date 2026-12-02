@@ -1118,8 +1118,8 @@ TEST(TextFormatAnalysisTest,
     EXPECT_EQ(diagnostic.message, "unterminated template tag");
     EXPECT_EQ(diagnostic.source_name, "malformed.jinja");
     EXPECT_EQ(diagnostic.offset, 9u);
-    EXPECT_EQ(diagnostic.line, 2u);
-    EXPECT_EQ(diagnostic.column, 4u);
+    EXPECT_EQ(diagnostic.line, 3u);
+    EXPECT_EQ(diagnostic.column, 1u);
     ASSERT_EQ(formats.alternatives.size(), 1u);
     EXPECT_EQ(formats.alternatives[0].assistant_header, "preserved format");
     EXPECT_EQ(continuation.text_binding, "preserved input");
