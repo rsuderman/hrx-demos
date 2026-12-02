@@ -23,7 +23,6 @@ genrule(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/ffn:gate_up_sources",
-        "//lib/kernels/llama:ffn/ffn.loom",
         "//lib/kernels/llama:norm/norm.loom",
         "//lib/kernels/normalization:rmsnorm_row.loom",
     ],

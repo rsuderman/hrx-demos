@@ -1,3 +1,15 @@
+template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
+
+template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+kernel.decl @llm_ffn_swiglu_f32_decode(%width$199: index) launch(%width$200: index, %gate: buffer, %up: buffer, %output: buffer)
+
+kernel.decl @llm_ffn_swiglu_f32_prefill_active(%rows: index, %width$205: index) launch(%width$206: index, %capacity: index, %begin: index, %origin: offset, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+kernel.decl @llm_ffn_residual_add_f32_decode(%width$214: index) launch(%width$215: index, %lhs: buffer, %rhs: buffer, %output: buffer)
+
+kernel.decl @llm_ffn_residual_add_f32_prefill_active(%rows: index, %width$220: index) launch(%width$221: index, %capacity: index, %begin: index, %origin: offset, %count: buffer, %lhs: buffer, %rhs: buffer, %output: buffer)
+
 template.decl @llm.ffn.down_rows(%profile: index, %phase: index, %rows: index, %width: index, %columns: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 
 func.decl pure @llm.projection.retained_qk_tag(%tag: index) -> (i1)
@@ -56,18 +68,49 @@ template.def<@loomify.ffn.matched> @loomify_ffn(%hidden: index, %ffn: index, %ro
   %swiglu = buffer.alloca<global> align(256) %ffn_allocation : buffer
   template.apply<@loomify.ffn.normalize>(%hidden, %rows, %phase, %epsilon, %residual, %count, %gamma, %normalized) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
   %decode = index.cmp eq, %phase, %one : index
-  scf.if %decode {
-    // Row-count admission is separate from capacity allocation: decode is one row.
-    template.apply<@loomify.ffn.decode_rows>(%rows) : (index)
+  scf.if %compat {
+    scf.if %decode {
+      template.apply<@loomify.ffn.decode_rows>(%rows) : (index)
+    }
+    %dynamic = scalar.constant -1 : i32
+    %fixed_one = scalar.constant 1 : i32
+    %fixed = scf.select %decode, %fixed_one, %dynamic : i32
     %packed = buffer.alloca<global> align(256) %hidden_allocation : buffer
-    template.apply<@loomify.ffn.pack_input>(%rows, %hidden, %count, %normalized, %packed) : (index, index, buffer, buffer, buffer)
-    template.apply<@llm.ffn.gate_up_decode>(%hidden, %ffn, %generic, %compat, %gate_q4, %gate_q6, %gate_bytes, %up_bytes, %ffn_row_bytes, %gate, %up, %packed, %swiglu) : (index, index, i1, i1, i1, i1, index, index, index, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer, buffer)
-    template.apply<@llm.ffn.down_decode>(%hidden, %ffn, %generic, %compat, %down_q4, %down_q6, %down_bytes, %ffn_row_bytes, %hidden_row_bytes, %down, %swiglu, %residual) : (index, index, i1, i1, i1, i1, index, index, index, view<[%down_bytes]xi8>, buffer, buffer)
+    template.apply<@llm.projection.pack_input>(%profile, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    %gate_values = buffer.alloca<global> align(256) %ffn_allocation : buffer
+    %up_values = buffer.alloca<global> align(256) %ffn_allocation : buffer
+    %gate_count = scf.select %decode, %packed, %count : buffer
+    template.apply<@llm.projection.project_packed>(%profile, %gate_tag, %rows, %rows, %hidden, %ffn, %gate_bytes, %zero, %fixed, %origin, %gate_count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+    template.apply<@llm.projection.project_packed>(%profile, %gate_tag, %rows, %rows, %hidden, %ffn, %up_bytes, %zero, %fixed, %origin, %gate_count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+    scf.if %decode {
+      kernel.launch @llm_ffn_swiglu_f32_decode[%ffn](%ffn, %gate_values, %up_values, %swiglu) : [index](index, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm_ffn_swiglu_f32_prefill_active[%rows, %ffn](%ffn, %rows, %zero, %origin, %count, %gate_values, %up_values, %swiglu) : [index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+    }
+    %projected = buffer.alloca<global> align(256) %hidden_allocation : buffer
+    %packed_down = buffer.alloca<global> align(256) %ffn_allocation : buffer
+    %down_count = scf.select %decode, %swiglu, %count : buffer
+    template.apply<@llm.projection.pack_input>(%profile, %rows, %rows, %ffn, %zero, %fixed, %origin, %down_count, %swiglu, %packed_down) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    template.apply<@llm.projection.project_packed>(%profile, %down_tag, %rows, %rows, %ffn, %hidden, %down_bytes, %zero, %fixed, %origin, %down_count, %packed_down, %down, %projected) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%down_bytes]xi8>, buffer)
+    scf.if %decode {
+      kernel.launch @llm_ffn_residual_add_f32_decode[%hidden](%hidden, %residual, %projected, %residual) : [index](index, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm_ffn_residual_add_f32_prefill_active[%rows, %hidden](%hidden, %rows, %zero, %origin, %count, %residual, %projected, %residual) : [index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+    }
   } else {
-    // rows is both launch capacity and schedule. Compatible profile0 gates
-    // updates by count; canonical profile1 computes all static rows.
-    template.apply<@llm.ffn.gate_up_prefill>(%hidden, %ffn, %generic, %compat, %gate_q4, %gate_q6, %rows, %rows, %rows, %zero, %origin, %no_m4, %zero, %ffn_bytes, %gate_bytes, %up_bytes, %hidden_bytes, %hidden_bytes, %gate, %up, %normalized, %count, %swiglu) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer, buffer, buffer)
-    template.apply<@llm.ffn.down_prefill>(%hidden, %ffn, %generic, %compat, %down_q4, %down_q6, %rows, %rows, %zero, %origin, %no_m4, %ffn_bytes, %down_bytes, %hidden_bytes, %down, %count, %swiglu, %residual) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%down_bytes]xi8>, buffer, buffer, buffer)
+    scf.if %decode {
+      // Row-count admission is separate from capacity allocation: decode is one row.
+      template.apply<@loomify.ffn.decode_rows>(%rows) : (index)
+      %packed = buffer.alloca<global> align(256) %hidden_allocation : buffer
+      template.apply<@loomify.ffn.pack_input>(%rows, %hidden, %count, %normalized, %packed) : (index, index, buffer, buffer, buffer)
+      template.apply<@llm.ffn.gate_up_decode>(%hidden, %ffn, %generic, %compat, %gate_q4, %gate_q6, %gate_bytes, %up_bytes, %ffn_row_bytes, %gate, %up, %packed, %swiglu) : (index, index, i1, i1, i1, i1, index, index, index, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer, buffer)
+      template.apply<@llm.ffn.down_decode>(%hidden, %ffn, %generic, %compat, %down_q4, %down_q6, %down_bytes, %ffn_row_bytes, %hidden_row_bytes, %down, %swiglu, %residual) : (index, index, i1, i1, i1, i1, index, index, index, view<[%down_bytes]xi8>, buffer, buffer)
+    } else {
+      // Canonical profile1 computes all static rows; the compatible branch
+      // above preserves count-aware updates.
+      template.apply<@llm.ffn.gate_up_prefill>(%hidden, %ffn, %generic, %compat, %gate_q4, %gate_q6, %rows, %rows, %rows, %zero, %origin, %no_m4, %zero, %ffn_bytes, %gate_bytes, %up_bytes, %hidden_bytes, %hidden_bytes, %gate, %up, %normalized, %count, %swiglu) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer, buffer, buffer)
+      template.apply<@llm.ffn.down_prefill>(%hidden, %ffn, %generic, %compat, %down_q4, %down_q6, %rows, %rows, %zero, %origin, %no_m4, %ffn_bytes, %down_bytes, %hidden_bytes, %down, %count, %swiglu, %residual) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%down_bytes]xi8>, buffer, buffer, buffer)
+    }
   }
   template.return
 }

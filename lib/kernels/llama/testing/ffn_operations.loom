@@ -1,0 +1,87 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Test subjects for the retained compatible arithmetic and origined row anchors.
+// These expose actual operations, not the retired Boolean/shape provider API.
+
+template.decl @test.llama.gate_up(%rows: index, %hidden: index, %ffn: index, %phase: index, %gb: index, %ub: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)
+
+template.def<@test.llama.gate_up> @test_llama_gate_up(%rows: index, %hidden: index, %ffn: index, %phase: index, %gb: index, %ub: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %policy = index.constant 0 : index
+  %word = index.constant 4 : offset
+  %dynamic = scalar.constant -1 : i32
+  %single = scalar.constant 1 : i32
+  %decode = index.cmp eq, %phase, %one : index
+  %fixed = scf.select %decode, %single, %dynamic : i32
+  %hidden_elements = index.mul %rows, %hidden : index
+  %ffn_elements = index.mul %rows, %ffn : index
+  %hidden_bytes = index.scale %hidden_elements, %word : index, offset -> offset
+  %ffn_bytes = index.scale %ffn_elements, %word : index, offset -> offset
+  %tag = index.constant 12 : index
+  %packed = scf.if %decode -> (buffer) {
+    scf.yield %input : buffer
+  } else {
+    %storage = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    template.apply<@llm.projection.pack_input>(%policy, %rows, %rows, %hidden, %begin, %dynamic, %origin, %count, %input, %storage) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    scf.yield %storage : buffer
+  }
+  %paired = func.call pure @llm.ffn.compatible_q4_pair_eligible(%rows, %rows, %hidden, %ffn, %tag, %tag, %begin, %fixed, %origin) : (index, index, index, index, index, index, index, i32, offset) -> (i1)
+  scf.if %paired {
+    template.apply<@llm.ffn.swiglu_packed>(%policy, %rows, %rows, %hidden, %ffn, %tag, %tag, %gb, %ub, %begin, %fixed, %origin, %count, %packed, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+  } else {
+    %gate_values = buffer.alloca<global> align(256) %ffn_bytes : buffer
+    %up_values = buffer.alloca<global> align(256) %ffn_bytes : buffer
+    template.apply<@llm.projection.project_packed>(%policy, %tag, %rows, %rows, %hidden, %ffn, %gb, %begin, %fixed, %origin, %count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gb]xi8>, buffer)
+    template.apply<@llm.projection.project_packed>(%policy, %tag, %rows, %rows, %hidden, %ffn, %ub, %begin, %fixed, %origin, %count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%ub]xi8>, buffer)
+    scf.if %decode {
+      kernel.launch @llm_ffn_swiglu_f32_decode[%ffn](%ffn, %gate_values, %up_values, %output) : [index](index, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm_ffn_swiglu_f32_prefill_active[%rows, %ffn](%ffn, %rows, %begin, %origin, %count, %gate_values, %up_values, %output) : [index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+    }
+  }
+  template.return
+}
+
+template.decl @test.llama.down(%rows: index, %hidden: index, %ffn: index, %phase: index, %tag: index, %db: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %down: view<[%db]xi8>, %residual: buffer)
+
+template.def<@test.llama.down> @test_llama_down(%rows: index, %hidden: index, %ffn: index, %phase: index, %tag: index, %db: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %down: view<[%db]xi8>, %residual: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %policy = index.constant 0 : index
+  %word = index.constant 4 : offset
+  %dynamic = scalar.constant -1 : i32
+  %single = scalar.constant 1 : i32
+  %decode = index.cmp eq, %phase, %one : index
+  %fixed = scf.select %decode, %single, %dynamic : i32
+  %hidden_elements = index.mul %rows, %hidden : index
+  %ffn_elements = index.mul %rows, %ffn : index
+  %hidden_bytes = index.scale %hidden_elements, %word : index, offset -> offset
+  %ffn_bytes = index.scale %ffn_elements, %word : index, offset -> offset
+  %packed = buffer.alloca<global> align(256) %ffn_bytes : buffer
+  %projected = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  template.apply<@llm.projection.pack_input>(%policy, %rows, %rows, %ffn, %begin, %fixed, %origin, %count, %input, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  template.apply<@llm.projection.project_packed>(%policy, %tag, %rows, %rows, %ffn, %hidden, %db, %begin, %fixed, %origin, %count, %packed, %down, %projected) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%db]xi8>, buffer)
+  scf.if %decode {
+    kernel.launch @llm_ffn_residual_add_f32_decode[%hidden](%hidden, %residual, %projected, %residual) : [index](index, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm_ffn_residual_add_f32_prefill_active[%rows, %hidden](%hidden, %rows, %begin, %origin, %count, %residual, %projected, %residual) : [index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}
+
+kernel.decl @llm_ffn_swiglu_f32_decode(%ffn_size$18: index) launch(%ffn_size$19: index, %gate: buffer, %up: buffer, %output: buffer)
+
+kernel.decl @llm_ffn_residual_add_f32_decode(%hidden_size$44: index) launch(%hidden_size$45: index, %lhs: buffer, %rhs: buffer, %output: buffer)
+
+func.decl pure @llm.ffn.compatible_q4_pair_eligible(%rows: index, %capacity: index, %width: index, %columns: index, %gate_tag: index, %up_tag: index, %begin: index, %fixed: i32, %origin: offset) -> (i1)
+
+template.decl @llm.ffn.swiglu_packed(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %ffn_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %activated: buffer)
+
+template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
+
+template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+kernel.decl @llm_ffn_swiglu_f32_prefill_active(%rows: index, %width$205: index) launch(%width$206: index, %capacity: index, %begin: index, %origin: offset, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+kernel.decl @llm_ffn_residual_add_f32_prefill_active(%rows: index, %width$220: index) launch(%width$221: index, %capacity: index, %begin: index, %origin: offset, %count: buffer, %lhs: buffer, %rhs: buffer, %output: buffer)

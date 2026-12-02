@@ -238,7 +238,6 @@ loom_provider_checks(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/ffn:gate_up_sources",
-        "//lib/kernels/llama:ffn/ffn.loom",
         "compatible_gated_comparison.loom",
     ],
 )

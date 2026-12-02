@@ -169,7 +169,6 @@ _CAPABILITY_COMMON = [
 _CAPABILITY_COMPATIBLE = [
     "//lib/programs/projection:matrix_sources",
     "//lib/platforms/amdgpu/gfx11/projection:sources",
-    "//lib/kernels/llama:ffn/ffn.loom",
     "//lib/kernels/llama:norm/norm.loom",
     "//lib/programs/llama:ffn_adapter.loom",
     "//lib/programs/ffn:matrix_gate_up_sources",

@@ -45,13 +45,9 @@ kernel.decl @test.seed_active_f32(%rows0: index, %width0: index) launch(%rows: i
 
 kernel.decl @test.seed_active_i32(%rows0: index) launch(%rows: index, %capacity: index, %begin: index, %compact: buffer, %padded: buffer)
 
-template.decl @llm.ffn.down_decode(%hidden_size: index, %ffn_size: index, %use_generic_quantized_projections: i1, %use_mmvq_compat: i1, %ffn_down_is_q4: i1, %ffn_down_is_q6: i1, %shape_ffn_down_weight_bytes: index, %shape_ffn_row_bytes: index, %shape_hidden_row_bytes: index, %ffn_down_weight: view<[%shape_ffn_down_weight_bytes]xi8>, %swiglu: buffer, %residual: buffer)
+template.decl @test.llama.gate_up(%rows: index, %hidden: index, %ffn: index, %phase: index, %gb: index, %ub: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)
 
-template.decl @llm.ffn.down_prefill(%hidden_size: index, %ffn_size: index, %use_generic_quantized_projections: i1, %use_mmvq_compat: i1, %ffn_down_is_q4: i1, %ffn_down_is_q6: i1, %token_count: index, %token_capacity: index, %projection_row_origin: index, %projection_count_origin: offset, %uses_m4: i1, %shape_ffn_capacity_bytes: index, %shape_ffn_down_weight_bytes: index, %shape_hidden_capacity_bytes: index, %ffn_down_weight: view<[%shape_ffn_down_weight_bytes]xi8>, %control: buffer, %swiglu: buffer, %residual: buffer)
-
-template.decl @llm.ffn.gate_up_decode(%hidden_size: index, %ffn_size: index, %use_generic_quantized_projections: i1, %use_mmvq_compat: i1, %ffn_gate_is_q4: i1, %ffn_gate_is_q6: i1, %shape_ffn_gate_weight_bytes: index, %shape_ffn_up_weight_bytes: index, %shape_ffn_row_bytes: index, %ffn_gate_weight: view<[%shape_ffn_gate_weight_bytes]xi8>, %ffn_up_weight: view<[%shape_ffn_up_weight_bytes]xi8>, %post_normalized_q8: buffer, %swiglu: buffer)
-
-template.decl @llm.ffn.gate_up_prefill(%hidden_size: index, %ffn_size: index, %use_generic_quantized_projections: i1, %use_mmvq_compat: i1, %ffn_gate_is_q4: i1, %ffn_gate_is_q6: i1, %token_count: index, %token_capacity: index, %schedule_token_count: index, %projection_row_origin: index, %projection_count_origin: offset, %uses_m4: i1, %m4_token_count: index, %shape_ffn_capacity_bytes: index, %shape_ffn_gate_weight_bytes: index, %shape_ffn_up_weight_bytes: index, %shape_hidden_q8_capacity_bytes: index, %shape_hidden_q8_depth4_bytes: index, %ffn_gate_weight: view<[%shape_ffn_gate_weight_bytes]xi8>, %ffn_up_weight: view<[%shape_ffn_up_weight_bytes]xi8>, %post_normalized: buffer, %control: buffer, %swiglu: buffer)
+template.decl @test.llama.down(%rows: index, %hidden: index, %ffn: index, %phase: index, %tag: index, %db: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %down: view<[%db]xi8>, %residual: buffer)
 
 command.def public retain @active.projection.q4.n1() launch(%v0: buffer, %v1: buffer, %v2: buffer, %v3: buffer) {
   command.serial {
@@ -624,7 +620,8 @@ command.def public retain @active.ffn.q4.n1() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 98304 : index
     %v32 = index.constant 27648 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_0_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_0_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 8 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -641,7 +638,9 @@ command.def public retain @active.ffn.q4.n1() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 98304 : index
     %v48 = index.constant 27648 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_1_phase = index.constant 0 : index
+    %ffn_anchor_1_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_1_phase, %ffn_anchor_1_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -677,7 +676,8 @@ command.def public retain @active.ffn.q4.n3() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 98304 : index
     %v32 = index.constant 27648 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_2_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_2_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 8 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -694,7 +694,9 @@ command.def public retain @active.ffn.q4.n3() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 98304 : index
     %v48 = index.constant 27648 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_3_phase = index.constant 0 : index
+    %ffn_anchor_3_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_3_phase, %ffn_anchor_3_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -730,7 +732,8 @@ command.def public retain @active.ffn.q4.n4() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 98304 : index
     %v32 = index.constant 27648 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_4_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_4_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 8 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -747,7 +750,9 @@ command.def public retain @active.ffn.q4.n4() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 98304 : index
     %v48 = index.constant 27648 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_5_phase = index.constant 0 : index
+    %ffn_anchor_5_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_5_phase, %ffn_anchor_5_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -783,7 +788,8 @@ command.def public retain @active.ffn.q4.n8() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 147456 : index
     %v32 = index.constant 41472 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_6_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_6_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 12 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -800,7 +806,9 @@ command.def public retain @active.ffn.q4.n8() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 147456 : index
     %v48 = index.constant 41472 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_7_phase = index.constant 0 : index
+    %ffn_anchor_7_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_7_phase, %ffn_anchor_7_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -836,7 +844,8 @@ command.def public retain @active.ffn.q4.n9() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 159744 : index
     %v32 = index.constant 44928 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_8_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_8_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 13 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -853,7 +862,9 @@ command.def public retain @active.ffn.q4.n9() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 159744 : index
     %v48 = index.constant 44928 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_9_phase = index.constant 0 : index
+    %ffn_anchor_9_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_9_phase, %ffn_anchor_9_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -889,7 +900,8 @@ command.def public retain @active.ffn.q4.n16() launch(%v0: buffer, %v1: buffer, 
     %v31 = index.constant 245760 : index
     %v32 = index.constant 69120 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_10_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_10_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 20 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -906,7 +918,9 @@ command.def public retain @active.ffn.q4.n16() launch(%v0: buffer, %v1: buffer, 
     %v47 = index.constant 245760 : index
     %v48 = index.constant 69120 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_11_phase = index.constant 0 : index
+    %ffn_anchor_11_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_11_phase, %ffn_anchor_11_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -942,7 +956,8 @@ command.def public retain @active.ffn.q4.n17() launch(%v0: buffer, %v1: buffer, 
     %v31 = index.constant 258048 : index
     %v32 = index.constant 72576 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_12_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_12_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 21 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -959,7 +974,9 @@ command.def public retain @active.ffn.q4.n17() launch(%v0: buffer, %v1: buffer, 
     %v47 = index.constant 258048 : index
     %v48 = index.constant 72576 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_13_phase = index.constant 0 : index
+    %ffn_anchor_13_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_13_phase, %ffn_anchor_13_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -995,7 +1012,11 @@ command.def public retain @active.ffn.q4.decode() launch(%v0: buffer, %v1: buffe
     %v31 = buffer.alloca<global> align(256) %v30 : buffer
     %v32 = scalar.constant 1 : i32
     kernel.launch @ggml_quantize_q8_1_x4_qk_compat_f32[%v17, %v18](%v17, %v18, %v24, %v32, %v25, %v11, %v11, %v31) : [index, index](index, index, index, i32, offset, buffer, buffer, buffer)
-    template.apply<@llm.ffn.gate_up_decode>(%v18, %v19, %v20, %v20, %v20, %v21, %v27, %v27, %v22, %v28, %v29, %v31, %v6) : (index, index, i1, i1, i1, i1, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer)
+    %ffn_anchor_14_phase = index.constant 1 : index
+    %ffn_anchor_14_rows = index.constant 1 : index
+    %ffn_anchor_14_begin = index.constant 0 : index
+    %ffn_anchor_14_origin = index.constant 0 : offset
+    template.apply<@test.llama.gate_up>(%ffn_anchor_14_rows, %v18, %v19, %ffn_anchor_14_phase, %v27, %v27, %ffn_anchor_14_begin, %ffn_anchor_14_origin, %v31, %v31, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v33 = index.constant 1 : index
     %v34 = index.constant 3072 : index
     %v35 = index.constant 8192 : index
@@ -1008,7 +1029,12 @@ command.def public retain @active.ffn.q4.decode() launch(%v0: buffer, %v1: buffe
     %v42 = index.constant 4 : index
     %v43 = index.constant 14155776 : index
     %v44 = command.parameter %v2, "down.weight" : view<[%v43]xi8>
-    template.apply<@llm.ffn.down_decode>(%v34, %v35, %v36, %v36, %v36, %v37, %v43, %v38, %v39, %v44, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, view<[%v43]xi8>, buffer, buffer)
+    %ffn_anchor_15_phase = index.constant 1 : index
+    %ffn_anchor_15_rows = index.constant 1 : index
+    %ffn_anchor_15_begin = index.constant 0 : index
+    %ffn_anchor_15_origin = index.constant 0 : offset
+    %ffn_anchor_15_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%ffn_anchor_15_rows, %v34, %v35, %ffn_anchor_15_phase, %ffn_anchor_15_tag, %v43, %ffn_anchor_15_begin, %ffn_anchor_15_origin, %v6, %v6, %v44, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v43]xi8>, buffer)
   }
   command.return
 }
@@ -1044,7 +1070,8 @@ command.def public retain @active.ffn.q4.tail() launch(%v0: buffer, %v1: buffer,
     %v31 = index.constant 61440 : index
     %v32 = index.constant 17280 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_16_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_16_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 5 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1061,7 +1088,9 @@ command.def public retain @active.ffn.q4.tail() launch(%v0: buffer, %v1: buffer,
     %v47 = index.constant 61440 : index
     %v48 = index.constant 17280 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_17_phase = index.constant 0 : index
+    %ffn_anchor_17_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_17_phase, %ffn_anchor_17_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1097,7 +1126,8 @@ command.def public retain @active.ffn.q6.n1() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 98304 : index
     %v32 = index.constant 27648 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_18_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_18_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 8 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1114,7 +1144,9 @@ command.def public retain @active.ffn.q6.n1() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 98304 : index
     %v48 = index.constant 27648 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_19_phase = index.constant 0 : index
+    %ffn_anchor_19_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_19_phase, %ffn_anchor_19_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1150,7 +1182,8 @@ command.def public retain @active.ffn.q6.n3() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 98304 : index
     %v32 = index.constant 27648 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_20_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_20_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 8 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1167,7 +1200,9 @@ command.def public retain @active.ffn.q6.n3() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 98304 : index
     %v48 = index.constant 27648 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_21_phase = index.constant 0 : index
+    %ffn_anchor_21_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_21_phase, %ffn_anchor_21_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1203,7 +1238,8 @@ command.def public retain @active.ffn.q6.n4() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 98304 : index
     %v32 = index.constant 27648 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_22_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_22_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 8 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1220,7 +1256,9 @@ command.def public retain @active.ffn.q6.n4() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 98304 : index
     %v48 = index.constant 27648 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_23_phase = index.constant 0 : index
+    %ffn_anchor_23_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_23_phase, %ffn_anchor_23_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1256,7 +1294,8 @@ command.def public retain @active.ffn.q6.n8() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 147456 : index
     %v32 = index.constant 41472 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_24_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_24_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 12 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1273,7 +1312,9 @@ command.def public retain @active.ffn.q6.n8() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 147456 : index
     %v48 = index.constant 41472 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_25_phase = index.constant 0 : index
+    %ffn_anchor_25_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_25_phase, %ffn_anchor_25_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1309,7 +1350,8 @@ command.def public retain @active.ffn.q6.n9() launch(%v0: buffer, %v1: buffer, %
     %v31 = index.constant 159744 : index
     %v32 = index.constant 44928 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_26_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_26_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 13 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1326,7 +1368,9 @@ command.def public retain @active.ffn.q6.n9() launch(%v0: buffer, %v1: buffer, %
     %v47 = index.constant 159744 : index
     %v48 = index.constant 44928 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_27_phase = index.constant 0 : index
+    %ffn_anchor_27_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_27_phase, %ffn_anchor_27_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1362,7 +1406,8 @@ command.def public retain @active.ffn.q6.n16() launch(%v0: buffer, %v1: buffer, 
     %v31 = index.constant 245760 : index
     %v32 = index.constant 69120 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_28_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_28_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 20 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1379,7 +1424,9 @@ command.def public retain @active.ffn.q6.n16() launch(%v0: buffer, %v1: buffer, 
     %v47 = index.constant 245760 : index
     %v48 = index.constant 69120 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_29_phase = index.constant 0 : index
+    %ffn_anchor_29_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_29_phase, %ffn_anchor_29_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1415,7 +1462,8 @@ command.def public retain @active.ffn.q6.n17() launch(%v0: buffer, %v1: buffer, 
     %v31 = index.constant 258048 : index
     %v32 = index.constant 72576 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_30_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_30_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 21 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1432,7 +1480,9 @@ command.def public retain @active.ffn.q6.n17() launch(%v0: buffer, %v1: buffer, 
     %v47 = index.constant 258048 : index
     %v48 = index.constant 72576 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_31_phase = index.constant 0 : index
+    %ffn_anchor_31_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_31_phase, %ffn_anchor_31_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1468,7 +1518,11 @@ command.def public retain @active.ffn.q6.decode() launch(%v0: buffer, %v1: buffe
     %v31 = buffer.alloca<global> align(256) %v30 : buffer
     %v32 = scalar.constant 1 : i32
     kernel.launch @ggml_quantize_q8_1_x4_qk_compat_f32[%v17, %v18](%v17, %v18, %v24, %v32, %v25, %v11, %v11, %v31) : [index, index](index, index, index, i32, offset, buffer, buffer, buffer)
-    template.apply<@llm.ffn.gate_up_decode>(%v18, %v19, %v20, %v20, %v20, %v21, %v27, %v27, %v22, %v28, %v29, %v31, %v6) : (index, index, i1, i1, i1, i1, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer)
+    %ffn_anchor_32_phase = index.constant 1 : index
+    %ffn_anchor_32_rows = index.constant 1 : index
+    %ffn_anchor_32_begin = index.constant 0 : index
+    %ffn_anchor_32_origin = index.constant 0 : offset
+    template.apply<@test.llama.gate_up>(%ffn_anchor_32_rows, %v18, %v19, %ffn_anchor_32_phase, %v27, %v27, %ffn_anchor_32_begin, %ffn_anchor_32_origin, %v31, %v31, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v33 = index.constant 1 : index
     %v34 = index.constant 3072 : index
     %v35 = index.constant 8192 : index
@@ -1481,7 +1535,12 @@ command.def public retain @active.ffn.q6.decode() launch(%v0: buffer, %v1: buffe
     %v42 = index.constant 4 : index
     %v43 = index.constant 20643840 : index
     %v44 = command.parameter %v2, "down.weight" : view<[%v43]xi8>
-    template.apply<@llm.ffn.down_decode>(%v34, %v35, %v36, %v36, %v37, %v36, %v43, %v38, %v39, %v44, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, view<[%v43]xi8>, buffer, buffer)
+    %ffn_anchor_33_phase = index.constant 1 : index
+    %ffn_anchor_33_rows = index.constant 1 : index
+    %ffn_anchor_33_begin = index.constant 0 : index
+    %ffn_anchor_33_origin = index.constant 0 : offset
+    %ffn_anchor_33_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%ffn_anchor_33_rows, %v34, %v35, %ffn_anchor_33_phase, %ffn_anchor_33_tag, %v43, %ffn_anchor_33_begin, %ffn_anchor_33_origin, %v6, %v6, %v44, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v43]xi8>, buffer)
   }
   command.return
 }
@@ -1517,7 +1576,8 @@ command.def public retain @active.ffn.q6.tail() launch(%v0: buffer, %v1: buffer,
     %v31 = index.constant 61440 : index
     %v32 = index.constant 17280 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_34_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_34_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 5 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1534,7 +1594,9 @@ command.def public retain @active.ffn.q6.tail() launch(%v0: buffer, %v1: buffer,
     %v47 = index.constant 61440 : index
     %v48 = index.constant 17280 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_35_phase = index.constant 0 : index
+    %ffn_anchor_35_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_35_phase, %ffn_anchor_35_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1705,7 +1767,8 @@ command.def public retain @active.ffn.q4.compact() launch(%v0: buffer, %v1: buff
     %v31 = index.constant 36864 : index
     %v32 = index.constant 10368 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_36_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_36_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 3 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1722,7 +1785,9 @@ command.def public retain @active.ffn.q4.compact() launch(%v0: buffer, %v1: buff
     %v47 = index.constant 36864 : index
     %v48 = index.constant 10368 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v37, %v38, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_37_phase = index.constant 0 : index
+    %ffn_anchor_37_tag = index.constant 12 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_37_phase, %ffn_anchor_37_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }
@@ -1798,7 +1863,8 @@ command.def public retain @active.ffn.q6.compact() launch(%v0: buffer, %v1: buff
     %v31 = index.constant 36864 : index
     %v32 = index.constant 10368 : index
     %v33 = index.constant 13824 : index
-    template.apply<@llm.ffn.gate_up_prefill>(%v18, %v19, %v20, %v20, %v20, %v21, %v17, %v17, %v17, %v24, %v25, %v21, %v26, %v30, %v27, %v27, %v32, %v33, %v28, %v29, %v11, %v14, %v6) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%v27]xi8>, view<[%v27]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_38_phase = index.constant 0 : index
+    template.apply<@test.llama.gate_up>(%v17, %v18, %v19, %ffn_anchor_38_phase, %v27, %v27, %v24, %v25, %v14, %v11, %v28, %v29, %v6) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v27]xi8>, view<[%v27]xi8>, buffer)
     %v34 = index.constant 3 : index
     %v35 = index.constant 3072 : index
     %v36 = index.constant 8192 : index
@@ -1815,7 +1881,9 @@ command.def public retain @active.ffn.q6.compact() launch(%v0: buffer, %v1: buff
     %v47 = index.constant 36864 : index
     %v48 = index.constant 10368 : index
     %v49 = index.constant 13824 : index
-    template.apply<@llm.ffn.down_prefill>(%v35, %v36, %v37, %v37, %v38, %v37, %v34, %v34, %v41, %v42, %v38, %v46, %v44, %v47, %v45, %v14, %v6, %v5) : (index, index, i1, i1, i1, i1, index, index, index, offset, i1, index, index, index, view<[%v44]xi8>, buffer, buffer, buffer)
+    %ffn_anchor_39_phase = index.constant 0 : index
+    %ffn_anchor_39_tag = index.constant 14 : index
+    template.apply<@test.llama.down>(%v34, %v35, %v36, %ffn_anchor_39_phase, %ffn_anchor_39_tag, %v44, %v41, %v42, %v14, %v6, %v45, %v5) : (index, index, index, index, index, index, index, offset, buffer, buffer, view<[%v44]xi8>, buffer)
   }
   command.return
 }

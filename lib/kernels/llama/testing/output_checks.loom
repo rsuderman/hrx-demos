@@ -1410,13 +1410,13 @@ check.case public @qwen38_greedy_argmax_cross_tile_tie_case {
   check.return
 }
 
-kernel.decl @llama32_output_norm_last_f32(%capacity$722: index) launch(%capacity$723: index, %begin: index, %origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
-
 command.def @norm_last() launch(%input: buffer, %gamma: buffer, %control: buffer, %output: buffer) {
   %capacity = index.constant 4 : index
   %begin = index.constant 1 : index
   %origin = index.constant 0 : offset
-  kernel.launch @llama32_output_norm_last_f32[%capacity](%capacity, %begin, %origin, %control, %input, %gamma, %output) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  %hidden = index.constant 3072 : index
+  %weight = buffer.view %gamma[%origin] : buffer -> view<[%hidden]xf32>
+  template.apply<@llm.output.norm_last>(%capacity, %begin, %origin, %hidden, %control, %input, %weight, %output) : (index, index, offset, index, buffer, buffer, view<[%hidden]xf32>, buffer)
   command.return
 }
 
@@ -1901,3 +1901,5 @@ config.def @loomify.publication.stop_61 = 0 : i32
 config.def @loomify.publication.stop_62 = 0 : i32
 
 config.def @loomify.publication.stop_63 = 0 : i32
+
+template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %control: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)

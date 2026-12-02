@@ -12,11 +12,6 @@ loom_library(
     srcs = ["norm/norm_interface.loom"],
 )
 
-loom_library(
-    name = "ffn_interface",
-    srcs = ["ffn/ffn_interface.loom"],
-)
-
 loom_merge(
     name = "norm",
     srcs = [
@@ -31,25 +26,9 @@ loom_merge(
 )
 
 loom_merge(
-    name = "ffn",
-    srcs = [
-        "//lib/serving:model_config.loom",
-        "ffn/ffn.loom",
-        "//lib/kernels/elementwise:ffn_launches.loom",
-        "//lib/kernels/elementwise:residual_row.loom",
-        "//lib/kernels/epoch:active_rows.loom",
-        "//lib/kernels/normalization:rmsnorm_row.loom",
-        "//lib/programs/ffn:gate_up_sources",
-        "//lib/programs/projection:packed_sources",
-    ],
-    declarations = "//lib/serving:model_config.loom",
-)
-
-loom_merge(
     name = "output",
     srcs = [
         "//lib/serving:model_config.loom",
-        "output/output_norm_last.loom",
         "//lib/kernels/elementwise:residual_row.loom",
         "//lib/kernels/epoch:active_rows.loom",
         "//lib/kernels/epoch:count.loom",
@@ -109,10 +88,8 @@ _CONFIGURED_PROVIDER_SOURCES = [
     "//lib/kernels/normalization:rmsnorm_row.loom",
     "//lib/kernels/elementwise:residual_row.loom",
     "//lib/kernels/epoch:active_rows.loom",
-    "ffn/ffn.loom",
     "//lib/kernels/elementwise:ffn_launches.loom",
     "//lib/kernels/epoch:count.loom",
-    "output/output_norm_last.loom",
     "//lib/kernels/selection:greedy_argmax.loom",
     "publication/publication.loom",
     "publication/publication_interface.loom",
