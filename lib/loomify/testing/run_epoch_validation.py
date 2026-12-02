@@ -300,6 +300,7 @@ def validate(args):
         "gemma3",
         "gemma4",
         "qwen3",
+        "qwen2",
         "phi3",
         "minicpm3",
         "mellum",
@@ -325,7 +326,11 @@ def validate(args):
     assert not args.phi_late_history or (family == "phi3" and context >= 4097)
     tokens_capacity = layout["tokens"]
     if args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
-        assert qwen if args.specialized_qwen else family in ("qwen3", "llama", "gemma3")
+        assert (
+            qwen
+            if args.specialized_qwen
+            else family in ("qwen2", "qwen3", "llama", "gemma3")
+        )
         assert tokens_capacity == 128
         assert context == (local_window + 64 if gemma else 512)
         assert not args.decode_root or args.decode_root == layout["decode_root"]
@@ -895,6 +900,7 @@ def validate(args):
                 family
                 in (
                     "qwen3",
+                    "qwen2",
                     "phi3",
                     "minicpm3",
                     "gemma4",
