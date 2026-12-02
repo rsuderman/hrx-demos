@@ -146,7 +146,16 @@ TEST(SparkConfiguration, DerivesGeometryPerOperandTagsAndOrdinaryState) {
     fact("loomify.serving.cache_base", 1284);
     fact("loomify.serving.recurrent_bytes", 4);
     fact("loomify.serving.recurrent_origin", 256);
-    EXPECT_EQ(facts.parameters.size(), 3 + 8 * s.l);
+    ASSERT_EQ(facts.parameters.size(), 3 + 8 * s.l);
+    const char *roles[] = {
+        "input_norm",     "ffn_norm", "query_key_value", "attention_output",
+        "attention_gate", "ffn_gate", "ffn_up",          "ffn_down"};
+    for (size_t layer = 0; layer < s.l; ++layer)
+      for (size_t operand = 0; operand < 8; ++operand) {
+        const auto &binding = facts.parameters[3 + 8 * layer + operand];
+        EXPECT_EQ(binding.role, roles[operand]);
+        EXPECT_EQ(binding.layer, layer);
+      }
     EXPECT_NE(facts.source.find("@loomify.config.layer_attention"),
               std::string::npos);
     EXPECT_NE(facts.source.find("@loomify.config.layer_rotary"),
@@ -306,6 +315,9 @@ TEST(SparkConfiguration,
                  binding.tensor.absolute_offset++;
            },
            [](auto &m) { Tensor(m, 0, "query_key_value").byte_size++; },
+           [](auto &m) { Tensor(m, 0, "ffn_gate").normalized_extents[1]++; },
+           [](auto &m) { Tensor(m, 0, "ffn_up").rank = 1; },
+           [](auto &m) { Tensor(m, 0, "ffn_down").byte_size++; },
            [](auto &m) {
              Tensor(m, 0, "ffn_up").absolute_offset = uint64_t(INT64_MAX);
            },

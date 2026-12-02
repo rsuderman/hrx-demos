@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures/ffn_binding.h"
+#include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/architectures/lfm2.h"
@@ -101,44 +102,21 @@ bool EmitLfm2Backbone(const model::ModelDescriptor &m, const std::string &asset,
       if (l.kv_heads || l.attention_ordinal || l.attention_window ||
           !l.convolution_ordinal || *l.convolution_ordinal != nc)
         return Fail(error, "invalid LFM2 short-convolution ordinal or routing");
-      CanonicalProjectionFacts in, out;
-      if (!p.Tensor(l.tensors, "convolution", 3, E, {0}, l.index) ||
-          !p.CanonicalProjection(l.tensors, "convolution_input", E, 3 * E,
-                                 l.index, &in) ||
-          !p.CanonicalProjection(l.tensors, "convolution_output", E, E, l.index,
-                                 &out))
+      if (!BindCanonicalShortConv(p, l, E, 3, conv))
         return false;
       info.push_back({1, nc++, 0});
       attention.push_back(std::vector<uint64_t>(8, 0));
-      if (!BuildShortConvConfig(p,
-                                {E, 3 * E, m.short_convolution->kernel,
-                                 in.storage_tag, out.storage_tag,
-                                 in.weight_bytes, out.weight_bytes},
-                                conv))
-        return false;
     } else if (l.kind == model::LayerKind::kAttention) {
       if (l.kv_heads != KH || l.convolution_ordinal || !l.attention_ordinal ||
           *l.attention_ordinal != na || l.rope_base != m.rope.base ||
           l.attention_window || (l.rope_width && l.rope_width != H))
         return Fail(error, "invalid LFM2 attention ordinal, window or rotary");
-      CanonicalProjectionFacts q, k, v, o;
       if (!p.Tensor(l.tensors, "query_norm", H, 1, {0}, l.index) ||
           !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index) ||
-          !p.CanonicalProjection(l.tensors, "query", E, Q, l.index, &q) ||
-          !p.CanonicalProjection(l.tensors, "key", E, KV, l.index, &k) ||
-          !p.CanonicalProjection(l.tensors, "value", E, KV, l.index, &v) ||
-          !p.CanonicalProjection(l.tensors, "attention_output", Q, E, l.index,
-                                 &o))
+          !BindCanonicalAttentionMatrices(p, l, E, sizes, attention))
         return false;
       info.push_back({0, na++, l.attention_window});
       conv.push_back(std::vector<uint64_t>(4, 0));
-      if (!BuildAttentionConfig(p,
-                                {E, Q, KV, KV, Q, q.storage_tag, k.storage_tag,
-                                 v.storage_tag, o.storage_tag, q.weight_bytes,
-                                 k.weight_bytes, v.weight_bytes,
-                                 o.weight_bytes},
-                                attention))
-        return false;
     } else
       return Fail(error, "unsupported LFM2 layer kind");
   }

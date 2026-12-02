@@ -5,7 +5,7 @@
 #include "lib/loomify/configuration_internal.h"
 #include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/assembly_registry.h"
-#include <tuple>
+#include "lib/loomify/architectures/ordinary_decoder.h"
 namespace hrx::loomify_gguf::internal {
 bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
                const ConfigurationSettings &s, ConfigurationFacts *out,
@@ -39,6 +39,7 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
   if (!QH || QH > 32 || !KH || KH > QH || QH % KH)
     return Fail(error, "unsupported Gemma3 head grouping");
   const auto Q = QH * H, KV = KH * H;
+  const AttentionSizes sizes{Q, KV, KV, Q};
   const std::initializer_list<uint32_t> formats{6, 8, 12, 14, 20, 21, 22, 30};
   const char *encoding_error = "unsupported Gemma3 projection encoding";
   std::vector<std::vector<uint64_t>> ffn, attention, window;
@@ -63,39 +64,8 @@ bool EmitGemma(const model::ModelDescriptor &m, const std::string &asset,
     if (!p.Tensor(l.tensors, "query_norm", H, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index))
       return false;
-    for (const auto &shape :
-         std::vector<std::tuple<const char *, uint64_t, uint64_t>>{
-             {"query", E, Q},
-             {"key", E, KV},
-             {"value", E, KV},
-             {"attention_output", Q, E}}) {
-      CanonicalProjectionFacts projection;
-      const auto *tensor = Role(l.tensors, std::get<0>(shape));
-      if (!tensor || std::find(formats.begin(), formats.end(),
-                               tensor->storage_type) == formats.end())
-        return Fail(error, encoding_error);
-      if (!p.CanonicalProjection(l.tensors, std::get<0>(shape),
-                                 std::get<1>(shape), std::get<2>(shape),
-                                 l.index, &projection))
-        return false;
-    }
-    const auto &q = *Role(l.tensors, "query"), &k = *Role(l.tensors, "key"),
-               &v = *Role(l.tensors, "value"),
-               &o = *Role(l.tensors, "attention_output");
-    const AttentionValues attention_values{E,
-                                           Q,
-                                           KV,
-                                           KV,
-                                           Q,
-                                           q.storage_type,
-                                           k.storage_type,
-                                           v.storage_type,
-                                           o.storage_type,
-                                           q.byte_size,
-                                           k.byte_size,
-                                           v.byte_size,
-                                           o.byte_size};
-    if (!BuildAttentionConfig(p, attention_values, attention))
+    if (!BindCanonicalAttentionMatrices(p, l, E, sizes, attention, formats,
+                                        encoding_error))
       return false;
     if (!BindCanonicalFfnProjections(p, l, E, ffn, formats, encoding_error))
       return false;

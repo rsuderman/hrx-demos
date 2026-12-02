@@ -25,10 +25,13 @@ bool BuildFfnFormatsConfig(Producer &p, const FfnValues &v, ConfigRows &rows) {
   RecordFfn(p, v);
   return true;
 }
-bool BuildAttentionConfig(Producer &p, const AttentionValues &v,
-                          ConfigRows &rows) {
+void AppendAttentionRow(ConfigRows &rows, const AttentionValues &v) {
   rows.push_back({v.query_tag, v.key_tag, v.value_tag, v.output_tag,
                   v.query_bytes, v.key_bytes, v.value_bytes, v.output_bytes});
+}
+bool BuildAttentionConfig(Producer &p, const AttentionValues &v,
+                          ConfigRows &rows) {
+  AppendAttentionRow(rows, v);
   p.Projection(v.query_tag, v.hidden_width, v.query_width);
   p.Projection(v.key_tag, v.hidden_width, v.key_width);
   p.Projection(v.value_tag, v.hidden_width, v.value_width);
@@ -81,11 +84,17 @@ bool BuildGdnProjectionConfig(Producer &p, const GdnProjectionValues &v,
   p.Projection(v.output_tag, v.value_width, v.hidden_width);
   return true;
 }
-bool BuildShortConvConfig(Producer &p, const ShortConvValues &v,
-                          ConfigRows &rows) {
-  rows.push_back({v.input_tag, v.input_bytes, v.output_tag, v.output_bytes});
-  p.Projection(v.input_tag, v.hidden_width, v.input_projection_width);
-  p.Projection(v.output_tag, v.hidden_width, v.hidden_width);
+bool BindCanonicalShortConv(Producer &p, const model::LayerDescriptor &layer,
+                            uint64_t hidden, uint64_t taps, ConfigRows &rows) {
+  CanonicalProjectionFacts in, out;
+  if (!p.Tensor(layer.tensors, "convolution", taps, hidden, {0}, layer.index) ||
+      !p.CanonicalProjection(layer.tensors, "convolution_input", hidden,
+                             3 * hidden, layer.index, &in) ||
+      !p.CanonicalProjection(layer.tensors, "convolution_output", hidden,
+                             hidden, layer.index, &out))
+    return false;
+  rows.push_back(
+      {in.storage_tag, in.weight_bytes, out.storage_tag, out.weight_bytes});
   return true;
 }
 void AppendExpertRow(ConfigRows &rows, const ExpertValues &v) {

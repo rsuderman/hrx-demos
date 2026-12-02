@@ -25,6 +25,35 @@ bool ValidateTextOnlyVisionFacts(const model::ModelDescriptor &m,
     return Fail(error, "unsupported text-only M-RoPE head/section geometry");
   return true;
 }
+bool BindCanonicalAttentionMatrices(
+    Producer &p, const model::LayerDescriptor &layer, uint64_t hidden,
+    const AttentionSizes &sizes, ConfigRows &rows,
+    std::initializer_list<uint32_t> formats, const char *encoding_error) {
+  const char *roles[] = {"query", "key", "value", "attention_output"};
+  const uint64_t inputs[] = {hidden, hidden, hidden, sizes.output_input_width};
+  const uint64_t outputs[] = {sizes.query_width, sizes.key_width,
+                              sizes.value_width, hidden};
+  CanonicalProjectionFacts operands[4];
+  for (size_t i = 0; i < 4; ++i) {
+    if (formats.size()) {
+      const auto *tensor = Role(layer.tensors, roles[i]);
+      if (!tensor || std::find(formats.begin(), formats.end(),
+                               tensor->storage_type) == formats.end())
+        return Fail(p.error, encoding_error);
+    }
+    if (!p.CanonicalProjection(layer.tensors, roles[i], inputs[i], outputs[i],
+                               layer.index, &operands[i]))
+      return false;
+  }
+  AppendAttentionRow(rows,
+                     {hidden, sizes.query_width, sizes.key_width,
+                      sizes.value_width, sizes.output_input_width,
+                      operands[0].storage_tag, operands[1].storage_tag,
+                      operands[2].storage_tag, operands[3].storage_tag,
+                      operands[0].weight_bytes, operands[1].weight_bytes,
+                      operands[2].weight_bytes, operands[3].weight_bytes});
+  return true;
+}
 bool BindOrdinaryAttentionMatrices(Producer &p, const model::LayerDescriptor &l,
                                    uint64_t E, uint64_t Q, uint64_t KV,
                                    ConfigRows &attention,

@@ -158,6 +158,49 @@ TEST(Lfm3Configuration, UsesCheckedOperandAndEmbeddingTags) {
   }
 }
 
+TEST(Lfm3Configuration, RejectsLateConvolutionBindingTransactionally) {
+  model::ModelDescriptor good;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(testing::Lfm3Catalog(), &good, &error))
+      << error;
+  // The convolution weight and input projection have already bound when the
+  // output projection fails. Partial local work must not escape to the caller.
+  for (int mutation = 0; mutation < 7; ++mutation) {
+    SCOPED_TRACE(mutation);
+    auto m = good;
+    auto &bindings = m.layers[0].tensors;
+    auto output =
+        std::find_if(bindings.begin(), bindings.end(), [](const auto &b) {
+          return b.role == "convolution_output";
+        });
+    ASSERT_NE(output, bindings.end());
+    if (mutation == 0)
+      output->tensor.storage_type = 39; // Logical MXFP4 is not canonical.
+    if (mutation == 1)
+      output->tensor.rank = 1;
+    if (mutation == 2)
+      ++output->tensor.normalized_extents[1];
+    if (mutation == 3)
+      --output->tensor.byte_size;
+    if (mutation == 4)
+      output->tensor.absolute_offset = uint64_t(INT64_MAX);
+    if (mutation == 5)
+      bindings.push_back(*output);
+    if (mutation == 6)
+      bindings.erase(output);
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(good, "fixture.gguf", {8, 256}, &facts, &error))
+        << error;
+    const auto source = facts.source;
+    const auto parameters = facts.parameters.size();
+    EXPECT_FALSE(
+        DeriveConfiguration(m, "fixture.gguf", {8, 256}, &facts, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(facts.source, source);
+    EXPECT_EQ(facts.parameters.size(), parameters);
+  }
+}
 TEST(Lfm3Configuration, RejectsUnsupportedFactsTransactionally) {
   auto c = testing::Lfm3Catalog();
   model::ModelDescriptor m;

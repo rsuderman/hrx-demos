@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures/geometry.h"
+#include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/architectures/layer_values.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/configuration_internal.h"
@@ -60,15 +61,13 @@ bool EmitSpark25(const model::ModelDescriptor &m, const std::string &asset,
     for (const char *role : {"input_norm", "ffn_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, l.index))
         return false;
-    CanonicalProjectionFacts qkv, o, g, u, d;
+    CanonicalProjectionFacts qkv, o;
     if (!p.CanonicalProjection(l.tensors, "query_key_value", E, fused, l.index,
                                &qkv) ||
         !p.CanonicalProjection(l.tensors, "attention_output", Q, E, l.index,
                                &o) ||
         !p.Tensor(l.tensors, "attention_gate", E, QH, {}, l.index, 2) ||
-        !p.CanonicalProjection(l.tensors, "ffn_gate", E, F, l.index, &g) ||
-        !p.CanonicalProjection(l.tensors, "ffn_up", E, F, l.index, &u) ||
-        !p.CanonicalProjection(l.tensors, "ffn_down", F, E, l.index, &d))
+        !BindCanonicalFfnProjections(p, l, E, ffn))
       return false;
     const auto &gate = *Role(l.tensors, "attention_gate");
     if (gate.storage_type != 0) {
@@ -87,16 +86,7 @@ bool EmitSpark25(const model::ModelDescriptor &m, const std::string &asset,
                                                 o.storage_tag,
                                                 qkv.weight_bytes,
                                                 o.weight_bytes};
-    const FfnValues ffn_values{E,
-                               F,
-                               g.storage_tag,
-                               u.storage_tag,
-                               d.storage_tag,
-                               g.weight_bytes,
-                               u.weight_bytes,
-                               d.weight_bytes};
-    if (!BuildFusedAttentionConfig(p, attention_values, attention) ||
-        !BuildFfnConfig(p, ffn_values, ffn))
+    if (!BuildFusedAttentionConfig(p, attention_values, attention))
       return false;
     rotary.push_back({l.attention_window, rw, step});
   }

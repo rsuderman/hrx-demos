@@ -127,19 +127,10 @@ struct GdnProjectionValues {
   uint64_t output_bytes;
 };
 
-struct ShortConvValues {
-  uint64_t hidden_width;
-  uint64_t input_projection_width;
-  uint64_t kernel_width;
-  uint32_t input_tag;
-  uint32_t output_tag;
-  uint64_t input_bytes;
-  uint64_t output_bytes;
-};
-
 void AppendFfnRow(ConfigRows &, const FfnValues &);
 bool BuildFfnConfig(Producer &, const FfnValues &, ConfigRows &);
 bool BuildFfnFormatsConfig(Producer &, const FfnValues &, ConfigRows &);
+void AppendAttentionRow(ConfigRows &, const AttentionValues &);
 bool BuildAttentionConfig(Producer &, const AttentionValues &, ConfigRows &);
 bool BuildFusedFfnConfig(Producer &, const FusedFfnValues &, ConfigRows &);
 bool BuildFusedAttentionConfig(Producer &, const FusedAttentionValues &,
@@ -148,7 +139,8 @@ bool BuildLowRankAttentionConfig(Producer &, const LowRankAttentionValues &,
                                  ConfigRows &);
 bool BuildGdnProjectionConfig(Producer &, const GdnProjectionValues &,
                               ConfigRows &);
-bool BuildShortConvConfig(Producer &, const ShortConvValues &, ConfigRows &);
+bool BindCanonicalShortConv(Producer &, const model::LayerDescriptor &,
+                            uint64_t hidden, uint64_t taps, ConfigRows &);
 void AppendExpertRow(ConfigRows &, const ExpertValues &);
 void AppendRouterRow(ConfigRows &, const RouterValues &);
 void AppendFusedExpertRow(ConfigRows &, const FusedExpertValues &);

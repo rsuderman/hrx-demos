@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures/ffn_binding.h"
+#include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/geometry.h"
 #include "lib/loomify/assembly_registry.h"
 #include "lib/loomify/configuration_internal.h"
@@ -81,22 +82,11 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
       if (l.kv_heads || l.attention_ordinal || l.attention_window ||
           !l.convolution_ordinal || *l.convolution_ordinal != nc)
         return Fail(error, "invalid LFM3 short-convolution ordinal or routing");
-      CanonicalProjectionFacts in, out;
-      if (!p.Tensor(l.tensors, "convolution", 7, E, {0}, l.index) ||
-          !p.CanonicalProjection(l.tensors, "convolution_input", E, 3 * E,
-                                 l.index, &in) ||
-          !p.CanonicalProjection(l.tensors, "convolution_output", E, E, l.index,
-                                 &out))
+      if (!BindCanonicalShortConv(p, l, E, 7, conv))
         return false;
       info.push_back({1, nc++, 0});
       attention.push_back(std::vector<uint64_t>(8, 0));
       attention_gate.push_back({0, 0});
-      if (!BuildShortConvConfig(p,
-                                {E, 3 * E, m.short_convolution->kernel,
-                                 in.storage_tag, out.storage_tag,
-                                 in.weight_bytes, out.weight_bytes},
-                                conv))
-        return false;
     } else if (l.kind == model::LayerKind::kAttention) {
       if (l.kv_heads != KH || l.convolution_ordinal || !l.attention_ordinal ||
           *l.attention_ordinal != na || !PositiveF32(l.rope_base) ||
@@ -108,15 +98,10 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
         localbase = l.rope_base;
       } else if (l.rope_base != m.rope.base)
         return Fail(error, "inconsistent LFM3 global rotary base");
-      CanonicalProjectionFacts q, k, v, o;
       if (!p.Tensor(l.tensors, "query_norm", H, 1, {0}, l.index) ||
           !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index) ||
           !p.Tensor(l.tensors, "attention_gate", E, QH, {}, l.index, 2) ||
-          !p.CanonicalProjection(l.tensors, "query", E, Q, l.index, &q) ||
-          !p.CanonicalProjection(l.tensors, "key", E, KV, l.index, &k) ||
-          !p.CanonicalProjection(l.tensors, "value", E, KV, l.index, &v) ||
-          !p.CanonicalProjection(l.tensors, "attention_output", Q, E, l.index,
-                                 &o))
+          !BindCanonicalAttentionMatrices(p, l, E, sizes, attention))
         return false;
       const auto &gate = *Role(l.tensors, "attention_gate");
       if (gate.storage_type != 0) {
@@ -128,13 +113,6 @@ bool EmitLfm3Family(const model::ModelDescriptor &m, const std::string &asset,
       attention_gate.push_back({gate.storage_type, gate.byte_size});
       info.push_back({0, na++, l.attention_window});
       conv.push_back(std::vector<uint64_t>(4, 0));
-      if (!BuildAttentionConfig(p,
-                                {E, Q, KV, KV, Q, q.storage_tag, k.storage_tag,
-                                 v.storage_tag, o.storage_tag, q.weight_bytes,
-                                 k.weight_bytes, v.weight_bytes,
-                                 o.weight_bytes},
-                                attention))
-        return false;
     } else
       return Fail(error, "unsupported LFM3 layer kind");
   }

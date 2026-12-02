@@ -223,6 +223,45 @@ TEST(Gemma3Configuration, WindowDefaultsOverridesAndUnsupportedMetadata) {
   EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &e));
   EXPECT_NE(e.find("scalar integer"), std::string::npos);
 }
+TEST(Gemma3Configuration,
+     CanonicalAttentionChecksManualOperandsTransactionally) {
+  model::ModelDescriptor good;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(Catalog(), &good, &error)) << error;
+  for (const char *role : {"query", "key", "value", "attention_output"}) {
+    for (int trial = 0; trial < 6; ++trial) {
+      SCOPED_TRACE(std::string(role) + ":" + std::to_string(trial));
+      auto m = good;
+      auto &bindings = m.layers[0].tensors;
+      auto operand =
+          std::find_if(bindings.begin(), bindings.end(),
+                       [&](const auto &b) { return b.role == role; });
+      ASSERT_NE(operand, bindings.end());
+      if (trial == 0)
+        operand->tensor.storage_type = 13;
+      if (trial == 1)
+        ++operand->tensor.byte_size;
+      if (trial == 2)
+        operand->tensor.rank = 1;
+      if (trial == 3)
+        operand->tensor.name = "wrong.weight";
+      if (trial == 4)
+        bindings.erase(operand);
+      if (trial == 5)
+        bindings.push_back(*operand);
+      ConfigurationFacts facts;
+      facts.source = "preserve";
+      EXPECT_FALSE(DeriveConfiguration(m, "fixture", {8, 512}, &facts, &error));
+      EXPECT_EQ(facts.source, "preserve");
+      EXPECT_TRUE(facts.parameters.empty());
+      if (trial == 0 || trial >= 4)
+        EXPECT_EQ(error, "unsupported Gemma3 projection encoding");
+      else
+        EXPECT_FALSE(error.empty());
+    }
+  }
+}
+
 TEST(Gemma3Configuration, RejectsMissingNormWrongShapeEncodingAndInvalidRange) {
   auto c = Catalog();
   std::string e;
