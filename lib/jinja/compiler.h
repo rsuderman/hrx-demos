@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,9 @@ namespace hrx::jinja {
 
 struct Template;
 struct Expr;
+namespace internal {
+class LoomModuleBuilder;
+}
 
 // Compiler-owned plain immutable entry literal. Its exact declaration remains
 // in the standalone product; callers may append wrappers but must not edit it.
@@ -77,6 +81,10 @@ struct GeneratedTemplate {
   std::array<std::string, 4> adaptation_workers;
   std::array<std::string, 2> completion_workers;
   std::vector<GeneratedLiteral> literals;
+  // Immutable compiler ownership at composition. Serving callers may append
+  // raw wrappers to source; the builder-owned prefix and records stay exact.
+  // Products assembled solely from raw wrappers leave this empty.
+  std::shared_ptr<const internal::LoomModuleBuilder> module;
 };
 
 // Compiles the supported template language to direct Loom control flow over an

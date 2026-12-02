@@ -26,35 +26,73 @@ namespace {
 using internal::Lowering;
 using internal::LoweringProduct;
 
-// Validate one exact compiler-owned declaration outside quoted text/comments.
-// This recognizes the supplied declaration, not arbitrary globals or Loom IR.
-bool FindLiteralDeclaration(std::string_view source,
-                            const GeneratedLiteral &literal, size_t *offset) {
-  if (literal.symbol.empty() ||
-      std::any_of(
-          literal.symbol.begin(), literal.symbol.end(),
-          [](unsigned char c) { return !internal::IsOwnedSymbolCharacter(c); }))
+bool MatchOwnership(const GeneratedTemplate &part, Diagnostic &error) {
+  if (!part.module) {
+    if (part.literals.empty() && part.macro_fragments.empty())
+      return true;
+    error.message = "unowned compiler literal or macro fragment metadata";
     return false;
-  std::string expected;
-  internal::AppendBufferLiteral(literal.symbol, literal.bytes, &expected);
-  if (literal.declaration != expected)
+  }
+  const auto &literals = part.module->Literals();
+  if (part.literals.size() != literals.size()) {
+    error.message = "invalid compiler-owned literal records";
     return false;
-  size_t found = std::string_view::npos;
-  for (size_t i = 0; i < source.size();) {
-    if ((i == 0 || source[i - 1] == '\n') &&
-        source.substr(i, expected.size()) == expected) {
-      if (found != std::string_view::npos)
-        return false;
-      found = i;
-      i += expected.size();
-    } else if (!internal::SkipOwnedOpaqueSpan(source, &i)) {
-      ++i;
+  }
+  for (size_t i = 0; i < literals.size(); ++i) {
+    const auto &actual = part.literals[i];
+    const auto &owned = literals[i];
+    if (actual.symbol != owned.symbol.name || actual.bytes != owned.bytes ||
+        actual.declaration !=
+            internal::LoomModuleBuilder::LiteralDeclaration(owned)) {
+      error.message = "invalid compiler-owned literal declaration";
+      return false;
     }
   }
-  if (found == std::string_view::npos)
+  const auto &macros = part.module->MacroGroups();
+  if (part.macro_fragments.size() != macros.size()) {
+    error.message = "invalid compiler-owned macro fragment records";
     return false;
-  *offset = found;
+  }
+  for (size_t i = 0; i < macros.size(); ++i) {
+    const auto &actual = part.macro_fragments[i];
+    const auto &owned = macros[i];
+    if (actual.prefix != owned.prefix ||
+        actual.identity != owned.capture_identity ||
+        actual.source != owned.canonical_body ||
+        actual.symbols != owned.symbols) {
+      error.message = "invalid compiler-owned macro fragment source";
+      return false;
+    }
+  }
   return true;
+}
+
+bool MergeProduct(const GeneratedTemplate &part,
+                  internal::LoomModuleBuilder &result, Diagnostic &error) {
+  if (!MatchOwnership(part, error))
+    return false;
+  if (part.module) {
+    const auto suffix = part.module->AppendedSource(part.source);
+    if (!suffix) {
+      error.message = part.macro_fragments.empty()
+                          ? "invalid compiler-owned literal or function source"
+                          : "invalid compiler-owned macro fragment source";
+      return false;
+    }
+    if (suffix->empty()) {
+      result.Merge(*part.module);
+    } else {
+      auto extended = *part.module;
+      extended.AppendRaw(*suffix);
+      result.Merge(extended);
+    }
+  } else {
+    internal::LoomModuleBuilder raw;
+    raw.AppendRaw(part.source);
+    result.Merge(raw);
+  }
+  error.message = result.Error();
+  return error.message.empty();
 }
 
 // Admit only fixed member observations of the exact synthetic binding. Reject
@@ -397,113 +435,13 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
         "generated template composition needs products, root and output";
   } else {
     result.entrypoint = std::string(entrypoint);
-    std::map<std::string, std::string> declarations;
-    std::map<std::pair<std::string, std::string>, size_t> fragments;
-    std::map<std::string, std::string> literal_symbols;
-    std::map<std::string, size_t> literal_bytes;
+    internal::LoomModuleBuilder module;
     for (const auto &part : parts) {
       if (part.entrypoint == entrypoint) {
         result.adaptation_workers = part.adaptation_workers;
         result.completion_workers = part.completion_workers;
       }
-      auto part_source = part.source;
-      std::map<std::string, std::string> renames;
-      std::set<std::string> macro_symbols;
-      for (const auto &fragment : part.macro_fragments) {
-        for (const auto &symbol : fragment.symbols)
-          macro_symbols.insert(fragment.prefix + symbol);
-        const auto concrete = internal::FragmentSource(fragment);
-        const auto at = part_source.find(concrete);
-        if (concrete.empty() || at == std::string::npos ||
-            part_source.find(concrete, at + concrete.size()) !=
-                std::string::npos) {
-          error.message = "invalid compiler-owned macro fragment source";
-          break;
-        }
-        const auto key = std::make_pair(fragment.identity, fragment.source);
-        const auto [found, inserted] =
-            fragments.emplace(key, result.macro_fragments.size());
-        if (inserted) {
-          result.macro_fragments.push_back(fragment);
-        } else {
-          const auto &retained = result.macro_fragments[found->second];
-          if (fragment.symbols != retained.symbols) {
-            error.message = "conflicting compiler-owned macro fragment symbols";
-            break;
-          }
-          part_source.erase(at, concrete.size());
-          for (const auto &symbol : fragment.symbols)
-            renames.emplace(fragment.prefix + symbol, retained.prefix + symbol);
-        }
-      }
-      if (!error.message.empty())
-        break;
-      // Validate all records before removing anything; repeated identical
-      // metadata is harmless, while an owned symbol cannot change its bytes.
-      std::set<std::string> seen_literals;
-      std::vector<std::pair<size_t, const GeneratedLiteral *>> literals;
-      for (const auto &literal : part.literals) {
-        size_t at;
-        if (macro_symbols.count(literal.symbol) ||
-            !FindLiteralDeclaration(part_source, literal, &at)) {
-          error.message = "invalid compiler-owned literal declaration";
-          break;
-        }
-        const auto [previous, inserted] =
-            literal_symbols.emplace(literal.symbol, literal.bytes);
-        if (!inserted && previous->second != literal.bytes) {
-          error.message = "conflicting compiler-owned literal symbol";
-          break;
-        }
-        if (seen_literals.insert(literal.symbol).second)
-          literals.emplace_back(at, &literal);
-      }
-      if (!error.message.empty())
-        break;
-      std::vector<std::pair<size_t, size_t>> removed_literals;
-      for (const auto &[at, literal] : literals) {
-        const auto [retained, inserted] =
-            literal_bytes.emplace(literal->bytes, result.literals.size());
-        if (inserted) {
-          result.literals.push_back(*literal);
-        } else {
-          const auto &first = result.literals[retained->second];
-          removed_literals.emplace_back(at, literal->declaration.size());
-          if (literal->symbol != first.symbol)
-            renames.emplace(literal->symbol, first.symbol);
-        }
-      }
-      // Offsets refer to the validated part; erase from the end to keep them.
-      std::sort(removed_literals.rbegin(), removed_literals.rend());
-      for (const auto &[at, size] : removed_literals)
-        part_source.erase(at, size);
-      part_source = internal::RewriteSymbols(part_source, renames, '@');
-      std::istringstream source(part_source);
-
-      std::string line;
-      while (std::getline(source, line)) {
-        if (line.rfind("func.decl ", 0) == 0) {
-          const auto begin = line.find('@'), end = line.find('(', begin);
-          if (begin == std::string::npos || end == std::string::npos) {
-            error.message = "invalid compiler-generated helper declaration";
-            break;
-          }
-          const auto symbol = line.substr(begin, end - begin);
-          const auto previous = declarations.find(symbol);
-          if (previous != declarations.end()) {
-            if (previous->second != line)
-              error.message =
-                  "conflicting generated helper declaration: " + symbol;
-            if (!error.message.empty())
-              break;
-            continue;
-          }
-          declarations.emplace(symbol, line);
-        }
-        result.source += line;
-        result.source += '\n';
-      }
-      if (!error.message.empty())
+      if (!MergeProduct(part, module, error))
         break;
       for (const auto &helper : part.helper_requirements)
         if (std::find(result.helper_requirements.begin(),
@@ -522,6 +460,7 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
           result.protected_bindings.push_back(name);
     }
     if (error.message.empty()) {
+      internal::PublishModule(std::move(module), result);
       *out = std::move(result);
       if (diagnostic)
         *diagnostic = Diagnostic{};

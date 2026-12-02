@@ -65,13 +65,7 @@ bool Lowering::TextOutput(const State &state) {
   return state.output_role == OutputRole::Text;
 }
 
-std::string
-Lowering::ResultAssignment(const std::vector<std::string> &outputs) {
-  return outputs.empty() ? "" : Join(outputs) + " = ";
-}
-
-void Lowering::OutputValues(const State &state,
-                            std::vector<std::string> *values,
+void Lowering::OutputValues(const State &state, std::vector<ValueId> *values,
                             std::vector<std::string> *types) {
   if (TextOutput(state)) {
     values->push_back(state.output.buffer);
@@ -81,16 +75,18 @@ void Lowering::OutputValues(const State &state,
   }
 }
 
-void Lowering::EmitYield(const std::vector<std::string> &values,
+void Lowering::EmitYield(const std::vector<ValueId> &values,
                          const std::vector<std::string> &types) {
-  Line(values.empty() ? "scf.yield"
-                      : "scf.yield " + Join(values) + " : " + Join(types));
+  if (values.empty())
+    Line("scf.yield");
+  else
+    Line("scf.yield " + Join(values) + " : " + Join(types));
 }
 
 void Lowering::SetOutput(State &state, BufferBuilder output) {
   state.output = std::move(output);
   state.output_pieces.clear();
-  state.queued_extent.clear();
+  state.queued_extent = {};
 }
 
 BufferBuilder Lowering::EmptyBuffer() {
@@ -104,35 +100,35 @@ void Lowering::StartOutput(State &state) {
   SetOutput(state, EmptyBuffer());
 }
 
-std::string Lowering::OffsetAsI64(const std::string &offset) {
+ValueId Lowering::OffsetAsI64(ValueId offset) {
   const auto result = Fresh();
   Line(result + " = index.cast " + offset + " : offset to i64");
   return result;
 }
 
-std::string Lowering::BufferLength(const std::string &buffer) {
+ValueId Lowering::BufferLength(ValueId buffer) {
   const auto length = Fresh();
   Line(length + " = buffer.length " + buffer);
   return OffsetAsI64(length);
 }
 
 BufferBuilder Lowering::BufferCall(const std::string &name,
-                                   const std::vector<std::string> &arguments,
+                                   const std::vector<ValueId> &arguments,
                                    const std::vector<std::string> &types) {
   Declare(name, types, {"buffer", "offset"});
   BufferBuilder result{Fresh(), Fresh()};
-  Line(result.buffer + ", " + result.used + " = func.call @" + name + "(" +
-       Join(arguments) + ") : (" + Join(types) + ") -> (buffer, offset)");
+  Line(result.buffer + ", " + result.used + " = func.call " + SymbolRef{name} +
+       "(" + Join(arguments) + ") : (" + Join(types) + ") -> (buffer, offset)");
   return result;
 }
 
 BufferBuilder Lowering::AppendBuffer(const BufferBuilder &output,
-                                     const std::string &piece) {
+                                     ValueId piece) {
   return BufferCall("jinja.buf_append", {output.buffer, output.used, piece},
                     {"buffer", "offset", "buffer"});
 }
 
-std::string Lowering::FinishBuffer(const BufferBuilder &output) {
+ValueId Lowering::FinishBuffer(const BufferBuilder &output) {
   return Call("jinja.buf_finish", {output.buffer, output.used},
               {"buffer", "offset"}, "buffer");
 }
@@ -140,8 +136,8 @@ std::string Lowering::FinishBuffer(const BufferBuilder &output) {
 void Lowering::FlushOutput(State &state) {
   if (state.output_pieces.empty())
     return;
-  std::vector<std::string> arguments{state.output.buffer, state.output.used,
-                                     state.queued_extent};
+  std::vector<ValueId> arguments{state.output.buffer, state.output.used,
+                                 state.queued_extent};
   arguments.insert(arguments.end(), state.output_pieces.begin(),
                    state.output_pieces.end());
   while (arguments.size() < 10)
@@ -152,7 +148,7 @@ void Lowering::FlushOutput(State &state) {
                         "buffer", "buffer", "buffer", "buffer"}));
 }
 
-void Lowering::AppendOutput(State &state, const std::string &piece) {
+void Lowering::AppendOutput(State &state, ValueId piece) {
   if (state.output_pieces.empty())
     state.queued_extent = OffsetAsI64(state.output.used);
   // The extent of each addition must be checked before evaluating the next
@@ -273,8 +269,7 @@ void Lowering::ResetLoopNamespaces(const std::vector<Node> &nodes,
 // The same finite flatten/merge seam is used by statement and lazy expression
 // branches, and is available for later macro calls that mutate namespaces.
 
-void Lowering::NamespaceValues(const State &state,
-                               std::vector<std::string> *values,
+void Lowering::NamespaceValues(const State &state, std::vector<ValueId> *values,
                                std::vector<std::string> *types) {
   for (const auto &[id, object] : state.namespaces) {
     values->push_back(object.present);
@@ -289,7 +284,7 @@ void Lowering::NamespaceValues(const State &state,
 }
 
 State Lowering::NamespaceResults(const State &state,
-                                 std::vector<std::string> *values,
+                                 std::vector<ValueId> *values,
                                  std::vector<std::string> *types) {
   State result = state;
   for (auto &[id, object] : result.namespaces) {
@@ -373,7 +368,7 @@ void Lowering::EmitIf(const Node &node, State &state) {
 }
 
 void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
-                      const std::string &condition, State &state) {
+                      ValueId condition, State &state) {
   FlushOutput(state);
   Prebind(node.body, state);
   Prebind(otherwise, state);
@@ -389,7 +384,8 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
     if (!state.locals.count(name))
       state.locals[name] = Name(name, state, node.offset, false);
   State yes = state, no = state;
-  std::vector<std::string> outputs, types;
+  std::vector<ValueId> outputs;
+  std::vector<std::string> types;
   if (TextOutput(state)) {
     outputs.push_back(Fresh());
     outputs.push_back(Fresh());
@@ -412,23 +408,21 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
       outputs.push_back(Fresh());
       types.push_back("i64");
     }
-  const auto yes_body = CaptureBranch([&] { EmitNodes(node.body, yes); });
-  const auto no_body = CaptureBranch([&] { EmitNodes(otherwise, no); });
+  auto yes_body = CaptureBranch([&] { EmitNodes(node.body, yes); });
+  auto no_body = CaptureBranch([&] { EmitNodes(otherwise, no); });
   const auto changed = ChangedNamespaces(state, yes, no);
   auto merged =
       NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-  Line(ResultAssignment(outputs) + "scf.if " + condition + " -> (" +
-       Join(types) + ") {");
-  ++indent_;
-  body_ << yes_body;
-  Yield(yes, names, types, changed);
-  --indent_;
-  Line("} else {");
-  ++indent_;
-  body_ << no_body;
-  Yield(no, names, types, changed);
-  --indent_;
-  Line("}");
+  {
+    ScopedValue current(body_, &yes_body);
+    Yield(yes, names, types, changed);
+  }
+  {
+    ScopedValue current(body_, &no_body);
+    Yield(no, names, types, changed);
+  }
+  body_->Emit(IfRegion{condition, Bindings(outputs, types), std::move(yes_body),
+                       std::move(no_body)});
   if (TextOutput(state))
     SetOutput(state, {outputs[0], outputs[1]});
   if (pair_output) {
@@ -474,7 +468,8 @@ void Lowering::Yield(State &state, const std::set<std::string> &names,
                      const std::vector<std::string> &types,
                      const std::set<size_t> &changed) {
   FlushOutput(state);
-  std::vector<std::string> values, output_types;
+  std::vector<ValueId> values;
+  std::vector<std::string> output_types;
   OutputValues(state, &values, &output_types);
   for (const auto &name : names) {
     const auto &value = state.locals.at(name);
@@ -518,7 +513,7 @@ void Lowering::EmitLoop(const Node &node, State &state) {
                      iterable.args[0].kind == Expr::Kind::Name &&
                      iterable.args[0].text == "range";
   Value sequence;
-  std::string count, range_start, range_step, members;
+  ValueId count, range_start, range_step, members;
   if (range) {
     if (iterable.args.size() < 2 || iterable.args.size() > 4 ||
         std::any_of(iterable.keywords.begin(), iterable.keywords.end(),
@@ -530,7 +525,7 @@ void Lowering::EmitLoop(const Node &node, State &state) {
     std::vector<Value> arguments;
     for (size_t i = 1; i < iterable.args.size(); ++i)
       arguments.push_back(Expression(iterable.args[i], state));
-    std::vector<std::string> integers;
+    std::vector<ValueId> integers;
     for (const auto &argument : arguments)
       integers.push_back(argument.native_integer.empty()
                              ? Call("jinja.range_integer",
@@ -554,10 +549,12 @@ void Lowering::EmitLoop(const Node &node, State &state) {
       members = Fresh();
       const auto type = Fresh();
       count = Fresh();
-      declarations_["members"] =
-          "func.decl import(\"json\") @members(%value: buffer) -> (buffer, i32, i64)";
-      Line(members + ", " + type + ", " + count + " = func.call @members(" +
-           Data(sequence) + ") : (buffer) -> (buffer, i32, i64)");
+      module_.Declare(
+          {"members"},
+          {{"buffer"}, {"buffer", "i32", "i64"}, {"value"}, "json"});
+      Line(members + ", " + type + ", " + count + " = func.call " +
+           SymbolRef{"members"} + "(" + Data(sequence) +
+           ") : (buffer) -> (buffer, i32, i64)");
     } else {
       sequence = TupleResult(
           Pair("jinja.iteration", {Data(input), input.kind}, {"buffer", "i64"}),
@@ -580,19 +577,20 @@ void Lowering::EmitLoop(const Node &node, State &state) {
   FlushOutput(state);
   const auto position = Fresh();
   BufferBuilder prior, output;
-  std::vector<std::string> outputs, types, header;
+  std::vector<ValueId> outputs;
+  std::vector<std::string> types;
+  std::vector<LoopArgument> header;
   if (TextOutput(state)) {
     prior = {Fresh(), Fresh()};
     output = {Fresh(), Fresh()};
     outputs = {output.buffer, output.used};
     types = {"buffer", "offset"};
-    header = {prior.buffer + " = " + state.output.buffer + " : buffer",
-              prior.used + " = " + state.output.used + " : offset"};
+    header = {{prior.buffer, state.output.buffer, "buffer"},
+              {prior.used, state.output.used, "offset"}};
   }
-  std::map<size_t, std::vector<std::string>> namespace_headers;
-  std::map<size_t, std::vector<std::pair<std::string, std::string>>> operands;
+  std::map<size_t, std::vector<LoopArgument>> namespace_headers;
   const bool track_accepted = node.predicate && !node.otherwise.empty();
-  std::string accepted, prior_accepted;
+  ValueId accepted, prior_accepted;
   if (track_accepted) {
     accepted = Fresh();
     prior_accepted = Fresh();
@@ -607,27 +605,23 @@ void Lowering::EmitLoop(const Node &node, State &state) {
     // at the loop header rather than assuming the initial value's category.
     object.known_present = -1;
     auto &entries = namespace_headers[id];
-    auto &aliases = operands[id];
-    entries.push_back(object.present + " = " + initial.present + " : i1");
-    aliases.emplace_back(object.present, initial.present);
+    entries.push_back({object.present, initial.present, "i1"});
     for (auto &[field, value] : object.fields) {
       const auto &start = initial.fields.at(field);
       value = {Fresh(), Fresh(), KnownKind::Unknown, start.tuple_data};
       // Materialize once, in the original outer header order, before capture.
       const auto data = Data(start);
-      entries.push_back(value.data + " = " + data + " : buffer");
-      entries.push_back(value.kind + " = " + start.kind + " : i64");
-      aliases.emplace_back(value.data, data);
-      aliases.emplace_back(value.kind, start.kind);
+      entries.push_back({value.data, data, "buffer"});
+      entries.push_back({value.kind, start.kind, "i64"});
     }
   }
-  const auto accepted_initial = track_accepted ? Bool(false) : "";
+  const auto accepted_initial = track_accepted ? Bool(false) : ValueId{};
   // Compare against the complete provisional header, before iteration-local
   // constructor resets. Capturing once preserves lowering and side effects.
   const State incoming = inner;
   std::set<size_t> changed;
   // Loop lookups belong to one runtime iteration, even for an outer subject.
-  const auto body = [&] {
+  auto loop_body = [&] {
     ScopedValue iteration_lookups(nested_lookups_);
     return CaptureBranch([&] {
       const auto ordinal = Fresh();
@@ -662,7 +656,7 @@ void Lowering::EmitLoop(const Node &node, State &state) {
       }
       iteration.sequence.tuple_data =
           iteration.sequence.tuple_data || items_rows;
-      std::string any_accepted;
+      ValueId any_accepted;
       if (node.predicate) {
         const auto condition = Condition(*node.predicate, inner);
         iteration.filtered = true;
@@ -678,7 +672,8 @@ void Lowering::EmitLoop(const Node &node, State &state) {
         EmitNodes(node.body, inner);
       }
       FlushOutput(inner);
-      std::vector<std::string> yields, yield_types;
+      std::vector<ValueId> yields;
+      std::vector<std::string> yield_types;
       OutputValues(inner, &yields, &yield_types);
       changed = ChangedNamespaces(incoming, inner, inner);
       NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
@@ -691,27 +686,18 @@ void Lowering::EmitLoop(const Node &node, State &state) {
   }();
   auto merged =
       NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-  std::map<std::string, std::string> aliases;
-  for (const auto &[id, entries] : namespace_headers) {
-    if (changed.count(id)) {
-      header.insert(header.end(), entries.begin(), entries.end());
-    } else {
-      for (const auto &[provisional, outer] : operands.at(id))
-        aliases.emplace(provisional.substr(1), outer.substr(1));
+  for (auto &[id, entries] : namespace_headers)
+    for (auto &argument : entries) {
+      argument.carried = changed.count(id);
+      header.push_back(std::move(argument));
     }
-  }
   if (track_accepted) {
     outputs.push_back(accepted);
     types.push_back("i1");
-    header.push_back(prior_accepted + " = " + accepted_initial + " : i1");
+    header.push_back({prior_accepted, accepted_initial, "i1"});
   }
-  Line(ResultAssignment(outputs) + "scf.for " + position + " = [" + zero +
-       " to " + extent + " step " + one + "](" + Join(header) + ") -> (" +
-       Join(types) + ") {");
-  // Nested captures have already rebound their own omitted arguments; this
-  // outer rewrite composes those aliases, including shape/assume operands.
-  body_ << internal::RewriteSymbols(body, aliases, '%');
-  Line("}");
+  body_->Emit(ForRegion{position, zero, extent, one, std::move(header),
+                        Bindings(outputs, types), std::move(loop_body)});
   if (TextOutput(state))
     SetOutput(state, output);
   MergeNamespaces(state, std::move(merged), state, inner);
@@ -725,28 +711,28 @@ void Lowering::EmitLoop(const Node &node, State &state) {
       State branch = state;
       branch.module_frame = false;
       branch.selector_output = false;
-      const auto body =
-          CaptureBranch([&] { EmitNodes(node.otherwise, branch); });
+      auto yes_body = CaptureBranch([&] { EmitNodes(node.otherwise, branch); });
       const auto changed = ChangedNamespaces(state, branch, state);
-      std::vector<std::string> outputs, types;
+      std::vector<ValueId> outputs;
+      std::vector<std::string> types;
       auto merged =
           NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-      Line(ResultAssignment(outputs) + "scf.if " + empty + " -> (" +
-           Join(types) + ") {");
-      ++indent_;
-      body_ << body;
-      std::vector<std::string> yes_values, yes_types;
-      NamespaceValues(NamespaceSubset(branch, changed), &yes_values,
-                      &yes_types);
-      EmitYield(yes_values, yes_types);
-      --indent_;
-      Line("} else {");
-      ++indent_;
-      std::vector<std::string> no_values, no_types;
-      NamespaceValues(NamespaceSubset(state, changed), &no_values, &no_types);
-      EmitYield(no_values, no_types);
-      --indent_;
-      Line("}");
+      {
+        ScopedValue current(body_, &yes_body);
+        std::vector<ValueId> values;
+        std::vector<std::string> value_types;
+        NamespaceValues(NamespaceSubset(branch, changed), &values,
+                        &value_types);
+        EmitYield(values, value_types);
+      }
+      auto no_body = CaptureBranch([&] {
+        std::vector<ValueId> values;
+        std::vector<std::string> value_types;
+        NamespaceValues(NamespaceSubset(state, changed), &values, &value_types);
+        EmitYield(values, value_types);
+      });
+      body_->Emit(IfRegion{empty, Bindings(outputs, types), std::move(yes_body),
+                           std::move(no_body)});
       MergeNamespaces(state, std::move(merged), branch, state);
       return;
     }
@@ -759,12 +745,10 @@ void Lowering::EmitLoop(const Node &node, State &state) {
           branch.selector_output = false;
           EmitNodes(node.otherwise, branch);
           FlushOutput(branch);
-          return std::vector<std::string>{branch.output.buffer,
-                                          branch.output.used};
+          return std::vector<ValueId>{branch.output.buffer, branch.output.used};
         },
         [](State &branch) {
-          return std::vector<std::string>{branch.output.buffer,
-                                          branch.output.used};
+          return std::vector<ValueId>{branch.output.buffer, branch.output.used};
         });
     SetOutput(state, std::move(otherwise_output));
   }
@@ -789,7 +773,7 @@ void Lowering::EmitNodes(const std::vector<Node> &nodes, State &state) {
           Fail(node.offset, "selector output must be an integer pair");
           break;
         }
-        std::string *results[] = {&state.pair_first, &state.pair_second};
+        ValueId *results[] = {&state.pair_first, &state.pair_second};
         for (size_t i = 0; i != 2; ++i) {
           const auto &value = node.expression.args[i];
           int64_t scalar = 0;

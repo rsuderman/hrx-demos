@@ -11,11 +11,17 @@
 
 namespace hrx::jinja::internal {
 
-std::string FragmentSource(const GeneratedMacroFragment &fragment) {
-  std::map<std::string, std::string> names;
-  for (const auto &symbol : fragment.symbols)
-    names.emplace(std::string(kMacroPrefix) + symbol, fragment.prefix + symbol);
-  return internal::RewriteSymbols(fragment.source, names, '@');
+void PublishModule(LoomModuleBuilder module, GeneratedTemplate &generated) {
+  generated.source = module.Source();
+  for (const auto &literal : module.Literals())
+    generated.literals.push_back(
+        {literal.symbol.name, literal.bytes,
+         LoomModuleBuilder::LiteralDeclaration(literal)});
+  for (const auto &macro : module.MacroGroups())
+    generated.macro_fragments.push_back({macro.prefix, macro.capture_identity,
+                                         macro.canonical_body, macro.symbols});
+  generated.module =
+      std::make_shared<const LoomModuleBuilder>(std::move(module));
 }
 
 bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
@@ -32,25 +38,22 @@ bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
   if (!AnalyzeBindings(ast, source_macros))
     return false;
   const std::string entrypoint = EntryPoint();
-  Line(
-      "func.def public @" + entrypoint + "(%environment: buffer" +
-      (worker_bindings_
-           ? ", %message: buffer, %message_index: i64, %call: buffer, %call_index: i64, %has_call: i1"
-       : completion_bindings_
-           ? ", %content: buffer, %reasoning: buffer, %formatted_tools: buffer"
-           : "") +
-      ") -> (" + (selector_ ? "i64, i64" : "buffer") + ") {");
-  ++indent_;
+  FunctionBuilder function({entrypoint}, "public");
+  function_ = &function;
+  body_ = &function.Body();
+  const auto environment = function.AddArgument("environment", "buffer");
+  function.SetResults(selector_ ? std::vector<LoomText>{"i64", "i64"}
+                                : std::vector<LoomText>{"buffer"});
   BeginFunctionOperands();
-  frame_.environment = {"%environment", Tag(ValueTag::Mapping),
+  frame_.environment = {environment, Tag(ValueTag::Mapping),
                         KnownKind::Mapping};
-  // The explicit environment ABI is a JSON object, not an arbitrary JSON
-  // scalar/container whose missing fields would accidentally look Undefined.
-  declarations_["members"] =
-      "func.decl import(\"json\") @members(%value: buffer) -> (buffer, i32, i64)";
+  // Environment bindings use an explicit JSON object.
+  module_.Declare({"members"},
+                  {{"buffer"}, {"buffer", "i32", "i64"}, {"value"}, "json"});
   const auto records = Fresh(), type = Fresh(), count = Fresh();
-  Line(records + ", " + type + ", " + count +
-       " = func.call @members(%environment) : (buffer) -> (buffer, i32, i64)");
+  Line(records + ", " + type + ", " + count + " = func.call " +
+       SymbolRef{"members"} + "(" + environment +
+       ") : (buffer) -> (buffer, i32, i64)");
   const auto object = Fresh(), is_object = Fresh();
   Line(object + " = scalar.constant " +
        std::to_string(static_cast<int32_t>(ValueTag::Mapping)) + " : i32");
@@ -59,14 +62,23 @@ bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
   frame_.environment.parsed_members = records;
   frame_.environment.parsed_count = count;
   if (worker_bindings_) {
-    BindWorker(0, "%message");
-    BindWorker(1, "%message_index");
-    BindWorker(2, "%call", "%has_call");
-    BindWorker(3, "%call_index", "%has_call");
+    const auto message = function.AddArgument("message", "buffer");
+    const auto message_index = function.AddArgument("message_index", "i64");
+    const auto call = function.AddArgument("call", "buffer");
+    const auto call_index = function.AddArgument("call_index", "i64");
+    const auto has_call = function.AddArgument("has_call", "i1");
+    BindWorker(0, message);
+    BindWorker(1, message_index);
+    BindWorker(2, call, has_call);
+    BindWorker(3, call_index, has_call);
   }
   if (completion_bindings_) {
-    const auto has_tools = BufferPresent("%formatted_tools");
-    const auto has_content = BufferPresent("%content");
+    const auto content = function.AddArgument("content", "buffer");
+    const auto reasoning = function.AddArgument("reasoning", "buffer");
+    const auto formatted_tools =
+        function.AddArgument("formatted_tools", "buffer");
+    const auto has_tools = BufferPresent(formatted_tools);
+    const auto has_content = BufferPresent(content);
     const auto null_content = Fresh();
     Line(null_content + " = scalar.andi " + Not(has_content) + ", " +
          has_tools + " : i1");
@@ -75,13 +87,13 @@ bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
          Tag(ValueTag::None) + ", " + Tag(ValueTag::String) + " : i64");
     const auto content_data = Fresh();
     Line(content_data + " = scf.select " + null_content + ", " + Literal("") +
-         ", %content : buffer");
+         ", " + content + " : buffer");
     completion_fields_["content"] = {content_data, content_kind};
-    BindCompletionOptional("reasoning_content", "%reasoning",
-                           BufferPresent("%reasoning"));
-    BindCompletionOptional("tool_calls", "%formatted_tools", has_tools);
+    BindCompletionOptional("reasoning_content", reasoning,
+                           BufferPresent(reasoning));
+    BindCompletionOptional("tool_calls", formatted_tools, has_tools);
     frame_.workers[completion_bindings_->formatted_tools_name] = {
-        "%formatted_tools", Tag(ValueTag::String), KnownKind::String};
+        formatted_tools, Tag(ValueTag::String), KnownKind::String};
   }
   if (selector_ && NativeOutput(ast.body, !decisions_))
     state.output_role = OutputRole::Native;
@@ -115,26 +127,15 @@ bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
     FlushOutput(state);
     Line("func.return " + FinishBuffer(state.output) + " : buffer");
   }
-  --indent_;
-  Line("}");
-  FinishFunctionOperands();
-  GeneratedTemplate result;
-  result.source = decision_table_;
+  module_.Define(std::move(function));
   if (!macros_.empty())
-    result.macro_fragments.push_back(EmitMacroFragment());
+    EmitMacroFragment();
+  if (!module_.Error().empty())
+    Fail(0, module_.Error());
   if (failed_)
     return false;
-  for (const auto &[bytes, name] : literals_) {
-    GeneratedLiteral literal{name, bytes, {}};
-    internal::AppendBufferLiteral(name, bytes, &literal.declaration);
-    result.source += literal.declaration;
-    result.literals.push_back(std::move(literal));
-  }
-  for (const auto &[name, declaration] : declarations_)
-    result.source += declaration + "\n";
-  result.source += body_.str();
-  for (const auto &fragment : result.macro_fragments)
-    result.source += FragmentSource(fragment);
+  GeneratedTemplate result;
+  PublishModule(std::move(module_), result);
   result.entrypoint = entrypoint;
   if (worker_bindings_)
     result.adaptation_workers = worker_bindings_->names;
@@ -180,7 +181,7 @@ void Lowering::EmitCompactDecision(State &state) {
     for (size_t feature = 0; feature < decisions_->predicates.size();
          ++feature) {
       const auto &predicate = decisions_->predicates[feature];
-      std::string bit;
+      ValueId bit;
       if (predicate.kind == Expr::Kind::Boolean) {
         bit = I64(predicate.text == "true" || predicate.text == "True" ? 1 : 0);
       } else {
@@ -205,11 +206,12 @@ void Lowering::EmitCompactDecision(State &state) {
   for (const auto selection : decisions_->selections)
     for (unsigned shift = 0; shift < 64; shift += 8)
       bytes += static_cast<char>(static_cast<uint64_t>(selection) >> shift);
-  const auto symbol = SymbolPrefix() + "decisions";
-  decision_table_ = "global.rodata.def @" + symbol + " = align(8) bytes(\"" +
-                    internal::HexBytes(bytes) + "\")\n";
+  const SymbolRef symbol{SymbolPrefix() + "decisions"};
+  module_.DefineOpaque(symbol, "global.rodata.def " + symbol +
+                                   " = align(8) bytes(\"" + HexBytes(bytes) +
+                                   "\")\n");
   const auto table = Fresh(), view = Fresh(), zero = Fresh();
-  Line(table + " = global.load @" + symbol + " : buffer");
+  Line(table + " = global.load " + symbol + " : buffer");
   Line(zero + " = index.constant 0 : offset");
   Line(view + " = buffer.view " + table + "[" + zero +
        "] : buffer -> view<8xi64>");
@@ -267,8 +269,7 @@ size_t Lowering::WorkerIndex(const std::string &name) const {
   return std::find(names.begin(), names.end(), name) - names.begin();
 }
 
-void Lowering::BindWorker(size_t role, const std::string &value,
-                          const std::string &present) {
+void Lowering::BindWorker(size_t role, ValueId value, ValueId present) {
   Value bound;
   if (role == 0)
     bound = {value, Tag(ValueTag::Mapping), KnownKind::Mapping};
@@ -278,7 +279,7 @@ void Lowering::BindWorker(size_t role, const std::string &value,
     const auto yes = Tag(role == 2 ? ValueTag::Mapping : ValueTag::Number),
                no = Tag(ValueTag::Undefined), kind = Fresh();
     Line(kind + " = scf.select " + present + ", " + yes + ", " + no + " : i64");
-    bound = {role == 2 ? value : std::string{}, kind};
+    bound = {role == 2 ? value : ValueId{}, kind};
     if (role == 2) {
       const auto data = Fresh(), empty = Literal("");
       Line(data + " = scf.select " + present + ", " + value + ", " + empty +
@@ -293,7 +294,7 @@ void Lowering::BindWorker(size_t role, const std::string &value,
   frame_.workers[worker_bindings_->names[role]] = std::move(bound);
 }
 
-std::string Lowering::BufferPresent(const std::string &buffer) {
+ValueId Lowering::BufferPresent(ValueId buffer) {
   const auto length = Fresh(), zero = Fresh(), present = Fresh();
   Line(length + " = buffer.length " + buffer);
   Line(zero + " = index.constant 0 : offset");
@@ -301,9 +302,8 @@ std::string Lowering::BufferPresent(const std::string &buffer) {
   return present;
 }
 
-void Lowering::BindCompletionOptional(const std::string &field,
-                                      const std::string &buffer,
-                                      const std::string &present) {
+void Lowering::BindCompletionOptional(const std::string &field, ValueId buffer,
+                                      ValueId present) {
   const auto kind = Fresh();
   Line(kind + " = scf.select " + present + ", " + Tag(ValueTag::String) + ", " +
        Tag(ValueTag::Undefined) + " : i64");
@@ -348,11 +348,9 @@ std::string Lowering::SymbolPrefix() const {
   return "";
 }
 
-std::string Lowering::Fresh() { return "%j" + std::to_string(next_++); }
+ValueId Lowering::Fresh() { return function_->NewValue(); }
 
-void Lowering::Line(const std::string &line) {
-  body_ << std::string(indent_ * 2, ' ') << line << '\n';
-}
+void Lowering::Line(LoomText line) { body_->Emit(std::move(line)); }
 
 void Lowering::Fail(size_t offset, const std::string &message) {
   if (!failed_ && diagnostic_) {
@@ -366,26 +364,16 @@ void Lowering::Fail(size_t offset, const std::string &message) {
 // Captured regions keep this frame so its entry prelude dominates every use.
 
 void Lowering::BeginFunctionOperands() {
+  external_values_.clear();
   nested_lookups_.clear();
   function_operands_ = {};
-  function_operands_.insertion = static_cast<size_t>(body_.tellp());
-  function_operands_.indent = indent_;
 }
 
-void Lowering::FinishFunctionOperands() {
-  auto source = body_.str();
-  source.insert(function_operands_.insertion, function_operands_.prelude);
-  body_.str(source);
-  body_.seekp(0, std::ios_base::end);
-  function_operands_ = {};
+void Lowering::OperandLine(LoomText line) {
+  function_->Prelude().Emit(std::move(line));
 }
 
-void Lowering::OperandLine(const std::string &line) {
-  function_operands_.prelude +=
-      std::string(function_operands_.indent * 2, ' ') + line + "\n";
-}
-
-std::string Lowering::I64(int64_t value) {
+ValueId Lowering::I64(int64_t value) {
   auto &operands = function_operands_.integers;
   const auto found = operands.find(value);
   if (found != operands.end())
@@ -396,7 +384,7 @@ std::string Lowering::I64(int64_t value) {
   return name;
 }
 
-std::string Lowering::Bool(bool value) {
+ValueId Lowering::Bool(bool value) {
   auto &operands = function_operands_.booleans;
   const auto found = operands.find(value);
   if (found != operands.end())
@@ -408,22 +396,19 @@ std::string Lowering::Bool(bool value) {
   return name;
 }
 
-std::string Lowering::Literal(std::string_view bytes) {
-  auto found = literals_.find(std::string(bytes));
-  if (found == literals_.end()) {
-    const auto name = std::string(SymbolPrefix()) +
-                      (frame_.macro ? "macro_literal." : "literal.") +
-                      std::to_string(literals_.size());
-    found = literals_.emplace(std::string(bytes), name).first;
-  }
+ValueId Lowering::Literal(std::string_view bytes) {
+  auto &owner = canonical_macros_ ? macro_module_ : module_;
+  const auto symbol = owner.InternLiteral(
+      bytes, SymbolPrefix() + (frame_.macro ? "macro_literal." : "literal.") +
+                 std::to_string(owner.Literals().size()));
   auto &operands = function_operands_.literals;
-  const auto loaded = operands.find(found->second);
+  const auto loaded = operands.find(symbol.name);
   if (loaded != operands.end())
     return loaded->second;
-  const auto name = Fresh();
-  OperandLine(name + " = global.load @" + found->second + " : buffer");
-  operands.emplace(found->second, name);
-  return name;
+  const auto value = Fresh();
+  OperandLine(value + " = global.load " + symbol + " : buffer");
+  operands.emplace(symbol.name, value);
+  return value;
 }
 
 Value Lowering::Undefined() {
@@ -434,14 +419,14 @@ Value Lowering::String(std::string_view text) {
   return {Literal(text), Tag(ValueTag::String), KnownKind::String};
 }
 
-Value Lowering::Boolean(std::string condition) {
+Value Lowering::Boolean(ValueId condition) {
   const auto yes = Tag(ValueTag::True), no = Tag(ValueTag::False),
              kind = Fresh();
   Line(kind + " = scf.select " + condition + ", " + yes + ", " + no + " : i64");
   return {Literal(""), kind, KnownKind::Boolean, false, {}, condition};
 }
 
-Value Lowering::Integer(const std::string &scalar) {
+Value Lowering::Integer(ValueId scalar) {
   return {{}, Tag(ValueTag::Number), KnownKind::Integer, false, scalar};
 }
 
@@ -457,7 +442,7 @@ Value Lowering::IntegerLiteral(std::string_view text) {
           ? KnownKind::Integer
           : KnownKind::Unknown;
   return {Literal(text), Tag(ValueTag::Number), known, false,
-          known == KnownKind::Integer ? I64(scalar) : std::string{}};
+          known == KnownKind::Integer ? I64(scalar) : ValueId{}};
 }
 
 std::string Lowering::FloatingSpelling(std::string_view text, size_t offset) {
@@ -494,24 +479,24 @@ Value Lowering::FloatingLiteral(std::string_view text, size_t offset) {
   return {Literal(spelling), Tag(ValueTag::Number), KnownKind::Floating};
 }
 
-std::string Lowering::Call(const std::string &name,
-                           const std::vector<std::string> &arguments,
-                           const std::vector<std::string> &types,
-                           const std::string &result_type) {
+ValueId Lowering::Call(const std::string &name,
+                       const std::vector<ValueId> &arguments,
+                       const std::vector<std::string> &types,
+                       const std::string &result_type) {
   Declare(name, types, {result_type});
   const auto value = Fresh();
-  Line(value + " = func.call @" + name + "(" + Join(arguments) + ") : (" +
-       Join(types) + ") -> (" + result_type + ")");
+  Line(value + " = func.call " + SymbolRef{name} + "(" + Join(arguments) +
+       ") : (" + Join(types) + ") -> (" + result_type + ")");
   return value;
 }
 
 Value Lowering::Pair(const std::string &name,
-                     const std::vector<std::string> &arguments,
+                     const std::vector<ValueId> &arguments,
                      const std::vector<std::string> &types) {
   Declare(name, types, {"buffer", "i64"});
   Value result{Fresh(), Fresh()};
-  Line(result.data + ", " + result.kind + " = func.call @" + name + "(" +
-       Join(arguments) + ") : (" + Join(types) + ") -> (buffer, i64)");
+  Line(result.data + ", " + result.kind + " = func.call " + SymbolRef{name} +
+       "(" + Join(arguments) + ") : (" + Join(types) + ") -> (buffer, i64)");
   return result;
 }
 
@@ -546,41 +531,56 @@ std::string Lowering::Join(const std::vector<std::string> &values) {
   return result;
 }
 
+LoomText Lowering::Join(const std::vector<ValueId> &values) {
+  LoomText result;
+  for (const auto value : values) {
+    if (!result.empty())
+      result += ", ";
+    result += value;
+  }
+  return result;
+}
+
+std::vector<ValueBinding>
+Lowering::Bindings(const std::vector<ValueId> &values,
+                   const std::vector<std::string> &types) {
+  std::vector<ValueBinding> result;
+  result.reserve(values.size());
+  for (size_t i = 0; i < values.size(); ++i)
+    result.push_back({values[i], types.at(i)});
+  return result;
+}
+
 void Lowering::Declare(const std::string &name,
                        const std::vector<std::string> &types,
                        const std::vector<std::string> &results) {
-  std::vector<std::string> arguments;
-  for (size_t i = 0; i < types.size(); ++i)
-    arguments.push_back("%a" + std::to_string(i) + ": " + types[i]);
-  declarations_[name] = "func.decl @" + name + "(" + Join(arguments) +
-                        ") -> (" + Join(results) + ")";
+  module_.Declare({name}, {types, results});
 }
 
 // Materialize at the consumer, never memoizing a region-local SSA name into
 // a Value that may also be used by a sibling branch.
 
-std::string Lowering::Data(const Value &value) {
+ValueId Lowering::Data(const Value &value) {
   if (!value.data.empty())
     return value.data;
   if (value.native_integer_present.empty())
     return Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
   const auto result = Fresh();
-  Line(result + " = scf.if " + value.native_integer_present + " -> (buffer) {");
-  ++indent_;
-  const auto text =
-      Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
-  Line("scf.yield " + text + " : buffer");
-  --indent_;
-  Line("} else {");
-  ++indent_;
-  const auto empty = Literal("");
-  Line("scf.yield " + empty + " : buffer");
-  --indent_;
-  Line("}");
+  auto yes = CaptureBranch([&] {
+    const auto text =
+        Call("jinja.integer", {value.native_integer}, {"i64"}, "buffer");
+    EmitYield({text}, {"buffer"});
+  });
+  LoomBlock no;
+  no.Emit("scf.yield " + Literal("") + " : buffer");
+  body_->Emit(IfRegion{value.native_integer_present,
+                       {{result, "buffer"}},
+                       std::move(yes),
+                       std::move(no)});
   return result;
 }
 
-std::string Lowering::Truth(Value value) {
+ValueId Lowering::Truth(Value value) {
   if (!value.native_predicate.empty())
     return value.native_predicate;
   if (!value.native_integer.empty()) {
@@ -600,14 +600,14 @@ std::string Lowering::Truth(Value value) {
               "i1");
 }
 
-std::string Lowering::ToString(Value value) {
+ValueId Lowering::ToString(Value value) {
   if (value.known == KnownKind::String)
     return value.data;
   return Call("jinja.string", {Data(value), value.kind}, {"buffer", "i64"},
               "buffer");
 }
 
-std::string Lowering::ToInteger(Value value) {
+ValueId Lowering::ToInteger(Value value) {
   if (!value.native_integer.empty()) {
     if (!value.native_integer_present.empty())
       Require(value.native_integer_present,
@@ -618,35 +618,33 @@ std::string Lowering::ToInteger(Value value) {
               "i64");
 }
 
-std::string Lowering::Concat(const std::string &left,
-                             const std::string &right) {
+ValueId Lowering::Concat(ValueId left, ValueId right) {
   return Call("jinja.join", {left, right}, {"buffer", "buffer"}, "buffer");
 }
 
-std::string Lowering::Compare(const std::string &predicate,
-                              const std::string &a, const std::string &b) {
+ValueId Lowering::Compare(const std::string &predicate, ValueId a, ValueId b) {
   const auto result = Fresh();
   Line(result + " = scalar.cmpi " + predicate + ", " + a + ", " + b + " : i64");
   return result;
 }
 
-std::string Lowering::Not(const std::string &condition) {
+ValueId Lowering::Not(ValueId condition) {
   const auto no = Bool(false), result = Fresh();
   Line(result + " = scalar.cmpi eq, " + condition + ", " + no + " : i1");
   return result;
 }
 
-void Lowering::Require(const std::string &condition,
-                       const std::string &diagnostic) {
-  declarations_["require"] =
-      "func.decl import(\"input\") @require(%condition: i32, %diagnostic: buffer)";
+void Lowering::Require(ValueId condition, ValueId diagnostic) {
+  module_.Declare(
+      {"require"},
+      {{"i32", "buffer"}, {}, {"condition", "diagnostic"}, "input", false});
   const auto yes = Fresh(), no = Fresh(), condition32 = Fresh();
   Line(yes + " = scalar.constant 1 : i32");
   Line(no + " = scalar.constant 0 : i32");
   Line(condition32 + " = scf.select " + condition + ", " + yes + ", " + no +
        " : i32");
-  Line("func.call @require(" + condition32 + ", " + diagnostic +
-       ") : (i32, buffer)");
+  Line("func.call " + SymbolRef{"require"} + "(" + condition32 + ", " +
+       diagnostic + ") : (i32, buffer)");
 }
 
 } // namespace hrx::jinja::internal

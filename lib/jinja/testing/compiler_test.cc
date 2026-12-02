@@ -4,6 +4,7 @@
 // serialized SOURCE/bytecode all execute here; Jinja itself runs independently.
 #include "lib/jinja/compiler.h"
 #include "lib/jinja/emission.h"
+#include "lib/jinja/loom_builder.h"
 #include "lib/jinja/parser.h"
 #include "lib/jinja/native/template_runner.h"
 #include "iree/base/internal/json.h"
@@ -1090,22 +1091,29 @@ TEST_P(JinjaExecutionTest, NamespaceFieldsKeepConditionalPresenceFallback) {
   EXPECT_EQ(output, "external:E;new:missing;");
 }
 
-TEST(JinjaCompilerTest, OwnedTokenRelocationRetainsUnterminatedOpaqueSpans) {
-  const std::map<std::string, std::string> names{{"item", "renamed"},
-                                                 {"itemé", "utf8"}};
+TEST(LoomModuleBuilderTest, RawRelocationPreservesOpaqueSpansAndTokenBounds) {
+  const auto relocate = [](std::string_view raw) {
+    internal::LoomModuleBuilder destination, incoming;
+    destination.InternLiteral("ordinary", "renamed");
+    destination.InternLiteral("accented", "utf8");
+    incoming.InternLiteral("ordinary", "item");
+    incoming.InternLiteral("accented", "itemé");
+    incoming.AppendRaw(raw);
+    destination.Merge(incoming);
+    EXPECT_TRUE(destination.Error().empty()) << destination.Error();
+    const auto whole = destination.Source();
+    const auto body = whole.find('\n', whole.find('\n') + 1) + 1;
+    return whole.substr(body);
+  };
   for (const std::string opaque :
        {"\"@item\\", "'@item\\", "// @item", "/* @item", "/* @item *"}) {
     SCOPED_TRACE(opaque);
-    EXPECT_EQ(internal::RewriteSymbols("@item " + opaque, names, '@'),
-              "@renamed " + opaque);
+    EXPECT_EQ(relocate("@item " + opaque), "@renamed " + opaque + "\n");
   }
-  EXPECT_EQ(internal::RewriteSymbols("@item // @item\n@item", names, '@'),
-            "@renamed // @item\n@renamed");
-  EXPECT_EQ(internal::RewriteSymbols("/* @item */@item", names, '@'),
-            "/* @item */@renamed");
-  EXPECT_EQ(
-      internal::RewriteSymbols("@itemé @itemé.field @item$tail", names, '@'),
-      "@utf8 @itemé.field @item$tail");
+  EXPECT_EQ(relocate("@item // @item\n@item"), "@renamed // @item\n@renamed\n");
+  EXPECT_EQ(relocate("/* @item */@item"), "/* @item */@renamed\n");
+  EXPECT_EQ(relocate("@itemé @itemé.field @item$tail"),
+            "@utf8 @itemé.field @item$tail\n");
 }
 
 TEST_P(JinjaExecutionTest, CollectionDelimitersKeepEmptyValuesAndSliceOrigins) {
@@ -1134,22 +1142,45 @@ TEST_P(JinjaExecutionTest, CollectionDelimitersKeepEmptyValuesAndSliceOrigins) {
   }
 }
 
-TEST(JinjaCompilerTest, OwnedTokenRelocationPreservesLiteralsAndComments) {
-  const std::map<std::string, std::string> names{{"j1", "outer"},
-                                                 {"j10", "other"}};
-  const std::string source =
-      "%j1 %j10 %j100 %j1.x %j1$tail @j1\n"
-      "\"%j1 \\\" %j10\" '%j1 \\' %j10' // %j1\n"
-      "/* %j10 */ %j1 = scalar.assume %j10 [range(%j10, 0, 7)] : i64\n"
-      "%shape = shape.make %j1, %j10 : index\n";
-  EXPECT_EQ(internal::RewriteSymbols(source, names, '%'),
-            "%outer %other %j100 %j1.x %j1$tail @j1\n"
-            "\"%j1 \\\" %j10\" '%j1 \\' %j10' // %j1\n"
-            "/* %j10 */ %outer = scalar.assume %other "
-            "[range(%other, 0, 7)] : i64\n"
-            "%shape = shape.make %outer, %other : index\n");
-  EXPECT_EQ(internal::RewriteSymbols("@j1 @j10 @j100 %j1 // @j1\n", names, '@'),
-            "@outer @other @j100 %j1 // @j1\n");
+TEST(LoomModuleBuilderTest, NestedLoopAliasesReachShapesAndAssumptions) {
+  using internal::ForRegion;
+  internal::FunctionBuilder function({"test"});
+  const auto incoming = function.AddArgument("incoming", "index");
+  const auto limit = function.AddArgument("limit", "index");
+  const auto zero = function.NewValue(), one = function.NewValue();
+  function.Prelude().Emit(zero + " = index.constant 0 : index");
+  function.Prelude().Emit(one + " = index.constant 1 : index");
+  ForRegion outer;
+  outer.index = function.NewValue();
+  outer.begin = zero;
+  outer.end = limit;
+  outer.step = one;
+  const auto alias = function.NewValue();
+  outer.arguments.push_back({alias, incoming, "index", false});
+  ForRegion inner;
+  inner.index = function.NewValue();
+  inner.begin = zero;
+  inner.end = limit;
+  inner.step = one;
+  const auto nested_alias = function.NewValue();
+  inner.arguments.push_back({nested_alias, alias, "index", false});
+  const auto bounded = function.NewValue(), shape = function.NewValue();
+  inner.body.Emit(bounded + " = index.assume " + nested_alias + " [range(" +
+                  nested_alias + ", 0, 7)] : index");
+  inner.body.Emit(shape + " = shape.make " + nested_alias + " : index");
+  inner.body.Emit("scf.yield");
+  outer.body.Emit(std::move(inner));
+  outer.body.Emit("scf.yield");
+  function.Body().Emit(std::move(outer));
+  function.Body().Emit("func.return");
+  std::string source;
+  function.Write(source);
+  EXPECT_NE(source.find("index.assume %incoming [range(%incoming, 0, 7)]"),
+            std::string::npos);
+  EXPECT_NE(source.find("shape.make %incoming : index"), std::string::npos);
+  EXPECT_EQ(source.find("%j3"), std::string::npos);
+  EXPECT_EQ(source.find("%j5"), std::string::npos);
+  EXPECT_LT(source.find("index.constant 0"), source.find("scf.for"));
 }
 
 TEST_P(JinjaExecutionTest, ProvenBooleanValueAndLocalJoinsKeepNativeTruth) {
@@ -1957,32 +1988,60 @@ TEST_P(JinjaExecutionTest, EntryLiteralSharingKeepsCanonicalMacroOwnership) {
   EXPECT_EQ(output, "sharedsharedsharedshared");
 }
 
-TEST_P(JinjaExecutionTest,
-       ConsistentDuplicateLiteralRecordsShareOneDefinition) {
-  auto a = MacroRecipe("shared", "_a");
-  auto b = MacroRecipe("shared", "_b");
-  const auto &first =
-      *std::find_if(a.literals.begin(), a.literals.end(),
-                    [](const auto &v) { return v.bytes == "shared"; });
-  auto &second =
-      *std::find_if(b.literals.begin(), b.literals.end(),
-                    [](const auto &v) { return v.bytes == "shared"; });
-  b.source =
-      internal::RewriteSymbols(b.source, {{second.symbol, first.symbol}}, '@');
-  second = first;
-  b.literals.push_back(second);
-  auto combined = JoinMacroProducts({a, b}, {a.entrypoint, b.entrypoint});
-  EXPECT_EQ(LiteralRecords(combined, "shared"), 1u);
-  Evaluator evaluator;
-  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
-  std::string output;
-  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
-  EXPECT_EQ(output, "sharedshared");
+TEST(LoomModuleBuilderTest, MergeKeepsOneCompatibleLiteralAndDeclaration) {
+  internal::LoomModuleBuilder first, second;
+  first.InternLiteral("shared", "one");
+  second.InternLiteral("shared", "one");
+  first.Declare({"helper"}, {{"buffer"}, {"buffer"}});
+  second.Declare({"helper"}, {{"buffer"}, {"buffer"}});
+  first.Merge(second);
+  EXPECT_TRUE(first.Error().empty()) << first.Error();
+  ASSERT_EQ(first.Literals().size(), 1u);
+  EXPECT_EQ(first.Source(), "global.rodata.def @one = bytes(\"736861726564\")\n"
+                            "func.decl @helper(%a0: buffer) -> (buffer)\n");
+
+  internal::LoomModuleBuilder different;
+  different.InternLiteral("other", "one");
+  first.Merge(different);
+  EXPECT_NE(first.Error().find("literal"), std::string::npos);
+}
+
+TEST(LoomModuleBuilderTest, RawImportedDeclarationsNeedAnArgumentList) {
+  internal::LoomModuleBuilder module;
+  module.AppendRaw("func.decl import(\"json\") @missing_arguments\n");
+  EXPECT_NE(module.Error().find("invalid compiler-generated helper"),
+            std::string::npos);
+}
+
+TEST(LoomModuleBuilderTest, MergeRelocatesDuplicatesWithinIncomingGroup) {
+  const auto macro_body = [] {
+    internal::LoomModuleBuilder module;
+    internal::FunctionBuilder function({"canonical.show"});
+    function.SetResults({"buffer"});
+    const auto arg = function.AddArgument("env", "buffer");
+    function.Body().Emit("func.return " + arg + " : buffer");
+    module.Define(std::move(function));
+    return module;
+  };
+  internal::LoomModuleBuilder imported;
+  imported.DefineMacros("canonical.", "first.", "captures", macro_body());
+  imported.DefineMacros("canonical.", "second.", "captures", macro_body());
+  imported.AppendRaw(
+      "func.def @caller(%env: buffer) -> (buffer) {\n"
+      "  %value = func.call @second.show(%env) : (buffer) -> (buffer)\n"
+      "  func.return %value : buffer\n"
+      "}\n");
+  internal::LoomModuleBuilder merged;
+  merged.Merge(imported);
+  EXPECT_TRUE(merged.Error().empty()) << merged.Error();
+  EXPECT_EQ(merged.MacroGroups().size(), 1u);
+  EXPECT_NE(merged.Source().find("func.call @first.show"), std::string::npos);
+  EXPECT_EQ(merged.Source().find("@second.show"), std::string::npos);
 }
 
 TEST(JinjaCompilerTest, InvalidLiteralRecordsDoNotPublishComposition) {
   const auto valid = MacroRecipe("shared", "_a");
-  for (int mode = 0; mode < 7; ++mode) {
+  for (int mode = 0; mode < 8; ++mode) {
     SCOPED_TRACE(mode);
     auto part = valid;
     auto &literal = part.literals.front();
@@ -2009,6 +2068,8 @@ TEST(JinjaCompilerTest, InvalidLiteralRecordsDoNotPublishComposition) {
                                     &literal.declaration);
       part.source += literal.declaration;
     }
+    if (mode == 7)
+      part.source += "  " + literal.declaration;
     GeneratedTemplate out{"preserved", "root", {}};
     out.literals.push_back({"sentinel", "bytes", "declaration"});
     Diagnostic diagnostic;
@@ -2020,25 +2081,8 @@ TEST(JinjaCompilerTest, InvalidLiteralRecordsDoNotPublishComposition) {
     EXPECT_EQ(out.literals.front().symbol, "sentinel");
     EXPECT_FALSE(diagnostic.message.empty());
   }
-  auto b = MacroRecipe("different", "_b");
-  auto &record =
-      *std::find_if(b.literals.begin(), b.literals.end(),
-                    [](const auto &v) { return v.bytes == "different"; });
-  const auto &first =
-      *std::find_if(valid.literals.begin(), valid.literals.end(),
-                    [](const auto &v) { return v.bytes == "shared"; });
-  b.source =
-      internal::RewriteSymbols(b.source, {{record.symbol, first.symbol}}, '@');
-  record.symbol = first.symbol;
-  record.declaration.clear();
-  internal::AppendBufferLiteral(record.symbol, record.bytes,
-                                &record.declaration);
   GeneratedTemplate out{"preserved", "root", {}};
   Diagnostic diagnostic;
-  EXPECT_FALSE(CombineGeneratedTemplates({valid, b}, valid.entrypoint, &out,
-                                         &diagnostic));
-  EXPECT_EQ(out.source, "preserved");
-  EXPECT_NE(diagnostic.message.find("literal"), std::string::npos);
   auto macro =
       MacroRecipe("{% macro show() %}shared{% endmacro %}{{ show() }}", "_m");
   bool overlap = false;
@@ -2159,6 +2203,29 @@ TEST_P(JinjaExecutionTest,
   std::string output;
   ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"data":{"value":"v"}})", &output)));
   EXPECT_EQ(output, "v:v;v:v;v:v;v:v;");
+}
+
+TEST_P(JinjaExecutionTest, MacroSharingIgnoresOuterSourceAndOffsets) {
+  auto first = MacroRecipe(
+      "{% set captured='A' %}{% macro show() %}{{ captured }}{% endmacro %}"
+      "first={{ show() }}",
+      "_a");
+  auto second = MacroRecipe(
+      "{% set captured='B' %}{% set unused='outside the macro' %}"
+      "{% macro show() %}{{captured}}{% endmacro %}second={{ show() }}",
+      "_b");
+  ASSERT_EQ(first.macro_fragments.size(), 1u);
+  ASSERT_EQ(second.macro_fragments.size(), 1u);
+  EXPECT_EQ(first.macro_fragments.front().identity,
+            second.macro_fragments.front().identity);
+  auto combined =
+      JoinMacroProducts({first, second}, {first.entrypoint, second.entrypoint});
+  ASSERT_EQ(combined.macro_fragments.size(), 1u);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "first=Asecond=B");
 }
 
 TEST_P(JinjaExecutionTest, MacroSharingKeepsDifferentCaptureContractsSeparate) {

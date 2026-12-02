@@ -501,64 +501,55 @@ void Lowering::CloseCaptures() {
   } while (changed);
 }
 
-GeneratedMacroFragment Lowering::EmitMacroFragment() {
-  ScopedValue body(body_);
-  ScopedValue literals(literals_);
-  ScopedValue external_values(external_values_);
-  ScopedValue next(next_, size_t{0});
+void Lowering::EmitMacroFragment() {
   {
     ScopedValue canonical(canonical_macros_, true);
     for (const auto &[name, macro] : macros_)
       EmitMacro(*macro);
   }
-
-  GeneratedMacroFragment fragment;
-  fragment.prefix = SymbolPrefix();
-  fragment.identity = MacroIdentity();
-  for (const auto &[name, macro] : macros_)
-    fragment.symbols.push_back("macro." + name);
-  for (const auto &[bytes, name] : literals_) {
-    AppendBufferLiteral(name, bytes, &fragment.source);
-    fragment.symbols.push_back(name.substr(kMacroPrefix.size()));
-  }
-  fragment.source += body_.str();
-  return fragment;
+  module_.DefineMacros(std::string(kMacroPrefix), SymbolPrefix(),
+                       MacroIdentity(), std::move(macro_module_));
 }
 
 std::string Lowering::MacroIdentity() const {
   std::ostringstream identity;
-  identity << source_.size() << ':' << source_;
+  const auto text = [&](std::string_view value) {
+    identity << value.size() << ':' << value;
+  };
   const auto names = [&](const char *label, const auto &values) {
     identity << '\n' << label << ':';
     for (const auto &value : values)
-      identity << value << ',';
+      text(value);
   };
   for (const auto &[name, node] : macros_) {
-    identity << "\nmacro:" << name;
+    identity << "\nmacro:";
+    text(name);
     const auto &capture = macro_captures_.at(name);
     names("values", capture.values);
-    names("workers", capture.workers);
     names("closed", capture.closed_local_roots);
     names("calls", macro_calls_.at(name));
+    for (const auto &worker : capture.workers) {
+      identity << "\nworker:" << WorkerIndex(worker) << ':';
+      text(worker);
+    }
     auto ids = capture.namespaces;
     ids.insert(capture.local_namespaces.begin(),
                capture.local_namespaces.end());
-    // Another product may retain the same macro and omit an unrelated
-    // earlier constructor. Describe only this macro's ordered slots.
+    // Runtime argument order is the capture contract. The actual SSA
+    // functions and literals distinguish different macro bodies.
     for (const auto id : ids) {
-      const auto &node = *namespace_nodes_[id];
-      identity << "\nslot:" << node.offset << ':' << node.end << ':'
-               << node.text << ':' << capture.namespaces.count(id) << ':'
+      identity << "\nslot:" << capture.namespaces.count(id) << ':'
                << capture.effects.count(id) << ':'
-               << capture.local_namespaces.count(id);
+               << capture.local_namespaces.count(id) << ':';
+      text(namespace_nodes_[id]->text);
       names("fields", namespace_fields_.at(id));
     }
   }
   return identity.str();
 }
 
-std::string Lowering::MacroSymbol(const std::string &name) {
-  return std::string(SymbolPrefix()) + "macro." + name;
+SymbolRef Lowering::MacroSymbol(const std::string &name) {
+  return {SymbolPrefix() + "macro." + name};
 }
 
 bool Lowering::InlineEffectfulMacro(const std::string &name) const {
@@ -629,7 +620,8 @@ Value Lowering::MacroCall(const Expr &expr, State &state) {
     }
     supplied[parameter] = true;
   }
-  std::vector<std::string> arguments{Data(frame_.environment)}, types{"buffer"};
+  std::vector<ValueId> arguments{Data(frame_.environment)};
+  std::vector<std::string> types{"buffer"};
   for (size_t i = 0; i < parameters.size(); ++i) {
     if (!supplied[i])
       parameters[i] = Undefined();
@@ -671,10 +663,11 @@ Value Lowering::MacroCall(const Expr &expr, State &state) {
   NamespaceValues(NamespaceSubset(state, captures.namespaces), &arguments,
                   &types);
   const auto output = Fresh();
-  std::vector<std::string> results{output}, result_types{"buffer"};
+  std::vector<ValueId> results{output};
+  std::vector<std::string> result_types{"buffer"};
   auto updated = NamespaceResults(NamespaceSubset(state, captures.effects),
                                   &results, &result_types);
-  Line(Join(results) + " = func.call @" + MacroSymbol(name) + "(" +
+  Line(Join(results) + " = func.call " + MacroSymbol(name) + "(" +
        Join(arguments) + ") : (" + Join(types) + ") -> (" + Join(result_types) +
        ")");
   for (auto &[id, object] : updated.namespaces) {
@@ -695,58 +688,58 @@ void Lowering::EmitMacro(const Node &macro) {
   FunctionFrame function;
   function.macro = macro.text;
   ScopedValue frame(frame_, std::move(function));
-  std::vector<std::string> arguments{"%environment: buffer"};
-  std::vector<std::string> provided;
+  FunctionBuilder function_builder(MacroSymbol(macro.text),
+                                   InlineEffectfulMacro(macro.text) ? "inline"
+                                                                    : "");
+  ScopedValue function_scope(function_, &function_builder);
+  ScopedValue body_scope(body_, &function_builder.Body());
+  const auto environment =
+      function_builder.AddArgument("environment", "buffer");
+  std::vector<ValueId> provided;
   for (const auto &parameter : macro.parameters) {
-    Value value{Fresh(), Fresh()};
-    const auto present = Fresh();
-    arguments.insert(arguments.end(), {value.data + ": buffer",
-                                       value.kind + ": i64", present + ": i1"});
+    const Value value{function_builder.AddArgument("buffer"),
+                      function_builder.AddArgument("i64")};
     state.locals[parameter] = value;
-    provided.push_back(present);
+    provided.push_back(function_builder.AddArgument("i1"));
     state.bindings.erase(parameter);
   }
   for (const auto &capture : captures.values) {
-    const Value value{Fresh(), Fresh()};
-    arguments.insert(arguments.end(),
-                     {value.data + ": buffer", value.kind + ": i64"});
+    const Value value{function_builder.AddArgument("buffer"),
+                      function_builder.AddArgument("i64")};
     state.module_locals[capture] = value;
     if (!state.locals.count(capture))
       state.locals[capture] = value;
   }
-  std::vector<std::tuple<size_t, std::string, std::string>> worker_parameters;
+  std::vector<std::tuple<size_t, ValueId, ValueId>> worker_parameters;
   for (const auto &name : captures.workers) {
     const auto role = WorkerIndex(name);
-    const auto value = Fresh(), present = role >= 2 ? Fresh() : std::string{};
-    arguments.push_back(value + (role % 2 == 0 ? ": buffer" : ": i64"));
-    if (role >= 2)
-      arguments.push_back(present + ": i1");
+    const auto value =
+        function_builder.AddArgument(role % 2 == 0 ? "buffer" : "i64");
+    const auto present =
+        role >= 2 ? function_builder.AddArgument("i1") : ValueId{};
     worker_parameters.emplace_back(role, value, present);
   }
-  std::vector<std::string> result_types{"buffer"};
+  std::vector<LoomText> result_types{"buffer"};
   for (const auto id : captures.namespaces) {
     auto &object = state.namespaces[id];
-    object.present = Fresh();
+    object.present = function_builder.AddArgument("i1");
     object.known_present = -1;
-    arguments.push_back(object.present + ": i1");
-    if (captures.effects.count(id))
-      result_types.push_back("i1");
+    const bool effect = captures.effects.count(id);
+    if (effect)
+      result_types.emplace_back("i1");
     for (const auto &field : namespace_fields_.at(id)) {
-      const Value value{Fresh(), Fresh()};
+      const Value value{function_builder.AddArgument("buffer"),
+                        function_builder.AddArgument("i64")};
       object.fields[field] = value;
-      arguments.insert(arguments.end(),
-                       {value.data + ": buffer", value.kind + ": i64"});
-      if (captures.effects.count(id))
-        result_types.insert(result_types.end(), {"buffer", "i64"});
+      if (effect) {
+        result_types.emplace_back("buffer");
+        result_types.emplace_back("i64");
+      }
     }
   }
-  Line(std::string(InlineEffectfulMacro(macro.text) ? "func.def inline @"
-                                                    : "func.def @") +
-       MacroSymbol(macro.text) + "(" + Join(arguments) + ") -> (" +
-       Join(result_types) + ") {");
-  ++indent_;
+  function_builder.SetResults(std::move(result_types));
   BeginFunctionOperands();
-  frame_.environment = {"%environment", Tag(ValueTag::Mapping),
+  frame_.environment = {environment, Tag(ValueTag::Mapping),
                         KnownKind::Mapping};
   for (const auto &[role, value, present] : worker_parameters)
     BindWorker(role, value, present);
@@ -777,12 +770,11 @@ void Lowering::EmitMacro(const Node &macro) {
   }
   EmitNodes(macro.body, state);
   FlushOutput(state);
-  std::vector<std::string> values{FinishBuffer(state.output)}, types{"buffer"};
+  std::vector<ValueId> values{FinishBuffer(state.output)};
+  std::vector<std::string> types{"buffer"};
   NamespaceValues(NamespaceSubset(state, captures.effects), &values, &types);
   Line("func.return " + Join(values) + " : " + Join(types));
-  --indent_;
-  Line("}");
-  FinishFunctionOperands();
+  macro_module_.Define(std::move(function_builder));
 }
 
 } // namespace hrx::jinja::internal

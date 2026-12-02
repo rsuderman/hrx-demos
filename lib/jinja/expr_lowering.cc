@@ -13,7 +13,7 @@
 
 namespace hrx::jinja::internal {
 
-Value Lowering::Get(Value subject, const std::string &key, bool used) {
+Value Lowering::Get(Value subject, ValueId key, bool used) {
   if (used)
     UseExternal(subject);
   if (!subject.parsed_members.empty())
@@ -100,8 +100,8 @@ Value Lowering::Name(const std::string &name, State &state, size_t offset,
   return External(name, used, offset);
 }
 
-Value Lowering::Choice(const std::string &condition, const Expr &yes,
-                       const Expr &no, State &state) {
+Value Lowering::Choice(ValueId condition, const Expr &yes, const Expr &no,
+                       State &state) {
   return SelectValue(
       condition, state, [&](State &branch) { return Expression(yes, branch); },
       [&](State &branch) { return Expression(no, branch); });
@@ -111,7 +111,7 @@ Value Lowering::Choice(const std::string &condition, const Expr &yes,
 // and/or in Expression, and merge lazy namespace effects through the same
 // capture/descriptor machinery as value branches.
 
-std::string Lowering::Condition(const Expr &expr, State &state) {
+ValueId Lowering::Condition(const Expr &expr, State &state) {
   for (const auto &[root, truth] : decision_facts_)
     if (SameExpressionIgnoringLocations(expr, *root))
       return truth;
@@ -423,7 +423,7 @@ Value Lowering::Expression(const Expr &expr, State &state) {
   return Undefined();
 }
 
-Value Lowering::LoopRow(const Loop &loop, const std::string &ordinal) {
+Value Lowering::LoopRow(const Loop &loop, ValueId ordinal) {
   if (!loop.range_start.empty())
     return Integer(Call("jinja.range_at",
                         {loop.range_start, loop.range_step, ordinal},
@@ -480,18 +480,18 @@ Value Lowering::LoopAttribute(const Expr &expr, State &) {
                             ? Compare("sgt", loop.position, I64(0))
                             : Compare("slt", position, loop.count);
     Value result{Fresh(), Fresh()};
-    Line(result.data + ", " + result.kind + " = scf.if " + exists +
-         " -> (buffer, i64) {");
-    ++indent_;
-    const auto value = LoopRow(loop, position);
-    Line("scf.yield " + Data(value) + ", " + value.kind + " : buffer, i64");
-    --indent_;
-    Line("} else {");
-    ++indent_;
-    const auto absent = Undefined();
-    Line("scf.yield " + Data(absent) + ", " + absent.kind + " : buffer, i64");
-    --indent_;
-    Line("}");
+    auto yes = CaptureBranch([&] {
+      const auto value = LoopRow(loop, position);
+      EmitYield({Data(value), value.kind}, {"buffer", "i64"});
+    });
+    auto no = CaptureBranch([&] {
+      const auto absent = Undefined();
+      EmitYield({Data(absent), absent.kind}, {"buffer", "i64"});
+    });
+    body_->Emit(IfRegion{exists,
+                         {{result.data, "buffer"}, {result.kind, "i64"}},
+                         std::move(yes),
+                         std::move(no)});
     result.tuple_data = loop.sequence.tuple_data;
     return result;
   }
@@ -606,7 +606,7 @@ Value Lowering::Filter(const Expr &expr, State &state) {
     }
     const auto input = Expression(subject.args[0], state);
     const auto rejected = Expression(subject.args[2], state);
-    std::string delimiter;
+    ValueId delimiter;
     if (expr.text == "join")
       delimiter = ToString(
           expr.args.size() == 2 ? Expression(expr.args[1], state) : String(""));

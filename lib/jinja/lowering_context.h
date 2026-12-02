@@ -5,6 +5,7 @@
 
 #include "lib/jinja/analysis.h"
 #include "lib/jinja/compiler.h"
+#include "lib/jinja/loom_builder.h"
 
 #include <cstdint>
 #include <map>
@@ -18,7 +19,7 @@ namespace hrx::jinja::internal {
 
 inline constexpr std::string_view kMacroPrefix = "jinja.fragment.";
 
-std::string FragmentSource(const GeneratedMacroFragment &fragment);
+void PublishModule(LoomModuleBuilder module, GeneratedTemplate &generated);
 
 // The serialized runtime value tags span native JSON values plus Jinja's
 // Undefined and Callable. KnownKind records a separate lowering-time fact.
@@ -47,8 +48,8 @@ enum class KnownKind {
   Callable,
 };
 struct Value {
-  std::string data;
-  std::string kind;
+  ValueId data;
+  ValueId kind;
   // A property established by construction or a typed operation, never inferred
   // from a source variable name. JSON number kind1 alone may contain a float.
   KnownKind known = KnownKind::Unknown;
@@ -57,13 +58,13 @@ struct Value {
   bool tuple_data = false;
   // Present only when construction proved a native value. Fresh structured
   // results and macro/loop parameters intentionally drop this SSA provenance.
-  std::string native_integer;
-  std::string native_predicate;
+  ValueId native_integer;
+  ValueId native_predicate;
   // Exact immutable root storage only; fresh region/macro values drop facts.
-  std::string parsed_members;
-  std::string parsed_count;
+  ValueId parsed_members;
+  ValueId parsed_count;
   // Optional direct call index: native scalar is usable only when present.
-  std::string native_integer_present;
+  ValueId native_integer_present;
 };
 inline KnownKind MergeKind(const Value &a, const Value &b) {
   return a.known == b.known ? a.known : KnownKind::Unknown;
@@ -71,7 +72,7 @@ inline KnownKind MergeKind(const Value &a, const Value &b) {
 enum class OutputRole { Text, Native };
 
 struct BufferBuilder {
-  std::string buffer, used;
+  ValueId buffer, used;
 };
 
 struct State {
@@ -84,7 +85,7 @@ struct State {
   // Static identities never become JSON values. Only their presence and fields
   // flow through structured control flow; ordinary loop locals remain scoped.
   struct Namespace {
-    std::string present;
+    ValueId present;
     int known_present = 0;
     // Binding-discovery fact only. Runtime loop-carried presence intentionally
     // becomes unknown even when a source constructor guarantees presence; its
@@ -96,21 +97,21 @@ struct State {
   std::map<size_t, Namespace> namespaces;
   BufferBuilder output;
   // Immutable pieces and the already checked logical extent including them.
-  std::vector<std::string> output_pieces;
-  std::string queued_extent;
+  std::vector<ValueId> output_pieces;
+  ValueId queued_extent;
   // Selector results travel as scalars; captured and macro output stays text.
-  std::string pair_first, pair_second, pair_count;
+  ValueId pair_first, pair_second, pair_count;
 };
 struct Loop {
   Value sequence;
-  std::string position;
-  std::string count;
+  ValueId position;
+  ValueId count;
   bool filtered = false;
   // Present only for an immediate range iterable, never a JSON range value.
-  std::string range_start;
-  std::string range_step;
+  ValueId range_start;
+  ValueId range_step;
   // Parsed once for a proven immutable list, scoped to this loop invocation.
-  std::string members;
+  ValueId members;
 };
 
 // Restores lowering state when leaving a function or captured region.
@@ -182,85 +183,81 @@ private:
   void UseExternal(const Value &value);
   Value External(const std::string &name, bool used, size_t offset);
   size_t WorkerIndex(const std::string &name) const;
-  void BindWorker(size_t role, const std::string &value,
-                  const std::string &present = {});
+  void BindWorker(size_t role, ValueId value, ValueId present = {});
 
-  std::string BufferPresent(const std::string &buffer);
-  void BindCompletionOptional(const std::string &field,
-                              const std::string &buffer,
-                              const std::string &present);
+  ValueId BufferPresent(ValueId buffer);
+  void BindCompletionOptional(const std::string &field, ValueId buffer,
+                              ValueId present);
   Value CompletionField(const std::string &field);
   bool CompletionRoot(const Expr &e) const;
 
   std::string EntryPoint() const;
   std::string SymbolPrefix() const;
-  std::string Fresh();
-  void Line(const std::string &line);
+  ValueId Fresh();
+  void Line(LoomText line);
   // Lower each arm once before choosing its namespace result signature.
-  // Buffered instructions remain inside that arm in the generated program.
-  template <typename Emit> std::string CaptureBranch(Emit emit) {
-    ScopedValue body(body_);
-    ScopedValue indent(indent_, indent_ + 1);
+  template <typename Emit> LoomBlock CaptureBranch(Emit emit) {
+    LoomBlock branch;
+    ScopedValue body(body_, &branch);
     ScopedValue lookups(nested_lookups_, nested_lookups_);
     emit();
-    return body_.str();
+    return branch;
   }
   void Fail(size_t offset, const std::string &message);
   void BeginFunctionOperands();
-  void FinishFunctionOperands();
-  void OperandLine(const std::string &line);
-  std::string I64(int64_t value);
-  std::string Tag(ValueTag tag) { return I64(static_cast<int64_t>(tag)); }
-  std::string Bool(bool value);
-  std::string Literal(std::string_view bytes);
+  void OperandLine(LoomText line);
+  ValueId I64(int64_t value);
+  ValueId Tag(ValueTag tag) { return I64(static_cast<int64_t>(tag)); }
+  ValueId Bool(bool value);
+  ValueId Literal(std::string_view bytes);
   Value Undefined();
   Value String(std::string_view text);
-  Value Boolean(std::string condition);
-  Value Integer(const std::string &scalar);
+  Value Boolean(ValueId condition);
+  Value Integer(ValueId scalar);
   Value IntegerLiteral(std::string_view text);
   std::string FloatingSpelling(std::string_view text, size_t offset);
   Value FloatingLiteral(std::string_view text, size_t offset);
-  std::string Call(const std::string &name,
-                   const std::vector<std::string> &arguments,
-                   const std::vector<std::string> &types,
-                   const std::string &result_type);
-  Value Pair(const std::string &name, const std::vector<std::string> &arguments,
+  ValueId Call(const std::string &name, const std::vector<ValueId> &arguments,
+               const std::vector<std::string> &types,
+               const std::string &result_type);
+  Value Pair(const std::string &name, const std::vector<ValueId> &arguments,
              const std::vector<std::string> &types);
   void SetKnownResultKind(Value &value, KnownKind known);
   static std::string Join(const std::vector<std::string> &values);
+  static LoomText Join(const std::vector<ValueId> &values);
+  static std::vector<ValueBinding>
+  Bindings(const std::vector<ValueId> &values,
+           const std::vector<std::string> &types);
   void Declare(const std::string &name, const std::vector<std::string> &types,
                const std::vector<std::string> &results);
-  std::string Data(const Value &value);
-  std::string Truth(Value value);
-  std::string ToString(Value value);
-  std::string ToInteger(Value value);
-  std::string Concat(const std::string &left, const std::string &right);
+  ValueId Data(const Value &value);
+  ValueId Truth(Value value);
+  ValueId ToString(Value value);
+  ValueId ToInteger(Value value);
+  ValueId Concat(ValueId left, ValueId right);
   static bool NativeOutput(const std::vector<Node> &nodes, bool pairs);
   static bool TextOutput(const State &state);
-  static std::string ResultAssignment(const std::vector<std::string> &outputs);
-  void OutputValues(const State &state, std::vector<std::string> *values,
+  void OutputValues(const State &state, std::vector<ValueId> *values,
                     std::vector<std::string> *types);
-  void EmitYield(const std::vector<std::string> &values,
+  void EmitYield(const std::vector<ValueId> &values,
                  const std::vector<std::string> &types);
   void SetOutput(State &state, BufferBuilder output);
   BufferBuilder EmptyBuffer();
   void StartOutput(State &state);
-  std::string OffsetAsI64(const std::string &offset);
-  std::string BufferLength(const std::string &buffer);
+  ValueId OffsetAsI64(ValueId offset);
+  ValueId BufferLength(ValueId buffer);
   BufferBuilder BufferCall(const std::string &name,
-                           const std::vector<std::string> &arguments,
+                           const std::vector<ValueId> &arguments,
                            const std::vector<std::string> &types);
-  BufferBuilder AppendBuffer(const BufferBuilder &output,
-                             const std::string &piece);
-  std::string FinishBuffer(const BufferBuilder &output);
+  BufferBuilder AppendBuffer(const BufferBuilder &output, ValueId piece);
+  ValueId FinishBuffer(const BufferBuilder &output);
   void FlushOutput(State &state);
-  void AppendOutput(State &state, const std::string &piece);
-  std::string Compare(const std::string &predicate, const std::string &a,
-                      const std::string &b);
-  std::string Not(const std::string &condition);
-  Value Get(Value subject, const std::string &key, bool used = true);
+  void AppendOutput(State &state, ValueId piece);
+  ValueId Compare(const std::string &predicate, ValueId a, ValueId b);
+  ValueId Not(ValueId condition);
+  Value Get(Value subject, ValueId key, bool used = true);
   static Value TupleResult(Value result, const Value &source);
-  void Require(const std::string &condition, const std::string &diagnostic);
+  void Require(ValueId condition, ValueId diagnostic);
   static bool Reserved(const std::string &name);
   void GatherModule(const std::vector<Node> &nodes);
   void Calls(const Expr &expr, std::set<std::string> *calls);
@@ -307,70 +304,63 @@ private:
   void GatherNamespaces(const std::vector<Node> &nodes);
   void Prebind(const std::vector<Node> &nodes, State &state);
   void ResetLoopNamespaces(const std::vector<Node> &nodes, State &state);
-  void NamespaceValues(const State &state, std::vector<std::string> *values,
+  void NamespaceValues(const State &state, std::vector<ValueId> *values,
                        std::vector<std::string> *types);
-  State NamespaceResults(const State &state, std::vector<std::string> *values,
+  State NamespaceResults(const State &state, std::vector<ValueId> *values,
                          std::vector<std::string> *types);
   static std::set<size_t> ChangedNamespaces(const State &incoming,
                                             const State &yes, const State &no);
   void MergeNamespaces(State &state, State result, const State &yes,
                        const State &no);
   template <typename Yes, typename No>
-  void SelectBranches(const std::string &condition, State &state,
-                      std::vector<std::string> outputs,
+  void SelectBranches(ValueId condition, State &state,
+                      std::vector<ValueId> outputs,
                       const std::vector<std::string> &value_types, Yes yes_fn,
                       No no_fn) {
     State yes = state, no = state;
-    std::vector<std::string> a, b;
-    const auto yes_body = CaptureBranch([&] { a = yes_fn(yes); });
-    const auto no_body = CaptureBranch([&] { b = no_fn(no); });
+    std::vector<ValueId> a, b;
+    auto yes_body = CaptureBranch([&] { a = yes_fn(yes); });
+    auto no_body = CaptureBranch([&] { b = no_fn(no); });
     const auto changed = ChangedNamespaces(state, yes, no);
     auto types = value_types;
     auto merged =
         NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-    const auto emit_arm = [&](const std::string &body, const State &branch,
-                              std::vector<std::string> values) {
-      body_ << body;
+    const auto yield = [&](LoomBlock &block, const State &branch,
+                           std::vector<ValueId> values) {
+      ScopedValue current(body_, &block);
       auto arm_types = value_types;
       NamespaceValues(NamespaceSubset(branch, changed), &values, &arm_types);
-      Line("scf.yield " + Join(values) + " : " + Join(arm_types));
+      EmitYield(values, arm_types);
     };
-    Line(Join(outputs) + " = scf.if " + condition + " -> (" + Join(types) +
-         ") {");
-    ++indent_;
-    emit_arm(yes_body, yes, std::move(a));
-    --indent_;
-    Line("} else {");
-    ++indent_;
-    emit_arm(no_body, no, std::move(b));
-    --indent_;
-    Line("}");
+    yield(yes_body, yes, std::move(a));
+    yield(no_body, no, std::move(b));
+    body_->Emit(IfRegion{condition, Bindings(outputs, types),
+                         std::move(yes_body), std::move(no_body)});
     MergeNamespaces(state, std::move(merged), yes, no);
   }
   template <typename Yes, typename No>
-  std::string SelectPredicate(const std::string &condition, State &state,
-                              Yes yes_fn, No no_fn) {
+  ValueId SelectPredicate(ValueId condition, State &state, Yes yes_fn,
+                          No no_fn) {
     const auto result = Fresh();
     SelectBranches(
         condition, state, {result}, {"i1"},
-        [&](State &yes) { return std::vector<std::string>{yes_fn(yes)}; },
-        [&](State &no) { return std::vector<std::string>{no_fn(no)}; });
+        [&](State &yes) { return std::vector<ValueId>{yes_fn(yes)}; },
+        [&](State &no) { return std::vector<ValueId>{no_fn(no)}; });
     return result;
   }
   template <typename Yes, typename No>
-  Value SelectValue(const std::string &condition, State &state, Yes yes_fn,
-                    No no_fn) {
+  Value SelectValue(ValueId condition, State &state, Yes yes_fn, No no_fn) {
     Value result{Fresh(), Fresh()};
     Value a, b;
     SelectBranches(
         condition, state, {result.data, result.kind}, {"buffer", "i64"},
         [&](State &yes) {
           a = yes_fn(yes);
-          return std::vector<std::string>{Data(a), a.kind};
+          return std::vector<ValueId>{Data(a), a.kind};
         },
         [&](State &no) {
           b = no_fn(no);
-          return std::vector<std::string>{Data(b), b.kind};
+          return std::vector<ValueId>{Data(b), b.kind};
         });
     result.known = MergeKind(a, b);
     result.tuple_data = a.tuple_data || b.tuple_data;
@@ -381,14 +371,14 @@ private:
   Value Name(const std::string &name, State &state, size_t offset,
              bool used = true);
 
-  Value Choice(const std::string &condition, const Expr &yes, const Expr &no,
+  Value Choice(ValueId condition, const Expr &yes, const Expr &no,
                State &state);
 
-  std::string Condition(const Expr &expr, State &state);
+  ValueId Condition(const Expr &expr, State &state);
 
   Value Expression(const Expr &expr, State &state);
 
-  Value LoopRow(const Loop &loop, const std::string &ordinal);
+  Value LoopRow(const Loop &loop, ValueId ordinal);
 
   Value LoopAttribute(const Expr &expr, State &);
 
@@ -401,11 +391,11 @@ private:
 
   std::string MacroIdentity() const;
 
-  std::string MacroSymbol(const std::string &name);
+  SymbolRef MacroSymbol(const std::string &name);
   bool InlineEffectfulMacro(const std::string &name) const;
   Value MacroCall(const Expr &expr, State &state);
   void EmitMacro(const Node &macro);
-  GeneratedMacroFragment EmitMacroFragment();
+  void EmitMacroFragment();
   Value Function(const Expr &expr, State &state);
 
   static bool AppendIntegerJson(std::string_view text, bool negate,
@@ -420,7 +410,7 @@ private:
   void EmitIf(const Node &node, State &state);
 
   void EmitIf(const Node &node, const std::vector<Node> &otherwise,
-              const std::string &condition, State &state);
+              ValueId condition, State &state);
 
   void Yield(State &state, const std::set<std::string> &names,
              const std::vector<std::string> &types,
@@ -443,21 +433,20 @@ private:
   const CompletionWorkerBindings *completion_bindings_ = nullptr;
   std::map<std::string, Value> completion_fields_;
   const CompactDecisionProgram *decisions_ = nullptr;
-  std::vector<std::pair<const Expr *, std::string>> decision_facts_;
-  std::string decision_table_;
+  std::vector<std::pair<const Expr *, ValueId>> decision_facts_;
   bool failed_ = false;
   bool uses_casing_ = false;
   bool uses_collections_ = false;
-  size_t next_ = 0;
-  unsigned indent_ = 0;
   struct FunctionFrame {
     Value environment;
     std::map<std::string, Value> workers;
     std::vector<Loop> loops;
     std::optional<std::string> macro;
   } frame_;
-  std::map<std::string, std::string> literals_;
-  std::map<std::string, std::string> declarations_;
+  LoomModuleBuilder module_;
+  LoomModuleBuilder macro_module_;
+  FunctionBuilder *function_ = nullptr;
+  LoomBlock *body_ = nullptr;
   std::map<const Node *, size_t> namespace_ids_;
   std::vector<const Node *> namespace_nodes_;
   std::map<size_t, std::set<std::string>> namespace_fields_;
@@ -480,19 +469,14 @@ private:
   std::set<std::string> called_macros_, external_bindings_, protected_bindings_;
   std::map<std::string, std::set<std::string>> macro_external_bindings_,
       macro_protected_bindings_;
-  std::map<std::string, std::string> external_values_;
+  std::map<ValueId, std::string> external_values_;
   const Expr *items_expression_ = nullptr;
-  std::map<std::tuple<std::string, std::string, std::string>, Value>
-      nested_lookups_;
+  std::map<std::tuple<ValueId, ValueId, ValueId>, Value> nested_lookups_;
   struct FunctionOperands {
-    size_t insertion = 0;
-    int indent = 0;
-    std::map<int64_t, std::string> integers;
-    std::map<bool, std::string> booleans;
-    std::map<std::string, std::string> literals;
-    std::string prelude;
+    std::map<int64_t, ValueId> integers;
+    std::map<bool, ValueId> booleans;
+    std::map<std::string, ValueId> literals;
   } function_operands_;
-  std::ostringstream body_;
 };
 
 } // namespace hrx::jinja::internal
