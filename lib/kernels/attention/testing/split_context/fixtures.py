@@ -282,6 +282,7 @@ def fixtures(
     projection=False,
     partitions=False,
     native_adapters=False,
+    shared_native=False,
 ):
     projection = projection or partitions
     adapters = adapters or native_adapters
@@ -479,12 +480,58 @@ kernel.decl @llm.platform.attention.combine_decode_state(%heads:index) launch(%H
             3
         ] += """template.decl @llm.attention.decode_native_h64(%H:index,%QH:index,%KH:index,%layer:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%q:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%out:buffer)
 """
+    if shared_native:
+        # The old native modes stay byte-identical. New coverage reuses their
+        # independent raw-state, ownership and complete-operation references.
+        old_cases = cases
+        cases = [
+            tuple(list(case[:8]) + [h] + list(case[9:]))
+            for h in (64, 128)
+            for case in old_cases
+        ]
+        cases += [
+            (f"shared_ratio_{kh}_{gqa}_{h}", 128, 256, 64, 1, kh, False, gqa, h, 0, 0)
+            for h in (64, 128)
+            for kh, gqa in [
+                (8, 2),
+                (2, 6),
+                (8, 3),
+                (8, 4),
+                (4, 8),
+                (4, 7),
+                (2, 7),
+                (40, 1),
+                (1, 16),
+            ]
+        ]
+        cases += [
+            (f"shared_{tag}_{h}", c, pool, base, count, 2, dirty, 6, h, 0, 0)
+            for h in (64, 128)
+            for tag, c, pool, base, count, dirty in [
+                ("dense", 128, 0, 64, 1, False),
+                ("unequal", 4096, 8192, 2048, 1, False),
+                ("long", 8192, 8192, 8191, 1, False),
+                ("dirty", 128, 256, 63, 1, True),
+            ]
+        ]
+        # Names distinguish H64 and H128 banks even for the retained cases.
+        if partitions:
+            lines[
+                3
+            ] += """kernel.decl @llm.platform.attention.native_partition_h128(%QH:index,%parts:index) launch(%KH:index,%C:index,%P:index,%S:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%so:offset,%oo:offset,%control:buffer,%map:buffer,%q:buffer,%cache:buffer,%state:buffer,%out:buffer)
+"""
+        if native_adapters:
+            lines[
+                3
+            ] += """kernel.decl @llm.decoder.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%q:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%out:buffer)
+"""
     for case in cases:
         tag, C, P, position, count, kh, dirty = case[:7]
         gqa = case[7] if len(case) >= 8 else 2
         head_size, window, sink_mode = case[8:11] if generalized else (128, 0, 0)
         scale = f32(1 / math.sqrt(head_size))
-        n = "context_" + tag
+        n = "context_" + tag + (f"_h{head_size}" if shared_native else "")
         adaptive = tag.startswith("adaptive_")
         maximum_parts = (
             (
@@ -568,7 +615,12 @@ kernel.decl @llm.platform.attention.combine_decode_state(%heads:index) launch(%H
                 window,
                 sink_mode,
             )
-            if adapters and head_size == 128 and 0 < length <= 256:
+            if (
+                adapters
+                and not shared_native
+                and head_size == 128
+                and 0 < length <= 256
+            ):
                 out = half_probability_anchors(length, kh, gqa, head_size)
             for i, value in enumerate(work):
                 if not math.isnan(value):
@@ -847,7 +899,7 @@ kernel.def @{n}.snapshot() {{
                     )
                 if partitions:
                     lines.append(
-                        f"  %H{stage} = index.constant 64 : index\n"
+                        f"  %H{stage} = index.constant {head_size if shared_native else 64} : index\n"
                         f"  %window{stage} = index.constant 0 : index\n"
                         f"  %S{stage} = index.constant {maximum_parts} : index\n"
                         f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
@@ -858,7 +910,7 @@ kernel.def @{n}.snapshot() {{
                         f"  %oo{stage} = index.constant 28 : offset\n"
                         f"  %no{stage} = scalar.constant false : i1\n"
                         f"  %parts{stage},%combine{stage} = func.call readonly @llm.attention.decode_counts(%C,%window{stage},%QH,%S{stage},%co,%epoch) : (index,index,index,index,offset,buffer) -> (index,index)\n"
-                        f"  kernel.launch @llm.platform.attention.native_partition_h64[%QH,%parts{stage}](%KH,%C,%P,%S{stage},%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                        f"  kernel.launch @llm.platform.attention.native_partition_h{head_size if shared_native else 64}[%QH,%parts{stage}](%KH,%C,%P,%S{stage},%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                     if arm != "producer":
                         lines.append(
@@ -875,9 +927,9 @@ kernel.def @{n}.snapshot() {{
                         f"  kernel.launch @llm.platform.attention.native_state_h64[%QH,%KH](%KH,%C,%P,%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 elif arm == "baseline" and region:
-                    if head_size == 64:
+                    if head_size == 64 or shared_native:
                         lines.append(
-                            "  kernel.launch @llm.decoder.attention_rows_h64[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                            f"  kernel.launch @llm.decoder.attention_rows_h{head_size}[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
                     else:
                         lines.append(
@@ -886,8 +938,8 @@ kernel.def @{n}.snapshot() {{
                         )
                 elif native_adapters and arm == "grouped":
                     lines.append(
-                        f"  %H{stage} = index.constant 64 : index\n"
-                        f"  template.apply<@llm.attention.decode_native_h64>(%H{stage},%QH,%KH,%layer,%C,%P,%scale,%cb,%co,%mo,%q,%epoch,%map,%cache,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        f"  %H{stage} = index.constant {head_size if shared_native else 64} : index\n"
+                        f"  template.apply<@llm.attention.{'decode_native' if shared_native else 'decode_native_h64'}>(%H{stage},%QH,%KH,%layer,%C,%P,%scale,%cb,%co,%mo,%q,%epoch,%map,%cache,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 elif adapters and arm == "grouped":
                     if head_size == 64:
@@ -900,7 +952,7 @@ kernel.def @{n}.snapshot() {{
                         )
                 elif arm in ("state", "grouped") and generalized:
                     state_argument = "%workspace"
-                    if region:
+                    if region and not shared_native:
                         state_argument = f"%private{stage}"
                         lines.append(
                             f"  %scratch_bytes{stage} = index.constant {qh*maximum_parts*(head_size+2)*4} : offset\n"
@@ -1078,11 +1130,13 @@ kernel.def @{n}.snapshot() {{
                     f"      check.expect.bitwise actual(%sinks) expected(%sinks) : tensor<{qh+4}xf32>\n"
                 )
             lines.append("    }\n  }\n  check.return\n}\n")
-            if region:
-                lines.append(f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}\n")
+            if region and not shared_native:
+                lines.append(
+                    f"check.benchmark<@{n}.{arm}.case> @bench_{tag}{f'_h{head_size}' if shared_native else ''}_{arm}\n"
+                )
                 if arm == "baseline":
                     lines.append(
-                        f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_baseline_control\n"
+                        f"check.benchmark<@{n}.{arm}.case> @bench_{tag}{f'_h{head_size}' if shared_native else ''}_baseline_control\n"
                     )
             if (
                 (decode_state and tag in ("state_short32", "state_two33", "state_zero"))
@@ -1111,10 +1165,12 @@ kernel.def @{n}.snapshot() {{
                     "small256",
                 )
             ):
-                lines.append(f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}\n")
+                lines.append(
+                    f"check.benchmark<@{n}.{arm}.case> @bench_{tag}{f'_h{head_size}' if shared_native else ''}_{arm}\n"
+                )
                 if tag == "adaptive_c512_v257" and arm == "wave32":
                     lines.append(
-                        f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}_alias\n"
+                        f"check.benchmark<@{n}.{arm}.case> @bench_{tag}{f'_h{head_size}' if shared_native else ''}_{arm}_alias\n"
                     )
     if decode_state:
         result = "".join(lines)
@@ -1443,7 +1499,14 @@ if __name__ == "__main__":
             region="--region-benchmarks" in sys.argv[2:],
             adapters="--nongated-adapters" in sys.argv[2:],
             projection="--native-projection" in sys.argv[2:],
-            partitions="--native-partitions" in sys.argv[2:],
-            native_adapters="--native-adapters" in sys.argv[2:],
+            partitions=any(
+                x in sys.argv[2:]
+                for x in ("--native-partitions", "--shared-native-partitions")
+            ),
+            native_adapters=any(
+                x in sys.argv[2:]
+                for x in ("--native-adapters", "--shared-native-adapters")
+            ),
+            shared_native=any(x.startswith("--shared-native-") for x in sys.argv[2:]),
         )
     )

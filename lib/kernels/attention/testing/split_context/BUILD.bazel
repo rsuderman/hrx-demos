@@ -7,6 +7,83 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
 package(default_visibility = ["//visibility:public"])
 
 genrule(
+    name = "shared_native_partitions_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["shared_native_partitions_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --shared-native-partitions",
+)
+
+[loom_merge(
+    name = "shared_native_partitions_module_" + form,
+    testonly = True,
+    srcs = [
+        ":shared_native_partitions_fixtures",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "shared_native_partitions_" + form + "_test",
+    size = "medium",
+    srcs = [":shared_native_partitions_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "shared_native_adapter_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["shared_native_adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --shared-native-adapters",
+)
+
+[loom_merge(
+    name = "shared_native_adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":shared_native_adapter_fixtures",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "shared_native_adapter_" + form + "_test",
+    size = "medium",
+    srcs = [":shared_native_adapter_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
     name = "native_partitions_fixtures",
     srcs = ["fixtures.py"],
     outs = ["native_partitions_checks.loom"],

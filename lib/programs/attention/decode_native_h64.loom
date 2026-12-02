@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Complete nongated/global H64 native partition composition.
+// Complete nongated/global whole-head native partition composition.
 func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %pool: index, %stride: offset) -> (offset)
 
 func.decl readonly @llm.attention.decode_counts(%capacity: index, %window: index, %qh: index, %slots: index, %co: offset, %control: buffer) -> (index, index)
@@ -11,7 +11,11 @@ kernel.decl @llm.platform.attention.native_partition_h64(%QH: index, %parts: ind
 
 template.decl @llm.attention.decode_native_h64(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer)
 
-template.def<@llm.attention.decode_native_h64> @llm_attention_decode_native_h64(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) where [eq(%H, 64)] {
+kernel.decl @llm.platform.attention.native_partition_h128(%QH: index, %parts: index) launch(%KH0: index, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer)
+
+template.decl @llm.attention.decode_native(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer)
+
+template.def<@llm.attention.decode_native> @llm_attention_decode_native(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index
@@ -35,7 +39,18 @@ template.def<@llm.attention.decode_native_h64> @llm_attention_decode_native_h64(
   %bytes = index.scale %values, %word : index, offset -> offset
   %state = buffer.alloca<global> align(256) %bytes : buffer
   %parts, %combine = func.call readonly @llm.attention.decode_counts(%capacity, %zero, %QH, %slots, %co, %control) : (index, index, index, index, offset, buffer) -> (index, index)
-  kernel.launch @llm.platform.attention.native_partition_h64[%QH, %parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %h64 = index.constant 64 : index
+  %small = index.cmp eq, %H, %h64 : index
+  scf.if %small {
+    kernel.launch @llm.platform.attention.native_partition_h64[%QH, %parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.platform.attention.native_partition_h128[%QH, %parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
   kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.attention.decode_native_h64> @llm_attention_decode_native_h64(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) where [eq(%H, 64)] {
+  template.apply<@llm.attention.decode_native>(%H, %QH, %KH, %layer, %capacity, %pool, %scale, %cache_base, %co, %mo, %query, %control, %map, %cache, %out) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

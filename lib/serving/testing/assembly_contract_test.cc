@@ -96,7 +96,8 @@ protected:
                  (root_ / "lib/serving/greedy.loombc").string()};
     for (const char *product :
          {"lib/text/common/strings.loom", "lib/text/common/json.loom",
-          "lib/text/common/jinja.loom",
+          "lib/text/common/jinja.loom", "lib/text/common/jinja_float.loom",
+          "lib/text/common/jinja_numeric.loom",
           "lib/text/generated_input/environment.loom",
           "lib/text/generated_input/request.loom",
           "lib/text/generated_input/host.loom",
