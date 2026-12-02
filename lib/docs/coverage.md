@@ -965,7 +965,10 @@ this numerical checkpoint.
 
 MiniCPM3 uses its [declarative spec/shared reader](../../tools/model/architecture_spec.cc),
 [shared numerical emitter](../loomify/architectures/ordinary_decoder.cc) and authored
-[family sequence](../architectures/minicpm3/model.loom). Its bounded profile is
+[family sequence](../architectures/minicpm3/model.loom). The shared
+[decoder layer](../programs/decoder/layer.loom) owns normalization scratch and
+attention-to-FFN ordering; its MiniCPM hooks retain latent transforms and scaling.
+Its bounded profile is
 E2560/F6400/L62,40 query/KV heads, Q rank768 and KV rank256, vocabulary73448
 and tied Q6_K embedding/head. Selected shared FFN operations also admit widths
 256..32768 in multiples of256 with Q4_K gate/up and Q4_K/Q6_K down; these

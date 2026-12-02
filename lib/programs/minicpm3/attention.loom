@@ -48,7 +48,7 @@ kernel.decl @minicpm3.prepare_key(%rows: index) launch(%capacity: index, %step: 
 
 func.decl pure @loomify.config.minicpm3_attention(%layer: index) -> (index, index, index, index, index, index, index, index, index, index)
 
-command.def @loomify.minicpm3.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+command.def @loomify.decoder.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %layers = config.get @loomify.model.layer_count : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32

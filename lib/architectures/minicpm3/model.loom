@@ -21,7 +21,7 @@ config.decl @loomify.attention.cache_capacity : index
 
 kernel.decl @loomify.minicpm3.validate_chunk(%rows$12: index, %capacity$13: index) launch(%rows$14: index, %capacity$15: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer)
 
-command.decl @loomify.minicpm3.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
+command.decl @loomify.decoder.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
 
 kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
 
@@ -57,7 +57,7 @@ command.def @loomify.minicpm3.execute(%rows: index) launch(%parameters: buffer, 
   kernel.launch @minicpm3.scale[%rows](%embedding_width, %rows, %embedding_scale, %checked_count, %residual, %residual) : [index](index, index, f32, buffer, buffer, buffer)
   %layers = config.get @loomify.model.layer_count : index
   scf.for %layer = [%zero to %layers step %one] unroll {
-    command.launch @loomify.minicpm3.layer[%layer, %phase, %rows, %descriptor_origin](%parameters, %residual, %checked_epoch, %map, %cache, %checked_count) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @loomify.decoder.layer[%layer, %phase, %rows, %descriptor_origin](%parameters, %residual, %checked_epoch, %map, %cache, %checked_count) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
   }
   %hidden = config.get @loomify.model.hidden_size : index
   %vocab = config.get @loomify.model.vocabulary_size : index
