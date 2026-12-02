@@ -135,6 +135,10 @@ ValueId Lowering::FinishBuffer(const BufferBuilder &output) {
 void Lowering::FlushOutput(State &state) {
   if (state.output_pieces.empty())
     return;
+  if (state.output_pieces.size() == 1) {
+    SetOutput(state, AppendBuffer(state.output, state.output_pieces.front()));
+    return;
+  }
   std::vector<ValueId> arguments{state.output.buffer, state.output.used,
                                  state.queued_extent};
   arguments.insert(arguments.end(), state.output_pieces.begin(),
@@ -219,9 +223,11 @@ void Lowering::GatherNamespaceFields(const std::vector<Node> &nodes) {
           bindings[node.text] = {NamespaceId(node)};
         } else if (dot != std::string::npos) {
           const auto target = bindings.find(node.text.substr(0, dot));
-          if (target != bindings.end())
+          if (target != bindings.end()) {
+            namespace_field_writes_[&node] = target->second;
             for (const auto id : target->second)
               namespace_fields_.at(id).insert(node.text.substr(dot + 1));
+          }
         } else if (node.expression.kind == Expr::Kind::Name) {
           if (const auto alias = bindings.find(node.expression.text);
               alias != bindings.end())
@@ -504,12 +510,28 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
   }
   std::map<std::string, Value> results;
   for (const auto &name : names) {
-    Value result{Fresh(), Fresh()};
-    outputs.push_back(result.data);
-    outputs.push_back(result.kind);
-    types.push_back("buffer");
-    types.push_back("i64");
-    results[name] = result;
+    const auto &a = yes.locals.at(name), &b = no.locals.at(name);
+    Value result;
+    if (a.known == KnownKind::Integer && b.known == KnownKind::Integer &&
+        !a.native_integer.empty() && !b.native_integer.empty() &&
+        a.native_integer_present.empty() && b.native_integer_present.empty()) {
+      result.native_integer = Fresh();
+      outputs.push_back(result.native_integer);
+      types.push_back("i64");
+    } else if (a.known == KnownKind::Boolean && b.known == KnownKind::Boolean &&
+               !a.native_predicate.empty() && !b.native_predicate.empty()) {
+      result.native_predicate = Fresh();
+      outputs.push_back(result.native_predicate);
+      types.push_back("i1");
+    } else {
+      result.data = Fresh();
+      result.kind = Fresh();
+      outputs.push_back(result.data);
+      outputs.push_back(result.kind);
+      types.push_back("buffer");
+      types.push_back("i64");
+    }
+    results.emplace(name, result);
   }
   const bool pair_output = PairOutput(state);
   const auto pair_begin = outputs.size();
@@ -524,12 +546,12 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
   {
     ScopedValue current(body_, &yes_body);
     ScopedValue boxes(integer_boxes_, integer_boxes_);
-    Yield(yes, names, types, changed);
+    Yield(yes, results, types, changed);
   }
   {
     ScopedValue current(body_, &no_body);
     ScopedValue boxes(integer_boxes_, integer_boxes_);
-    Yield(no, names, types, changed);
+    Yield(no, results, types, changed);
   }
   body_->Emit(IfRegion{condition, Bindings(outputs, types), std::move(yes_body),
                        std::move(no_body)});
@@ -543,13 +565,20 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
   state.bindings = yes.bindings;
   MergeNamespaces(state, std::move(merged), yes, no);
   for (auto &[name, result] : results) {
+    if (!result.native_integer.empty())
+      result = Integer(result.native_integer);
+    else if (!result.native_predicate.empty())
+      result = Boolean(result.native_predicate);
     result.known = MergeKind(yes.locals.at(name), no.locals.at(name));
     result.tuple_data =
         yes.locals.at(name).tuple_data || no.locals.at(name).tuple_data;
     for (const auto *branch : {&yes, &no}) {
-      const auto external = external_values_.find(branch->locals.at(name).data);
+      const auto &incoming = branch->locals.at(name);
+      const auto external = external_values_.find(
+          incoming.data.empty() ? incoming.native_integer : incoming.data);
       if (external != external_values_.end())
-        external_values_[result.data] = external->second;
+        external_values_[result.data.empty() ? result.native_integer
+                                             : result.data] = external->second;
     }
     state.locals[name] = result;
     if (state.module_frame)
@@ -557,17 +586,23 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
   }
 }
 
-void Lowering::Yield(State &state, const std::set<std::string> &names,
+void Lowering::Yield(State &state, const std::map<std::string, Value> &locals,
                      const std::vector<std::string> &types,
                      const std::set<size_t> &changed) {
   FlushOutput(state);
   std::vector<ValueId> values;
   std::vector<std::string> output_types;
   OutputValues(state, &values, &output_types);
-  for (const auto &name : names) {
+  for (const auto &[name, result] : locals) {
     const auto &value = state.locals.at(name);
-    values.push_back(Data(value));
-    values.push_back(value.kind);
+    if (!result.native_integer.empty())
+      values.push_back(value.native_integer);
+    else if (!result.native_predicate.empty())
+      values.push_back(value.native_predicate);
+    else {
+      values.push_back(Data(value));
+      values.push_back(value.kind);
+    }
   }
   if (PairOutput(state)) {
     values.push_back(state.pair_first);
@@ -577,6 +612,43 @@ void Lowering::Yield(State &state, const std::set<std::string> &names,
   std::vector<std::string> namespace_types;
   NamespaceValues(NamespaceSubset(state, changed), &values, &namespace_types);
   EmitYield(values, types);
+}
+
+std::set<size_t> Lowering::LoopMutations(const Node &node,
+                                         const State &state) const {
+  std::set<size_t> mutations;
+  const auto inspect_expression = [&](const Expr &expr) {
+    if (expr.kind != Expr::Kind::Call || expr.args.empty() ||
+        expr.args.front().kind != Expr::Kind::Name)
+      return;
+    if (const auto macro = macro_captures_.find(expr.args.front().text);
+        macro != macro_captures_.end())
+      mutations.insert(macro->second.effects.begin(),
+                       macro->second.effects.end());
+  };
+  VisitSyntax(
+      node.body,
+      [&](const Node &statement) {
+        // ResetLoopNamespaces visits the same constructors, even on an
+        // untaken path. Their presence belongs to the iteration.
+        if (Constructor(statement))
+          mutations.insert(NamespaceId(statement));
+        if (statement.kind != Node::Kind::Set ||
+            statement.text.find('.') == std::string::npos)
+          return;
+        if (const auto writes = namespace_field_writes_.find(&statement);
+            writes != namespace_field_writes_.end()) {
+          mutations.insert(writes->second.begin(), writes->second.end());
+        } else {
+          // Unresolved aliases keep the conservative header shape.
+          for (const auto &[id, object] : state.namespaces)
+            mutations.insert(id);
+        }
+      },
+      inspect_expression);
+  if (node.predicate)
+    VisitSyntax(*node.predicate, inspect_expression);
+  return mutations;
 }
 
 void Lowering::EmitLoop(const Node &node, State &state) {
@@ -699,7 +771,10 @@ void Lowering::EmitLoop(const Node &node, State &state) {
   State inner = state;
   inner.module_frame = false;
   inner.selector_output = false;
+  const auto mutations = LoopMutations(node, state);
   for (auto &[id, object] : inner.namespaces) {
+    if (!mutations.count(id))
+      continue;
     const auto &initial = state.namespaces.at(id);
     object.present = Fresh();
     // Constructors may run in any iteration; fields are conservatively typed
@@ -786,6 +861,12 @@ void Lowering::EmitLoop(const Node &node, State &state) {
     std::vector<std::string> yield_types;
     OutputValues(inner, &yields, &yield_types);
     changed = ChangedNamespaces(incoming, inner, inner);
+    for (const auto id : changed)
+      if (!namespace_headers.count(id)) {
+        Fail(node.offset,
+             "loop updated a namespace missing from its mutation analysis");
+        return;
+      }
     NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
     if (track_accepted) {
       yields.push_back(any_accepted);
@@ -869,13 +950,32 @@ bool Lowering::PairOutput(const State &state) const {
 }
 
 void Lowering::EmitNodes(const std::vector<Node> &nodes, State &state) {
-  for (const auto &node : nodes) {
+  const auto literal_output = [&](const Node &node) -> const std::string * {
+    if (node.kind == Node::Kind::Text)
+      return &node.text;
+    if (node.kind == Node::Kind::Output && TextOutput(state) &&
+        node.expression.kind == Expr::Kind::String)
+      return &node.expression.text;
+    return nullptr;
+  };
+  for (auto it = nodes.begin(); it != nodes.end();) {
     if (failed_)
       return;
+    if (const auto *literal = literal_output(*it)) {
+      std::string run = *literal;
+      for (++it; it != nodes.end(); ++it) {
+        const auto *next = literal_output(*it);
+        if (!next)
+          break;
+        run += *next;
+      }
+      if (!run.empty())
+        AppendOutput(state, Literal(run));
+      continue;
+    }
+    const auto &node = *it++;
     switch (node.kind) {
     case Node::Kind::Text:
-      if (!node.text.empty())
-        AppendOutput(state, Literal(node.text));
       break;
     case Node::Kind::Output:
       if (PairOutput(state) && node.expression.kind == Expr::Kind::List) {

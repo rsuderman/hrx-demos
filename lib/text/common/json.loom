@@ -14,8 +14,6 @@ func.decl import("json") @members_range(%source: buffer, %begin: i64, %length: i
 
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
-func.decl @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buffer)
-
 func.def @text_json.sorted_check(%valid: i1) {
   %condition = scalar.extui %valid : i1 to i32
   %diagnostic = buffer.constant utf8("invalid sorted JSON bounds") : buffer
@@ -23,28 +21,16 @@ func.def @text_json.sorted_check(%valid: i1) {
   func.return
 }
 
-func.def @text_json.key_less(%a: buffer, %b: buffer) -> (i1) {
-  %al = buffer.length %a
-  %bl = buffer.length %b
+func.def @text_json.key_less(%keys: buffer, %a: offset, %al: offset, %b: offset, %bl: offset) -> (i1) {
   %shorter = index.cmp ult, %al, %bl : offset
   %size = scf.select %shorter, %al, %bl : offset
-  %zero = index.constant 0 : offset
-  %compared = buffer.compare %a[%zero], %b[%zero], %size
+  %compared = buffer.compare %keys[%a], %keys[%b], %size
   %zero32 = scalar.constant 0 : i32
   %less = scalar.cmpi slt, %compared, %zero32 : i32
   %equal = scalar.cmpi eq, %compared, %zero32 : i32
   %prefix = scalar.andi %equal, %shorter : i1
   %result = scalar.ori %less, %prefix : i1
   func.return %result : i1
-}
-
-func.def @text_json.sort_key(%work: buffer, %records: buffer, %count: index, %i: index) -> (buffer) {
-  %zero = index.constant 0 : offset
-  %rows = buffer.view %records[%zero] : buffer -> view<[%count]x5xi64>
-  %begin = view.load %rows[%i, 0] : view<[%count]x5xi64> -> i64
-  %length = view.load %rows[%i, 1] : view<[%count]x5xi64> -> i64
-  %key = func.call @text.decode(%work, %begin, %length) : (buffer, i64, i64) -> (buffer)
-  func.return %key : buffer
 }
 
 // Reorder complete raw member spans. Child objects in work were already sorted,
@@ -68,23 +54,51 @@ func.def @text_json.sort_object(%work: buffer, %scratch: buffer, %start: offset,
   %close = scalar.constant 125 : i32
   %comma = scalar.constant 44 : i32
   %rows = buffer.view %records[%z] : buffer -> view<[%count]x5xi64>
+  // Disjoint key spans fit within the original object. Decoding cannot expand
+  // them, so size the arena from the keys alone even for large nested values.
+  %key_capacity64 = scf.for %i = [%zero to %count step %one](%total = %zero64 : i64) -> (i64) {
+    %length = view.load %rows[%i, 1] : view<[%count]x5xi64> -> i64
+    %next = scalar.addi %total, %length : i64
+    scf.yield %next : i64
+  }
+  %bounded_capacity = scalar.assume %key_capacity64 [range(%key_capacity64, 0, 2147483647)] : i64
+  %key_capacity = index.cast %bounded_capacity : i64 to offset
+  %keys = buffer.alloca<private> align(1) %key_capacity : buffer
+  %stride = index.constant 16 : offset
+  %table_bytes = index.scale %count, %stride : index, offset -> offset
+  %key_table = buffer.alloca<private> align(8) %table_bytes : buffer
+  %spans = buffer.view %key_table[%z] : buffer -> view<[%count]x2xi64>
+  %used = scf.for %i = [%zero to %count step %one](%end = %zero64 : i64) -> (i64) {
+    %begin = view.load %rows[%i, 0] : view<[%count]x5xi64> -> i64
+    %size = view.load %rows[%i, 1] : view<[%count]x5xi64> -> i64
+    %decoded = func.call @unescape(%work, %begin, %size, %keys, %end) : (buffer, i64, i64, buffer, i64) -> (i64)
+    view.store %end, %spans[%i, 0] : i64, view<[%count]x2xi64>
+    view.store %decoded, %spans[%i, 1] : i64, view<[%count]x2xi64>
+    %next = scalar.addi %end, %decoded : i64
+    scf.yield %next : i64
+  }
   buffer.store.i8 %open, %scratch[%z]
-  %empty = buffer.constant utf8("") : buffer
-  %finish, %last_key = scf.for %ordinal = [%zero to %count step %one](%written = %byte : offset, %last = %empty : buffer) -> (offset, buffer) {
+  %finish, %last_begin, %last_length = scf.for %ordinal = [%zero to %count step %one](%written = %byte : offset, %last_begin = %z : offset, %last_length = %z : offset) -> (offset, offset, offset) {
     %first = index.cmp eq, %ordinal, %zero : index
     %missing = scalar.constant -1 : i64
-    %best, %selected_key = scf.for %i = [%zero to %count step %one](%winner = %missing : i64, %winner_key = %empty : buffer) -> (i64, buffer) {
-      %key = func.call @text_json.sort_key(%work, %records, %count, %i) : (buffer, buffer, index, index) -> (buffer)
-      %after = func.call @text_json.key_less(%last, %key) : (buffer, buffer) -> (i1)
+    %best, %selected_begin, %selected_length = scf.for %i = [%zero to %count step %one](%winner = %missing : i64, %winner_begin = %z : offset, %winner_length = %z : offset) -> (i64, offset, offset) {
+      %begin64 = view.load %spans[%i, 0] : view<[%count]x2xi64> -> i64
+      %length64 = view.load %spans[%i, 1] : view<[%count]x2xi64> -> i64
+      %bounded_begin = scalar.assume %begin64 [range(%begin64, 0, 2147483647)] : i64
+      %bounded_length = scalar.assume %length64 [range(%length64, 0, 2147483647)] : i64
+      %key_begin = index.cast %bounded_begin : i64 to offset
+      %key_length = index.cast %bounded_length : i64 to offset
+      %after = func.call @text_json.key_less(%keys, %last_begin, %last_length, %key_begin, %key_length) : (buffer, offset, offset, offset, offset) -> (i1)
       %eligible = scalar.ori %first, %after : i1
       %unselected = scalar.cmpi slt, %winner, %zero64 : i64
-      %smaller = func.call @text_json.key_less(%key, %winner_key) : (buffer, buffer) -> (i1)
+      %smaller = func.call @text_json.key_less(%keys, %key_begin, %key_length, %winner_begin, %winner_length) : (buffer, offset, offset, offset, offset) -> (i1)
       %better = scalar.ori %unselected, %smaller : i1
       %choose = scalar.andi %eligible, %better : i1
       %i64 = index.cast %i : index to i64
       %next_id = scf.select %choose, %i64, %winner : i64
-      %next_key = scf.select %choose, %key, %winner_key : buffer
-      scf.yield %next_id, %next_key : i64, buffer
+      %next_begin = scf.select %choose, %key_begin, %winner_begin : offset
+      %next_length = scf.select %choose, %key_length, %winner_length : offset
+      scf.yield %next_id, %next_begin, %next_length : i64, offset, offset
     }
     // Unique object keys are the existing JSON serialization contract.
     %found = scalar.cmpi sge, %best, %zero64 : i64
@@ -132,7 +146,7 @@ func.def @text_json.sort_object(%work: buffer, %scratch: buffer, %start: offset,
     %all_fit = scalar.andi %source_fits, %copy_fits : i1
     func.call @text_json.sorted_check(%all_fit) : (i1)
     buffer.copy %work[%member_start], %scratch[%at], %member_bytes
-    scf.yield %next_written, %selected_key : offset, buffer
+    scf.yield %next_written, %selected_begin, %selected_length : offset, offset, offset
   }
   %close_fits = index.cmp ult, %finish, %length : offset
   func.call @text_json.sorted_check(%close_fits) : (i1)

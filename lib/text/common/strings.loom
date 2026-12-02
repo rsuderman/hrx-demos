@@ -172,7 +172,7 @@ func.def @text.validate_lookup_keys(%json: buffer, %members: buffer, %count_valu
   func.return
 }
 
-func.def inline @text.lookup_key_equal(%json: buffer, %begin: i64, %length: i64, %key: buffer) -> (i1) {
+func.def public inline @text.lookup_key_equal(%json: buffer, %begin: i64, %length: i64, %key: buffer) -> (i1) {
   %bounded_begin = scalar.assume %begin [range(%begin, 0, 9223372036854775807)] : i64
   %bounded_length = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
   %start = index.cast %bounded_begin : i64 to offset

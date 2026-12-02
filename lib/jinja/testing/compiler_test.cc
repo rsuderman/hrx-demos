@@ -616,13 +616,135 @@ TEST(JinjaCompilerTest, LiteralCollectionsUseCanonicalWireBytesInRodata) {
       generated.literals.begin(), generated.literals.end(),
       [&](const auto &literal) { return literal.bytes == expected; }));
   for (const char *helper :
-       {"@jinja.tojson(", "@jinja.join(", "@jinja.buf_append("})
+       {"@jinja.tojson(", "@jinja.join(", "@jinja.buf_append8("})
     EXPECT_EQ(generated.source.find(helper), std::string::npos);
   EXPECT_FALSE(CompileTemplate("{{ ([('x',)] + [])|length }}",
                                "literal-collection.jinja", &generated,
                                &diagnostic));
   EXPECT_NE(diagnostic.message.find("tuple-derived addition"),
             std::string::npos);
+}
+
+TEST(JinjaCompilerTest, TupleMembershipAndAdjacentOutputUseDirectHelpers) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate("a{{ 'b' }}c", "coalesced-output.jinja",
+                              &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_TRUE(
+      std::any_of(generated.literals.begin(), generated.literals.end(),
+                  [](const auto &literal) { return literal.bytes == "abc"; }));
+  EXPECT_NE(generated.source.find("func.call @jinja.buf_append("),
+            std::string::npos);
+  EXPECT_EQ(generated.source.find("func.call @jinja.buf_append8("),
+            std::string::npos);
+
+  ASSERT_TRUE(CompileTemplate("{{ value in ('left', 'right') }}",
+                              "tuple-membership.jinja", &generated,
+                              &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(generated.source.find("func.call @text.equal("), std::string::npos);
+  EXPECT_EQ(generated.source.find("func.call @jinja.contains("),
+            std::string::npos);
+}
+
+TEST_P(JinjaExecutionTest, ReadOnlyNativeNamespaceFieldRemainsUnboxed) {
+  constexpr std::string_view source =
+      "{% set state=namespace(value=seed-1) %}{% for i in range(count) %}"
+      "{% if state.value > 0 %}x{% endif %}{% endfor %}";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(source, "read-only-native-field.jinja",
+                              &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(generated.source.find("func.call @jinja.integer("),
+            std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string result;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"seed":3,"count":2})", &result)));
+  EXPECT_EQ(result, "xx");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"seed":0,"count":2})", &result)));
+  EXPECT_EQ(result, "");
+}
+
+TEST_P(JinjaExecutionTest, LoopTargetShadowKeepsNamespaceAliasWrites) {
+  Evaluator evaluator;
+  ASSERT_TRUE(
+      evaluator.Init("{% set outer=namespace(value=seed-1) %}"
+                     "{% set writable=namespace(value=0) %}"
+                     "{% for outer in range(count) %}{% set alias=writable %}"
+                     "{% set alias.value=alias.value+1 %}{% endfor %}"
+                     "{{ writable.value }}|{{ outer.value }}",
+                     GetParam(), 0));
+  std::string result;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"seed":3,"count":2})", &result)));
+  EXPECT_EQ(result, "2|2");
+}
+
+TEST_P(JinjaExecutionTest, BranchKeepsNativeIntegerAndPredicateValues) {
+  constexpr std::string_view source =
+      "{% if flag %}{% set count=left|length %}"
+      "{% set enabled=key in ('yes','again') %}"
+      "{% else %}{% set count=right|length %}"
+      "{% set enabled=key in ('on','again') %}{% endif %}"
+      "{% if enabled and count > 0 %}accepted{% endif %}";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "native-branch.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(generated.source.find("func.call @jinja.integer("),
+            std::string::npos);
+  EXPECT_NE(generated.source.find(", i64, i1) {"), std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string result;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"flag":true,"left":[1],"right":[],"key":"yes"})", &result)));
+  EXPECT_EQ(result, "accepted");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"flag":false,"left":[1],"right":[],"key":"on"})", &result)));
+  EXPECT_EQ(result, "");
+}
+
+TEST_P(JinjaExecutionTest, Utf8StripKeepsRawHelperBehavior) {
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate("{{ value.lstrip('é界') }}|{{ value.rstrip('é界') }}",
+                      "utf8-strip.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(generated.source.find("func.call @jinja.strip_utf8("),
+            std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string result;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"value":"é界🌍界é"})", &result)));
+  EXPECT_EQ(result, "🌍界é|é界🌍");
+
+  GeneratedTemplate raw;
+  raw.entrypoint = "raw_strip";
+  raw.helper_requirements = {"lib/text/common/strings.loom",
+                             "lib/text/common/json.loom",
+                             "lib/text/common/jinja.loom"};
+  raw.source = R"loom(
+func.decl @jinja.strip(%value: buffer, %kind: i64, %chars: buffer, %chars_kind: i64, %left: i1, %right: i1) -> (buffer, i64)
+func.def public @raw_strip(%value: buffer) -> (buffer) {
+  %string = scalar.constant 0 : i64
+  %none = scalar.constant 6 : i64
+  %empty = buffer.constant utf8("") : buffer
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %stripped, %kind = func.call @jinja.strip(%value, %string, %empty, %none, %false, %true) : (buffer, i64, buffer, i64, i1, i1) -> (buffer, i64)
+  func.return %stripped : buffer
+}
+)loom";
+  Evaluator raw_evaluator;
+  ASSERT_TRUE(raw_evaluator.InitProduct(raw, GetParam()));
+  const std::string malformed("a\xC2 ", 3);
+  ASSERT_TRUE(Ok(raw_evaluator.Evaluate(malformed, &result)));
+  EXPECT_EQ(result, malformed);
 }
 
 TEST_P(JinjaExecutionTest, DynamicCollectionsKeepExactLengthAndRecovery) {
@@ -727,7 +849,7 @@ TEST(JinjaCompilerTest, ProvenProducerTagsReachJsonConsumersDirectly) {
   for (const auto &item : std::vector<Case>{
            {"value.split(',')", "split", 3},
            {"value|trim", "trim", 0},
-           {"value.strip()", "strip", 0},
+           {"value.strip()", "strip_utf8", 0},
            {"value.replace('a','b')", "replace", 0},
            {"value|replace('a','b')", "replace", 0},
            {"value|list", "list", 3},

@@ -475,9 +475,11 @@ private:
   void EmitIf(const Node &node, const std::vector<Node> &otherwise,
               ValueId condition, State &state);
 
-  void Yield(State &state, const std::set<std::string> &names,
+  void Yield(State &state, const std::map<std::string, Value> &locals,
              const std::vector<std::string> &types,
              const std::set<size_t> &changed);
+
+  std::set<size_t> LoopMutations(const Node &node, const State &state) const;
 
   void EmitLoop(const Node &node, State &state);
 
@@ -513,6 +515,7 @@ private:
   std::map<const Node *, size_t> namespace_ids_;
   std::vector<const Node *> namespace_nodes_;
   std::map<size_t, std::set<std::string>> namespace_fields_;
+  std::map<const Node *, std::set<size_t>> namespace_field_writes_;
   std::map<std::string, const Node *> macros_;
   std::map<std::string, std::set<std::string>> macro_calls_;
   MacroRootObservations macro_observations_;

@@ -487,7 +487,8 @@ Value Lowering::Expression(const Expr &expr, State &state) {
     const bool membership = expr.text == "in" || expr.text == "not in";
     const auto &right_expr = expr.args[1];
     if (membership && decision_facts_.empty() &&
-        right_expr.kind == Kind::List && right_expr.args.size() <= 8 &&
+        (right_expr.kind == Kind::List || right_expr.kind == Kind::Tuple) &&
+        right_expr.args.size() <= 8 &&
         std::all_of(right_expr.args.begin(), right_expr.args.end(),
                     [](const Expr &item) {
                       return item.kind == Kind::String &&
@@ -1403,7 +1404,10 @@ Value Lowering::Function(const Expr &expr, State &state) {
                                               KnownKind::None}
                                       : args[0];
       auto result =
-          Pair("jinja.strip",
+          // Only the parser-owned renderer has a validated source and JSON
+          // input boundary. Recipes may bind arbitrary byte buffers.
+          Pair(product_ == LoweringProduct::Renderer ? "jinja.strip_utf8"
+                                                     : "jinja.strip",
                {Data(subject), subject.kind, Data(chars), chars.kind,
                 Bool(method.text != "rstrip"), Bool(method.text != "lstrip")},
                {"buffer", "i64", "buffer", "i64", "i1", "i1"});
