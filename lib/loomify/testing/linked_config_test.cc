@@ -1117,6 +1117,21 @@ TEST_P(LinkedConfigTest,
                 tag, t.normalized_extents[0], t.normalized_extents[1],
                 &t.byte_size));
           }
+      if (mistral) {
+        // Prove the actual global embedding/output routes, not only layer tags.
+        for (auto &binding : descriptor.globals)
+          if (binding.tensor.rank == 2) {
+            auto &tensor = binding.tensor;
+            tensor.storage_type = tag;
+            ASSERT_TRUE(hrx::model::EncodedTensorByteSize(
+                tag, tensor.normalized_extents[0], tensor.normalized_extents[1],
+                &tensor.byte_size));
+          }
+        // Direct resolved descriptors have a separate native index boundary
+        // from the logical reader's metadata ceiling.
+        if (tag == 13)
+          descriptor.rope.original_context = uint64_t(INT64_MAX);
+      }
       ConfigurationFacts facts;
       std::string error;
       ASSERT_TRUE(DeriveConfiguration(descriptor, "nondefault", {17, 513},

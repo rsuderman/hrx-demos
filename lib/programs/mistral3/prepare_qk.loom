@@ -8,8 +8,10 @@ template.decl @llm.attention.rope_neox_yarn_value(%h: index, %half: index, %rota
 template.decl @mistral3.temperature(%position: i32, %original: index, %scale: f32) -> (f32)
 
 template.def<@mistral3.temperature> device @mistral3_temperature(%position: i32, %original: index, %scale: f32) -> (f32) {
-  // All admitted positions are nonnegative and below262144. Integer division
-  // is exactly the donor's float-position division/floor for original16384.
+  // Positions below262144 are exact F32 integers. For a positive integer
+  // original, quotient rounding cannot cross a nonintegral bucket boundary;
+  // originals above2^24 exceed every admitted position. Keep the exact floor
+  // bucket without introducing a floating division or changing Q-only scaling.
   %p = index.cast %position : i32 to index
   %bucket = index.div %p, %original : index
   %one_index = index.constant 1 : index

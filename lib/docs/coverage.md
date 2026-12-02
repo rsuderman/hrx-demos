@@ -53,8 +53,13 @@ clone analysis supply declaration context without authored consumer copies.
 
 The proof paths preserve biased H64/H128 plain Qwen2, H128 QK-normalized
 plain/YaRN Qwen3, and adjacent-pair H128 YaRN with Q-only temperature for Mistral3.
-Mistral geometry is operation-bound; its qualified temperature domain retains
-factor16, original-context16384, beta32/1 and scale0.1. VL aliases remain text-only,
+Mistral geometry and adjacent-YaRN/temperature admission follow consumed operation
+bounds. Resolved finite F32 facts, positive signed-index original context and
+configured phase/temperature envelopes replace exact checkpoint parameter pins;
+H128/full rotary and Q-only temperature remain. Maintained SOURCE/BC preparation
+fixtures separately cover nonpower original context, zero scale and a large
+original producing unit temperature. These bounded witnesses do not establish
+uniform numerical accuracy over every admitted extreme. VL aliases remain text-only,
 preserving M-RoPE sections, interleaving and deepstack guards. Configuration and
 linked SOURCE/bytecode tests cover non-default shapes, mixed encodings, alias
 roots, corrupt extents and transactional failures. Device and real-checkpoint

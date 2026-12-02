@@ -19,12 +19,32 @@ def load(name, path):
     return module
 
 
-helper, yarn_helper, output, capacity = sys.argv[1:]
+helper, yarn_helper, output, capacity = sys.argv[1:5]
+profile = sys.argv[5] if len(sys.argv) == 6 else "baseline"
 h = load("routed_fixture_helpers", helper)
 y = load("yarn_oracle", yarn_helper)
 c = int(capacity)
 assert c in (1, 17, 512)
-p = next(p for p in y.PROFILES if p.name == "ministral")
+profiles = {
+    "baseline": (next(p for p in y.PROFILES if p.name == "ministral"), 0.1),
+    "general": (
+        y.Profile(
+            "general", 128, 128, 500000, 8, 8193, 262144, fast=16, slow=2, complete=1.25
+        ),
+        0.25,
+    ),
+    "zero": (
+        y.Profile(
+            "zero", 128, 128, 10000, 0.5, 31, 262144, fast=8, slow=2, complete=1.125
+        ),
+        0.0,
+    ),
+    "large": (
+        y.Profile("large", 128, 128, 1e30, 2, 1 << 32, 262144, complete=1.125),
+        0.5,
+    ),
+}
+p, scale = profiles[profile]
 facts = y.facts(p)
 out = h.Emit()
 out.add(
@@ -53,9 +73,20 @@ out.add(f"""  %source = global.load @mistral.input : buffer
     vector.store %v,%dst[%i] : vector<16xi8>,view<{len(raw)}xi8>
   }}""")
 out.end()
-positions = (0, 16383, 16384, 32767, 32768, 262143) if c == 1 else (16383, 32767)
+if p.original < p.context:
+    positions = (
+        (0, p.original - 1, p.original, 2 * p.original - 1, 2 * p.original, 262143)
+        if c == 1
+        else (p.original - 1, 2 * p.original - 1)
+    )
+    if profile != "baseline":
+        positions += (p.original + 1,)
+else:
+    positions = (0, p.context - 1)
 cases = [(position, 1) for position in positions]
-cases += [(16384, n) for n in sorted(set((-1, 0, c // 2, c, c + 1)))]
+cases += [
+    (min(p.original, p.context // 2), n) for n in sorted(set((-1, 0, c // 2, c, c + 1)))
+]
 cases += [(-1, 1), (262144, 1)]
 records = []
 cases = list(dict.fromkeys(cases))
@@ -73,7 +104,7 @@ for position, count in cases:
             kvalues += [0.0] * width
             continue
         absolute = position + row
-        temperature = h.F(1 + float(h.F(0.1)) * math.log(absolute // 16384 + 1))
+        temperature = h.F(1 + float(h.F(scale)) * math.log(absolute // p.original + 1))
         for values in head_values:
             # Reuse only the independent host equations, with an explicitly
             # adjacent layout. Production never participates in this reference.
@@ -96,7 +127,7 @@ for position, count in cases:
                     + 2**-23 * max(1, abs(own * temperature))
                 )
                 max_bound = max(max_bound, rotary_bound, query_bound)
-    name = f"ministral_c{c}_a{count if count >= 0 else 'negative'}_p{position if position >= 0 else 'negative'}"
+    name = f"{p.name}_c{c}_a{count if count >= 0 else 'negative'}_p{position if position >= 0 else 'negative'}"
     args = ["input", "epoch", "query", "key"]
     out.func(name + ".init", args)
     out.add("  func.call @mistral.load_input(%input) : (buffer)")
@@ -107,7 +138,7 @@ for position, count in cases:
     declarations = (
         "  %C = index.constant "
         + str(c)
-        + " : index\n  %heads = index.constant 2 : index\n  %capacity = index.constant 262144 : index\n  %origin = index.constant 64 : offset\n  %original = index.constant 16384 : index\n  %yes = index.constant 1 : index\n  %no = index.constant 0 : index\n  %scale = scalar.constant 0.10000000149011612 : f32\n"
+        + f" : index\n  %heads = index.constant 2 : index\n  %capacity = index.constant 262144 : index\n  %origin = index.constant 64 : offset\n  %original = index.constant {p.original} : index\n  %yes = index.constant 1 : index\n  %no = index.constant 0 : index\n  %scale = scalar.constant {float(h.F(scale))!r} : f32\n"
     )
     for key, value in facts.items():
         declarations += f"  %{key} = scalar.constant {float(value)!r} : f32\n"
@@ -163,6 +194,10 @@ for position, count in cases:
                 )
     records.append(
         dict(
+            profile=profile,
+            original=p.original,
+            temperature_scale=scale,
+            resolved=facts,
             capacity=c,
             count=count,
             position=position,
@@ -170,7 +205,7 @@ for position, count in cases:
             fixed_propagated_bound=max_bound,
         )
     )
-if c == 1:
+if c == 1 and profile == "baseline":
     out.add("kernel.decl @mistral3.fixture.temperature() launch(%output:buffer)")
     out.command(
         "temperature.actual",

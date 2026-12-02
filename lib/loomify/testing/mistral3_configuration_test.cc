@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <cmath>
+#include <limits>
 namespace hrx::loomify_gguf {
 namespace {
 model::GgufCatalog Catalog(uint64_t layers = 26, uint64_t hidden = 3072,
@@ -128,15 +130,15 @@ TEST(Mistral3, RejectsMissingDuplicateAndEveryLateMatrixShapeRangeTagFailure) {
       EXPECT_EQ(f.source, "preserved");
     }
 }
-TEST(Mistral3,
-     RejectsOtherRotaryTemperatureGeometryAndUnexpectedGraphFeatures) {
+TEST(Mistral3, RejectsInvalidRotaryTemperatureAndUnexpectedGraphFeatures) {
   for (const char *key :
        {"rope.scaling.factor", "rope.scaling.yarn_beta_fast",
         "rope.scaling.yarn_beta_slow", "attention.temperature_scale"}) {
     auto c = Catalog();
     for (auto &f : c.metadata)
       if (f.key == std::string("mistral3.") + key)
-        f.scalar = double(2);
+        f.scalar =
+            std::string(key) == "attention.temperature_scale" ? -1.0 : 0.0;
     model::ModelDescriptor m;
     ConfigurationFacts f;
     std::string error;
@@ -187,6 +189,148 @@ TEST(Mistral3, NonDefaultGeometryUsesTheSameLogicalAndNumericalPath) {
   }
 }
 
+TEST(Mistral3, AdmitsResolvedYarnAndTemperatureOperationDomains) {
+  struct Profile {
+    double base, factor, fast, slow, amplitude, scale;
+    uint64_t original;
+  };
+  for (const auto profile : {Profile{500000, 8, 16, 2, 1.25, .25, 8193},
+                             Profile{10000, .5, 8, 2, 1.125, 0, 31},
+                             Profile{1e30, 2, 32, 1, 1.125, .5, 1ULL << 30}}) {
+    auto catalog = Catalog(4, 2048, 8192, 16, 8, 8192);
+    for (auto &field : catalog.metadata) {
+      const auto &key = field.key;
+      if (key == "mistral3.rope.freq_base")
+        field.scalar = profile.base;
+      if (key == "mistral3.rope.scaling.factor")
+        field.scalar = profile.factor;
+      if (key == "mistral3.rope.scaling.original_context_length")
+        field.scalar = profile.original;
+      if (key == "mistral3.rope.scaling.yarn_beta_fast")
+        field.scalar = profile.fast;
+      if (key == "mistral3.rope.scaling.yarn_beta_slow")
+        field.scalar = profile.slow;
+      if (key == "mistral3.rope.scaling.yarn_log_multiplier")
+        field.scalar = 0.0;
+      if (key == "mistral3.attention.temperature_scale")
+        field.scalar = profile.scale;
+    }
+    catalog.metadata.push_back(
+        {"mistral3.rope.scaling.yarn_attn_factor", 6, profile.amplitude});
+    model::ModelDescriptor model;
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &model, &error)) << error;
+    EXPECT_DOUBLE_EQ(model.rope.scaling_factor, profile.factor);
+    EXPECT_FLOAT_EQ(model.rope.yarn_amplitude, float(profile.amplitude));
+    EXPECT_EQ(model.rope.original_context, profile.original);
+    EXPECT_GE(model.rope.yarn_low, 0);
+    EXPECT_LE(model.rope.yarn_low, model.rope.yarn_high);
+    EXPECT_LE(model.rope.yarn_high, 127);
+    ASSERT_TRUE(
+        DeriveConfiguration(model, "generalized", {17, 513}, &facts, &error))
+        << error;
+    EXPECT_NE(
+        facts.source.find("@loomify.model.temperature_original_context = " +
+                          std::to_string(profile.original) + " : index"),
+        std::string::npos);
+  }
+}
+TEST(Mistral3, RejectsInvalidResolvedTemperatureFactsTransactionally) {
+  model::ModelDescriptor baseline;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(Catalog(4, 2048, 8192, 16, 8, 8192),
+                                         &baseline, &error))
+      << error;
+  for (int mutation = 0; mutation < 24; ++mutation) {
+    SCOPED_TRACE(mutation);
+    auto model = baseline;
+    auto &rope = model.rope;
+    const auto inf = std::numeric_limits<double>::infinity();
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    switch (mutation) {
+    case 0:
+      rope.scaling_factor = 0;
+      break;
+    case 1:
+      rope.scaling_factor = std::numeric_limits<float>::denorm_min();
+      break;
+    case 2:
+      rope.scaling_factor = 1e-35;
+      break;
+    case 3:
+      rope.scaling_factor = inf;
+      break;
+    case 4:
+      rope.yarn_amplitude = 0;
+      break;
+    case 5:
+      rope.yarn_amplitude = nan;
+      break;
+    case 6:
+      rope.yarn_low = -1;
+      break;
+    case 7:
+      rope.yarn_high = 128;
+      break;
+    case 8:
+      rope.yarn_low = rope.yarn_high + 1;
+      break;
+    case 9:
+      rope.yarn_low = nan;
+      break;
+    case 10:
+      model.attention_temperature_scale = -1;
+      break;
+    case 11:
+      model.attention_temperature_scale = nan;
+      break;
+    case 12:
+      model.attention_temperature_scale = inf;
+      break;
+    case 13:
+      model.attention_temperature_scale = 1e300;
+      break;
+    case 14:
+      model.attention_temperature_scale = 1e-300;
+      break;
+    case 15:
+      model.attention_temperature_scale = std::numeric_limits<float>::max();
+      rope.original_context = 1;
+      break;
+    case 16:
+      rope.original_context = 0;
+      break;
+    case 17:
+      rope.original_context = uint64_t(INT64_MAX) + 1;
+      break;
+    case 18:
+      rope.yarn_beta_fast = 0;
+      break;
+    case 19:
+      rope.yarn_beta_slow = 0;
+      break;
+    case 20:
+      rope.yarn_beta_fast = nan;
+      break;
+    case 21:
+      rope.yarn_beta_slow = rope.yarn_beta_fast + 1;
+      break;
+    case 22:
+      rope.base = 1;
+      break;
+    case 23:
+      rope.base = std::nextafter(1.0, 2.0);
+      break;
+    }
+    ConfigurationFacts facts;
+    facts.source = "preserved";
+    EXPECT_FALSE(
+        DeriveConfiguration(model, "invalid", {17, 262144}, &facts, &error));
+    EXPECT_EQ(facts.source, "preserved");
+    EXPECT_FALSE(error.empty());
+  }
+}
 TEST(Mistral3, ExactAssetWhenSupplied) {
   auto path = std::getenv("LOOMIFY_MISTRAL3_GGUF");
   if (!path)

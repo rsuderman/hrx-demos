@@ -215,14 +215,35 @@ bool EmitArchitecture(const model::ModelDescriptor &m, const std::string &asset,
        m.rope.yarn_low < 0 || m.rope.yarn_low > m.rope.yarn_high ||
        m.rope.yarn_high > H - 1))
     return Fail(error, "unsupported resolved YaRN facts");
-  // Retain the qualified log/temperature domain; geometry is operation-bound.
-  if (temperature &&
-      (!yarn || m.rope.scaling_factor != 16 ||
-       m.rope.original_context != 16384 || m.rope.yarn_beta_fast != 32 ||
-       m.rope.yarn_beta_slow != 1 || m.rope.yarn_amplitude != 1 ||
-       !std::isfinite(m.attention_temperature_scale) ||
-       float(m.attention_temperature_scale) != 0.1f))
-    return Fail(error, "unsupported attention temperature policy");
+  if (temperature) {
+    const auto scale = m.attention_temperature_scale;
+    if (!yarn || float(m.rope.base) <= 1 || !m.rope.original_context ||
+        m.rope.original_context > uint64_t(INT64_MAX) ||
+        !PositiveF32(m.rope.yarn_beta_fast) ||
+        !PositiveF32(m.rope.yarn_beta_slow) ||
+        m.rope.yarn_beta_fast < m.rope.yarn_beta_slow ||
+        !std::isfinite(scale) || scale < 0 ||
+        (scale != 0 && !PositiveF32(scale)))
+      return Fail(error,
+                  "unsupported resolved adjacent YaRN temperature inputs");
+    // A clamped ramp blends 1 and 1/factor. This sufficient F32 envelope
+    // bounds its frequency and phase independently of the input activations.
+    const float inverse = 1.0f / float(m.rope.scaling_factor);
+    const float frequency_bound = 1.0f + inverse;
+    const volatile float phase_bound =
+        float(s.context_capacity) * frequency_bound;
+    if (!std::isfinite(inverse) || !std::isfinite(frequency_bound) ||
+        !std::isfinite(phase_bound))
+      return Fail(error, "adjacent YaRN frequency/phase exceeds F32 bounds");
+    const auto bucket = (s.context_capacity - 1) / m.rope.original_context;
+    const float argument = float(bucket + 1);
+    const float logarithm = std::log(argument);
+    const volatile float term = float(scale) * logarithm;
+    const float bound = 1.0f + term;
+    if (!std::isfinite(logarithm) || !std::isfinite(term) ||
+        !std::isfinite(bound))
+      return Fail(error, "attention temperature exceeds F32 bounds");
+  }
   if (spec->vision != model::TextVision::kNone &&
       !ValidateTextOnlyVisionFacts(
           m, spec->vision == model::TextVision::kInterleavedSections, error))

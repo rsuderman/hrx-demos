@@ -4,8 +4,17 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provide
 
 package(default_visibility = ["//visibility:public"])
 
+_CASES = [
+    ("c1", 1, "baseline"),
+    ("c17", 17, "baseline"),
+    ("c512", 512, "baseline"),
+    ("general_c1", 1, "general"),
+    ("zero_c17", 17, "zero"),
+    ("large_c1", 1, "large"),
+]
+
 [genrule(
-    name = "prepare_c" + str(c) + "_fixtures",
+    name = "prepare_" + name + "_fixtures",
     testonly = True,
     srcs = [
         "fixtures.py",
@@ -13,30 +22,22 @@ package(default_visibility = ["//visibility:public"])
         "//lib/kernels/attention/testing/yarn:fixtures.py",
     ],
     outs = [
-        "prepare_c" + str(c) + "_checks.loom",
-        "prepare_c" + str(c) + "_checks.json",
+        "prepare_" + name + "_checks.loom",
+        "prepare_" + name + "_checks.json",
     ],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/kernels/attention/testing/yarn:fixtures.py) $(location prepare_c" + str(c) + "_checks.loom) " + str(c) + " && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location prepare_c" + str(c) + "_checks.loom)",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(location //lib/programs/ffn/testing/routed:fixtures.py) $(location //lib/kernels/attention/testing/yarn:fixtures.py) $(location prepare_" + name + "_checks.loom) " + str(c) + " " + profile + " && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location prepare_" + name + "_checks.loom)",
     tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
-) for c in [
-    1,
-    17,
-    512,
-]]
+) for name, c, profile in _CASES]
 
 [loom_provider_checks(
-    name = "prepare_c" + str(c),
-    checks = ["prepare_c" + str(c) + "_checks.loom"],
+    name = "prepare_" + name,
+    checks = ["prepare_" + name + "_checks.loom"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "prepare_c" + str(c) + "_provider",
+    provider_name = "prepare_" + name + "_provider",
     provider_srcs = [
         "programs.loom",
         "//lib/programs/mistral3:prepare_qk.loom",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
-) for c in [
-    1,
-    17,
-    512,
-]]
+) for name, c, profile in _CASES]
