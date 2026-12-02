@@ -1826,3 +1826,39 @@ narrow-KV fallback control. The actual cached model uses Q4_1 down weights;
 bounded layer checks distinguish staged-half attention/down from unchanged
 canonical-Q8 gated-base arithmetic. Inputs are independently encoded
 synthetic fixtures, not checkpoint payloads or whole-model throughput claims.
+
+### Common nongated H64/H128 attention descriptor
+
+`kernels/attention/descriptor.loom` exports a small phase0 contract independently
+of prefill/decode algorithm selection. `descriptor_position` reads exactly two
+signed i32 words (count, absolute base) at the supplied byte origin. It accepts
+rows 1 through prefill, rejects nonpositive/oversized counts and negative bases,
+and admits only rows whose absolute position is inside the logical context.
+Callers must guard every query/cache/map read with validity and publish zero for
+inactive output rows. Trailing packet words and legacy Llama phase1 remain owned
+by their existing adapters. Pass the original phase0 packet: a separate count-only
+`{n,0,0}` snapshot contains no absolute position and cannot substitute for it.
+
+`descriptor_geometry` covers dense F32 query/output rows, H64/H128, positive
+QH/KH up to 128 with divisible GQA, rows 1..512, logical context 1..262144 and
+physical pool 0 or a 64-row multiple up to 4194304. Cache rows contain F16 K/V with
+an even byte stride at least KH*H*2 and at most 2^31. Independent qo/oo/ko/vo/mo
+origins (4-byte control/map/Q/O and 2-byte K/V alignment), admitted buffer
+extents/nonaliasing, map64 contents and unchanged F32
+score scale remain caller facts. `descriptor_cache_plane_bytes` returns
+physical_rows*stride without forcing adjacent planes or a layer layout.
+
+This first common domain explicitly requires window=0, has_gate=false and has_sink=false;
+unsupported feature policies are rejected. `descriptor_no_gate` is an exact F32
+identity with no gate handle/read/arithmetic. These structural facts grant no
+WMMA route, short-prefix precision equivalence, split-state layout or launch
+suppression. A3 owns its private partial state and grid-only dynamic partition
+count, and must qualify actual Llama/Qwen2 decode adapters separately.
+
+The maintained SOURCE/BC `//lib/kernels/attention/testing:descriptor_text_test`
+and `descriptor_bc_test` targets check exact two-word extents, invalid/clipped
+packets, geometry/stride rejection, plane sizes and bitwise no-gate identity.
+Their actual nongated scalar-core consumers use H64/Q14/K2 and H128/Q24/K8,
+dense/paged caches, independent origins, padded strides, invalid output zeroing
+and an independent two-key oracle. These checks establish the common contract;
+they do not establish any new production model route or performance gain.

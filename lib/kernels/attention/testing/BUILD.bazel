@@ -33,3 +33,42 @@ package(default_visibility = ["//visibility:public"])
     "text",
     "bc",
 ]]
+
+# Minimal common phase0 descriptor and real nongated H64/H128 scalar consumers.
+genrule(
+    name = "descriptor_fixtures",
+    testonly = True,
+    srcs = [
+        "descriptor_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["descriptor_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location descriptor_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "descriptor_provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/attention:core.loom",
+        "//lib/kernels/attention:kv_position.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "descriptor_" + form + "_test",
+    srcs = [
+        ":descriptor_fixtures",
+        ":descriptor_provider_" + form,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]

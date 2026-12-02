@@ -1,0 +1,111 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Nongated phase0 attention descriptor. This is not algorithm/precision selection.
+// F32 Q/O are dense [rows,QH,H] at independent qo/oo byte origins; F16 K/V
+// have even kv_stride and independent ko/vo origins. The caller admits all
+// extents/aliases and preserves its F32 scale. Map64 uses qwen38_kv_position
+// at independent mo; pool0 is dense, otherwise pool is the physical row count.
+// No span-table or legacy phase1 packet interpretation is provided here.
+// Gate/sink/window support is explicitly rejected by this first common domain.
+// The caller retains short-prefix precision and scratch/state/zeroing policy.
+
+// Reads ONLY {signed count,signed absolute_base} at origin. Trailing packet
+// words remain owner-specific. Invalid positions must not authorize Q/K/V/map
+// reads; callers still write zero to every admitted inactive output row.
+func.def public inline @llm.attention.descriptor_position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index) {
+  %zero32 = scalar.constant 0 : i32
+  %descriptor = buffer.view %epoch[%origin] : buffer -> view<2xi32>
+  %n32 = view.load %descriptor[0] : view<2xi32> -> i32
+  %base32 = view.load %descriptor[1] : view<2xi32> -> i32
+  %positive = scalar.cmpi sgt, %n32, %zero32 : i32
+  %nonnegative = scalar.cmpi sge, %base32, %zero32 : i32
+  %n = index.cast %n32 : i32 to index
+  %base = index.cast %base32 : i32 to index
+  %fits_rows = index.cmp ule, %n, %rows : index
+  %inside = index.cmp ult, %row, %n : index
+  %position = index.add %base, %row : index
+  %fits_context = index.cmp ult, %position, %capacity : index
+  %a = scalar.andi %positive, %nonnegative : i1
+  %b = scalar.andi %fits_rows, %inside : i1
+  %c = scalar.andi %a, %b : i1
+  %valid = scalar.andi %c, %fits_context : i1
+  func.return %valid, %position : i1, index
+}
+
+func.def public pure inline @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %kv_stride: offset, %window: index, %has_gate: i1, %has_sink: i1) -> (i1) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %h64 = index.constant 64 : index
+  %h128 = index.constant 128 : index
+  %max_rows = index.constant 512 : index
+  %max_capacity = index.constant 262144 : index
+  %max_pool = index.constant 4194304 : index
+  %rows_positive = index.cmp uge, %rows, %one : index
+  %rows_bounded = index.cmp ule, %rows, %max_rows : index
+  %qh_positive = index.cmp uge, %qh, %one : index
+  %qh_bounded = index.cmp ule, %qh, %h128 : index
+  %kh_positive = index.cmp uge, %kh, %one : index
+  %kh_bounded = index.cmp ule, %kh, %h128 : index
+  %grouped = scf.if %kh_positive -> (i1) {
+    %remainder = index.rem %qh, %kh : index
+    %divisible = index.cmp eq, %remainder, %zero : index
+    scf.yield %divisible : i1
+  } else {
+    %no = scalar.constant false : i1
+    scf.yield %no : i1
+  }
+  %small = index.cmp eq, %h, %h64 : index
+  %large = index.cmp eq, %h, %h128 : index
+  %width_ok = scalar.ori %small, %large : i1
+  %capacity_positive = index.cmp uge, %capacity, %one : index
+  %capacity_bounded = index.cmp ule, %capacity, %max_capacity : index
+  %pool_bounded = index.cmp ule, %pool, %max_pool : index
+  %pool_remainder = index.rem %pool, %h64 : index
+  %pool_aligned = index.cmp eq, %pool_remainder, %zero : index
+  %stride = index.cast %kv_stride : offset to index
+  %two = index.constant 2 : index
+  %max_stride = index.constant 2147483648 : index
+  %width = index.mul %kh, %h : index
+  %required = index.mul %width, %two : index
+  %stride_enough = index.cmp uge, %stride, %required : index
+  %stride_bounded = index.cmp ule, %stride, %max_stride : index
+  %stride_remainder = index.rem %stride, %two : index
+  %stride_aligned = index.cmp eq, %stride_remainder, %zero : index
+  %window_ok = index.cmp eq, %window, %zero : index
+  %yes = scalar.constant true : i1
+  %no_gate = scalar.xori %has_gate, %yes : i1
+  %no_sink = scalar.xori %has_sink, %yes : i1
+  %ok0 = scalar.andi %rows_positive, %rows_bounded : i1
+  %ok1 = scalar.andi %ok0, %qh_positive : i1
+  %ok2 = scalar.andi %ok1, %qh_bounded : i1
+  %ok3 = scalar.andi %ok2, %kh_positive : i1
+  %ok4 = scalar.andi %ok3, %kh_bounded : i1
+  %ok5 = scalar.andi %ok4, %grouped : i1
+  %ok6 = scalar.andi %ok5, %width_ok : i1
+  %ok7 = scalar.andi %ok6, %capacity_positive : i1
+  %ok8 = scalar.andi %ok7, %capacity_bounded : i1
+  %ok9 = scalar.andi %ok8, %pool_bounded : i1
+  %ok10 = scalar.andi %ok9, %pool_aligned : i1
+  %ok11 = scalar.andi %ok10, %stride_enough : i1
+  %ok12 = scalar.andi %ok11, %stride_bounded : i1
+  %ok13 = scalar.andi %ok12, %stride_aligned : i1
+  %ok14 = scalar.andi %ok13, %window_ok : i1
+  %ok15 = scalar.andi %ok14, %no_gate : i1
+  %ok16 = scalar.andi %ok15, %no_sink : i1
+  func.return %ok16 : i1
+}
+
+// Call only after admitted geometry/extents; ko and vo remain independent.
+func.def public pure inline @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %pool: index, %kv_stride: offset) -> (offset) {
+  %zero = index.constant 0 : index
+  %paged = index.cmp ne, %pool, %zero : index
+  %physical_rows = scf.select %paged, %pool, %capacity : index
+  %bytes = index.scale %physical_rows, %kv_stride : index, offset -> offset
+  func.return %bytes : offset
+}
+
+// Pass-through epilogue: no gate handle, read, multiply or sigmoid is implied.
+// This does not replace the caller's inactive-row zero ownership.
+func.def public pure inline @llm.attention.descriptor_no_gate(%value: f32) -> (f32) {
+  func.return %value : f32
+}

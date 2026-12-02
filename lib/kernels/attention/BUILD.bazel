@@ -29,3 +29,8 @@ loom_library(
     srcs = ["core.loom"],
     deps = [":kv_position"],
 )
+
+loom_library(
+    name = "descriptor",
+    srcs = ["descriptor.loom"],
+)
