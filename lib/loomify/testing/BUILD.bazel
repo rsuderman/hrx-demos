@@ -658,6 +658,7 @@ iree_cc_library(
         "//lib/loomify:architecture_selection",
         "//lib/loomify:configuration",
         "//lib/loomify:native_linking",
+        "//lib/loomify:prefill_audit",
         "//lib/loomify:gguf_numerical_builder",
         "//tools/model:model_descriptor",
         "@hrx_system//loom/binding/c:loomc",

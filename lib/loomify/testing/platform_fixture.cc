@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/testing/platform_fixture.h"
+#include "lib/loomify/prefill_audit.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/platforms.h"
@@ -78,6 +79,15 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m) {
       LinkNumericalProducts(c, w, root, source, *arch, *platform, &raw, &error))
       << error;
   Owner<loomc_module_t, loomc_module_release> module(raw, loomc_module_release);
+  PrefillAuditReport audit;
+  ASSERT_TRUE(AuditPrefill(raw, {}, {}, &audit, &error)) << error;
+  EXPECT_FALSE(audit.roots.empty());
+  EXPECT_GT(audit.visits, 0u);
+  // Existing correct fallback routes may intentionally fail opt-in strict
+  // policy. Materialization proves report production, not a universal strict
+  // PASS.
+  const auto audit_json = PrefillAuditJson(audit);
+  EXPECT_LT(audit_json.size(), 24576u);
   loomc_source_t *text = nullptr;
   ASSERT_TRUE(Ok(loomc_module_serialize_text_to_source(
       raw, nullptr, loomc_allocator_system(), &text)));
@@ -90,6 +100,10 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m) {
   EXPECT_EQ(ir.find("kernel.template"), std::string::npos);
   if (const char *out = std::getenv("LOOMIFY_PLATFORM_MATERIALIZATION_DIR")) {
     std::filesystem::create_directories(out);
+    std::ofstream report(std::filesystem::path(out) /
+                         (m.family + ".prefill-audit.json"));
+    report << audit_json << "\n";
+    ASSERT_TRUE(report.good());
     std::ofstream file(std::filesystem::path(out) / (m.family + ".loom"));
     file << ir;
     ASSERT_TRUE(file.good());

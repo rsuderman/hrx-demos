@@ -1,3 +1,4 @@
+#include "lib/loomify/prefill_audit.h"
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "iree/base/tooling/flags.h"
@@ -54,12 +55,17 @@ IREE_FLAG_NAMED(int64_t, context_capacity, "context-capacity", 512,
 IREE_FLAG_NAMED(int64_t, prefill_capacity, "prefill-capacity", 128,
                 "Baked prefill chunk size (1..512).");
 
+IREE_FLAG_NAMED(
+    bool, strict_prefill_audit, "strict-prefill-audit", false,
+    "Reject potential classified large-prefill fallbacks or incomplete audit; numerical export only.");
+
 namespace {
 namespace fs = std::filesystem;
 using namespace hrx::loomify_gguf;
 template <typename T, void (*Release)(T *)>
 using Owner = std::unique_ptr<T, decltype(Release)>;
 std::string outcome = "internal_error", diagnostic, effective_template = "null";
+std::string prefill_audit = "null";
 bool resources_unavailable = false, internal_error = false;
 std::string Json(std::string_view text) {
   std::ostringstream out;
@@ -275,6 +281,9 @@ int Run(int argc, char **argv) {
         FLAG_chat_template})
     if (path && !*path)
       return Error("explicit paths/template names must not be empty");
+  if (FLAG_strict_prefill_audit &&
+      (!module || package || inspect || FLAG_check_control))
+    return Error("--strict-prefill-audit requires numerical-only --output");
   if (FLAG_check_control) {
     if (!tokenizer || module || package || inspect)
       return Error("--check-control requires tokenizer and no output options");
@@ -388,6 +397,22 @@ int Run(int argc, char **argv) {
                                     &resources_unavailable, &internal_error))
       return Error(error);
     outcome = "internal_error";
+    PrefillAuditReport audit;
+    if (!AuditPrefill(numerical->module(), {}, {}, &audit, &error))
+      return Error(error);
+    prefill_audit = PrefillAuditJson(audit);
+    std::fprintf(
+        stderr,
+        "prefill audit (static potential routes): %s; %zu findings, %zu exemptions, %zu unresolved; classified classes only\n",
+        audit.verdict().c_str(), audit.finding_count, audit.exemption_count,
+        audit.unresolved_count);
+    if (FLAG_strict_prefill_audit && audit.verdict() != "pass") {
+      outcome = audit.finding_count ? "prefill_fallback_detected"
+                                    : "prefill_audit_incomplete";
+      return Error(
+          "strict prefill audit: " + audit.verdict() +
+          "; see prefill_audit report (static policy, not numerical invalidity)");
+    }
     if (!numerical->WriteModule(FLAG_output, options.format, &error))
       return Error(error);
   }
@@ -421,7 +446,8 @@ int main(int argc, char **argv) {
       "{\"version\":1,\"outcome\":" + Json(outcome) +
       ",\"diagnostic\":" + Json(diagnostic) +
       ",\"diagnostic_truncated\":" + (diagnostic_truncated ? "true" : "false") +
-      ",\"effective_template\":" + effective_template + "}\n";
+      ",\"effective_template\":" + effective_template +
+      ",\"prefill_audit\":" + prefill_audit + "}\n";
   bool ok = WriteText(file, contents);
   if (ok) {
     fs::rename(file, target, ec);

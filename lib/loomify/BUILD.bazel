@@ -1072,3 +1072,23 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+iree_cc_library(
+    name = "prefill_audit",
+    srcs = ["prefill_audit.cc"],
+    hdrs = ["prefill_audit.h"],
+    cxxopts = _CXXOPTS,
+    visibility = ["//visibility:public"],
+    deps = ["@hrx_system//loom/binding/c:loomc"],
+)
+
+cc_test(
+    name = "prefill_audit_test",
+    srcs = ["prefill_audit_test.cc"],
+    copts = ["-std=c++17"],
+    deps = [
+        ":prefill_audit",
+        "@hrx_system//loom/binding/c:loomc",
+        "@googletest//:gtest_main",
+    ],
+)

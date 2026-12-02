@@ -59,6 +59,85 @@ class CheckTest(unittest.TestCase):
             self.root,
         )
 
+    def audit(self, verdict="pass"):
+        return dict(
+            version=1,
+            policy="classified_fallback_v1",
+            threshold=17,
+            evidence="static_potential_routes",
+            coverage="classified_classes_only",
+            verdict=verdict,
+            visits=1,
+            unclassified_launches=0,
+            finding_count=int(verdict == "fallback_detected"),
+            exemption_count=0,
+            unresolved_count=int(verdict == "incomplete"),
+            root_count=0,
+            findings=[],
+            exemptions=[],
+            unresolved=[],
+            roots=[],
+            records_truncated=verdict != "pass",
+        )
+
+    def native_audit(self, verdict="pass", outcome="compiled"):
+        payload = dict(
+            version=1,
+            outcome=outcome,
+            diagnostic="static policy",
+            prefill_audit=self.audit(verdict),
+        )
+        self.converter.write_text(
+            "#!"
+            + sys.executable
+            + "\nimport json,sys\nfrom pathlib import Path\nflags=dict(a[2:].split('=',1) for a in sys.argv[1:] if '=' in a)\nPath(flags['check-result']).write_text("
+            + repr(json.dumps(payload))
+            + ")\nraise SystemExit("
+            + str(int(outcome != "compiled"))
+            + ")\n"
+        )
+
+    def test_strict_option_is_architecture_only_and_fingerprinted(self):
+        self.native_audit()
+        before = self.check("architecture")
+        self.options["strict_prefill_audit"] = True
+        after = self.check("architecture")
+        self.assertIn("--strict-prefill-audit", after["argv"])
+        self.assertNotIn("--strict-prefill-audit", self.check("control")["argv"])
+        self.assertNotEqual(before["options_sha256"], after["options_sha256"])
+        self.assertEqual(after["prefill_audit"]["verdict"], "pass")
+
+    def test_strict_fallback_and_incomplete_are_distinct_nonpass(self):
+        self.options["strict_prefill_audit"] = True
+        for verdict, outcome, state in (
+            ("fallback_detected", "prefill_fallback_detected", "fail"),
+            ("incomplete", "prefill_audit_incomplete", "untested"),
+        ):
+            self.native_audit(verdict, outcome)
+            value = self.check("architecture")
+            self.assertEqual(value["state"], state)
+            self.assertEqual(value["reason_code"], outcome)
+            self.assertEqual(value["prefill_audit"]["verdict"], verdict)
+
+    def test_default_report_does_not_enforce_fallback_policy(self):
+        self.native_audit("fallback_detected")
+        self.assertEqual(self.check("architecture")["state"], "pass")
+
+    def test_strict_missing_mismatched_or_untyped_report_is_protocol_failure(self):
+        self.options["strict_prefill_audit"] = True
+        with self.assertRaisesRegex(RuntimeError, "Missing"):
+            self.check("architecture")
+        self.native_audit("fallback_detected")
+        with self.assertRaisesRegex(RuntimeError, "mismatch"):
+            self.check("architecture")
+        report = self.audit()
+        report["finding_count"] = "unknown"
+        with self.assertRaisesRegex(RuntimeError, "counts"):
+            m.validate_audit(report)
+        self.options["strict_prefill_audit"] = "false"
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            self.check("architecture")
+
     def test_independent_stages_and_missing_tokenizer(self):
         self.selection["tokenizer"] = None
         self.assertEqual(self.check("architecture")["state"], "pass")

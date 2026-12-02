@@ -31,6 +31,30 @@ The converter never copies checkpoint bytes. It preserves the input tokenizer
 and may publish a derived standard Hugging Face JSON file for compatibility repairs. It refuses an existing output
 directory and publishes `model.json` only after provider serialization succeeds.
 
+Numerical-only `--output` exports also run a CPU audit of materialized prefill
+routes. The default prints a summary and leaves admission unchanged;
+`--check-result=NEW_JSON` retains the structured `prefill_audit` report alongside
+the version1 compilation result. Add `--strict-prefill-audit` to reject classified
+packed/scalar fallback launches with static rows at least17, or an incomplete
+audit, before creating the numerical output. Strict mode is unsupported for
+package, inspection and control-only modes and rejects those combinations.
+
+The report covers maintained classified kernel ABIs, nested/transitive calls,
+and constant branch conditions. It distinguishes root capacity, launch geometry
+and runtime active rows; device-loaded activity and dynamic branch execution
+remain unknown. A potential route is not an observed runtime dispatch or a
+numerical error. Proven output widths below64 or not divisible by64 are reported
+as `narrow_unaligned_width` exemptions; unknown dimensions stay incomplete.
+Rows below17 are outside this policy, without a performance claim. Correct,
+currently unavoidable fallbacks can intentionally fail strict mode. Threshold17
+is a policy boundary, not a universal measured crossover. Unknown custom root
+capacity remains uninspected; the ordinary embedding/execute ABI can establish
+logical capacity without inferring it from padded projection geometry.
+`build_tools/model-check.py` accepts the same strict flag (or boolean selections
+option `strict_prefill_audit`) for its architecture stage; control checks remain
+independent. Its result preserves the audit and distinguishes fallback failure
+from audit incompleteness.
+
 For a split checkpoint, supply the complete ordered set explicitly. Keep every
 input alias suffixed `.gguf`, even when it resolves to an extensionless cache blob:
 

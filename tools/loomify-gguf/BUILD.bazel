@@ -18,6 +18,7 @@ cc_binary(
         "//lib/loomify:chat_policy",
         "//lib/loomify:gguf_model_builder",
         "//lib/loomify:native_linking",
+        "//lib/loomify:prefill_audit",
         "//lib/text/serve:template_analysis",
         "//tools/model:gguf_catalog",
         "//tools/model:text_metadata",

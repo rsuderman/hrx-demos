@@ -101,9 +101,78 @@ def result(state, reason, diagnostic="", **extra):
     return value
 
 
+def validate_options(options):
+    if (
+        not isinstance(options, dict)
+        or type(options.get("strict_prefill_audit", False)) is not bool
+    ):
+        raise ValueError("strict_prefill_audit must be a boolean option")
+    return options
+
+
+def validate_audit(audit):
+    if (
+        not isinstance(audit, dict)
+        or audit.get("version") != 1
+        or audit.get("policy") != "classified_fallback_v1"
+        or audit.get("evidence") != "static_potential_routes"
+        or audit.get("coverage") != "classified_classes_only"
+        or audit.get("threshold") != 17
+        or type(audit.get("records_truncated")) is not bool
+    ):
+        raise RuntimeError("Invalid native prefill audit report")
+    for key in (
+        "finding_count",
+        "exemption_count",
+        "unresolved_count",
+        "root_count",
+        "visits",
+        "unclassified_launches",
+    ):
+        if type(audit.get(key)) is not int or audit[key] < 0:
+            raise RuntimeError("Invalid native prefill audit counts")
+    for key, count in (
+        ("findings", "finding_count"),
+        ("exemptions", "exemption_count"),
+        ("unresolved", "unresolved_count"),
+        ("roots", "root_count"),
+    ):
+        if (
+            not isinstance(audit.get(key), list)
+            or len(audit[key]) > audit[count]
+            or (len(audit[key]) != audit[count] and not audit["records_truncated"])
+        ):
+            raise RuntimeError("Invalid native prefill audit coverage")
+        for row in audit[key]:
+            if not isinstance(row, dict):
+                raise RuntimeError("Invalid native prefill audit row")
+            for dimension in (
+                ("root_capacity",)
+                if key == "roots"
+                else ("root_capacity", "launch_rows", "runtime_active_rows", "K", "N")
+            ):
+                if dimension not in row or (
+                    row[dimension] is not None and type(row[dimension]) is not int
+                ):
+                    raise RuntimeError("Invalid native prefill audit dimension")
+    verdict = (
+        "fallback_detected"
+        if audit["finding_count"]
+        else "incomplete" if audit["unresolved_count"] else "pass"
+    )
+    if audit.get("verdict") != verdict:
+        raise RuntimeError("Invalid native prefill audit verdict")
+    if len(json.dumps(audit, ensure_ascii=True).encode()) > 24576:
+        raise RuntimeError("Native prefill audit report exceeds budget")
+    return audit
+
+
 def check_stage(
     selection, stage, converter, options, stop, scratch_parent, environment=None
 ):
+    validate_options(options)
+    if stage not in ("architecture", "control"):
+        raise ValueError("Unsupported check stage")
     weights = selection.get("weights", [])
     tokenizer = selection.get("tokenizer")
     if not weights or selection.get("input_error"):
@@ -169,6 +238,8 @@ def check_stage(
                 "--context-capacity=" + str(options["context_capacity"]),
                 "--prefill-capacity=" + str(options["prefill_capacity"]),
             ]
+            if options.get("strict_prefill_audit", False):
+                command += ["--strict-prefill-audit"]
         else:
             command += ["--check-control", "--tokenizer=" + tokenizer["path"]]
             if selection.get("template"):
@@ -195,7 +266,10 @@ def check_stage(
             return result("untested", "tooling_unavailable", str(exc))
         extras = dict(
             argv=command,
-            options=options,
+            options=dict(options),
+            options_sha256=hashlib.sha256(
+                json.dumps(options, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
             started_at=started,
             duration_seconds=time.monotonic() - start,
             exit_code=code,
@@ -217,6 +291,8 @@ def check_stage(
                 raise RuntimeError("Invalid native check report")
             mapping = {
                 "compiled": ("pass", "compiled"),
+                "prefill_fallback_detected": ("fail", "prefill_fallback_detected"),
+                "prefill_audit_incomplete": ("untested", "prefill_audit_incomplete"),
                 "compilation_failed": ("fail", "compilation_failed"),
                 "input_unavailable": ("untested", "missing_input"),
                 "tooling_unavailable": ("untested", "tooling_unavailable"),
@@ -226,7 +302,32 @@ def check_stage(
                     "Native checker internal/protocol failure: "
                     + native["diagnostic"][:400]
                 )
+            audit = native.get("prefill_audit")
+            if audit is not None:
+                validate_audit(audit)
+            if outcome.startswith("prefill_") or (
+                stage == "architecture"
+                and options.get("strict_prefill_audit", False)
+                and outcome == "compiled"
+            ):
+                if (
+                    audit is None
+                    or stage != "architecture"
+                    or not options.get("strict_prefill_audit", False)
+                ):
+                    raise RuntimeError(
+                        "Missing or unexpected native strict prefill audit"
+                    )
+                expected = {
+                    "compiled": "pass",
+                    "prefill_fallback_detected": "fallback_detected",
+                    "prefill_audit_incomplete": "incomplete",
+                }
+                if audit["verdict"] != expected[outcome]:
+                    raise RuntimeError("Native prefill audit outcome mismatch")
             value = result(*mapping[outcome], native["diagnostic"] or log)
+            if audit is not None:
+                value["prefill_audit"] = audit
             value["effective_template"] = native.get("effective_template")
             value["diagnostic_truncated"] |= bool(native.get("diagnostic_truncated"))
         try:
@@ -251,12 +352,16 @@ def main():
     parser.add_argument("--selections", type=Path, required=True)
     parser.add_argument("--converter", type=Path, required=True)
     parser.add_argument("--jsonl", action="store_true", required=True)
+    parser.add_argument("--strict-prefill-audit", action="store_true")
     args = parser.parse_args()
     if args.selections.stat().st_size > 16 * 1024 * 1024:
         parser.error("Selections too large")
     data = json.loads(args.selections.read_text())
     if data.get("version") != 1 or len(data["selections"]) > 10000:
         parser.error("Invalid selections")
+    validate_options(data["options"])
+    if args.strict_prefill_audit:
+        data["options"]["strict_prefill_audit"] = True
     seq, failed = 0, False
 
     def emit(kind, **fields):
