@@ -232,6 +232,7 @@ cc_test(
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,
+    shard_count = 4,
     deps = [
         ":qwen3_fixture",
         ":package_buffer_vm",

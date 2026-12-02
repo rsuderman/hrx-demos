@@ -372,3 +372,92 @@ genrule(
     "text",
     "bc",
 ]]
+
+# First donor-derived six-head common-body checkpoint; no production route yet.
+genrule(
+    name = "h128_gqa6_first_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa6_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa6-first $@",
+)
+
+[loom_merge(
+    name = "h128_gqa6_provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation" + ("_text" if form == "text" else ""),
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "h128_gqa6_first",
+    checks = [":h128_gqa6_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+# Non-half Q exercises every private residual plane at the ordinary 1e-5 bound.
+genrule(
+    name = "h128_gqa6_residual_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa6_residual_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa6-residual $@",
+)
+
+loom_checks(
+    name = "h128_gqa6_residual",
+    checks = [":h128_gqa6_residual_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+# Complete ordinary selection/native-exclusion/WMMA/fallback evaluator boundary.
+genrule(
+    name = "h128_gqa6_region_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa6_region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa6-region $@",
+)
+
+loom_checks(
+    name = "h128_gqa6_region",
+    checks = [":h128_gqa6_region_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+# Public operation modules match the established benchmark alias boundary.
+[loom_merge(
+    name = "h128_gqa6_region_module_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa6_region_fixtures",
+        ":h128_gqa6_provider_" + form,
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]

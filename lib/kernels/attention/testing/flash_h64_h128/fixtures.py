@@ -520,7 +520,7 @@ def emit(
     Path(destination).write_text("".join(out.lines))
 
 
-def emit_routes(helper, destination, full_chunk=False):
+def emit_routes(helper, destination, full_chunk=False, ordinary_full=False):
     """Capture actual GPU-selected complementary extents, outside any score."""
     out = helper.Emit()
     out.add(
@@ -530,7 +530,7 @@ def emit_routes(helper, destination, full_chunk=False):
         out.add(
             "func.decl readonly @llm.attention.flash_prefill_full_chunk_counts(%C:index,%KH:index,%capacity:index,%required_base:index,%co:offset,%control:buffer) -> (index,index)"
         )
-    out.add("""
+    marker = """
 kernel.def @flash.fixture.mark_route(%groups:index) {
   %one=index.constant 1:index
   kernel.launch.config workgroups(%one,%groups,%one) workgroup_size(%one,%one,%one):index
@@ -547,7 +547,13 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
   }
   kernel.return
 }
-""")
+"""
+    if ordinary_full:
+        marker = marker.replace(
+            "%one=scalar.constant 1:i32",
+            "%extent=kernel.workgroup.count<y>:index\n    %one=index.cast %extent:index to i32",
+        )
+    out.add(marker)
     args = ["control", "markers"]
     cases = [
         (32, 32, 256),
@@ -581,14 +587,30 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             (128, -1, 256),
             (128, 128, -1),
         ]
+    if ordinary_full:
+        cases = [
+            (128, 128, 0),
+            (128, 128, 128),
+            (128, 128, 256),
+            (128, 128, 384),
+            (128, 127, 256),
+            (128, 65, 256),
+            (128, 17, 256),
+            (128, 0, 0),
+            (128, -1, 0),
+            (128, 129, 256),
+            (128, 128, -1),
+            (128, 128, 500),
+            (128, 1, 511),
+        ]
     cases = [
         (rows, count, base, origin)
         for rows, count, base in cases
-        for origin in ([0, 16] if full_chunk else [0])
+        for origin in ([0, 12, 16] if ordinary_full else [0, 16] if full_chunk else [0])
     ]
     for rows, count, base, origin in cases:
         name = f"route_c{rows}_n{count}_b{base}".replace("-", "m")
-        if full_chunk:
+        if full_chunk or ordinary_full:
             name += f"_co{origin}"
         active = (
             min(count, CAPACITY - base)
@@ -600,6 +622,8 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             if full_chunk
             else active >= 17 and base >= 256
         )
+        if ordinary_full:
+            selected = count == rows and 0 <= base and base + rows <= CAPACITY
         control_words = 3 if origin == 0 else 9
         out.func(name + ".init", args)
         out.view("control", control_words, "i32")
@@ -611,17 +635,22 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
         out.end()
         out.func(name + ".expected", args)
         out.view("markers", 2, "i32")
-        for i, v in enumerate([int(not selected), int(selected)]):
+        expected_extents = (
+            [0 if selected else rows, 2 if selected else 0]
+            if ordinary_full
+            else [int(not selected), int(selected)]
+        )
+        for i, v in enumerate(expected_extents):
             out.put("markers", i, v, 2, "i32")
         out.end()
         body = "\n".join(
             f" %{k}=index.constant {v}:{typ}"
             for k, v, typ in [
                 ("C", rows, "index"),
-                ("KH", 8, "index"),
+                ("KH", 2 if ordinary_full else 8, "index"),
                 ("capacity", CAPACITY, "index"),
-                ("minimum_active", 17, "index"),
-                ("minimum_position", 256, "index"),
+                ("minimum_active", rows if ordinary_full else 17, "index"),
+                ("minimum_position", 0 if ordinary_full else 256, "index"),
                 ("co", origin, "offset"),
                 ("zero", 0, "index"),
                 ("one", 1, "index"),
@@ -654,6 +683,7 @@ if __name__ == "__main__":
             load(files["fixtures.py"], "helpers"),
             sys.argv[-1],
             full_chunk="--full-chunk-routes" in sys.argv,
+            ordinary_full="--ordinary-full-chunk-routes" in sys.argv,
         )
         raise SystemExit(0)
     emit(

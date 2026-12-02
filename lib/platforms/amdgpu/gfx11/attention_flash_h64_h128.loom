@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Donor: loom-fun Llama-3.2-3B c6defa4c/gen/flash2.loom g_attention_flash2.
-// Shared16Qx32K/GQA3 schedule, existing epoch/page ABI. The precise mode
+// Shared16Qx32K schedule, existing epoch/page ABI. The precise mode
 // reconstructs F32 operands; a second pass preserves normalized-half PV.
 // Component availability is not production-family or numerical-domain admission.
 target.decl @llm.platform.attention.flash_prefill.wave32
@@ -300,16 +300,18 @@ template.def<@llm.platform.attention.flash_h128_pass> device @llm_flash_h128_pas
   template.return %final_m, %final_l, %final_a : f32, f32, vector<8x8xf32>
 }
 
-template.decl @llm.platform.attention.flash_h128_gqa3_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index)
+template.decl @llm.platform.attention.flash_h128_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index)
 
-template.def<@llm.platform.attention.flash_h128_gqa3_body> device @llm_flash_h128_gqa3_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index) {
+template.def<@llm.platform.attention.flash_h128_grouped_body> device @llm_flash_h128_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index) {
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
   %KH = index.assume %KH0 [range(%KH0, 1, 42)] : index
   %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
   %z = index.constant 0 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index
-  %three = index.constant 3 : index
+  %group = index.assume %group0 [range(%group0, 3, 6)] : index
+  %wave_size = index.constant 32 : index
+  %threads = index.mul %group, %wave_size : index
   %eight = index.constant 8 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -326,9 +328,9 @@ template.def<@llm.platform.attention.flash_h128_gqa3_body> device @llm_flash_h12
   %false = scalar.constant false : i1
   %true = scalar.constant true : i1
   %wi0 = kernel.workitem.id<x> : index
-  %wi = index.assume %wi0 [range(%wi0, 0, 95)] : index
+  %wi = index.assume %wi0 [range(%wi0, 0, 191), lt(%wi0, %threads)] : index
   %wave0 = kernel.subgroup.id : index
-  %wave = index.assume %wave0 [range(%wave0, 0, 2)] : index
+  %wave = index.assume %wave0 [range(%wave0, 0, 5), lt(%wave0, %group)] : index
   %lane = kernel.subgroup.lane.id : index
   %col = index.rem %lane, %c16 : index
   %half = index.div %lane, %c16 : index
@@ -337,9 +339,9 @@ template.def<@llm.platform.attention.flash_h128_gqa3_body> device @llm_flash_h12
   %tile = kernel.workgroup.id<x> : index
   %kv0 = kernel.workgroup.id<y> : index
   %kv = index.assume %kv0 [lt(%kv0, %KH)] : index
-  %QH = index.mul %KH, %three : index
+  %QH = index.mul %KH, %group : index
   %qwidth = index.mul %QH, %c128 : index
-  %head = index.madd %kv, %three, %wave : index
+  %head = index.madd %kv, %group, %wave : index
   %head_col = index.mul %head, %c128 : index
   %first = index.mul %tile, %c16 : index
   %row0 = index.add %first, %col : index
@@ -366,8 +368,8 @@ template.def<@llm.platform.attention.flash_h128_gqa3_body> device @llm_flash_h12
     %last_position = index.add %base, %tile_last : index
     %kb = index.constant 8704 : offset
     %vb = index.constant 10240 : offset
-    %lb = index.constant 18432 : offset
     %low_plane = index.constant 6144 : offset
+    %lb = index.scale %group, %low_plane : index, offset -> offset
     %ktile = buffer.alloca<workgroup> align(16) %kb : buffer
     %vtile = buffer.alloca<workgroup> align(16) %vb : buffer
     %qlow_tile = scf.if %precise -> (buffer) {
@@ -527,7 +529,8 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 } launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %precise = scalar.constant false : i1
   %prefix_limit = index.constant 0 : index
-  template.apply<@llm.platform.attention.flash_h128_gqa3_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index)
+  %group = index.constant 3 : index
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
   kernel.return
 }
 
@@ -542,7 +545,8 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 } launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %precise = scalar.constant false : i1
   %prefix_limit = index.constant 0 : index
-  template.apply<@llm.platform.attention.flash_h128_gqa3_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index)
+  %group = index.constant 3 : index
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
   kernel.return
 }
 
@@ -556,6 +560,25 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C: index, %KH: index, %prefix_limit: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %precise = scalar.constant true : i1
-  template.apply<@llm.platform.attention.flash_h128_gqa3_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index)
+  %group = index.constant 3 : index
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
+  kernel.return
+}
+
+// Six-head sharing follows Qwen2.5 a78f4fd5 g_attention_flash2.
+// Prepared ordinary F32 evaluation requires literal prefix_limit0.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %threads = index.constant 192 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %prefix_limit: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 21)] : index
+  %precise = scalar.constant true : i1
+  %group = index.constant 6 : index
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
   kernel.return
 }

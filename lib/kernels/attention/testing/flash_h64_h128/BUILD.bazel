@@ -194,3 +194,22 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# Actual returned ordinary native/bulk extents at the production co12 and peers.
+genrule(
+    name = "ordinary_full_chunk_route_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["ordinary_full_chunk_route_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --routes --ordinary-full-chunk-routes $@",
+)
+
+loom_checks(
+    name = "ordinary_full_chunk_routes",
+    checks = [":ordinary_full_chunk_route_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)

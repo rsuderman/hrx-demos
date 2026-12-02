@@ -49,6 +49,7 @@ loom_merge(
         "attention_flash_h64_h128.loom",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
+        "//lib/programs/decoder:attention_prefill.loom",
     ],
     output_format = form,
 ) for form in [

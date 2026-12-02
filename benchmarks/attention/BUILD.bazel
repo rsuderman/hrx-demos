@@ -250,3 +250,13 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Ordinary G6 complete evaluator, including selection preparation and fallback.
+[alias(
+    name = "h128_gqa6_ordinary_c128_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:h128_gqa6_region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

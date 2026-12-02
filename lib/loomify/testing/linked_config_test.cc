@@ -420,7 +420,8 @@ protected:
     s << "command.return\n}\n";
     return s.str();
   }
-  std::string H128Root(int rows, int qh, int kh, int capacity = 4096) {
+  std::string H128Root(int rows, int qh, int kh, int capacity = 4096,
+                       int pool = 8192) {
     std::ostringstream s;
     s << "template.decl @llm.decoder.attend_h128(%R:index,%Q:index,%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
       << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {\n"
@@ -428,8 +429,8 @@ protected:
       << "%Q = index.constant " << qh << " : index\n"
       << "%K = index.constant " << kh << " : index\n"
       << "%layer = index.constant 1 : index\n%layers = index.constant 2 : index\n"
-      << "%C = index.constant " << capacity
-      << " : index\n%P = index.constant 8192 : index\n"
+      << "%C = index.constant " << capacity << " : index\n%P = index.constant "
+      << pool << " : index\n"
       << "%scale = scalar.constant 0.088388346135616302 : f32\n"
       << "%cb = index.constant 1284 : offset\n%co = index.constant 12 : offset\n%mo = index.constant 2048 : offset\n"
       << "template.apply<@llm.decoder.attend_h128>(%R,%Q,%K,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
@@ -440,9 +441,13 @@ protected:
     std::vector<std::string> products{
         Fragment("lib/architectures/qwen3", "implementation"),
         Product("lib/platforms/amdgpu/gfx11/targets.loombc")};
-    if (selected)
+    if (selected) {
+      // Canonical platform composition provides the common descriptor once.
+      products.push_back(Product(
+          "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"));
       products.push_back(Fragment("lib/platforms/amdgpu/gfx11",
                                   "attention_h128_implementation"));
+    }
     return products;
   }
   std::string AttentionRoot(int rows, bool spans) {
@@ -832,9 +837,22 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         ASSERT_NE(module, nullptr);
         const auto text = Text(module.get());
         const bool gqa2 = selected && heads.first == 2 * heads.second;
-        EXPECT_NE(text.find(gqa2 ? (rows > 1 ? paired : wave) : generic),
+        // The canonical decode product owns non-GQA2 singleton fallback.
+        const bool native_singleton = selected && rows == 1 && !gqa2;
+        const std::string native =
+            "kernel.launch @llm.platform.attention.native_partition_h128[";
+        const std::string native_combine =
+            "kernel.launch @llm.platform.attention.combine_decode_state[";
+        EXPECT_NE(
+            text.find(native_singleton
+                          ? native
+                          : (gqa2 ? (rows > 1 ? paired : wave) : generic)),
+            std::string::npos);
+        EXPECT_EQ(text.find(gqa2 || native_singleton ? generic : wave),
                   std::string::npos);
-        EXPECT_EQ(text.find(gqa2 ? generic : wave), std::string::npos);
+        EXPECT_EQ(text.find(native) != std::string::npos, native_singleton);
+        EXPECT_EQ(text.find(native_combine) != std::string::npos,
+                  native_singleton);
         EXPECT_EQ(text.find(paired) != std::string::npos, gqa2 && rows > 1);
         if (gqa2 && rows > 1)
           EXPECT_EQ(text.find(wave), std::string::npos);
@@ -859,8 +877,48 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
              (pos = text.find("kernel.launch @", pos)) != std::string::npos;
              ++pos)
           ++count;
-        EXPECT_EQ(count, context_split ? 3u : 1u);
+        EXPECT_EQ(count, context_split ? 3u : (native_singleton ? 2u : 1u));
       }
+}
+TEST_P(LinkedConfigTest,
+       OrdinaryGqa6PrefillUsesProductionProductsAndBoundedGeometry) {
+  struct Case {
+    int rows, qh, kh, capacity, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{128, 12, 2, 512, 512, true},
+                       {127, 12, 2, 512, 512, false},
+                       {1, 12, 2, 512, 512, false},
+                       {128, 24, 4, 512, 512, false},
+                       {128, 12, 2, 1024, 1024, false},
+                       {128, 12, 2, 512, 0, false},
+                       {128, 12, 2, 512, 8192, false},
+                       {128, 16, 8, 512, 512, false}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.kh) + "/" + std::to_string(c.capacity) + "/" +
+                 std::to_string(c.pool));
+    auto module = Link(H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool),
+                       H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk[") !=
+            std::string::npos,
+        c.bulk);
+    if (c.bulk)
+      EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+                std::string::npos);
+  }
+  auto raw = Link(H128Root(128, 12, 2, 512, 512), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  const auto text = Text(raw.get());
+  EXPECT_EQ(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+            std::string::npos);
 }
 TEST_P(LinkedConfigTest, H128SplitCapacityGateUsesBoundedAdaptiveScratch) {
   for (const int capacity :

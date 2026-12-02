@@ -10,6 +10,7 @@ exports_files([
     "attention_workspace.loom",
     "attention.loom",
     "attention_gqa2.loom",
+    "attention_prefill.loom",
     "attention_split.loom",
     "sink_attention.loom",
 ])

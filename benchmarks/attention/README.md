@@ -235,3 +235,39 @@ lower-edge uncertainty and every historical loss; this inventory implies neither
 a universally optimal crossover nor an every-count timing gate. Actual generated
 model route/state/reset/trueBC checks and source-bound performance qualification
 remain separate requirements before production adoption.
+
+## Ordinary H128/GQA6 prefill
+
+`h128_gqa6_ordinary_c128_{text,bc}` exposes the maintained ordinary-decoder
+complete evaluator. Its baseline uses native attention; `selected` includes
+count preparation, complementary native/WMMA commands and required inactive
+output zeros. Q/K preparation, KV publication and projections stay outside both
+prepared-evaluator arms. This is an isolated region, not model throughput.
+
+The fixed geometry is C128, Q12/K2/H128 and logical/physical cache512, with real
+page mapping and nonzero descriptor/cache/map origins. Full valid chunks use the
+ordinary F32 policy at both fresh and continuation positions. Partial, invalid
+and clipped descriptors retain native evaluation. Other geometries and singleton
+selection keep their existing owners; backend availability does not qualify them.
+
+Build `//benchmarks/attention:h128_gqa6_ordinary_c128_text` and use the resulting
+`lib/kernels/decoder/testing/h128_gqa6_region_module_text.loom` with the native
+benchmark tool. The three benchmark stems are `op_t128_g6_long`,
+`op_t128_g6_fresh` and `op_t128_g6_n65`. Each provides
+`bench_<stem>_{baseline,baseline_control,selected}`: compare baseline/control for
+A/A and baseline/selected for A/B. Hold the established GPU lease through the
+complete comparison and shutdown, and enable scenario correctness.
+
+Hot diagnostics use one binding set. A 64-set streaming policy has these
+conservative actually touched footprints; allocated bindings additionally include
+untouched cache planes, guards and padding.
+
+| Point | Active rows/base | Touched bytes/set | Touched MiB across 64 sets |
+| --- | --- | --- | --- |
+| Long | 128/256 | 1,966,080 | 120 |
+| Fresh | 128/0 | 1,703,936 | 104 |
+| Native fallback | 65/256 | 1,514,496 | 92.4375 |
+
+Use native dispatch-complete timing, matched warmup/batching and interleaved
+windows. Retain A/A variation and every point's verdict separately. The existing
+Llama-specific cost waiver does not apply to these ordinary-decoder measurements.
