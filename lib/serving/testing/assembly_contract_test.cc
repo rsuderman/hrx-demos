@@ -148,13 +148,8 @@ protected:
     products_.clear();
     for (const auto &product : generated_.helper_requirements)
       products_.push_back((root_ / product).string());
-    // Host contract fixture only: these publication IDs stand in for the
-    // already derived numerical configuration. No weights or numerical kernels
-    // execute.
-    numerical_ =
-        revision == 0
-            ? "config.def @llama.publication.end_text_id = 128001 : i32\nconfig.def @llama.publication.end_message_id = 128008 : i32\nconfig.def @llama.publication.end_turn_id = 128009 : i32\n"
-            : "";
+    // Text-only host contract has no legacy numerical publication slots.
+    numerical_.clear();
     marker_ =
         EmitTerminalMarkerSource(revision == 0 ? "<|eot_id|>" : "<|im_end|>");
     marker_.clear(); // BuildSelectedText owns its independently bound terminal.

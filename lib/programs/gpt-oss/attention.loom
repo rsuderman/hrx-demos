@@ -7,7 +7,7 @@ kernel.decl @llm.decoder.publish_kv_h64(%rows: index, %heads: index) launch(%lay
 
 kernel.decl @llm.attention.attend_sink_h64(%C$62: index, %heads$63: index) launch(%C$64: index, %heads$65: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %so: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer)
 
-func.decl pure @loomify.config.layer_gptoss_attention(%layer: index) -> (index)
+func.decl pure @loomify.config.layer_window(%layer: index) -> (index)
 
 kernel.decl @llm.decoder.add_bias_active(%rows: index, %width$61: index) launch(%width$62: index, %count: buffer, %bias: buffer, %projection: buffer)
 
@@ -23,7 +23,7 @@ template.def<@llm.decoder.sink_attention.prepare_and_publish> @gptoss.sink_atten
   %low = config.get @loomify.model.rope_correction_low : f32
   %high = config.get @loomify.model.rope_correction_high : f32
   %amplitude = config.get @loomify.model.rope_amplitude : f32
-  %window = func.call pure @loomify.config.layer_gptoss_attention(%layer) : (index) -> (index)
+  %window = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index)
   %qbias = command.parameter %parameters, "blk.{}.attn_q.bias"[%layer] : view<[%qwidth]xf32>
   %kbias = command.parameter %parameters, "blk.{}.attn_k.bias"[%layer] : view<[%kv]xf32>
   %vbias = command.parameter %parameters, "blk.{}.attn_v.bias"[%layer] : view<[%kv]xf32>

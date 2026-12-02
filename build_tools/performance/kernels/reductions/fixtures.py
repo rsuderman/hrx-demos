@@ -13,8 +13,8 @@ POISON = -37
 HEADER = """// Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 config.def @qwen38.greedy_argmax.output_capacity = 262208:index
-config.def @llama.model.hidden_size = 3072:index
-config.def @llama.model.rms_epsilon = 0.00001:f32
+config.def @loomify.model.hidden_size = 3072:index
+config.def @loomify.model.rms_epsilon = 0.00001:f32
 kernel.decl @reductions.rms(%rows:index,%width:index) launch(%rows:index,%width:index,%divisor:f32,%epsilon:f32,%weighted:i1,%half:i1,%co:offset,%oo:offset,%count:buffer,%input:buffer,%gamma:buffer,%output:buffer)
 kernel.decl @reductions.restore_words(%n:index) launch(%n:index,%seed:buffer,%output:buffer)
 kernel.decl @qwen38_greedy_argmax_partial_rows_f32(%rows:index,%vocab:index) launch(%rows:index,%vocab:index,%logits:buffer,%partial:buffer,%partial_ids:buffer)

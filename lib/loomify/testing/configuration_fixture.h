@@ -58,6 +58,8 @@ LlamaModelFacts(uint64_t hidden = 3072, uint64_t vocabulary = 128256,
   for (size_t i = 0; i < layers; ++i) {
     model::LayerDescriptor l;
     l.index = i;
+    l.attention_ordinal = i;
+    l.rope_base = m.rope.base;
     l.feed_forward_width = F;
     l.query_heads = heads;
     l.kv_heads = 8;

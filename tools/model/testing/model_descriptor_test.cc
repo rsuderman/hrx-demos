@@ -719,10 +719,9 @@ TEST(ModelTensorNames, SharedSpellingFamilyExceptionsAndRoleScope) {
       EXPECT_FALSE(ExpectedTensorName(m, invalid.first, invalid.second, &name));
       EXPECT_EQ(name, "unchanged");
     }
-    EXPECT_EQ(ExpectedTensorName(m, "post_norm", 2, &name), family != "gemma3");
-    if (family != "gemma3")
-      EXPECT_EQ(name, family == "qwen35" ? "blk.2.post_attention_norm.weight"
-                                         : "blk.2.ffn_norm.weight");
+    ASSERT_TRUE(ExpectedTensorName(m, "post_norm", 2, &name));
+    EXPECT_EQ(name, family == "qwen35" ? "blk.2.post_attention_norm.weight"
+                                       : "blk.2.ffn_norm.weight");
     EXPECT_EQ(ExpectedTensorName(m, "query_norm", 2, &name),
               family != "llama" && family != "qwen2");
     EXPECT_EQ(ExpectedTensorName(m, "convolution", 2, &name),

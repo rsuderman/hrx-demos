@@ -2,23 +2,23 @@
 // SPDX-License-Identifier: MIT
 // Maintained test call wiring; numerical bodies are linked from owned kernels.
 
-config.def @llama.model.layer_count = 2 : index
+config.def @loomify.model.layer_count = 2 : index
 
-config.def @llama.model.query_heads = 24 : index
+config.def @loomify.model.query_heads = 24 : index
 
-config.def @llama.model.kv_heads = 8 : index
+config.def @loomify.model.kv_heads = 8 : index
 
-config.def @llama.model.head_size = 128 : index
+config.def @loomify.model.head_size = 128 : index
 
-config.def @llama.model.kv_size = 1024 : index
+config.def @loomify.model.kv_size = 1024 : index
 
-config.def @llama.attention.cache_capacity = 512 : %5: index where [range(%5, 1, 131072), range(%5, 1, 131072)]
+config.def @loomify.attention.cache_capacity = 512 : %5: index where [range(%5, 1, 131072), range(%5, 1, 131072)]
 
-config.def @llama.attention.pool_capacity = 0 : %6: index where [range(%6, 0, 4194304), multiple_of(%6, 64), range(%6, 0, 4194304), multiple_of(%6, 64)]
+config.def @loomify.attention.pool_capacity = 0 : %6: index where [range(%6, 0, 4194304), multiple_of(%6, 64), range(%6, 0, 4194304), multiple_of(%6, 64)]
 
-config.def @llama.model.hidden_size = 3072 : index
+config.def @loomify.model.hidden_size = 3072 : index
 
-config.def @llama.model.rms_epsilon = 1.0000000000000001e-05 : f32
+config.def @loomify.model.rms_epsilon = 1.0000000000000001e-05 : f32
 
 // GGUF Q/K rows are already permuted for adjacent-pair RoPE.
 // rope_freqs.weight supplies 64 F32 divisors; the base alone is insufficient.
@@ -1800,6 +1800,6 @@ command.def public retain @joined.2.decode() launch(%v0: buffer, %v1: buffer, %v
   command.return
 }
 
-config.def @llama.model.rotary_step = 0.81461721658706665 : f32
+config.def @loomify.model.rotary_step = 0.81461721658706665 : f32
 
-config.def @llama.model.attention_scale = 0.088388347648318447 : f32
+config.def @loomify.model.attention_scale = 0.088388347648318447 : f32

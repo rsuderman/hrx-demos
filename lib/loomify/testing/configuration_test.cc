@@ -187,21 +187,21 @@ TEST(ConfigurationFactsTest, SharedGeometryAtHistoryAndPoolBoundaries) {
           EXPECT_EQ(s.at(key).second, type);
           return std::stoull(s.at(key).first);
         };
-        EXPECT_EQ(value(llama ? "llama.attention.pool_capacity"
+        EXPECT_EQ(value(llama ? "loomify.attention.pool_capacity"
                               : "qwen38.attention.pool_capacity"),
                   (c + 63) / 64 * 64);
-        EXPECT_EQ(value(llama ? "llama.attention.cache_capacity"
+        EXPECT_EQ(value(llama ? "loomify.attention.cache_capacity"
                               : "qwen38.attention.cache_capacity"),
                   c);
-        EXPECT_EQ(value(llama ? "runner.llama32.prefill_token_count"
+        EXPECT_EQ(value(llama ? "loomify.serving.token_capacity"
                               : "runner.qwen38.prefill_token_count"),
                   t);
         if (llama) {
-          EXPECT_EQ(value("llama.model.history_capacity"),
+          EXPECT_EQ(value("loomify.model.history_capacity"),
                     std::max<uint64_t>(t, 129));
-          EXPECT_EQ(value("llama.attention.cache_base", "offset"),
+          EXPECT_EQ(value("loomify.attention.cache_base", "offset"),
                     768 + 4 * std::max<uint64_t>(t, 129));
-          EXPECT_EQ(value("llama.attention.map_origin", "offset"), 2048u);
+          EXPECT_EQ(value("loomify.attention.map_origin", "offset"), 2048u);
         } else {
           EXPECT_EQ(value("qwen.model.hidden_capacity_bytes"), 2097152u);
           EXPECT_EQ(value("qwen.model.gdn_history_bytes"), 73728u);
@@ -334,11 +334,11 @@ TEST(ConfigurationFactsTest, LlamaScalarFactsPreserveQualifiedF32Bits) {
   ASSERT_TRUE(DeriveConfiguration(Model(true), "asset", {}, &facts, &error))
       << error;
   const auto scalars = Scalars(facts.source);
-  const float step = std::stof(scalars.at("llama.model.rotary_step").first);
+  const float step = std::stof(scalars.at("loomify.model.rotary_step").first);
   uint32_t bits;
   std::memcpy(&bits, &step, sizeof(bits));
   EXPECT_EQ(bits, 1062243009u);
-  EXPECT_FLOAT_EQ(std::stof(scalars.at("llama.model.attention_scale").first),
+  EXPECT_FLOAT_EQ(std::stof(scalars.at("loomify.model.attention_scale").first),
                   0.08838834764831845f);
 }
 TEST(ConfigurationFactsTest,
@@ -351,13 +351,13 @@ TEST(ConfigurationFactsTest,
         << error;
     const auto scalars = Scalars(facts.source);
     const bool plain = !m.output_tied_to_embedding;
-    EXPECT_EQ(scalars.at("llama.model.embedding_storage_type").first,
+    EXPECT_EQ(scalars.at("loomify.model.embedding_tag").first,
               plain ? "12" : "14");
-    EXPECT_EQ(scalars.at("llama.model.tie_word_embeddings").first,
+    EXPECT_EQ(scalars.at("loomify.model.tie_word_embeddings").first,
               plain ? "0" : "1");
-    EXPECT_EQ(scalars.at("llama.model.has_rope_frequencies").first,
+    EXPECT_EQ(scalars.at("loomify.model.has_rope_frequencies").first,
               plain ? "0" : "1");
-    EXPECT_FLOAT_EQ(std::stof(scalars.at("llama.model.rotary_step").first),
+    EXPECT_FLOAT_EQ(std::stof(scalars.at("loomify.model.rotary_step").first),
                     float(std::pow(m.rope.base, -2.0 / 128.0)));
     size_t factor_count = 0;
     for (const auto &p : facts.parameters) {
@@ -591,7 +591,7 @@ TEST(ConfigurationFactsTest, ScalarDataMustSurviveF32Representation) {
     ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {}, &facts, &error))
         << error;
     const auto key =
-        llama ? "llama.model.rms_epsilon" : "qwen.model.rms_epsilon";
+        llama ? "loomify.model.rms_epsilon" : "qwen.model.rms_epsilon";
     EXPECT_FLOAT_EQ(std::stof(Scalars(facts.source).at(key).first), 2e-5f);
     for (double value : {1e-100, std::numeric_limits<double>::max()}) {
       descriptor.rms_epsilon = value;
@@ -765,7 +765,8 @@ TEST(ConfigurationFactsTest, MalformedModelFactsPreserveOutput) {
   std::string short_error;
   EXPECT_TRUE(
       DeriveConfiguration(short_llama, "asset", {}, &ignored, &short_error));
-  EXPECT_EQ(Scalars(ignored.source).at("llama.model.layer_count").first, "27");
+  EXPECT_EQ(Scalars(ignored.source).at("loomify.model.layer_count").first,
+            "27");
   for (const Mutation &change : std::vector<Mutation>{
            [](auto &m) { m.layers[0].recurrent_ordinal = 18; },
            [](auto &m) { m.layers[0].recurrent_ordinal.reset(); },
@@ -1039,14 +1040,13 @@ TEST_F(ConfigurationNativeTest, GeneratedNumericalScalarsReachLinkedConsumers) {
     ASSERT_TRUE(DeriveConfiguration(Model(llama), "asset", {}, &facts, &error))
         << error;
     std::vector<std::pair<std::string, float>> values =
-        llama
-            ? std::vector<
-                  std::pair<std::string, float>>{{"llama.model.rotary_step",
-                                                  0.8146172165870667f},
-                                                 {"llama.model.attention_scale",
-                                                  0.08838834764831845f}}
-            : std::vector<std::pair<std::string, float>>{
-                  {"qwen.model.rms_epsilon", 1e-6f}};
+        llama ? std::vector<std::pair<std::string,
+                                      float>>{{"loomify.model.rotary_step",
+                                               0.8146172165870667f},
+                                              {"loomify.model.attention_scale",
+                                               0.08838834764831845f}}
+              : std::vector<std::pair<std::string, float>>{
+                    {"qwen.model.rms_epsilon", 1e-6f}};
     std::string text = facts.source;
     for (size_t i = 0; i < values.size(); ++i)
       text += "func.def public @scalar_probe_" + std::to_string(i) +
@@ -1330,9 +1330,9 @@ TEST(ConfigurationFactsTest, RawLlamaKeepsHalfMatricesAndTiedPhysicalHead) {
         DeriveConfiguration(descriptor, "raw-f16", {rows, 256}, &facts, &error))
         << error;
     const auto scalars = Scalars(facts.source);
-    EXPECT_EQ(scalars.at("llama.model.embedding_storage_type").first, "1");
-    EXPECT_EQ(scalars.at("llama.model.output_storage_type").first, "1");
-    EXPECT_EQ(scalars.at("llama.model.vocabulary_size").first, "128256");
+    EXPECT_EQ(scalars.at("loomify.model.embedding_tag").first, "1");
+    EXPECT_EQ(scalars.at("loomify.model.output_tag").first, "1");
+    EXPECT_EQ(scalars.at("loomify.model.vocabulary_size").first, "128256");
     EXPECT_EQ(facts.parameters.size(), 256u);
     const model::TensorRecord *embedding = nullptr, *head = nullptr;
     for (const auto &parameter : facts.parameters) {
@@ -1370,9 +1370,9 @@ TEST(ConfigurationFactsTest, LlamaQ8FactsKeepActualRootBindingAndCapacities) {
           DeriveConfiguration(model, "q8-asset", {rows, 256}, &facts, &error))
           << error;
       const auto scalars = Scalars(facts.source);
-      EXPECT_EQ(scalars.at("llama.model.embedding_storage_type").first, "8");
-      EXPECT_EQ(scalars.at("llama.model.output_storage_type").first, "8");
-      EXPECT_EQ(scalars.at("llama.model.tie_word_embeddings").first,
+      EXPECT_EQ(scalars.at("loomify.model.embedding_tag").first, "8");
+      EXPECT_EQ(scalars.at("loomify.model.output_tag").first, "8");
+      EXPECT_EQ(scalars.at("loomify.model.tie_word_embeddings").first,
                 independent ? "0" : "1");
       EXPECT_EQ(scalars.at("ggml.linear_q8_0_q8_1_x4.output_capacity").first,
                 "128256");

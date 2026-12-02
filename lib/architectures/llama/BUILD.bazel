@@ -47,6 +47,7 @@ loom_merge(
         ":implementation",
         "testing/configured_layer_roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 cc_binary(
@@ -72,12 +73,14 @@ loom_merge(
     name = "epoch_fixture",
     testonly = True,
     srcs = [
+        "//lib/serving:model_config.loom",
         "//lib/kernels/epoch:count.loom",
         "//lib/kernels/llama:publication/publication.loom",
         "//lib/kernels/publication:two_stops.loom",
         "testing/numerical_fixture.loom",
         "testing/epoch_fixture.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 loom_test(

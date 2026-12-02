@@ -42,7 +42,7 @@ def emit(helper, configuration, family, output):
     import preparation_subjects_fixtures as prep
 
     source = Path(configuration).read_text()
-    config_prefix = "loomify" if family == "spark2_5" else family
+    config_prefix = "loomify"
 
     def fact(key):
         return int(

@@ -22,16 +22,21 @@ Keep the architecture's layer loop and operation order in maintained Loom.
 
 [ArchitectureSpec](../../tools/model/architecture_spec.h) supplies the semantic
 attention, rotary, source-publication and alias differences for Qwen2, Qwen3,
-Mistral3 and their Qwen2VL/Qwen3VL text backbones. The shared logical reader owns
+Mistral3, Llama, Gemma3, Qwen3MoE, Flint and GPT-OSS, alongside the migrated
+SmolLM3/Phi3/Muse/Spark entries and Qwen2VL/Qwen3VL text backbones. The shared logical reader owns
 metadata and standard tensor binding; the [ordinary numerical emitter](../loomify/architectures/ordinary_decoder.cc)
 uses existing projection, embedding and FFN operation contracts to validate
 physical encodings and extents. Sizes and encodings within those contracts need
 no family reader or emitter. Unmigrated custom families retain their own policies;
-Qwen3MoE, Flint and GPT-OSS share canonical base emission and consumers.
+Dense and routed entries share metadata reading, tensor naming/rank/range
+binding, numerical admission, geometry, capacity accounting and emitted tables.
+The selected numerical operation retains any tighter physical operand bound;
+configuration data does not widen fixed router or MXFP4 views.
 
 [model_config.loom](../serving/model_config.loom) owns common declarations.
-Architecture models retain their public roots and operation order, calling the
-shared [decoder layer](../programs/decoder/layer.loom). Each configured module
+Architecture models retain public roots and operation order. Llama and Gemma3
+keep their readable numerical layer sequences; the ordinary dense/routed
+backbones call the shared [decoder layer](../programs/decoder/layer.loom). Each configured module
 supplies one `loomify.decoder.attention` and one `loomify.decoder.ffn`: dense
 Qwen2/Qwen3/Mistral3 share the [dense FFN](../programs/decoder/ffn.loom), while
 Qwen3MoE, Flint and GPT-OSS retain their routed bodies. Attention preparation
@@ -64,6 +69,17 @@ preserving M-RoPE sections, interleaving and deepstack guards. Configuration and
 linked SOURCE/bytecode tests cover non-default shapes, mixed encodings, alias
 roots, corrupt extents and transactional failures. Device and real-checkpoint
 receipts remain separate qualification evidence.
+
+Llama keeps its compatible arithmetic, adjacent rotary pow-step and optional
+original F32 frequency tensor. Gemma3 keeps sqrt(hidden) embedding scale,
+stored-gamma F32 normalization, four norms/GeGLU and local-unit/global-linear
+rotary factors. Flint keeps independent boolean window/RoPE maps, required
+source routing/window fields, sinks, leading dense layers and aggregated shared
+width. Qwen3MoE retains normalized selected softmax and independent dense/expert
+widths; GPT-OSS retains selected-logit softmax, biases, sinks and MXFP4 ranks.
+All use canonical model/attention/pool/effective-stop facts and the shared F32
+last-row normalization and epoch publisher. These configuration migrations do
+not imply new Serve/template, numerical fidelity or performance qualification.
 
 ## Platform ownership
 
@@ -479,7 +495,7 @@ exercise widths1024/1536/2560/3072, multiple rows, input aliases and guards.
 | Qwen35MoE routed/shared continuation | [Assembly](../architectures/qwen35moe/BUILD.bazel), [programs](../programs/qwen35moe/BUILD.bazel), [descriptor/configuration cases](../loomify/testing/qwen35moe_configuration_test.cc) | Finite L40/E2048/F512 and L48/E3072/F1024 hybrid profiles, both256-expert/top8: independent Q4_K/Q6_K expert gate, Q4_K/Q6_K/Q8_0 up, Q4_K/Q5_K/Q6_K/Q8_0 down; independent Q4_K/Q6_K/Q8_0 shared weights; F32 router/shared gate. Actual layer facts select existing operations, without publication flags. Explicitly declared auxiliary MTP tails remain physical GGUF facts and are excluded from ordinary roles/execution. Reuses Qwen35 GDN/full-attention state and epochs, direct experts and canonical shared SwiGLU. One stored-gamma post RMS feeds both branches; sigmoid gates only the shared branch before one FFN residual. No expert scratch enters persistent state. [SOURCE/BC count/merge checks and selected actual shared-weight oracle](../programs/qwen35moe/testing/BUILD.bazel), original-template/full-ID and bounded exact-model Serve qualify ggml-org Qwen3.6-35B-A3B, selected Unsloth Qwen3.5/3.6-35B-A3B, Sage-A1.5, Ornith-1.0-35B and selected Bartowski MiniCPM-V-4.7/Ornith-1.5-35B inputs. Sage and Bartowski Ornith store 41 layers but execute 40. Selected Sage/Ornith shared Q4_K/Q6_K, expert Q6_K and GDN Q4_K witnesses retain existing arithmetic budgets. Bartowski MiniCPM additionally qualifies asymmetric Q4_K/Q6_K/Q8_0 expert roles; both Bartowski checkpoints qualify original F32 GDN alpha/beta weights. MiniCPM coverage is ordinary text only and image/audio requests reject. The alternate Qwen3.6-35B-A3B Q4_K_M encoding also has exact original-template/full-token-ID SOURCE/true-control-BC package and bounded AMD Serve qualification at context512/prefill17, with Q4 routed/Q8 shared selected-weight checks, Q8 GDN alpha/beta, GDN/attention initial/append/dirty-reset state proof, dependent history, reset replay, accounting, media rejection and SOURCE/BC parity. This ordinary-text result does not extend to other encodings or media. Other publications, MTP execution, media and G2 remain separate. |
 | Gemma3 blocks | [Programs](../programs/gemma3/BUILD.bazel), [kernels](../kernels/gemma3/BUILD.bazel), [architecture](../architectures/gemma3/BUILD.bazel) | Gemma pre/post plain RMS, Q/K head RMS, full NeoX RoPE, local/global attention, GeGLU and post-norm residual sequence. Canonical all-T packing receives explicitly zeroed inactive RMS/GeGLU rows. [Poisoned padding checks](../kernels/gemma3/testing/padding_checks.loom) and direct whole-epoch window/state checks exercise this composition. |
 | Qwen3 ordinary blocks | [Architecture](../architectures/qwen3/BUILD.bazel), [compact layer sequence](../programs/decoder/layer.loom) | Pre-RMS, independent Q/K/V projections, weighted Q/K head RMS, full NeoX rotary, ungated causal GQA, attention output/residual, SwiGLU FFN and tied or independent Q6_K/Q1_0 head. Q1_0 uses canonical Q8_1_x4 at every capacity. Query width may differ from hidden width. Shared scalar and projection operations provide math; selected platform products provide WMMA schedules. The initial Q4_K_M fixture uses Q4_K/Q6_K matrix tags and H128. [Descriptor/configuration tests](../loomify/testing/qwen3_configuration_test.cc) check extracted facts/tensor bindings; full-model correctness is separate. |
-| Flint ordinary/routed blocks | [Assembly](../architectures/flint/BUILD.bazel), [attention](../programs/flint/attention.loom), [FFN](../programs/flint/ffn.loom), [descriptor](../../tools/model/architectures/flint.cc) | Reuses the ordinary Qwen3 model/layer/head loop and shared projection operations. Generated GGUF bool patterns select local513/global attention and weighted Q/K RMS with full NeoX/NoPE; every head has a learned denominator sink. Leading dense FFNs precede sigmoid top6 routing; the concatenated shared FFN output seeds the ordered expert accumulation. Exact cached profiles E2048/Q4096/KV512/H128/V150144,49layers,2dense plus47routed, shared1024,experts256/F512/T6, Q4_K or Q8 experts and F32 or BF16 routers. No Gemma postbranch normalization or shared-count width multiplication. | [Synthetic/actual role, all-layer schedule and physical tensor tests](../loomify/testing/flint_configuration_test.cc); shared sink, seeded expert and typed router proofs above. Both exact cached publications (`catalog/ggml-org-Flint-loom` and `catalog/unsloth-flint-loom`) have numerical SOURCE/BC exports, original-template/full-ID public package checks, and bounded AMD SOURCE/true-control-BC Serve prefill, dependent decode, complete-history, reset, accounting and shutdown witnesses. The original suffix-free assistant frame uses declared EOS without a rendered delimiter. Larger Q8/BF16-publication whole-state observer acceptance remains blocked by native allocation capacity; retained-prefix/checkpoint reuse, broad answer accuracy and throughput are not qualified. |
+| Flint ordinary/routed blocks | [Assembly](../architectures/flint/BUILD.bazel), [attention](../programs/flint/attention.loom), [FFN](../programs/flint/ffn.loom), [shared descriptor](../../tools/model/architecture_spec.cc) | Reuses the ordinary Qwen3 model/layer/head loop and shared projection operations. Generated GGUF bool patterns select local513/global attention and weighted Q/K RMS with full NeoX/NoPE; every head has a learned denominator sink. Leading dense FFNs precede sigmoid top6 routing; the concatenated shared FFN output seeds the ordered expert accumulation. Exact cached profiles E2048/Q4096/KV512/H128/V150144,49layers,2dense plus47routed, shared1024,experts256/F512/T6, Q4_K or Q8 experts and F32 or BF16 routers. No Gemma postbranch normalization or shared-count width multiplication. | [Synthetic/actual role, all-layer schedule and physical tensor tests](../loomify/testing/flint_configuration_test.cc); shared sink, seeded expert and typed router proofs above. Both exact cached publications (`catalog/ggml-org-Flint-loom` and `catalog/unsloth-flint-loom`) have numerical SOURCE/BC exports, original-template/full-ID public package checks, and bounded AMD SOURCE/true-control-BC Serve prefill, dependent decode, complete-history, reset, accounting and shutdown witnesses. The original suffix-free assistant frame uses declared EOS without a rendered delimiter. Larger Q8/BF16-publication whole-state observer acceptance remains blocked by native allocation capacity; retained-prefix/checkpoint reuse, broad answer accuracy and throughput are not qualified. |
 | Qwen2 ordinary blocks | [Architecture](../architectures/qwen2/BUILD.bazel), [layer sequence](../programs/decoder/layer.loom) | Qwen2.5 pre-RMS, Q/K/V projections plus F32 biases, full NeoX rotary with no Q/K head norm, ordinary causal GQA, output/residual and shared matrix SwiGLU FFN, tied or independent Q6_K or Q8_0 last-row head. H64/H128 preparation shares attention providers; the E896/KV128 profile uses guarded bias tails. Actual 1.5B Q4_K_M geometry E1536/Q1536/KV256/H128/F8960/28 layers. Per-layer V/down Q4_K/Q6_K tags come from GGUF; no unrolled checkpoint copy. | [Header/configuration/range tests](../loomify/testing/qwen2_configuration_test.cc), SOURCE/BC layer fixtures at mixed-format boundaries1->2 and4->5. Whole-model fidelity and exact-checkpoint Serve qualification are separate. |
 | Spark ordinary blocks | [Architecture](../architectures/spark2_5/BUILD.bazel), [compact layer](../programs/spark2_5/layer.loom), [mapper](../loomify/architectures/ordinary_decoder.cc) | Pre-RMS, fused quantized QKV plus source-selected per-head gate, raw H256 full/partial NeoX, causal local/global GQA, sigmoid head gating, output/residual, pre-RMS canonical mixed-format SwiGLU and final RMS/greedy head. No Q/K norm or postnorm. Derived dimensions/tags/ranges and layer routing drive composition; generated output facts select tied or independent weights and tag. Actual E2560/Q4096/KV1024/F10240/36-layer checkpoint is one witness. [Descriptor/configuration cases](../loomify/testing/spark2_5_configuration_test.cc) and [SOURCE/BC materialization](../architectures/spark2_5/testing/materialization_test.cc) cover variations, including untied tag12 output. |
 | Shared ordinary Qwen decoder | [Attention composition](../programs/decoder/attention.loom), [fact helpers](../loomify/architectures/ordinary_decoder.cc) | Qwen2 and Qwen3 adapters share `programs/decoder/attention.loom` (`llm.decoder.matrix_attention`), preserving seven scratch allocations, per-layer encoding-selected projections, KV publication, causal attention and residual order. Each selected product supplies one typed `llm.decoder.prepare_qkv`: Qwen2 bias-before-RoPE plus active V bias; Qwen3 learned QK RMS before RoPE. `loomify/architectures/ordinary_decoder.cc` shares matrix bindings and numerical/cache/preparation facts while family admission and learned tensors stay local. Focused Qwen2/Qwen3 configuration tests cover fixed `qwen38` capacity ownership, all mixed-layer tags/encoded extents, parameter order/ranges, ten neutral preparation facts, and distinct hidden-width bounds. |
@@ -953,10 +969,10 @@ attention/output numerical execution, text and Serve qualification remain separa
 
 ### GPT-OSS numerical assembly
 
-The [GPT-OSS reader](../../tools/model/architectures/gpt-oss.cc) binds the
+The [GPT-OSS reader](../../tools/model/architecture_spec.cc) binds the
 complete GGUF layer roles, including all four attention biases, learned sinks,
 router bias and rank3 MXFP4 experts with rank2 biases. The
-[configuration producer](../loomify/architectures/gpt-oss.cc) checks every
+[configuration producer](../loomify/architectures/ordinary_decoder.cc) checks every
 selected tensor identity, rank, codec, encoded extent and span. Actual geometry
 and YaRN facts drive the shared Qwen3 model loop; two family providers compose
 [attention](../programs/gpt-oss/attention.loom) and
@@ -1024,7 +1040,7 @@ for separate attention qualification. Numerical tolerances were not widened.
 ### Numerical coverage extensions
 
 The Llama composition keeps hidden, query and KV widths independent. Its
-[mapper](../loomify/architectures/llama.cc) binds E-to-Q projections and Q-to-E
+[mapper](../loomify/architectures/ordinary_decoder.cc) binds E-to-Q projections and Q-to-E
 output projections; the attention program allocates and addresses query rows
 using Q. MiniCPM5's ordinary Llama GGUF is a witness at E1536/Q2048/KV256,
 F4608 and vocabulary130560, without brand-specific scaling. The
@@ -1270,7 +1286,7 @@ checks cover both new callers. Operation gains do not establish whole-model rate
 
 ### Gemma3 geometry and physical vocabulary
 
-The [Gemma mapper](../loomify/architectures/gemma3.cc) derives hidden width,
+The [shared numerical mapper](../loomify/architectures/ordinary_decoder.cc) derives hidden width,
 query/KV head counts, per-layer weight formats and encoded extents from the
 descriptor. The same maintained model loop handles the retained1B profile and
 the12B geometry (E3840, QH16, KH8, H256, F15360). Preparation sizes its cache planes

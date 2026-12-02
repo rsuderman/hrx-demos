@@ -1,8 +1,4 @@
 // Curated from loom-pipeline/llm/llama/llama_3b; maintained by Loomify.
-config.decl @llama.model.hidden_size : index
-
-config.decl @llama.model.rms_epsilon : f32
-
 template.decl @llm.rmsnorm.row(%hidden_size0: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %output_origin: offset, %output_is_f16: i1, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
 // Native invocation guarantees1<=active_count<=capacity-token_begin. Empty or
@@ -24,10 +20,10 @@ kernel.def @llama32_output_norm_last_f32(%token_capacity: index) {
   %last_local = index.sub %count, %one : index
   %last0 = index.add %begin, %last_local : index
   %last = index.assume %last0 [range(%last0, 0, 511), lt(%last0, %capacity)] : index
-  %hidden_size = config.get @llama.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %width32 = index.cast %hidden_size : index to i32
   %divisor = scalar.uitofp %width32 : i32 to f32
-  %epsilon = config.get @llama.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %origin = index.constant 0 : offset
   %half_output = scalar.constant false : i1
   template.apply<@llm.rmsnorm.row>(%hidden_size, %divisor, %capacity, %last, %origin, %half_output, %epsilon, %input, %weight, %output) : (index, f32, index, index, offset, i1, f32, buffer, buffer, buffer)

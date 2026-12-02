@@ -12,6 +12,45 @@
 #include <set>
 namespace hrx::loomify_gguf {
 namespace {
+TEST(FlintConfiguration, RoutedVocabularyFollowsSelectedOrdinaryGather) {
+  for (const uint64_t vocabulary : {262144u, 262145u, 262207u, 262208u}) {
+    SCOPED_TRACE(vocabulary);
+    auto catalog = testing::flint::Catalog();
+    for (auto &metadata : catalog.metadata)
+      if (metadata.key == "tokenizer.ggml.tokens")
+        metadata.element_count = vocabulary;
+    uint64_t next = 4096;
+    for (auto &tensor : catalog.tensors) {
+      if (tensor.name == "token_embd.weight" ||
+          tensor.name == "output.weight") {
+        tensor.storage_type = 8;
+        tensor.normalized_extents[1] = vocabulary;
+        ASSERT_TRUE(model::EncodedTensorByteSize(
+            8, tensor.normalized_extents[0], vocabulary, &tensor.byte_size));
+      }
+      tensor.absolute_offset = next;
+      next += (tensor.byte_size + 31) / 32 * 32;
+    }
+    model::ModelDescriptor model;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &model, &error)) << error;
+    ConfigurationFacts facts;
+    facts.source = "preserved";
+    if (vocabulary == 262144) {
+      ASSERT_TRUE(
+          DeriveConfiguration(model, "boundary", {17, 512}, &facts, &error))
+          << error;
+      EXPECT_NE(facts.source.find("@loomify.model.vocabulary_size = 262144"),
+                std::string::npos);
+      testing::CheckPlatformMaterialization(model);
+    } else {
+      EXPECT_FALSE(DeriveConfiguration(model, "rejected-tail", {17, 512},
+                                       &facts, &error));
+      EXPECT_EQ(facts.source, "preserved");
+      EXPECT_FALSE(error.empty());
+    }
+  }
+}
 TEST(PlatformMaterialization, flint) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::flint::Catalog());
@@ -50,7 +89,7 @@ TEST(FlintConfiguration, ExtractsSchedulesAndActualIndependentRoles) {
     EXPECT_EQ(gate->tensor.rank, 3u);
     EXPECT_EQ(gate->tensor.normalized_extents,
               (std::array<int64_t, 4>{2048, 512, 256, 1}));
-    EXPECT_NE(f.source.find("flint.model.leading_dense_layers = 2"),
+    EXPECT_NE(f.source.find("loomify.model.leading_dense_layers = 2"),
               std::string::npos);
   }
 }
@@ -90,6 +129,28 @@ TEST(FlintConfiguration, ReaderRejectsIncompleteOrContradictoryStructure) {
     EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error)) << change;
     EXPECT_EQ(m.family, "preserved");
     EXPECT_FALSE(error.empty());
+  }
+}
+TEST(FlintConfiguration, RequiredRoutingAndWindowMetadataCannotDefault) {
+  for (const char *key :
+       {"flint.expert_gating_func", "flint.expert_weights_scale",
+        "flint.attention.sliding_window"}) {
+    auto catalog = testing::flint::Catalog();
+    catalog.metadata.erase(
+        std::remove_if(catalog.metadata.begin(), catalog.metadata.end(),
+                       [&](const auto &field) { return field.key == key; }),
+        catalog.metadata.end());
+    // Even an entirely global map retains the required physical window fact.
+    for (auto &field : catalog.metadata)
+      if (field.key == "flint.attention.sliding_window_pattern")
+        for (auto &flag : field.elements)
+          flag = false;
+    model::ModelDescriptor model;
+    model.family = "unchanged";
+    std::string error;
+    EXPECT_FALSE(model::LoadModelDescriptor(catalog, &model, &error)) << key;
+    EXPECT_EQ(model.family, "unchanged");
+    EXPECT_NE(error.find(key), std::string::npos);
   }
 }
 TEST(FlintConfiguration,

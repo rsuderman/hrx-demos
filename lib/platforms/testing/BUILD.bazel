@@ -35,6 +35,7 @@ _SOURCES = [
     name = "authored_" + format,
     testonly = True,
     srcs = _SOURCES,
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for format in [
     "text",

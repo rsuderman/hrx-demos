@@ -1237,13 +1237,18 @@ TEST_F(TokenPolicyTest, PublicationUsesSourceIdsDespiteMalformedTemplate) {
   EXPECT_EQ(facts->raw_stops[0].id, 2);
   EXPECT_EQ(facts->raw_stops[1].id, 3);
   EXPECT_EQ(facts->raw_stops[2].id, 4);
-  EXPECT_NE(facts->configuration_source.find("end_message_id = 3 : i32"),
-            std::string::npos);
   EXPECT_EQ(facts->terminal_index, 2u);
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @llama.publication.end_text_id = 2 : i32\n"
-            "config.def @llama.publication.end_message_id = 3 : i32\n"
-            "config.def @llama.publication.end_turn_id = 4 : i32\n");
+  for (size_t i = 0; i < 3; ++i)
+    EXPECT_NE(facts->effective_source.find("@loomify.publication.stop_" +
+                                           std::to_string(i) + " = " +
+                                           std::to_string(i + 2) + " : i32"),
+              std::string::npos);
+  EXPECT_TRUE(facts->configuration_source.empty());
+  ASSERT_TRUE(facts->canonical_terminal);
+  EXPECT_EQ(facts->canonical_terminal->id, 4);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
 }
 TEST_F(TokenPolicyTest,
        MinistralSingleStopPreservesDeclaredSentenceEosAndRollback) {
@@ -1474,10 +1479,12 @@ TEST_F(TokenPolicyTest,
   EXPECT_EQ(facts->raw_stops[1].piece, "<|im_end|>");
   EXPECT_EQ(facts->raw_stops[2].piece, "<|endofturn|>");
   EXPECT_EQ(facts->terminal_index, 1u);
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @llama.publication.end_text_id = 2 : i32\n"
-            "config.def @llama.publication.end_message_id = 3 : i32\n"
-            "config.def @llama.publication.end_turn_id = 4 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  ASSERT_TRUE(facts->canonical_terminal);
+  EXPECT_EQ(facts->canonical_terminal->id, 3);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 3 : i32"),
+            std::string::npos);
   BoundTokenPolicy bound;
   ASSERT_TRUE(BindAnalyzedFrame(
       file.get(), {"bos_token", "eos_token"}, {"<|im_end|>\n"}, text, facts,
@@ -1552,10 +1559,12 @@ TEST_F(TokenPolicyTest, ChatmlEosAliasesTurnSlotWithoutAddingSourceStop) {
     EXPECT_EQ(facts->raw_stops[slot].piece, "<|im_end|>");
   }
   EXPECT_EQ(facts->terminal_index, 1u);
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @llama.publication.end_text_id = 2 : i32\n"
-            "config.def @llama.publication.end_message_id = 4 : i32\n"
-            "config.def @llama.publication.end_turn_id = 4 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  ASSERT_TRUE(facts->canonical_terminal);
+  EXPECT_EQ(facts->canonical_terminal->id, 4);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
   BoundTokenPolicy bound;
   ASSERT_TRUE(BindAnalyzedFrame(file.get(), {"eos_token"}, {"<|im_end|>\n"},
                                 text, facts, {"<|im_start|>", "<|im_end|>"},
@@ -1705,10 +1714,12 @@ TEST_F(TokenPolicyTest, SingleSentenceEosAliasesExistingNumericalSlots) {
     EXPECT_EQ(stop.id, 4);
     EXPECT_EQ(stop.piece, "</s>");
   }
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @llama.publication.end_text_id = 4 : i32\n"
-            "config.def @llama.publication.end_message_id = 4 : i32\n"
-            "config.def @llama.publication.end_turn_id = 4 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  ASSERT_TRUE(facts->canonical_terminal);
+  EXPECT_EQ(facts->canonical_terminal->id, 4);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
 }
 TEST_F(TokenPolicyTest, SingleSentenceEosRejectsInvalidOrDuplicateIdentities) {
   std::optional<PublicationTokenFacts> facts =
@@ -1758,10 +1769,12 @@ TEST_F(TokenPolicyTest, MissingOptionalMessageStopAliasesActualTurnStop) {
     EXPECT_EQ(facts->raw_stops[i].id, 4);
     EXPECT_EQ(facts->raw_stops[i].piece, "<|eot_id|>");
   }
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @llama.publication.end_text_id = 2 : i32\n"
-            "config.def @llama.publication.end_message_id = 4 : i32\n"
-            "config.def @llama.publication.end_turn_id = 4 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  ASSERT_TRUE(facts->canonical_terminal);
+  EXPECT_EQ(facts->canonical_terminal->id, 4);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
   PreparedTokenBindings prepared;
   ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &prepared, &error));
   BoundTokenPolicy bound;
@@ -2160,12 +2173,16 @@ TEST_F(TokenPolicyTest, GemmaSourceStopsAreIndependentOfChatAndCheckpointIds) {
   EXPECT_EQ(facts->raw_stops[0].piece, "<eos>");
   EXPECT_EQ(facts->terminal_index, 1u);
   EXPECT_EQ(facts->raw_stops[1].id, 6);
-  EXPECT_NE(
-      facts->configuration_source.find("@gemma3.publication.eos_id = 2 : i32"),
-      std::string::npos);
-  EXPECT_NE(facts->configuration_source.find(
-                "@gemma3.publication.end_turn_id = 6 : i32"),
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 6 : i32"),
             std::string::npos);
+  EXPECT_NE(
+      facts->effective_source.find("@loomify.publication.stop_0 = 2 : i32"),
+      std::string::npos);
+  EXPECT_NE(
+      facts->effective_source.find("@loomify.publication.stop_1 = 6 : i32"),
+      std::string::npos);
   BoundTokenPolicy bound;
   ASSERT_TRUE(BindAnalyzedFrame(
       file.get(), {"bos_token", "eos_token"}, {"<end_of_turn>\n"}, text, facts,
@@ -2222,9 +2239,10 @@ TEST_F(TokenPolicyTest, RoleBoundEosCanShareTheTurnSlotWithoutDeduplication) {
   EXPECT_NE(facts->effective_source.find(
                 "@loomify.publication.stop_count = 2 : index"),
             std::string::npos);
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @gemma3.publication.eos_id = 6 : i32\n"
-            "config.def @gemma3.publication.end_turn_id = 6 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 6 : i32"),
+            std::string::npos);
 }
 TEST_F(TokenPolicyTest, Qwen3SourcePolicyDerivesBothEogIdsWithoutChat) {
   Open(false, true, false, {}, false, true);

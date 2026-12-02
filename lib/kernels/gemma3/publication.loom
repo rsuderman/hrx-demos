@@ -10,10 +10,6 @@ func.decl pure @llm.publication.map_effective_stops(%token: i32, %terminal: i32)
 // Source-derived terminal policy. Preserve raw logits/argmax for reference;
 // direct epoch publication canonicalizes the effective stop set to the
 // native terminal. Host publication consumes the same configured token facts.
-config.decl @gemma3.publication.eos_id : i32
-
-config.decl @gemma3.publication.end_turn_id : i32
-
 func.decl pure @llm.publication.map_two_stops(%token: i32, %first_stop: i32, %second_stop: i32, %terminal: i32) -> (i32)
 
 func.def public inline @gemma3_native_token(%token: i32, %eos: i32) -> (i32) {

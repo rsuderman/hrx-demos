@@ -6,23 +6,6 @@
 // word0 as its absolute position and one token. control_kind=0 is prefill/span,
 // control_kind=1 is decode. The third native word is never model recurrence.
 // Caller-owned projection/query rows, cache planes and maps remain disjoint.
-
-config.decl @llama.model.query_heads : index
-
-config.decl @llama.model.kv_heads : index
-
-config.decl @llama.model.head_size : index
-
-config.decl @llama.model.kv_size : index
-
-config.decl @llama.model.layer_count : index
-
-config.decl @llama.model.rotary_step : f32
-
-config.decl @llama.attention.cache_capacity : %value: index where [range(%value, 1, 131072)]
-
-config.decl @llama.attention.pool_capacity : %value: index where [range(%value, 0, 4194304), multiple_of(%value, 64)]
-
 func.decl @llm_rotary_span_position(%token_capacity: index, %token: index, %position_limit: index, %active_i32: i32, %base_i32: i32) -> (i1, index)
 
 // Existing config-free 64-token native page-map contract from spans.loom.
@@ -69,25 +52,25 @@ func.def public inline @llama32_rotary_position(%token_capacity: index, %token: 
 
 kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_query(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
-  %heads = config.get @llama.model.query_heads : index
-  %width = config.get @llama.model.head_size : index
+  %heads = config.get @loomify.model.query_heads : index
+  %width = config.get @loomify.model.head_size : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %tokens, %one) workgroup_size(%width, %one, %one) : index
 } launch(%control_kind: index, %control_origin: offset, %token_begin: index, %control: buffer, %factors: buffer, %projection: buffer, %query: buffer) {
-  %logical_capacity = config.get @llama.attention.cache_capacity : index
+  %logical_capacity = config.get @loomify.attention.cache_capacity : index
   %tokens = kernel.workgroup.count<y> : index
   %token = kernel.workgroup.id<y> : index
   %head = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
-  %heads = config.get @llama.model.query_heads : index
+  %heads = config.get @loomify.model.query_heads : index
   %valid, %position, %active_i32 = func.call @llama32_rotary_position(%tokens, %token, %logical_capacity, %token_begin, %control_kind, %control_origin, %control) : (index, index, index, index, index, offset, buffer) -> (i1, index, i32)
   scf.if %valid {
     %active0 = index.cast %active_i32 : i32 to index
     %active = index.assume %active0 [range(%active0, 1, 512)] : index
     %active_token = index.assume %token [lt(%token, %active)] : index
     // Generated on the host from the checkpoint's base and rotary width.
-    %theta_scale = config.get @llama.model.rotary_step : f32
-    %head_width = config.get @llama.model.head_size : index
+    %theta_scale = config.get @loomify.model.rotary_step : f32
+    %head_width = config.get @loomify.model.head_size : index
     %word_bytes = index.constant 4 : index
     %row_elements = index.mul %heads, %head_width : index
     %row_byte_count = index.mul %row_elements, %word_bytes : index
@@ -100,32 +83,32 @@ kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_
 
 kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_publish_kv(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
-  %heads = config.get @llama.model.kv_heads : index
-  %width = config.get @llama.model.head_size : index
+  %heads = config.get @loomify.model.kv_heads : index
+  %width = config.get @loomify.model.head_size : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %tokens, %one) workgroup_size(%width, %one, %one) : index
 } launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %key: buffer, %value: buffer, %cache: buffer) {
-  %logical_capacity = config.get @llama.attention.cache_capacity : index
-  %pool_capacity = config.get @llama.attention.pool_capacity : index
+  %logical_capacity = config.get @loomify.attention.cache_capacity : index
+  %pool_capacity = config.get @loomify.attention.pool_capacity : index
   %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 131072)] : index
   %tokens = kernel.workgroup.count<y> : index
   %token = kernel.workgroup.id<y> : index
   %head = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
-  %heads = config.get @llama.model.kv_heads : index
+  %heads = config.get @loomify.model.kv_heads : index
   %valid, %position, %active_i32 = func.call @llama32_rotary_position(%tokens, %token, %logical_capacity, %token_begin, %control_kind, %control_origin, %control) : (index, index, index, index, index, offset, buffer) -> (i1, index, i32)
   scf.if %valid {
     %active0 = index.cast %active_i32 : i32 to index
     %active = index.assume %active0 [range(%active0, 1, 512)] : index
     %active_token = index.assume %token [lt(%token, %active)] : index
-    %layer_count = config.get @llama.model.layer_count : index
+    %layer_count = config.get @loomify.model.layer_count : index
     %layer = index.assume %layer0 [lt(%layer0, %layer_count)] : index
     %zero = index.constant 0 : index
     %one = index.constant 1 : index
     %two = index.constant 2 : index
     %pooled = index.cmp ne, %pool_capacity, %zero : index
     %physical_capacity = scf.select %pooled, %pool_capacity, %capacity : index
-    %kv_size = config.get @llama.model.kv_size : index
+    %kv_size = config.get @loomify.model.kv_size : index
     %plane_token_byte_count = index.mul %kv_size, %two : index
     %plane_token_bytes = index.cast %plane_token_byte_count : index to offset
     %plane_stride = index.scale %physical_capacity, %plane_token_bytes : index, offset -> offset
@@ -137,8 +120,8 @@ kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_publish
     %value_origin = index.add %cache_base, %value_add : offset
     %logical_position = index.assume %position [range(%position, 0, 131071), lt(%position, %capacity)] : index
     %physical_position = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %logical_position, %pool_capacity) : (index, buffer, offset, index, index) -> (index)
-    %head_width = config.get @llama.model.head_size : index
-    %theta_scale = config.get @llama.model.rotary_step : f32
+    %head_width = config.get @loomify.model.head_size : index
+    %theta_scale = config.get @loomify.model.rotary_step : f32
     %word_bytes = index.constant 4 : index
     %row_byte_count = index.mul %kv_size, %word_bytes : index
     %row_bytes = index.cast %row_byte_count : index to offset
@@ -157,7 +140,7 @@ kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_publish
 // owns valid block IDs and unique active physical slots. No bookkeeping slot
 // or architectural recurrence is read. Logical positions always own RoPE.
 command.def public @llama32_prepare_attention(%layer0: index, %token_capacity: index, %control_origin: offset, %token_begin: index, %cache_base: offset, %map_origin: offset, %control_kind: index) launch(%parameters: buffer, %control: buffer, %map: buffer, %query_projection: buffer, %key_projection: buffer, %value_projection: buffer, %query: buffer, %cache: buffer) where [range(%token_capacity, 1, 512), range(%control_kind, 0, 1)] {
-  %head_width = config.get @llama.model.head_size : index
+  %head_width = config.get @loomify.model.head_size : index
   %two = index.constant 2 : index
   %factor_count = index.div %head_width, %two : index
   %factors = command.parameter %parameters, "rope_freqs.weight" : view<[%factor_count]xf32>

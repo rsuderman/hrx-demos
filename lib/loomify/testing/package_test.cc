@@ -452,7 +452,7 @@ TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndServingPoolDeferral) {
             numerical_only->configuration_source());
   auto fixed_source = numerical_only->configuration_source();
   const std::string fixed_pool =
-      "config.def @llama.attention.pool_capacity = 576 : index\n";
+      "config.def @loomify.attention.pool_capacity = 576 : index\n";
   const auto pool_at = fixed_source.find(fixed_pool);
   ASSERT_NE(pool_at, std::string::npos);
   fixed_source.erase(pool_at, fixed_pool.size());
@@ -462,9 +462,9 @@ TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndServingPoolDeferral) {
   EXPECT_TRUE(numerical_only->package_data_source().empty());
   const auto data = prepared->package_data_source();
   EXPECT_TRUE(prepared->has_package_configuration());
-  EXPECT_NE(numerical.find("@llama.publication.end_turn_id"),
+  EXPECT_NE(numerical.find("@loomify.publication.terminal_id"),
             std::string::npos);
-  EXPECT_EQ(data.find("@llama.publication.end_turn_id"), std::string::npos);
+  EXPECT_EQ(data.find("@loomify.publication.terminal_id"), std::string::npos);
   EXPECT_NE(data.find("@loomify.text.model_name"), std::string::npos);
   EXPECT_NE(data.find("@jinja.evaluate"), std::string::npos);
   auto *saved = prepared.get();
@@ -520,7 +520,7 @@ TEST_F(GgufPackageTest, ConfigurationCliKeepsNumericalInspectionResourceFree) {
       1);
   EXPECT_FALSE(fs::exists(numeric / "serve-data.loom"));
   const auto numeric_source = Read(numeric / "numeric.loom");
-  EXPECT_NE(numeric_source.find("@llama.publication.end_turn_id"),
+  EXPECT_NE(numeric_source.find("@loomify.publication.terminal_id"),
             std::string::npos);
   EXPECT_NE(numeric_source.find("@loomify.config.layer_ffn"),
             std::string::npos);
@@ -537,7 +537,7 @@ TEST_F(GgufPackageTest, ConfigurationCliKeepsNumericalInspectionResourceFree) {
             0);
   auto serving_source = numeric_source;
   const std::string fixed_pool =
-      "config.def @llama.attention.pool_capacity = 512 : index\n";
+      "config.def @loomify.attention.pool_capacity = 512 : index\n";
   const auto pool_at = serving_source.find(fixed_pool);
   ASSERT_NE(pool_at, std::string::npos);
   serving_source.erase(pool_at, fixed_pool.size());

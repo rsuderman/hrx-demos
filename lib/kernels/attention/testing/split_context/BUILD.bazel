@@ -27,6 +27,7 @@ genrule(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = form,
 ) for form in [
     "text",

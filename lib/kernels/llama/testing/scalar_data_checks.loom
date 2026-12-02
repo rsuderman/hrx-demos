@@ -1,25 +1,25 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Standalone leaf scalar sensitivity; no broader whole-model admission claim.
-config.def @llama.model.hidden_size = 128 : index
+config.def @loomify.model.hidden_size = 128 : index
 
-config.def @llama.model.query_heads = 1 : index
+config.def @loomify.model.query_heads = 1 : index
 
-config.def @llama.model.kv_heads = 1 : index
+config.def @loomify.model.kv_heads = 1 : index
 
-config.def @llama.model.head_size = 128 : index
+config.def @loomify.model.head_size = 128 : index
 
-config.def @llama.model.kv_size = 128 : index
+config.def @loomify.model.kv_size = 128 : index
 
-config.def @llama.model.layer_count = 1 : index
+config.def @loomify.model.layer_count = 1 : index
 
-config.def @llama.attention.cache_capacity = 64 : index
+config.def @loomify.attention.cache_capacity = 64 : index
 
-config.def @llama.attention.pool_capacity = 0 : index
+config.def @loomify.attention.pool_capacity = 0 : index
 
-config.def @llama.model.rotary_step = 0.75 : f32
+config.def @loomify.model.rotary_step = 0.75 : f32
 
-config.def @llama.model.attention_scale = 0.125 : f32
+config.def @loomify.model.attention_scale = 0.125 : f32
 
 kernel.decl @llama32_rotary_query(%tokens: index) launch(%kind: index, %origin: offset, %begin: index, %control: buffer, %factors: buffer, %projection: buffer, %output: buffer)
 

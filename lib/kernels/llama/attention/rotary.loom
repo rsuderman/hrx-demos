@@ -5,9 +5,6 @@
 // The finite schedule has 64 or 128 workitems per head, head_width/2 F32 frequency
 // divisors >=1, theta_scale in (0,1], positions<=131071, and F16 token-major
 // K/V planes. It owns no native packet fields.
-
-config.decl @llama.model.head_size : index
-
 // A caller supplies one scalar absolute position per token. Invalid counts,
 // padded tokens and signed positions outside [0,position_limit) are no-ops.
 func.def public inline @llm_rotary_token_position(%token_capacity0: index, %token0: index, %position_limit0: index, %active_i32: i32, %position_i32: i32) -> (i1, index) {
@@ -197,7 +194,7 @@ kernel.def @llama32_unit_rope_factors() {
   %two = index.constant 2 : index
   // Model configuration resolves before target compilation, so H/2 is a fixed
   // workgroup size rather than a command launch argument.
-  %head_width = config.get @llama.model.head_size : index
+  %head_width = config.get @loomify.model.head_size : index
   %width = index.assume %head_width [range(%head_width, 64, 128), multiple_of(%head_width, 64)] : index
   %threads = index.div %width, %two : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index

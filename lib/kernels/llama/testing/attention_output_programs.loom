@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Maintained test call wiring; numerical bodies are linked from owned kernels.
 
-config.def @llama.attention.cache_capacity = 512 : %0: index where [range(%0, 1, 131072), range(%0, 1, 131072)]
+config.def @loomify.attention.cache_capacity = 512 : %0: index where [range(%0, 1, 131072), range(%0, 1, 131072)]
 
 // The residual provider permits lhs/output aliasing. Guard each selected row;
 // caller-owned padded rows and rows of other packed spans remain untouched.
-config.def @llama.model.hidden_size = 3072 : index
+config.def @loomify.model.hidden_size = 3072 : index
 
 config.def @ggml.linear_q4k_q8_1_x4.output_capacity = 8192 : %138: index where [range(%138, 1, 262144)]
 

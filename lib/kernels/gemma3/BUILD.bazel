@@ -7,6 +7,8 @@ exports_files(glob(["*.loom"]))
 filegroup(
     name = "implementation_sources",
     srcs = [
+        "//lib/serving:model_config.loom",
+        "//lib/kernels/decoder:rows.loom",
         "attention.loom",
         "elementwise.loom",
         "embedding.loom",

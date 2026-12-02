@@ -3,11 +3,20 @@
 #ifndef HRX_SOLUTIONS_TOOLS_MODEL_ARCHITECTURE_SPEC_H_
 #define HRX_SOLUTIONS_TOOLS_MODEL_ARCHITECTURE_SPEC_H_
 #include <string_view>
+#include <optional>
 #include <cstdint>
 namespace hrx::model {
 enum class DecoderAttention { kPlain, kBiased, kHeadNorm, kLowRank };
-enum class DecoderRotary { kPlain, kYarn, kTemperature, kLongRope };
-enum class DecoderWindow { kNone, kUniform, kBooleanMap, kPeriodicNoRope };
+enum class DecoderRotary { kPlain, kYarn, kTemperature, kLongRope, kAdjacent };
+enum class DecoderWindow {
+  kNone,
+  kUniform,
+  kBooleanMap,
+  kPeriodicNoRope,
+  kPeriodicRope,
+  kIndependentMap,
+  kAlternating
+};
 enum class AttentionGate { kNone, kPerHead, kPerChannel };
 struct DecoderLayout {
   const char *qkv_role = nullptr;
@@ -15,6 +24,8 @@ struct DecoderLayout {
   AttentionGate gate = AttentionGate::kNone;
   bool sandwich_norm = false;
   bool canonical_qkv = false;
+  const char *post_norm_suffix = "ffn_norm.weight";
+  bool attention_sink = false, output_bias = false;
 };
 enum class ArithmeticMode {
   kCompatibleQ8,
@@ -27,8 +38,20 @@ struct DecoderOutput {
   ArithmeticMode arithmetic = ArithmeticMode::kCompatibleQ8;
 };
 enum class FeedForward { kDense, kRouted };
+enum class DecoderRouting {
+  kNone,
+  kNormalizedSoftmax,
+  kNormalizedSigmoid,
+  kSelectedLogits
+};
 
-enum class SourcePublication { kEos, kTextAndTurn };
+enum class SourcePublication { kEos, kTextAndTurn, kThreeStops, kEosAndTurn };
+struct DecoderGeometry {
+  uint32_t hidden_min = 128, hidden_multiple = 32;
+  uint32_t head_width = 128, alternate_head_width = 0;
+  uint32_t vocabulary_limit = 262208;
+  uint32_t query_heads_limit = 128;
+};
 enum class TextVision { kNone, kSections, kInterleavedSections };
 // Semantic differences of the ordinary causal RMS/SwiGLU sequence. Product
 // membership and platform implementation remain outside the logical model.
@@ -38,7 +61,7 @@ struct ArchitectureSpec {
   DecoderAttention attention;
   DecoderRotary rotary;
   TextVision vision;
-  double default_rope_base;
+  std::optional<double> default_rope_base;
   SourcePublication publication = SourcePublication::kTextAndTurn;
   uint64_t context_limit = 262144;
   FeedForward ffn = FeedForward::kDense;
@@ -47,8 +70,13 @@ struct ArchitectureSpec {
   bool tied_output_required = false;
   DecoderLayout layout;
   DecoderWindow window = DecoderWindow::kNone;
-  uint32_t head_width = 128;
+  DecoderGeometry geometry;
   DecoderOutput output;
+  DecoderRouting routing = DecoderRouting::kNone;
+  bool shared_experts = false;
+  bool expert_bias = false;
+  bool sqrt_embedding = false;
+  bool required_routing_metadata = false, required_window = false;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
 } // namespace hrx::model

@@ -28,7 +28,10 @@ def loom_merge(name, srcs, output_format = "bc", inline_callables = False, decla
         srcs = srcs + ([declarations] if declarations not in srcs else [])
         prefix = "set -euo pipefail; inputs=(); source_maps=(); stage=$$(mktemp -d); trap 'rm -rf \"$$stage\"' EXIT; "
         prefix += "for source in $(SRCS); do if [[ \"$$source\" != \"$(location %s)\" ]]; then " % declarations
-        prefix += "if [[ \"$$source\" == *.loombc ]]; then inputs+=(\"$$source\"); else "
+
+        # Fixtures that own common definitions/declarations are self-contained.
+        # Preserve their names instead of prepending conflicting declarations.
+        prefix += "if [[ \"$$source\" == *.loombc ]] || grep -Eq '^[[:space:]]*config[.](def|decl)[[:space:]]+@loomify[.](model|attention|serving)[.]' \"$$source\"; then inputs+=(\"$$source\"); else "
         prefix += "target=\"$$stage/$${#inputs[@]}.loom\"; cat $(location %s) \"$$source\" > \"$$target\"; inputs+=(\"$$target\"); source_maps+=(\"--source-prefix-map=$$target=$$source\"); fi; fi; done; " % declarations
         cmd = prefix + cmd.replace("$(SRCS)", '"$${source_maps[@]}" "$${inputs[@]}"')
     native.genrule(

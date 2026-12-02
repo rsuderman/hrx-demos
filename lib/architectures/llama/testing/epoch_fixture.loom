@@ -2,12 +2,6 @@
 // SPDX-License-Identifier: MIT
 // Direct packet unit fixture: production count and publication, independent
 // deterministic compute observer. This is not a full-model numerical oracle.
-config.def @llama.publication.end_text_id = 128001 : i32
-
-config.def @llama.publication.end_message_id = 128008 : i32
-
-config.def @llama.publication.end_turn_id = 128009 : i32
-
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 kernel.decl @llama32_publish_epoch_id() launch(%epoch: buffer, %selected: buffer, %output: buffer)

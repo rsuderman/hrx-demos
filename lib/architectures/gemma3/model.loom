@@ -1,23 +1,8 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
 
 // Architecture order lives here; generated configuration contains facts only.
-config.decl @runner.gemma3.prefill_token_count : index
-
-config.decl @gemma3.model.hidden_size : index
-
-config.decl @gemma3.model.vocabulary_size : index
-
-config.decl @gemma3.model.layer_count : index
-
-config.decl @gemma3.model.embedding_weight_bytes : index
-
-config.decl @gemma3.model.output_weight_bytes : index
-
-config.decl @gemma3.model.output_weight_tag : index
-
 command.decl @loomify.gemma3.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
 
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
@@ -35,27 +20,27 @@ command.def @loomify.gemma3.execute(%rows: index) launch(%parameters: buffer, %r
   %count_bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %count_bytes : buffer
   kernel.launch @llm.epoch.snapshot_count(%phase, %descriptor_origin, %epoch, %count) : (index, offset, buffer, buffer)
-  %embedding_bytes = config.get @gemma3.model.embedding_weight_bytes : index
+  %embedding_bytes = config.get @loomify.model.embedding_weight_bytes : index
   %embedding = command.parameter %parameters, "token_embd.weight" : view<[%embedding_bytes]xi8>
   kernel.launch @gemma3_token_embedding_epoch_q8_f32[%rows](%epoch, %count, %input_ids, %embedding, %residual) : [index](buffer, buffer, buffer, view<[%embedding_bytes]xi8>, buffer)
-  %layers = config.get @gemma3.model.layer_count : index
+  %layers = config.get @loomify.model.layer_count : index
   scf.for %layer = [%zero to %layers step %one] unroll {
     command.launch @loomify.gemma3.layer[%layer, %phase, %rows, %descriptor_origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
   }
-  %hidden = config.get @gemma3.model.hidden_size : index
-  %vocab = config.get @gemma3.model.vocabulary_size : index
-  %output_bytes = config.get @gemma3.model.output_weight_bytes : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %vocab = config.get @loomify.model.vocabulary_size : index
+  %output_bytes = config.get @loomify.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
   %weight = command.parameter %parameters, "token_embd.weight" : view<[%output_bytes]xi8>
   %profile = index.constant 1 : index
-  %tag = config.get @gemma3.model.output_weight_tag : index
+  %tag = config.get @loomify.model.output_tag : index
   %policy = func.call pure @llm.projection.policy(%profile, %tag) : (index, index) -> (index)
   template.apply<@llm.output.last_greedy>(%rows, %zero, %zero_offset, %hidden, %vocab, %output_bytes, %policy, %tag, %residual, %count, %gamma, %weight, %selected_ids) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%output_bytes]xi8>, buffer)
   command.return
 }
 
 command.def @loomify.gemma3.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer) {
-  %rows = config.get @runner.gemma3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   command.launch @loomify.gemma3.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

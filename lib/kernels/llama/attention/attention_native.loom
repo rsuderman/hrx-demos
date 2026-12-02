@@ -5,24 +5,6 @@
 // and mutable residual rows; this operation has no Q/K norm or output gate.
 // Q/K/V and output projections consume the qualified canonical Q4/Q6 bindings.
 // All temporary projection, Q8 and attention storage is command-local.
-config.decl @llama.model.hidden_size : index
-
-config.decl @llama.model.query_heads : index
-
-config.decl @llama.model.kv_heads : index
-
-config.decl @llama.model.head_size : index
-
-config.decl @llama.model.kv_size : index
-
-config.decl @llama.model.layer_count : index
-
-config.decl @llama.model.attention_scale : f32
-
-config.decl @llama.attention.cache_capacity : %value: index where [range(%value, 1, 131072)]
-
-config.decl @llama.attention.pool_capacity : %value: index where [range(%value, 0, 4194304), multiple_of(%value, 64)]
-
 func.decl @llama32_rotary_position(%token_capacity: index, %token: index, %position_limit: index, %token_begin: index, %control_kind: index, %control_origin: offset, %control: buffer) -> (i1, index, i32)
 
 template.decl @llm.attention.row_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %logical_capacity: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
@@ -41,19 +23,19 @@ target.decl @llm.platform.attention.llama_rows.wave32
 // the following full-capacity packing/projection never reads stale scratch.
 kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_rows(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 0, 512)] : index
-  %heads = config.get @llama.model.query_heads : index
-  %width = config.get @llama.model.head_size : index
+  %heads = config.get @loomify.model.query_heads : index
+  %width = config.get @loomify.model.head_size : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %tokens, %one) workgroup_size(%width, %one, %one) : index
 } launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
-  %capacity = config.get @llama.attention.cache_capacity : index
-  %pool = config.get @llama.attention.pool_capacity : index
-  %q_heads = config.get @llama.model.query_heads : index
-  %kv_heads = config.get @llama.model.kv_heads : index
-  %head_size = config.get @llama.model.head_size : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %q_heads = config.get @loomify.model.query_heads : index
+  %kv_heads = config.get @loomify.model.kv_heads : index
+  %head_size = config.get @loomify.model.head_size : index
   %q_width = index.mul %q_heads, %head_size : index
-  %kv_width = config.get @llama.model.kv_size : index
-  %layers = config.get @llama.model.layer_count : index
+  %kv_width = config.get @loomify.model.kv_size : index
+  %layers = config.get @loomify.model.layer_count : index
   %layer = index.assume %layer0 [lt(%layer0, %layers)] : index
   %tokens = kernel.workgroup.count<y> : index
   %row0 = kernel.workgroup.id<y> : index
@@ -93,7 +75,7 @@ kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_
     %key_origin = index.add %cache_base, %key_add : offset
     %value_origin = index.add %cache_base, %value_add : offset
     %position_i32 = index.cast %position : index to i32
-    %scale = config.get @llama.model.attention_scale : f32
+    %scale = config.get @loomify.model.attention_scale : f32
     %gate = scalar.constant false : i1
     // MMVF small-query precision and one-product partials are separate bounds.
     // Padded launch capacity is not the active query-column count.
@@ -132,7 +114,7 @@ kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_
 // caller-owned padded rows and rows of other packed spans remain untouched.
 kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_residual(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
-  %hidden = config.get @llama.model.hidden_size : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %tile = index.constant 1024 : index
   %rounding = index.constant 1023 : index
   %rounded = index.add %hidden, %rounding : index
@@ -144,8 +126,8 @@ kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_
   %tokens = kernel.workgroup.count<y> : index
   %row0 = kernel.workgroup.id<y> : index
   %row = index.assume %row0 [lt(%row0, %tokens)] : index
-  %capacity = config.get @llama.attention.cache_capacity : index
-  %hidden = config.get @llama.model.hidden_size : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %in_span = index.cmp uge, %row, %token_begin : index
   scf.if %in_span {
     %relative = index.sub %row, %token_begin : index

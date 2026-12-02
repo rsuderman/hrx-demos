@@ -10,12 +10,6 @@ func.decl pure @llm.publication.map_effective_stops(%token: i32, %terminal: i32)
 // Source-derived terminal policy. Preserve raw logits/argmax for reference;
 // direct epoch publication canonicalizes the three configured EOG IDs to the
 // native terminal. Host publication consumes the same configured token facts.
-config.decl @llama.publication.end_text_id : i32
-
-config.decl @llama.publication.end_message_id : i32
-
-config.decl @llama.publication.end_turn_id : i32
-
 func.def public inline @llama32_native_token(%token: i32, %eos: i32) -> (i32) {
   %mapped = func.call pure @llm.publication.map_effective_stops(%token, %eos) : (i32, i32) -> (i32)
   func.return %mapped : i32

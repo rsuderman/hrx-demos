@@ -1,23 +1,23 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Fixture wiring calls maintained operations; E and Q are deliberately unequal.
-config.def @llama.model.hidden_size = 1536 : index
+config.def @loomify.model.hidden_size = 1536 : index
 
-config.def @llama.model.query_heads = 16 : index
+config.def @loomify.model.query_heads = 16 : index
 
-config.def @llama.model.kv_heads = 2 : index
+config.def @loomify.model.kv_heads = 2 : index
 
-config.def @llama.model.head_size = 128 : index
+config.def @loomify.model.head_size = 128 : index
 
-config.def @llama.model.kv_size = 256 : index
+config.def @loomify.model.kv_size = 256 : index
 
-config.def @llama.model.layer_count = 2 : index
+config.def @loomify.model.layer_count = 2 : index
 
-config.def @llama.model.attention_scale = 0.088388347648318447 : f32
+config.def @loomify.model.attention_scale = 0.088388347648318447 : f32
 
-config.def @llama.attention.cache_capacity = 128 : index
+config.def @loomify.attention.cache_capacity = 128 : index
 
-config.def @llama.attention.pool_capacity = 128 : index
+config.def @loomify.attention.pool_capacity = 128 : index
 
 kernel.decl @llama32_attention_rows(%tokens: index) launch(%layer: index, %base: offset, %kind: index, %origin: offset, %begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
@@ -41,7 +41,7 @@ command.def public @minicpm.residual() launch(%control: buffer, %source: buffer,
   command.return
 }
 
-config.def @llama.model.rms_epsilon = 9.9999999999999995e-07 : f32
+config.def @loomify.model.rms_epsilon = 9.9999999999999995e-07 : f32
 
 config.def @ggml.linear_q4k_q8_1_x4.output_capacity = 130560 : index
 
@@ -86,13 +86,13 @@ command.def public @minicpm.embedding() launch(%epoch: buffer, %count: buffer, %
   command.return
 }
 
-config.def @llama.model.has_rope_frequencies = 0 : index
+config.def @loomify.model.has_rope_frequencies = 0 : index
 
-config.def @llama.model.rotary_step = 0.78584611610100508 : f32
+config.def @loomify.model.rotary_step = 0.78584611610100508 : f32
 
-config.def @llama.attention.cache_base = 16 : offset
+config.def @loomify.attention.cache_base = 16 : offset
 
-config.def @llama.attention.map_origin = 0 : offset
+config.def @loomify.attention.map_origin = 0 : offset
 
 func.def public pure inline @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index) {
   %tag = index.constant 12 : index

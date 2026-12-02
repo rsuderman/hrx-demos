@@ -25,6 +25,45 @@ TEST(PlatformMaterialization, qwen3) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::Qwen3ModelFacts());
 }
+TEST(Qwen3Configuration, SelectedOutputPolicyRetainsItsOperandBounds) {
+  struct Case {
+    uint64_t hidden, vocabulary;
+    uint32_t tag;
+    bool accepted;
+  };
+  for (const auto &c : std::vector<Case>{{1024, 262144, 14, true},
+                                         {1024, 262208, 14, false},
+                                         {1024, 262208, 8, true},
+                                         {27648, 32768, 14, true},
+                                         {27904, 32768, 14, false}}) {
+    auto model = testing::Qwen3ModelFacts(c.hidden, 1);
+    model.vocabulary_size = c.vocabulary;
+    for (auto &binding : model.globals)
+      if (binding.role == "token_embedding" || binding.role == "output") {
+        auto &tensor = binding.tensor;
+        tensor.storage_type = c.tag;
+        tensor.normalized_extents[1] = c.vocabulary;
+        ASSERT_TRUE(model::EncodedTensorByteSize(c.tag, c.hidden, c.vocabulary,
+                                                 &tensor.byte_size));
+      }
+    ConfigurationFacts facts;
+    facts.source = "unchanged";
+    std::string error;
+    EXPECT_EQ(
+        DeriveConfiguration(model, "output-bound", {17, 128}, &facts, &error),
+        c.accepted)
+        << c.hidden << ":" << c.vocabulary << ":" << c.tag << ":" << error;
+    if (!c.accepted) {
+      EXPECT_EQ(facts.source, "unchanged");
+      EXPECT_TRUE(facts.parameters.empty());
+      EXPECT_FALSE(error.empty());
+    } else {
+      EXPECT_NE(facts.source.find("@loomify.model.output_arithmetic = " +
+                                  std::to_string(c.tag == 14 ? 0 : 1)),
+                std::string::npos);
+    }
+  }
+}
 TEST(Qwen3Configuration, ConsumesResolvedYarnAndExplicitPlainSelection) {
   for (const auto &kind : {"none", "linear", "yarn"}) {
     auto m = testing::Qwen3ModelFacts(2560, 1);

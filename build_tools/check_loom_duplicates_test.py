@@ -90,6 +90,27 @@ class DeclarationContextTest(unittest.TestCase):
         self.assertEqual(original, {p: (self.root / p).read_bytes() for p in original})
         self.assertFalse(prepared[0].exists())
 
+    def test_source_owned_common_facts_keep_original_clone_lines(self):
+        owner = self.write(
+            "lib/serving/model_config.loom",
+            "config.decl @loomify.model.hidden_size : index\n",
+        )
+        original = (
+            "config.def @loomify.model.hidden_size = 128 : index\n"
+            "%n = config.get @loomify.model.hidden_size : index\n"
+        )
+        consumer = self.write("fixture.loom", original)
+
+        def analyze(argv, cwd, **kwargs):
+            self.assertEqual((cwd / consumer).read_text(), original)
+            return subprocess.CompletedProcess(argv, 0, self.report([]))
+
+        with mock.patch.object(duplicates.subprocess, "run", side_effect=analyze):
+            self.assertEqual(
+                duplicates.analyze(Path("/analyzer"), self.root, [owner, consumer]), []
+            )
+        self.assertEqual((self.root / consumer).read_text(), original)
+
     def test_legacy_tree_and_native_failures_keep_their_existing_behavior(self):
         paths = [
             self.write("lib/a.loom", "legacy\n"),

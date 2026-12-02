@@ -16,6 +16,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/kernels/llama:norm/norm.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = form,
 ) for form in [
     "text",

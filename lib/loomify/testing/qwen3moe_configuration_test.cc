@@ -64,6 +64,45 @@ void ExpectConfiguration(const model::ModelDescriptor &m,
   EXPECT_EQ(m.routed_experts->feed_forward_width, 768u);
 }
 #ifndef LOOMIFY_QWEN3MOE_REAL_ASSETS
+TEST(Qwen3MoeConfiguration, RoutedVocabularyFollowsSelectedOrdinaryGather) {
+  for (const uint64_t vocabulary : {262144u, 262145u, 262207u, 262208u}) {
+    SCOPED_TRACE(vocabulary);
+    auto catalog = testing::qwen3moe::Catalog(2, true);
+    for (auto &metadata : catalog.metadata)
+      if (metadata.key == "tokenizer.ggml.tokens")
+        metadata.element_count = vocabulary;
+    uint64_t next = 4096;
+    for (auto &tensor : catalog.tensors) {
+      if (tensor.name == "token_embd.weight" ||
+          tensor.name == "output.weight") {
+        tensor.storage_type = 8;
+        tensor.normalized_extents[1] = vocabulary;
+        ASSERT_TRUE(model::EncodedTensorByteSize(
+            8, tensor.normalized_extents[0], vocabulary, &tensor.byte_size));
+      }
+      tensor.absolute_offset = next;
+      next += (tensor.byte_size + 31) / 32 * 32;
+    }
+    model::ModelDescriptor model;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &model, &error)) << error;
+    ConfigurationFacts facts;
+    facts.source = "preserved";
+    if (vocabulary == 262144) {
+      ASSERT_TRUE(
+          DeriveConfiguration(model, "boundary", {17, 512}, &facts, &error))
+          << error;
+      EXPECT_NE(facts.source.find("@loomify.model.vocabulary_size = 262144"),
+                std::string::npos);
+      testing::CheckPlatformMaterialization(model);
+    } else {
+      EXPECT_FALSE(DeriveConfiguration(model, "rejected-tail", {17, 512},
+                                       &facts, &error));
+      EXPECT_EQ(facts.source, "preserved");
+      EXPECT_FALSE(error.empty());
+    }
+  }
+}
 TEST(PlatformMaterialization, qwen3moe) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::qwen3moe::Catalog());

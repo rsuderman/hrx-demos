@@ -7,7 +7,6 @@ _PROGRAM_SOURCES = [
     "attention_rows.loom",
     "ffn_adapter.loom",
     "layer.loom",
-    "output.loom",
     "output_interface.loom",
 ]
 
@@ -15,5 +14,9 @@ exports_files(_PROGRAM_SOURCES)
 
 filegroup(
     name = "implementation_sources",
-    srcs = _PROGRAM_SOURCES + ["//lib/programs/output:last_greedy.loom"],
+    srcs = _PROGRAM_SOURCES + [
+        "//lib/serving:model_config.loom",
+        "//lib/programs/output:configured_norm.loom",
+        "//lib/programs/output:last_greedy.loom",
+    ],
 )

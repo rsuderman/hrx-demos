@@ -33,7 +33,29 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        TextVision::kNone, 10000, SourcePublication::kEos, 131072,
        FeedForward::kDense, true, 4, true},
       Custom("gemma4", FeedForward::kRouted),
-      Custom("gpt-oss", FeedForward::kRouted),
+      {"gpt-oss",
+       "gpt-oss",
+       DecoderAttention::kBiased,
+       DecoderRotary::kYarn,
+       TextVision::kNone,
+       std::nullopt,
+       SourcePublication::kThreeStops,
+       131072,
+       FeedForward::kRouted,
+       true,
+       2,
+       false,
+       {nullptr, false, AttentionGate::kNone, false, false,
+        "post_attention_norm.weight", true, true},
+       DecoderWindow::kAlternating,
+       {128, 32, 64, 0, 262144},
+       {},
+       DecoderRouting::kSelectedLogits,
+       false,
+       true,
+       false,
+       false,
+       true},
       Custom("minicpm3", FeedForward::kDense, DecoderAttention::kLowRank),
       {"muse-glimmer",
        "muse-glimmer",
@@ -49,9 +71,31 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        false,
        {nullptr, false, AttentionGate::kPerChannel, true},
        DecoderWindow::kPeriodicNoRope,
-       128,
+       {},
        {1e-8, double(float(0.1961161345243454)), 20}},
-      Custom("flint", FeedForward::kRouted),
+      {"flint",
+       "flint",
+       DecoderAttention::kHeadNorm,
+       DecoderRotary::kPlain,
+       TextVision::kNone,
+       std::nullopt,
+       SourcePublication::kEos,
+       262144,
+       FeedForward::kRouted,
+       true,
+       0,
+       false,
+       {nullptr, false, AttentionGate::kNone, false, false, "ffn_norm.weight",
+        true},
+       DecoderWindow::kIndependentMap,
+       {128, 32, 128, 0, 262144},
+       {},
+       DecoderRouting::kNormalizedSigmoid,
+       true,
+       false,
+       false,
+       true,
+       true},
       Custom("mellum", FeedForward::kRouted),
       Custom("laguna", FeedForward::kRouted),
       {"phi3",
@@ -84,12 +128,63 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        false,
        {"query_key_value", false, AttentionGate::kPerHead, false, true},
        DecoderWindow::kBooleanMap,
-       256,
+       {128, 32, 256},
        {0, 1, 0, ArithmeticMode::kCanonicalQ8}},
       Custom("lfm3"),
-      Custom("qwen3moe", FeedForward::kRouted),
-      Custom("llama"),
-      Custom("gemma3"),
+      {"qwen3moe",
+       "qwen3",
+       DecoderAttention::kHeadNorm,
+       DecoderRotary::kPlain,
+       TextVision::kNone,
+       10000,
+       SourcePublication::kTextAndTurn,
+       262144,
+       FeedForward::kRouted,
+       true,
+       0,
+       false,
+       {},
+       DecoderWindow::kNone,
+       {128, 32, 128, 0, 262144},
+       {},
+       DecoderRouting::kNormalizedSoftmax,
+       false,
+       false},
+      {"llama",
+       "llama",
+       DecoderAttention::kPlain,
+       DecoderRotary::kAdjacent,
+       TextVision::kNone,
+       10000,
+       SourcePublication::kThreeStops,
+       131072,
+       FeedForward::kDense,
+       true,
+       0,
+       false,
+       {},
+       DecoderWindow::kNone,
+       {1024, 256, 128, 64, 262144}},
+      {"gemma3",
+       "gemma3",
+       DecoderAttention::kHeadNorm,
+       DecoderRotary::kPlain,
+       TextVision::kNone,
+       std::nullopt,
+       SourcePublication::kEosAndTurn,
+       262144,
+       FeedForward::kDense,
+       true,
+       6,
+       true,
+       {nullptr, false, AttentionGate::kNone, true},
+       DecoderWindow::kPeriodicRope,
+       {128, 128, 256, 0, 262208, 32},
+       {0, 1, 0, ArithmeticMode::kCanonicalQ8},
+       DecoderRouting::kNone,
+       false,
+       false,
+       true},
       Custom("qwen35"),
       Custom("qwen35moe", FeedForward::kRouted),
       Custom("lfm3-d1"),
@@ -112,6 +207,9 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
                                 DecoderAttention attention,
                                 const ArchitectureSpec *spec) {
   if (!layer) {
+    if (spec && spec->rotary == DecoderRotary::kAdjacent &&
+        role == "rope_frequencies")
+      return "rope_freqs.weight";
     if (spec && spec->rotary == DecoderRotary::kLongRope &&
         role == "rope_factors_short")
       return "rope_factors_short.weight";
@@ -121,7 +219,29 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
     return nullptr;
   }
   if (role == "post_norm")
-    return "ffn_norm.weight";
+    return spec ? spec->layout.post_norm_suffix : "ffn_norm.weight";
+  if (spec && spec->layout.attention_sink && role == "attention_sink")
+    return "attn_sinks.weight";
+  if (spec && spec->layout.output_bias && role == "attention_output_bias")
+    return "attn_output.bias";
+  if (spec && spec->ffn == FeedForward::kRouted) {
+    if (const auto *suffix = RoutedExpertWeightSuffix(role))
+      return suffix;
+    if (role == "shared_gate")
+      return "ffn_gate_shexp.weight";
+    if (role == "shared_up")
+      return "ffn_up_shexp.weight";
+    if (role == "shared_down")
+      return "ffn_down_shexp.weight";
+    if (role == "expert_router_bias")
+      return "ffn_gate_inp.bias";
+    if (role == "expert_gate_bias")
+      return "ffn_gate_exps.bias";
+    if (role == "expert_up_bias")
+      return "ffn_up_exps.bias";
+    if (role == "expert_down_bias")
+      return "ffn_down_exps.bias";
+  }
   if (spec && spec->layout.sandwich_norm && role == "attention_post_norm")
     return "post_attention_norm.weight";
   if (spec && spec->layout.sandwich_norm && role == "ffn_post_norm")
@@ -173,6 +293,11 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
              {m.embedding_width,
               layout.gate == AttentionGate::kPerHead ? d.query_heads : q},
              d.index);
+    if (layout.attention_sink)
+      l.Bind(m, d.tensors, "attention_sink", {d.query_heads}, d.index);
+    if (layout.output_bias)
+      l.Bind(m, d.tensors, "attention_output_bias", {m.embedding_width},
+             d.index);
     if (attention == DecoderAttention::kHeadNorm)
       BindHeadNorms(l, m, d);
     if (attention == DecoderAttention::kBiased) {
@@ -183,11 +308,92 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
     }
   }
 }
+namespace {
+// These policies describe actual routing math. Common metadata checks, tensor
+// rank/extent binding and shared-width ownership do not belong to each family.
+void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
+                        const ArchitectureSpec &spec) {
+  RoutedExpertsDescriptor e;
+  e.expert_count = l.Int("expert_count");
+  e.experts_per_token = l.Int("expert_used_count");
+  e.feed_forward_width = l.Int("expert_feed_forward_length");
+  e.shared_feed_forward_width =
+      l.Int("expert_shared_feed_forward_length", 0, false);
+  e.shared_expert_count = l.Int("expert_shared_count", 0, false);
+  e.leading_dense_layers = l.Int("leading_dense_block_count", 0, false);
+  if (e.experts_per_token > e.expert_count ||
+      e.leading_dense_layers >= m.layers.size() ||
+      (spec.shared_experts
+           ? (!e.shared_expert_count || !e.shared_feed_forward_width ||
+              e.shared_feed_forward_width % e.shared_expert_count)
+           : (e.shared_expert_count || e.shared_feed_forward_width ||
+              e.leading_dense_layers)))
+    l.Fail("unsupported decoder shared/dense expert structure");
+  const bool sigmoid = spec.routing == DecoderRouting::kNormalizedSigmoid;
+  const bool selected = spec.routing == DecoderRouting::kSelectedLogits;
+  const uint64_t function = sigmoid ? 2 : selected ? 3 : 1;
+  if (l.Int("expert_gating_func", spec.required_routing_metadata
+                                      ? std::nullopt
+                                      : std::optional<uint64_t>(function)) !=
+          function ||
+      l.Real("expert_weights_scale", spec.required_routing_metadata
+                                         ? std::nullopt
+                                         : std::optional<double>(1)) != 1)
+    l.Fail("unsupported decoder routing policy");
+  const auto *field = l.Field("expert_weights_norm");
+  const auto *normalized = field ? std::get_if<bool>(&field->scalar) : nullptr;
+  if ((sigmoid && !field) ||
+      (field &&
+       (field->source_type != 7 || !normalized || *normalized == selected)))
+    l.Fail("unsupported selected expert normalization policy");
+  for (const char *key : {"expert_group_count", "expert_group_used_count"})
+    if (l.Int(key, 0, false))
+      l.Fail(std::string("unsupported expert grouping: ") + key);
+  if (!spec.shared_experts)
+    for (const auto &t : l.catalog.tensors)
+      if (t.name.find("_shexp") != std::string::npos)
+        l.Fail("unsupported shared expert tensor: " + t.name);
+  m.routed_experts = e;
+}
+void BindDecoderExperts(const Loader &l, const ModelDescriptor &m,
+                        const ArchitectureSpec &spec, LayerDescriptor &d) {
+  const auto &e = *m.routed_experts;
+  if (d.index < e.leading_dense_layers) {
+    BindFeedForward(l, m, d);
+    return;
+  }
+  if (spec.shared_experts)
+    d.feed_forward_width = e.feed_forward_width;
+  BindRoutedExpertWeights(l, m, e, d);
+  const auto E = m.embedding_width, F = e.feed_forward_width,
+             X = e.expert_count;
+  if (spec.shared_experts) {
+    const auto S = e.shared_feed_forward_width;
+    l.Bind(m, d.tensors, "shared_gate", {E, S}, d.index);
+    l.Bind(m, d.tensors, "shared_up", {E, S}, d.index);
+    l.Bind(m, d.tensors, "shared_down", {S, E}, d.index);
+  }
+  if (spec.expert_bias) {
+    l.Bind(m, d.tensors, "expert_router_bias", {X}, d.index);
+    l.Bind(m, d.tensors, "expert_gate_bias", {F, X}, d.index);
+    l.Bind(m, d.tensors, "expert_up_bias", {F, X}, d.index);
+    l.Bind(m, d.tensors, "expert_down_bias", {E, X}, d.index);
+  }
+}
+} // namespace
 void ReadArchitecture(const Loader &l, ModelDescriptor &m,
                       const ArchitectureSpec &spec) {
   if (spec.window == DecoderWindow::kNone)
     l.Unsupported("attention.sliding_window");
-  ReadDecoderDimensions(l, m);
+  if (spec.ffn == FeedForward::kRouted)
+    ReadDecoderGeometry(l, m);
+  else
+    ReadDecoderDimensions(l, m);
+  if (spec.ffn == FeedForward::kRouted)
+    ReadDecoderExperts(l, m, spec);
+  if (spec.window == DecoderWindow::kPeriodicRope &&
+      l.Real("final_logit_softcapping", 0, false) != 0)
+    l.Fail("unsupported decoder final logit softcap");
   if (spec.rotary == DecoderRotary::kLongRope) {
     m.rope.base = l.Real("rope.freq_base");
     m.rope.original_context = l.Int("rope.scaling.original_context_length");
@@ -225,25 +431,48 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        l.Real("final_logit_softcapping") != spec.output.cap ||
        m.rope.scaling_factor != 1))
     l.Fail("unsupported decoder output scalar policy");
-  const auto window = spec.window == DecoderWindow::kNone
-                          ? 0
-                          : l.Int("attention.sliding_window", 0, false);
+  const auto window =
+      spec.window == DecoderWindow::kNone
+          ? 0
+          : l.Int("attention.sliding_window",
+                  spec.required_window ? std::nullopt
+                                       : std::optional<uint64_t>(0),
+                  spec.required_window);
   const bool boolean_map = spec.window == DecoderWindow::kBooleanMap;
   const bool periodic = spec.window == DecoderWindow::kPeriodicNoRope;
-  const auto *pattern = (boolean_map || periodic)
+  const bool independent = spec.window == DecoderWindow::kIndependentMap;
+  const bool periodic_rope = spec.window == DecoderWindow::kPeriodicRope;
+  const bool alternating = spec.window == DecoderWindow::kAlternating;
+  const auto period = periodic_rope ? l.Int("attention.sliding_window_pattern",
+                                            spec.no_rope_interval, false)
+                      : alternating ? l.Int("attention.sliding_window_pattern",
+                                            spec.no_rope_interval)
+                                    : 0;
+  if (alternating && period != spec.no_rope_interval)
+    l.Fail("unsupported decoder alternating attention pattern");
+  const auto *pattern = (boolean_map || periodic || independent)
                             ? l.Field("attention.sliding_window_pattern")
                             : nullptr;
   const bool array = pattern && pattern->source_type == 9;
-  if ((boolean_map || periodic) &&
-      (!pattern || (boolean_map && !array) ||
+  if ((boolean_map || periodic || independent) &&
+      (!pattern || ((boolean_map || independent) && !array) ||
        (array && (pattern->element_type != 7 || pattern->elements_omitted ||
                   pattern->element_count != m.layers.size() ||
                   pattern->elements.size() != m.layers.size())) ||
        (!array &&
         l.Int("attention.sliding_window_pattern") != spec.no_rope_interval)))
     l.Fail("invalid decoder per-layer window schedule");
-  const auto localbase =
-      boolean_map ? l.Real("rope.freq_base_swa") : m.rope.base;
+  const auto *rope_pattern =
+      independent ? l.Field("attention.rope_pattern") : nullptr;
+  if (independent &&
+      (!rope_pattern || rope_pattern->source_type != 9 ||
+       rope_pattern->element_type != 7 || rope_pattern->elements_omitted ||
+       rope_pattern->element_count != m.layers.size() ||
+       rope_pattern->elements.size() != m.layers.size()))
+    l.Fail("invalid decoder independent rotary schedule");
+  const auto localbase = boolean_map     ? l.Real("rope.freq_base_swa")
+                         : periodic_rope ? l.Real("rope.freq_base_swa", 10000)
+                                         : m.rope.base;
   const auto localwidth =
       boolean_map ? l.Int("rope.dimension_count_swa") : m.rope.width;
   if (localwidth > m.key_head_width || localwidth % 2)
@@ -252,11 +481,24 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if (spec.rotary == DecoderRotary::kLongRope)
     for (const char *role : {"rope_factors_short", "rope_factors_long"})
       l.Bind(m, m.globals, role, {m.rope.width / 2});
+  if (spec.rotary == DecoderRotary::kAdjacent)
+    l.Bind(m, m.globals, "rope_frequencies", {m.rope.width / 2}, std::nullopt,
+           true);
   BindDecoderAttentionLayers(l, m, spec.attention, &spec);
   for (auto &d : m.layers) {
-    const bool scheduled =
-        !spec.no_rope_interval || (d.index + 1) % spec.no_rope_interval != 0;
+    bool scheduled = !spec.no_rope_interval || periodic_rope || alternating ||
+                     (d.index + 1) % spec.no_rope_interval != 0;
+    if (independent) {
+      const auto *flag = std::get_if<bool>(&rope_pattern->elements[d.index]);
+      if (!flag)
+        l.Fail("nonboolean decoder rotary flag");
+      scheduled = *flag;
+    }
     bool local = periodic && scheduled;
+    if (periodic_rope)
+      local = window && (!period || d.index % period < period - 1);
+    if (alternating)
+      local = d.index % period == 0;
     if (array) {
       const auto *flag = std::get_if<bool>(&pattern->elements[d.index]);
       if (!flag || (periodic && *flag != scheduled))
@@ -269,9 +511,11 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
         (local || spec.window == DecoderWindow::kUniform) ? window : 0;
     d.rope_base = local ? localbase : m.rope.base;
     d.rope_enabled = scheduled;
-    if (spec.no_rope_interval || boolean_map)
+    if ((!periodic_rope && spec.no_rope_interval) || boolean_map || independent)
       d.rope_width = scheduled ? (local ? localwidth : m.rope.width) : 0;
-    if (spec.layout.fused_ffn) {
+    if (spec.ffn == FeedForward::kRouted) {
+      BindDecoderExperts(l, m, spec, d);
+    } else if (spec.layout.fused_ffn) {
       l.Bind(m, d.tensors, "gate_up",
              {m.embedding_width, Product(2, d.feed_forward_width)}, d.index);
       l.Bind(m, d.tensors, "ffn_down",

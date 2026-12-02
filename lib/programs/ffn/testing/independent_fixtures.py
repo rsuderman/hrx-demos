@@ -362,7 +362,7 @@ def classic():
         else (1024, 256)
     )
     h.emit(
-        f"config.def @llama.model.hidden_size = {hidden} : index\nconfig.def @llama.model.rms_epsilon = 0.000001 : f32\n"
+        f"config.def @loomify.model.hidden_size = {hidden} : index\nconfig.def @loomify.model.rms_epsilon = 0.000001 : f32\n"
     )
     # The reused normalization adapter also exports an unused public layer
     # wrapper. Satisfy that wrapper's strict-link facts without replacing it.

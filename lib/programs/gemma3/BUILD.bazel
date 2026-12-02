@@ -6,7 +6,6 @@ exports_files([
     "layer.loom",
     "attention.loom",
     "ffn.loom",
-    "output.loom",
 ])
 
 filegroup(
@@ -15,9 +14,10 @@ filegroup(
         "//lib/programs/decoder:attention_workspace.loom",
         "//lib/programs/decoder:scaled_attention_sources",
         "//lib/programs/output:last_greedy.loom",
+        "//lib/programs/output:configured_norm.loom",
+        "//lib/serving:model_config.loom",
         "layer.loom",
         "attention.loom",
         "ffn.loom",
-        "output.loom",
     ],
 )

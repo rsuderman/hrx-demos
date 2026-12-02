@@ -47,6 +47,10 @@ config.decl @loomify.model.rope_factor : f32
 
 config.decl @loomify.model.rope_log_step : f32
 
+config.decl @loomify.model.rotary_step : f32
+
+config.decl @loomify.model.has_rope_frequencies : index
+
 config.decl @loomify.model.rope_yarn : index
 
 config.decl @loomify.model.temperature_original_context : index
@@ -66,3 +70,19 @@ config.decl @loomify.model.post_epsilon : f32
 config.decl @loomify.model.logit_scale : f32
 
 config.decl @loomify.model.logit_cap : f32
+
+config.decl @loomify.model.embedding_scale : f32
+
+config.decl @loomify.model.rope_log_step_local : f32
+
+config.decl @loomify.model.rope_log_step_global : f32
+
+config.decl @loomify.model.rope_factor_global : f32
+
+config.decl @loomify.model.leading_dense_layers : index
+
+config.decl @loomify.model.expert_count : index
+
+config.decl @loomify.model.expert_width : index
+
+config.decl @loomify.model.experts_per_token : index

@@ -18,6 +18,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/programs/projection/testing:fixture_config",
         "//lib/kernels/epoch:active_rows.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for tag in [
     14,
@@ -54,6 +55,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/kernels/attention:normalization.loom",
         "//lib/kernels/attention:rotary.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for format in [
     "text",
@@ -85,6 +87,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/kernels/elementwise:residual_row.loom",
         "//lib/kernels/elementwise:geglu_row.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for format in [
     "text",
@@ -109,9 +112,11 @@ package(default_visibility = ["//visibility:public"])
     testonly = True,
     srcs = [
         "publication_programs.loom",
-        "//lib/kernels/gemma3:publication.loom",
+        "//lib/programs/output:publication.loom",
+        "//lib/kernels/publication:epoch_two_stops.loom",
         "//lib/kernels/publication:two_stops.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for format in [
     "text",

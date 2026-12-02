@@ -136,6 +136,25 @@ void Preserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
   }
 }
 #ifndef LOOMIFY_MUSE_REAL_ASSETS
+TEST(MuseConfiguration, MissingBaseKeepsLogicalFallbackAndNumericalRejection) {
+  auto catalog = Catalog(false);
+  catalog.metadata.erase(
+      std::remove_if(catalog.metadata.begin(), catalog.metadata.end(),
+                     [](const auto &field) {
+                       return field.key == "muse-glimmer.rope.freq_base";
+                     }),
+      catalog.metadata.end());
+  model::ModelDescriptor model;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &model, &error)) << error;
+  EXPECT_EQ(model.rope.base, 0);
+  ConfigurationFacts facts;
+  facts.source = "unchanged";
+  EXPECT_FALSE(
+      DeriveConfiguration(model, "logical-only", {17, 2048}, &facts, &error));
+  EXPECT_EQ(facts.source, "unchanged");
+  EXPECT_FALSE(error.empty());
+}
 TEST(PlatformMaterialization, muse_glimmer) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog(false));
 }

@@ -157,8 +157,8 @@ text.append(
 text.append(
     "func.decl @compatible_gated.complete_cut_reference(%count:buffer,%lhs:buffer,%rhs:buffer,%gamma:buffer,%gate:buffer,%up:buffer,%output:buffer)\n"
 )
-text.append("config.def @llama.model.hidden_size = 3072 : index\n")
-text.append("config.def @llama.model.rms_epsilon = 0.00001 : f32\n")
+text.append("config.def @loomify.model.hidden_size = 3072 : index\n")
+text.append("config.def @loomify.model.rms_epsilon = 0.00001 : f32\n")
 for count in (19, 128):
     name = f"compatible_cut_r128_k3072_n8192_active{count}"
     text.append(

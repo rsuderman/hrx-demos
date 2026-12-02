@@ -91,8 +91,8 @@ for name, hidden, intermediate, compatible, down_tags in [
         )
     )
     h.emit(f"""config.def @loomify.ffn.profile = {0 if compatible else 1} : index
-config.def @{family}.model.hidden_size = {hidden} : index
-config.def @{family}.model.rms_epsilon = 0.000001 : f32
+config.def @{"loomify" if compatible else family}.model.hidden_size = {hidden} : index
+config.def @{"loomify" if compatible else family}.model.rms_epsilon = 0.000001 : f32
 """)
     if not compatible:
         h.emit(f"config.def @qwen.model.hidden_divisor = {float(hidden)} : f32\n")

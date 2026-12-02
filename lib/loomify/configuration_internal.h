@@ -127,7 +127,7 @@ inline bool CheckOrdinaryEmbedding(const model::TensorRecord &tensor,
                                    OrdinaryEmbeddingFacts *facts,
                                    std::string *error) {
   const uint64_t block =
-      tensor.storage_type == 30 ? 1
+      (tensor.storage_type == 1 || tensor.storage_type == 30) ? 1
       : (tensor.storage_type == 6 || tensor.storage_type == 7 ||
          tensor.storage_type == 8)
           ? 32
@@ -139,13 +139,17 @@ inline bool CheckOrdinaryEmbedding(const model::TensorRecord &tensor,
                                         ? 262208
                                         : 262144;
   if (!facts ||
-      (tensor.storage_type != 6 && tensor.storage_type != 7 &&
-       tensor.storage_type != 8 && tensor.storage_type != 12 &&
-       tensor.storage_type != 13 && tensor.storage_type != 14 &&
-       tensor.storage_type != 30 && tensor.storage_type != 41) ||
+      (tensor.storage_type != 1 && tensor.storage_type != 6 &&
+       tensor.storage_type != 7 && tensor.storage_type != 8 &&
+       tensor.storage_type != 12 && tensor.storage_type != 13 &&
+       tensor.storage_type != 14 && tensor.storage_type != 30 &&
+       tensor.storage_type != 41) ||
       (tensor.storage_type == 30 && hidden % 32) ||
-      hidden < (tensor.storage_type == 30 ? 32 : block) || hidden > 32768 ||
-      hidden % block || !vocabulary || vocabulary > vocabulary_limit)
+      hidden < (tensor.storage_type == 1 || tensor.storage_type == 30
+                    ? 32
+                    : block) ||
+      hidden > 32768 || hidden % block || !vocabulary ||
+      vocabulary > vocabulary_limit)
     return Fail(error, "unsupported ordinary embedding geometry or encoding: " +
                            tensor.name);
   if (!CheckEncodedExtent(tensor, hidden, vocabulary, error))

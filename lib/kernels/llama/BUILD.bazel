@@ -17,20 +17,23 @@ loom_library(
     srcs = ["ffn/ffn_interface.loom"],
 )
 
-loom_library(
+loom_merge(
     name = "norm",
     srcs = [
+        "//lib/serving:model_config.loom",
         "norm/norm.loom",
         "//lib/kernels/elementwise:residual_row.loom",
         "//lib/kernels/elementwise:swiglu_row.loom",
         "//lib/kernels/epoch:active_rows.loom",
         "//lib/kernels/normalization:rmsnorm_row.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
-loom_library(
+loom_merge(
     name = "ffn",
     srcs = [
+        "//lib/serving:model_config.loom",
         "ffn/ffn.loom",
         "//lib/kernels/elementwise:ffn_launches.loom",
         "//lib/kernels/elementwise:residual_row.loom",
@@ -39,22 +42,29 @@ loom_library(
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/projection:packed_sources",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
-loom_library(
+loom_merge(
     name = "output",
     srcs = [
+        "//lib/serving:model_config.loom",
         "output/output_norm_last.loom",
         "//lib/kernels/elementwise:residual_row.loom",
         "//lib/kernels/epoch:active_rows.loom",
         "//lib/kernels/epoch:count.loom",
         "//lib/kernels/normalization:rmsnorm_row.loom",
         "//lib/kernels/selection:greedy_argmax.loom",
-        "//lib/programs/llama:output.loom",
+        "//lib/programs/output:configured_norm.loom",
+        "//lib/kernels/decoder:rows.loom",
+        "//lib/kernels/attention:kv_position.loom",
+        "//lib/kernels/attention:normalization.loom",
+        "//lib/kernels/attention:rotary.loom",
         "//lib/programs/llama:output_interface.loom",
         "//lib/programs/output:last_greedy.loom",
         "//lib/programs/projection:packed_sources",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 loom_library(
@@ -67,9 +77,10 @@ loom_library(
     ],
 )
 
-loom_library(
+loom_merge(
     name = "attention_native",
     srcs = [
+        "//lib/serving:model_config.loom",
         "attention/attention_materialized.loom",
         "attention/attention_native.loom",
         "attention/attention_prepare.loom",
@@ -80,11 +91,13 @@ loom_library(
         "//lib/kernels/normalization:rmsnorm_row.loom",
         "//lib/programs/projection:packed_sources",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 # Generated model facts supply every model configuration definition.
 # Keep source and relocatable provider forms on this identical closure.
 _CONFIGURED_PROVIDER_SOURCES = [
+    "//lib/serving:model_config.loom",
     "//lib/kernels/decoder:rows.loom",
     "//lib/kernels/elementwise:decoder_residual.loom",
     "//lib/kernels/attention:normalization.loom",
@@ -123,11 +136,13 @@ filegroup(
 loom_merge(
     name = "configured_providers",
     srcs = _CONFIGURED_PROVIDER_SOURCES,
+    declarations = "//lib/serving:model_config.loom",
 )
 
 loom_merge(
     name = "configured_provider_text",
     testonly = True,
     srcs = _CONFIGURED_PROVIDER_SOURCES,
+    declarations = "//lib/serving:model_config.loom",
     output_format = "text",
 )

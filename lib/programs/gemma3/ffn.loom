@@ -12,14 +12,12 @@ kernel.decl @gemma3_rmsnorm_active_f32(%rows$24: index) launch(%rows$25: index, 
 
 kernel.decl @gemma3_residual(%rows: index) launch(%count: buffer, %source: buffer, %residual: buffer)
 
-config.decl @gemma3.model.hidden_size : index
-
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
 kernel.decl @gemma3_geglu(%rows: index, %width$46: index) launch(%width$47: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
 
 command.def @loomify.gemma3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @gemma3.model.hidden_size : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %zero = index.constant 0 : index
   %policy = index.constant 1 : index
   %origin = index.constant 0 : offset

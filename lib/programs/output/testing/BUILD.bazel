@@ -19,6 +19,7 @@ loom_provider_checks(
 loom_provider_checks(
     name = "gemma_head",
     checks = ["gemma_head_checks.loom"],
+    declarations = "//lib/serving:model_config.loom",
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "gemma_head_provider",
     provider_srcs = [
@@ -26,8 +27,8 @@ loom_provider_checks(
         "//lib/programs/projection:packed_sources",
         "//lib/kernels/selection:greedy_argmax.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/programs/gemma3:output.loom",
-        "//lib/kernels/gemma3:output_norm_last.loom",
+        "//lib/programs/output:configured_norm.loom",
+        "//lib/kernels/decoder:implementation_sources",
         "//lib/kernels/normalization:rmsnorm_row.loom",
     ],
 )

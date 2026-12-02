@@ -235,7 +235,7 @@ protected:
              view.module->symbols
                  .entries[loom_kernel_launch_callee(boundary[2]).symbol_id]
                  .name_id),
-        "llama32_publish_epoch_id");
+        "loomify_publish_epoch_id");
     const auto publication_args = loom_kernel_launch_arguments(boundary[2]);
     ASSERT_EQ(publication_args.count, 3u);
     EXPECT_EQ(publication_args.values[0], epoch_body->arg_ids[2]);
@@ -487,10 +487,7 @@ protected:
     // while the public builder derives these from its real GGUF vocabulary.
     const std::string source_text =
         ::hrx::loomify_gguf::testing::StopFacts({128001, 128008, 128009}) +
-        facts.source + extra_source +
-        "config.def @llama.publication.end_text_id = 128001 : i32\n"
-        "config.def @llama.publication.end_message_id = 128008 : i32\n"
-        "config.def @llama.publication.end_turn_id = 128009 : i32\n";
+        facts.source + extra_source;
     source_options.contents =
         loomc_make_byte_span(source_text.data(), source_text.size());
     loomc_source_t *source = nullptr;
@@ -833,6 +830,42 @@ TEST_F(ConfiguredLlamaModelTest, RealRawHalfDescriptorReachesBothProductForms) {
   }
 }
 
+TEST_F(ConfiguredLlamaModelTest,
+       DeclarativeSizeAndQuantVariantsUseMaintainedProducts) {
+  for (uint64_t hidden : {1024u, 2048u}) {
+    SCOPED_TRACE(hidden);
+    auto descriptor = testing::LlamaModelFacts(hidden, 32768, 2 * hidden, 2,
+                                               hidden / 128, 14, true, false);
+    if (hidden == 2048) {
+      uint64_t next = 4096;
+      std::map<std::string, model::TensorRecord> identities;
+      auto retag = [&](model::TensorBinding &binding) {
+        auto &tensor = binding.tensor;
+        const auto old = identities.find(tensor.name);
+        if (old != identities.end()) {
+          tensor = old->second;
+          return;
+        }
+        if (tensor.rank == 2)
+          tensor.storage_type = 8;
+        ASSERT_TRUE(model::EncodedTensorByteSize(
+            tensor.storage_type, tensor.normalized_extents[0],
+            tensor.normalized_extents[1], &tensor.byte_size));
+        tensor.absolute_offset = next;
+        next += (tensor.byte_size + 255) / 256 * 256;
+        identities.emplace(tensor.name, tensor);
+      };
+      for (auto &binding : descriptor.globals)
+        retag(binding);
+      for (auto &layer : descriptor.layers)
+        for (auto &binding : layer.tensors)
+          retag(binding);
+    }
+    for (uint64_t rows : {1u, 17u})
+      for (bool text : {false, true})
+        Build(descriptor, rows, false, text);
+  }
+}
 TEST_F(ConfiguredLlamaModelTest, FullDescriptorFixtureUsesMaintainedProducts) {
   for (bool text : {false, true})
     Build(testing::LlamaModelFacts(), 128, false, text);
@@ -897,8 +930,8 @@ TEST_F(ConfiguredLlamaModelTest,
       << error;
   // Scalar leaf sensitivity does not widen full-model geometry admission.
   for (const auto &entry : std::vector<std::pair<std::string, std::string>>{
-           {"llama.model.rotary_step", "0.75"},
-           {"llama.model.attention_scale", "0.125"}}) {
+           {"loomify.model.rotary_step", "0.75"},
+           {"loomify.model.attention_scale", "0.125"}}) {
     const auto start = facts.source.find("config.def @" + entry.first + " = ");
     ASSERT_NE(start, std::string::npos);
     facts.source.replace(start, facts.source.find('\n', start) - start,
@@ -1071,16 +1104,13 @@ TEST_F(ConfiguredLlamaModelTest, ServingPoolRemainsLateThroughMaterialization) {
   auto model = testing::LlamaModelFacts();
   model.layers.resize(1);
   ConfigurationSettings settings{8, 4096};
-  settings.runtime_pool_keys = {"llama.attention.pool_capacity"};
+  settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
   ConfigurationFacts facts;
   std::string error;
   ASSERT_TRUE(DeriveConfiguration(model, "asset", settings, &facts, &error))
       << error;
   const std::string config =
-      facts.source + testing::StopFacts({128001, 128008, 128009}) +
-      "config.def @llama.publication.end_text_id = 128001 : i32\n"
-      "config.def @llama.publication.end_message_id = 128008 : i32\n"
-      "config.def @llama.publication.end_turn_id = 128009 : i32\n";
+      facts.source + testing::StopFacts({128001, 128008, 128009});
   for (const auto *product :
        {"implementation_text.loom", "implementation.loombc"}) {
     loomc_module_t *raw = nullptr;
@@ -1092,7 +1122,7 @@ TEST_F(ConfiguredLlamaModelTest, ServingPoolRemainsLateThroughMaterialization) {
              "/lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc",
          root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.llama_epoch"}, true, &raw, &error, nullptr, nullptr,
-        {{"llama.attention.pool_capacity", "4096"}}))
+        {{"loomify.attention.pool_capacity", "4096"}}))
         << error;
     Module module(raw, loomc_module_release);
     for (bool bytecode : {false, true}) {
@@ -1116,7 +1146,7 @@ TEST_F(ConfiguredLlamaModelTest, ServingPoolRemainsLateThroughMaterialization) {
       for (const auto *capacity : {"4096", "74880"})
         ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
             context, workspace, reloaded.get(),
-            {{"llama.attention.pool_capacity", capacity}}, &error))
+            {{"loomify.attention.pool_capacity", capacity}}, &error))
             << error;
     }
   }
@@ -1161,10 +1191,18 @@ TEST_F(ConfiguredLlamaModelTest, MissingLiveConfigOrProviderRejects) {
   ASSERT_TRUE(DeriveConfiguration(testing::LlamaModelFacts(), "asset", {},
                                   &facts, &error))
       << error;
+  // The real relocatable product has its shared declarations. Omit its
+  // platform implementations to isolate provider rejection from source parsing.
+  loomc_module_t *missing_provider = nullptr;
+  EXPECT_FALSE(LinkConfiguredProducts(
+      context, workspace,
+      facts.source + testing::StopFacts({128001, 128008, 128009}),
+      {root + "/lib/architectures/llama/implementation.loombc"},
+      {"generated.llama_epoch"}, true, &missing_provider, &error));
+  EXPECT_EQ(missing_provider, nullptr);
+  EXPECT_FALSE(error.empty());
   Module out(nullptr, loomc_module_release);
-  Link(facts, "model.loom", &out, false);
-  EXPECT_FALSE(out);
-  const auto begin = facts.source.find("config.def @llama.model.hidden_size");
+  const auto begin = facts.source.find("config.def @loomify.model.hidden_size");
   ASSERT_NE(begin, std::string::npos);
   facts.source.erase(begin, facts.source.find('\n', begin) - begin + 1);
   Link(facts, "implementation.loombc", &out, false);

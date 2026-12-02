@@ -1,16 +1,10 @@
 // Explicit checkpoint IDs for this existing independent numerical fixture.
-config.def @llama.publication.end_text_id = 128001 : i32
-
-config.def @llama.publication.end_message_id = 128008 : i32
-
-config.def @llama.publication.end_turn_id = 128009 : i32
-
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Maintained test call wiring; numerical bodies are linked from owned kernels.
-config.def @llama.model.hidden_size = 3072 : index
+config.def @loomify.model.hidden_size = 3072 : index
 
-config.def @llama.model.rms_epsilon = 1.0000000000000001e-05 : f32
+config.def @loomify.model.rms_epsilon = 1.0000000000000001e-05 : f32
 
 config.def @ggml.linear_q6k_q8_1_x4.output_capacity = 128256 : %51: index where [range(%51, 1, 262144)]
 
@@ -21,7 +15,7 @@ config.def @ggml.quantize_q8_1_x4.group_capacity = 32768 : %53: index where [ran
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Snapshot active rows for the numerical head; the source packet remains immutable.
-config.def @llama.model.vocabulary_size = 128256 : index
+config.def @loomify.model.vocabulary_size = 128256 : index
 
 config.def @qwen38.greedy_argmax.output_capacity = 128256 : %771: index where [range(%771, 256, 262144)]
 
@@ -32,11 +26,11 @@ config.def @qwen38.greedy_argmax.output_capacity = 128256 : %771: index where [r
 amdgpu.target<gfx11-generic> @qwen38_greedy_argmax_gfx11_wave64 {subgroup_size = 64}
 
 // Generic MMQ active-extent selection, shared by explicit producer/consumer policies.
-kernel.decl @llama32_publish_epoch_id() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
+kernel.decl @loomify_publish_epoch_id() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
-kernel.decl @llama32_output_norm_last_f32(%token_capacity: index) launch(%token_capacity0: index, %token_begin0: index, %control_origin: offset, %control: buffer, %input: buffer, %weight: buffer, %output: buffer)
+template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %control: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)
 
 kernel.decl @llama32_token_embedding_active_q6k_f32(%token_count0$25: index) launch(%token_count0$26: index, %begin: index, %count_origin: offset, %count: buffer, %token_ids: buffer, %weight: buffer, %output: buffer)
 
@@ -52,7 +46,10 @@ command.def public retain @head.rows.prefill() launch(%v0: buffer, %v1: buffer, 
     %v12 = index.constant 8 : index
     %v13 = index.constant 2 : index
     %v14 = index.constant 0 : offset
-    kernel.launch @llama32_output_norm_last_f32[%v12](%v12, %v13, %v14, %v8, %v0, %v1, %v6) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+    %hidden = config.get @loomify.model.hidden_size : index
+    %origin = index.constant 0 : offset
+    %gamma = buffer.view %v1[%origin] : buffer -> view<[%hidden]xf32>
+    template.apply<@llm.output.norm_last>(%v12, %v13, %v14, %hidden, %v8, %v0, %gamma, %v6) : (index, index, offset, index, buffer, buffer, view<[%hidden]xf32>, buffer)
   }
   command.return
 }
@@ -67,7 +64,10 @@ command.def public retain @head.rows.decode() launch(%v0: buffer, %v1: buffer, %
     %v12 = index.constant 1 : index
     %v13 = index.constant 0 : index
     %v14 = index.constant 0 : offset
-    kernel.launch @llama32_output_norm_last_f32[%v12](%v12, %v13, %v14, %v8, %v0, %v1, %v6) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+    %hidden = config.get @loomify.model.hidden_size : index
+    %origin = index.constant 0 : offset
+    %gamma = buffer.view %v1[%origin] : buffer -> view<[%hidden]xf32>
+    template.apply<@llm.output.norm_last>(%v12, %v13, %v14, %hidden, %v8, %v0, %gamma, %v6) : (index, index, offset, index, buffer, buffer, view<[%hidden]xf32>, buffer)
   }
   command.return
 }
@@ -97,7 +97,7 @@ command.def public retain @head.full.prefill() launch(%v0: buffer, %v1: buffer, 
     %head_policy = index.constant 0 : index
     %head_tag = index.constant 14 : index
     template.apply<@llm.output.last_greedy>(%v16, %v17, %v18, %v19, %v20, %v21, %head_policy, %head_tag, %v1, %v8, %v27, %v25, %v6) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%v19]xf32>, view<[%v21]xi8>, buffer)
-    kernel.launch @llama32_publish_epoch_id(%v3, %v6, %v5) : (buffer, buffer, buffer)
+    kernel.launch @loomify_publish_epoch_id(%v3, %v6, %v5) : (buffer, buffer, buffer)
   }
   command.return
 }
@@ -127,7 +127,7 @@ command.def public retain @head.full.decode() launch(%v0: buffer, %v1: buffer, %
     %head_policy = index.constant 0 : index
     %head_tag = index.constant 14 : index
     template.apply<@llm.output.last_greedy>(%v16, %v17, %v18, %v19, %v20, %v21, %head_policy, %head_tag, %v1, %v8, %v27, %v25, %v6) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%v19]xf32>, view<[%v21]xi8>, buffer)
-    kernel.launch @llama32_publish_epoch_id(%v3, %v6, %v5) : (buffer, buffer, buffer)
+    kernel.launch @loomify_publish_epoch_id(%v3, %v6, %v5) : (buffer, buffer, buffer)
   }
   command.return
 }

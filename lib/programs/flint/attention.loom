@@ -7,7 +7,7 @@ kernel.decl @llm.decoder.publish_kv_h128(%rows: index, %heads: index) launch(%la
 
 kernel.decl @llm.attention.attend_sink_h128(%C$62: index, %heads$63: index) launch(%C$64: index, %heads$65: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %so: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer)
 
-func.decl pure @loomify.config.layer_flint_attention(%layer: index) -> (index, index)
+func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
 
 template.decl @llm.decoder.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index)
 
@@ -18,7 +18,7 @@ template.decl @llm.decoder.sink_attention.apply_output_bias(%layer: index, %rows
 template.def<@llm.decoder.sink_attention.prepare_and_publish> @flint.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index) {
   %step = config.get @loomify.model.rope_log_step : f32
   %epsilon = config.get @loomify.model.rms_epsilon : f32
-  %window, %pairs = func.call pure @loomify.config.layer_flint_attention(%layer) : (index) -> (index, index)
+  %window, %pairs = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
   %head = index.constant 128 : index
   %qn = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
   %kn = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>

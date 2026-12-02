@@ -1,28 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Gemma packet adaptation; arithmetic remains in shared row operations.
-config.decl @gemma3.model.head_size : index
-
-config.decl @gemma3.model.query_heads : index
-
-config.decl @gemma3.model.kv_heads : index
-
-config.decl @gemma3.model.kv_size : index
-
-config.decl @gemma3.model.layer_count : index
-
-config.decl @gemma3.model.rms_epsilon : f32
-
-config.decl @gemma3.model.rope_log_step_local : f32
-
-config.decl @gemma3.model.rope_log_step_global : f32
-
-config.decl @gemma3.model.rope_factor_global : f32
-
-config.decl @gemma3.attention.cache_capacity : index
-
-config.decl @gemma3.attention.pool_capacity : index
-
 func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
 
 func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
@@ -58,14 +36,14 @@ kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%layer0: index, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer) {
-  %layer_count = config.get @gemma3.model.layer_count : index
+  %layer_count = config.get @loomify.model.layer_count : index
   %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layer_count)] : index
   %head = kernel.workgroup.id<x> : index
   %row = kernel.workgroup.id<y> : index
   %heads = kernel.workgroup.count<x> : index
   %rows = kernel.workgroup.count<y> : index
   %lane = kernel.workitem.id<x> : index
-  %capacity = config.get @gemma3.attention.cache_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %valid, %position = func.call @gemma3_position(%row, %capacity, %control_origin, %epoch) : (index, index, offset, buffer) -> (i1, index)
   scf.if %valid {
     %h = index.constant 256 : index
@@ -78,7 +56,7 @@ kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
     %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
     %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
     %divisor = scalar.constant 256.0 : f32
-    %epsilon = config.get @gemma3.model.rms_epsilon : f32
+    %epsilon = config.get @loomify.model.rms_epsilon : f32
     %normal = template.apply<@llm.attention.head_rms_value>(%raw, %divisor, %epsilon, %lane, %h, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
     %bytes = index.constant 1024 : offset
     %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
@@ -88,11 +66,11 @@ kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
     %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
     %zero = index.constant 0 : index
     %is_local = index.cmp ne, %local, %zero : index
-    %local_step = config.get @gemma3.model.rope_log_step_local : f32
-    %global_step = config.get @gemma3.model.rope_log_step_global : f32
+    %local_step = config.get @loomify.model.rope_log_step_local : f32
+    %global_step = config.get @loomify.model.rope_log_step_global : f32
     %step = scf.select %is_local, %local_step, %global_step : f32
     %unit_factor = scalar.constant 1.0 : f32
-    %global_factor = config.get @gemma3.model.rope_factor_global : f32
+    %global_factor = config.get @loomify.model.rope_factor_global : f32
     %factor = scf.select %is_local, %unit_factor, %global_factor : f32
     %position32 = index.cast %position : index to i32
     %rotated = template.apply<@llm.attention.rope_neox_factor_value>(%h, %half, %h, %step, %position32, %lane, %factor, %scratch) : (index, index, index, f32, i32, index, f32, buffer) -> (f32)
@@ -103,22 +81,22 @@ kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
 
 kernel.def @gemma3_publish_kv(%rows0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %heads = config.get @gemma3.model.kv_heads : index
+  %heads = config.get @loomify.model.kv_heads : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%layer0: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
-  %layer_count = config.get @gemma3.model.layer_count : index
+  %layer_count = config.get @loomify.model.layer_count : index
   %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layer_count)] : index
   %head = kernel.workgroup.id<x> : index
   %row = kernel.workgroup.id<y> : index
   %rows = kernel.workgroup.count<y> : index
   %lane = kernel.workitem.id<x> : index
-  %capacity = config.get @gemma3.attention.cache_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %valid, %position = func.call @gemma3_position(%row, %capacity, %control_origin, %epoch) : (index, index, offset, buffer) -> (i1, index)
   scf.if %valid {
-    %pool = config.get @gemma3.attention.pool_capacity : index
-    %kv = config.get @gemma3.model.kv_size : index
+    %pool = config.get @loomify.attention.pool_capacity : index
+    %kv = config.get @loomify.model.kv_size : index
     %two = index.constant 2 : index
     %one = index.constant 1 : index
     %half_bytes = index.constant 2 : offset

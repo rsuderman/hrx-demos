@@ -5,9 +5,9 @@
 // mixed signs and non-F16-representable results; inactive row and bank guards.
 // Three logical vocabulary rows keep this adapter proof small. IDs2/0/2
 // exercise last/first/repeated rows; descriptor B2 differs from compact row0.
-config.def @llama.model.hidden_size = 2048 : index
+config.def @loomify.model.hidden_size = 2048 : index
 
-config.def @llama.model.vocabulary_size = 3 : index
+config.def @loomify.model.vocabulary_size = 3 : index
 
 kernel.decl @llama32_token_embedding_epoch_q4k_f32(%tokens: index) launch(%epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer)
 

@@ -49,12 +49,17 @@ TEST(LayerSourceTest, MaintainedSourcesReloadAsTextAndBytecode) {
   ASSERT_NE(std::getenv("TEST_WORKSPACE"), nullptr);
   const std::string root = std::string(std::getenv("TEST_SRCDIR")) + "/" +
                            std::getenv("TEST_WORKSPACE");
+  std::ifstream shared(root + "/lib/serving/model_config.loom");
+  ASSERT_TRUE(shared.is_open());
+  const std::string declarations((std::istreambuf_iterator<char>(shared)), {});
   for (const char *file : {"attention.loom", "layer.loom"}) {
     SCOPED_TRACE(file);
     const auto path = root + "/lib/programs/llama/" + file;
     std::ifstream input(path);
     ASSERT_TRUE(input.is_open()) << path;
-    const std::string text((std::istreambuf_iterator<char>(input)), {});
+    const std::string text =
+        declarations + "\n" +
+        std::string((std::istreambuf_iterator<char>(input)), {});
     loomc_source_options_t options{};
     options.format = LOOMC_SOURCE_FORMAT_TEXT;
     options.storage = LOOMC_SOURCE_STORAGE_COPY;

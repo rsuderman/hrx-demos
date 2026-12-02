@@ -1,20 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Llama packet/precision adapter around shared singleton split attention.
-config.decl @llama.model.query_heads : index
-
-config.decl @llama.model.kv_heads : index
-
-config.decl @llama.model.head_size : index
-
-config.decl @llama.model.layer_count : index
-
-config.decl @llama.model.attention_scale : f32
-
-config.decl @llama.attention.cache_capacity : %value: index where [range(%value, 1, 131072)]
-
-config.decl @llama.attention.pool_capacity : %value: index where [range(%value, 0, 4194304), multiple_of(%value, 64)]
-
 kernel.decl @llama32_attention_rows(%token_capacity0: index) launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 func.decl pure @llm.attention.h128_partial_bytes(%heads: index, %slots: index) -> (offset)
@@ -28,11 +14,11 @@ kernel.decl @llm.attention.combine_context_h128(%rows: index, %heads: index) lau
 template.decl @loomify.llama.attend_rows(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer)
 
 template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer) where [range(%layer, 0, 63), range(%phase, 0, 1), range(%rows, 1, 512)] {
-  %q_heads = config.get @llama.model.query_heads : index
-  %head_size = config.get @llama.model.head_size : index
+  %q_heads = config.get @loomify.model.query_heads : index
+  %head_size = config.get @loomify.model.head_size : index
   %zero = index.constant 0 : index
-  %kh = config.get @llama.model.kv_heads : index
-  %capacity = config.get @llama.attention.cache_capacity : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %one = index.constant 1 : index
   %qh24 = index.constant 24 : index
   %kh8 = index.constant 8 : index
@@ -50,9 +36,9 @@ template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: inde
   %geometry = scalar.andi %heads_ok, %extent : i1
   %eligible = scalar.andi %shape, %geometry : i1
   scf.if %eligible {
-    %pool = config.get @llama.attention.pool_capacity : index
-    %layers = config.get @llama.model.layer_count : index
-    %scale = config.get @llama.model.attention_scale : f32
+    %pool = config.get @loomify.attention.pool_capacity : index
+    %layers = config.get @loomify.model.layer_count : index
+    %scale = config.get @loomify.model.attention_scale : f32
     %scalar_rows, %split_heads = func.call readonly @llm.attention.h128_split_counts(%capacity, %rows, %q_heads, %minimum, %control_origin, %control) : (index, index, index, index, offset, buffer) -> (index, index)
     %eight = index.constant 8 : index
     %scratch_bytes = func.call pure @llm.attention.h128_partial_bytes(%q_heads, %eight) : (index, index) -> (offset)

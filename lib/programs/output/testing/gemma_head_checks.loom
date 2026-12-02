@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Actual Gemma norm hook and shared canonical Q8 head. Stored block d=.5,
 // signed codes1/2 give .5/1 weights; rows17/19 tie and lowest ID17 wins.
-config.def @gemma3.model.hidden_size = 256 : index
+config.def @loomify.model.hidden_size = 256 : index
 
-config.def @gemma3.model.rms_epsilon = 0.0 : f32
+config.def @loomify.model.rms_epsilon = 0.0 : f32
 
 config.def @ggml.linear_q8_0_q8_1_x4.token_capacity = 1 : index
 

@@ -46,6 +46,10 @@ bool EmitSlotConfiguration(PublicationLayout layout, std::string_view prefix,
 } // namespace
 PublicationLayout SpecPublicationLayout(std::string_view family) {
   const auto *spec = model::FindArchitectureSpec(family);
+  if (spec && spec->publication == model::SourcePublication::kEosAndTurn)
+    return PublicationLayout::kEosAndTurn;
+  if (spec && spec->publication == model::SourcePublication::kThreeStops)
+    return PublicationLayout::kThreeStops;
   return spec && spec->publication == model::SourcePublication::kEos
              ? PublicationLayout::kEos
              : PublicationLayout::kTextAndTurn;

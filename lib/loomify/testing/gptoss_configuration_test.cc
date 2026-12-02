@@ -39,6 +39,45 @@ void Preserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
   }
 }
 #ifndef LOOMIFY_GPTOSS_REAL_ASSETS
+TEST(GptOssConfiguration, RoutedVocabularyFollowsSelectedOrdinaryGather) {
+  for (const uint64_t vocabulary : {262144u, 262145u, 262207u, 262208u}) {
+    SCOPED_TRACE(vocabulary);
+    auto catalog = testing::gptoss::Catalog();
+    for (auto &metadata : catalog.metadata)
+      if (metadata.key == "tokenizer.ggml.tokens")
+        metadata.element_count = vocabulary;
+    uint64_t next = 4096;
+    for (auto &tensor : catalog.tensors) {
+      if (tensor.name == "token_embd.weight" ||
+          tensor.name == "output.weight") {
+        tensor.storage_type = 8;
+        tensor.normalized_extents[1] = vocabulary;
+        ASSERT_TRUE(model::EncodedTensorByteSize(
+            8, tensor.normalized_extents[0], vocabulary, &tensor.byte_size));
+      }
+      tensor.absolute_offset = next;
+      next += (tensor.byte_size + 31) / 32 * 32;
+    }
+    model::ModelDescriptor model;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &model, &error)) << error;
+    ConfigurationFacts facts;
+    facts.source = "preserved";
+    if (vocabulary == 262144) {
+      ASSERT_TRUE(
+          DeriveConfiguration(model, "boundary", {17, 512}, &facts, &error))
+          << error;
+      EXPECT_NE(facts.source.find("@loomify.model.vocabulary_size = 262144"),
+                std::string::npos);
+      testing::CheckPlatformMaterialization(model);
+    } else {
+      EXPECT_FALSE(DeriveConfiguration(model, "rejected-tail", {17, 512},
+                                       &facts, &error));
+      EXPECT_EQ(facts.source, "preserved");
+      EXPECT_FALSE(error.empty());
+    }
+  }
+}
 TEST(PlatformMaterialization, gptoss) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::gptoss::Catalog());
@@ -64,8 +103,7 @@ TEST(GptOssConfiguration, CompleteLayerRolesAndDerivedFacts) {
       << error;
   Preserved(c, f);
   EXPECT_NE(f.source.find("@loomify.model.output_tag = 8"), std::string::npos);
-  EXPECT_NE(f.source.find("@loomify.config.layer_gptoss_attention"),
-            std::string::npos);
+  EXPECT_NE(f.source.find("@loomify.config.layer_window"), std::string::npos);
   EXPECT_EQ(Binding(m, "expert_gate").tensor.byte_size, 141004800u);
   EXPECT_EQ(Binding(m, "expert_gate_bias").tensor.rank, 2u);
 }
@@ -98,6 +136,21 @@ TEST(GptOssReader, RejectsMissingRolesRanksAndGeometry) {
     std::string error;
     EXPECT_FALSE(model::LoadModelDescriptor(c, &m, &error)) << field.key;
   }
+}
+TEST(GptOssReader, RequiredWindowCannotDefaultToGlobalAttention) {
+  auto catalog = testing::gptoss::Catalog();
+  catalog.metadata.erase(
+      std::remove_if(catalog.metadata.begin(), catalog.metadata.end(),
+                     [](const auto &field) {
+                       return field.key == "gpt-oss.attention.sliding_window";
+                     }),
+      catalog.metadata.end());
+  model::ModelDescriptor model;
+  model.name = "unchanged";
+  std::string error;
+  EXPECT_FALSE(model::LoadModelDescriptor(catalog, &model, &error));
+  EXPECT_EQ(model.name, "unchanged");
+  EXPECT_NE(error.find("gpt-oss.attention.sliding_window"), std::string::npos);
 }
 TEST(GptOssConfiguration, RejectsInvalidRoleContractsAndPreservesOutput) {
   for (const auto *role :

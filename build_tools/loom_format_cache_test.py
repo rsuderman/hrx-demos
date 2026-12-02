@@ -107,6 +107,21 @@ class FormatterCacheTest(unittest.TestCase):
             declaration.read_text(), f"config.decl @loomify.{symbol} :index\n"
         )
 
+    def test_source_owned_common_facts_need_no_declaration_prefix(self):
+        declaration = self.source / "lib/serving/model_config.loom"
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        declaration.write_text("config.decl @loomify.model.hidden_size : index\n")
+        consumer = self.source / "fixture.loom"
+        original = (
+            "config.def @loomify.model.hidden_size = 128 : index\n"
+            "%n = config.get @loomify.model.hidden_size : index\n"
+        )
+        consumer.write_text(original)
+        self.assertFalse(
+            cache.format_with_declarations(["--check", str(consumer)], self.source)
+        )
+        self.assertEqual(consumer.read_text(), original)
+
     def test_hit_keeps_arguments_and_never_calls_operational_wrapper(self):
         with mock.patch.object(
             cache, "fallback", side_effect=AssertionError("wrapper")

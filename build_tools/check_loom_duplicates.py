@@ -79,7 +79,8 @@ def analyze(analyzer, root, paths):
                 if re.search(
                     r"config.get @loomify\.(?:model|attention|serving)\.", text
                 ) and not re.search(
-                    r"config.decl @loomify\.(?:model|attention|serving)\.", text
+                    r"config\.(?:decl|def) @loomify\.(?:model|attention|serving)\.",
+                    text,
                 ):
                     prefix = declarations
                     offsets[path] = prefix.count("\n")

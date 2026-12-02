@@ -71,7 +71,7 @@ TEST(NumericalBuilder, BuildsSeparateDecodeAndPrefillWithoutPackageCode) {
       EXPECT_NE(configuration->configuration_source().find(
                     (family == "qwen3"
                          ? std::string("@loomify.serving.token_capacity")
-                         : std::string("@runner.llama32.prefill_token_count")) +
+                         : std::string("@loomify.serving.token_capacity")) +
                     " = " + std::to_string(tokens) + " : index"),
                 std::string::npos);
       std::unique_ptr<BuiltGgufModule> module;

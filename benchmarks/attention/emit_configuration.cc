@@ -68,8 +68,7 @@ int main(int argc, char **argv) {
   }
   // These are valid borrowed numerical packet offsets, independent of a Serve
   // arena. Exercise a nonzero page-map origin at the actual command boundary.
-  const std::string config_prefix = family == "spark2_5" ? "loomify" : family;
-  const auto key = "config.def @" + config_prefix + ".attention.map_origin = ";
+  const std::string key = "config.def @loomify.attention.map_origin = ";
   const auto start = facts.source.find(key);
   if (start == std::string::npos)
     return 1;

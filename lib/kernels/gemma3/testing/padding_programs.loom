@@ -1,9 +1,9 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Focused packet-wrapper contract: canonical pack consumers read all T rows.
-config.def @gemma3.model.hidden_size = 1152 : index
+config.def @loomify.model.hidden_size = 1152 : index
 
-config.def @gemma3.model.rms_epsilon = 9.9999999747524271e-07 : f32
+config.def @loomify.model.rms_epsilon = 9.9999999747524271e-07 : f32
 
 kernel.decl @gemma3_rmsnorm_active_f32(%rows$2: index) launch(%rows$3: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 

@@ -61,9 +61,9 @@ config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index
 
 config.def @loomify.ffn.profile = 0 : index
 
-config.def @llama.model.hidden_size = 3072 : index
+config.def @loomify.model.hidden_size = 3072 : index
 
-config.def @llama.model.rms_epsilon = 9.9999999999999995e-07 : f32
+config.def @loomify.model.rms_epsilon = 9.9999999999999995e-07 : f32
 
 func.def public pure inline @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index) {
   %zero = index.constant 0 : index

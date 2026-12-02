@@ -110,12 +110,17 @@ TEST(PublicGgufBuilder, MiniCpmConfiguresNumericallyWithDeclaredSingleEos) {
   ASSERT_TRUE(builder->Configure(options, nullptr, &configured, &error))
       << error;
   ASSERT_TRUE(configured);
-  for (const char *slot : {"end_text_id", "end_message_id", "end_turn_id"}) {
-    const auto expected = "config.def @llama.publication." + std::string(slot) +
-                          " = " + std::to_string(eos) + " : i32\n";
+  for (const char *slot : {"terminal_id", "stop_0"}) {
+    const auto expected = "config.def @loomify.publication." +
+                          std::string(slot) + " = " + std::to_string(eos) +
+                          " : i32\n";
     EXPECT_NE(configured->configuration_source().find(expected),
               std::string::npos);
   }
+  ASSERT_TRUE(builder->publication_tokens());
+  ASSERT_EQ(builder->publication_tokens()->raw_stops.size(), 3);
+  for (const auto &stop : builder->publication_tokens()->raw_stops)
+    EXPECT_EQ(stop.id, eos);
 }
 TEST(PublicGgufBuilder, CompleteSplitNumericalSourceAndBytecodeRetainIdentity) {
   const auto scratch =

@@ -1,17 +1,17 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Production Gemma Q/K wrapper at the 12B head geometry.
-config.def @gemma3.model.layer_count = 48 : index
+config.def @loomify.model.layer_count = 48 : index
 
-config.def @gemma3.model.rms_epsilon = 9.999999975e-07 : f32
+config.def @loomify.model.rms_epsilon = 9.999999975e-07 : f32
 
-config.def @gemma3.model.rope_log_step_local = -0.071955785155296326 : f32
+config.def @loomify.model.rope_log_step_local = -0.071955785155296326 : f32
 
-config.def @gemma3.model.rope_log_step_global = -0.10793367773294449 : f32
+config.def @loomify.model.rope_log_step_global = -0.10793367773294449 : f32
 
-config.def @gemma3.model.rope_factor_global = 8.0 : f32
+config.def @loomify.model.rope_factor_global = 8.0 : f32
 
-config.def @gemma3.attention.cache_capacity = 2048 : index
+config.def @loomify.attention.cache_capacity = 2048 : index
 
 func.def public pure inline @loomify.config.layer_window(%layer: index) -> (index, index) {
   %zero = index.constant 0 : index

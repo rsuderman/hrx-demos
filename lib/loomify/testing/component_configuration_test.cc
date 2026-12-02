@@ -195,9 +195,41 @@ TEST(ComponentConfigurationTest,
     tensor.byte_size--;
     EXPECT_FALSE(CheckOrdinaryEmbedding(tensor, 256, 3, &result, nullptr));
   }
-  auto unsupported = Encoded(1, 256, 3);
+  auto unsupported = Encoded(0, 256, 3);
   OrdinaryEmbeddingFacts result{};
   EXPECT_FALSE(CheckOrdinaryEmbedding(unsupported, 256, 3, &result, nullptr));
+}
+
+TEST(ComponentConfigurationTest, F16EmbeddingPreservesConsumedGatherBounds) {
+  for (const auto hidden : {32u, 256u, 32768u}) {
+    for (const auto vocabulary : {3u, 262144u}) {
+      auto tensor = Encoded(1, hidden, vocabulary);
+      OrdinaryEmbeddingFacts result{};
+      ASSERT_TRUE(
+          CheckOrdinaryEmbedding(tensor, hidden, vocabulary, &result, nullptr));
+      EXPECT_EQ(result.storage_tag, 1u);
+      EXPECT_EQ(result.hidden_size, hidden);
+      EXPECT_EQ(result.vocabulary_size, vocabulary);
+      EXPECT_EQ(result.weight_bytes, 2u * uint64_t(hidden) * vocabulary);
+      tensor.byte_size--;
+      OrdinaryEmbeddingFacts unchanged{99, 77, 66, 55};
+      EXPECT_FALSE(CheckOrdinaryEmbedding(tensor, hidden, vocabulary,
+                                          &unchanged, nullptr));
+      EXPECT_EQ(unchanged.storage_tag, 99u);
+      EXPECT_EQ(unchanged.weight_bytes, 77u);
+    }
+  }
+  for (const auto hidden : {31u, 32769u}) {
+    const auto tensor = Encoded(1, hidden, 3);
+    OrdinaryEmbeddingFacts result{};
+    EXPECT_FALSE(CheckOrdinaryEmbedding(tensor, hidden, 3, &result, nullptr));
+  }
+  for (const auto vocabulary : {0u, 262145u}) {
+    const auto tensor = Encoded(1, 256, vocabulary ? vocabulary : 3);
+    OrdinaryEmbeddingFacts result{};
+    EXPECT_FALSE(
+        CheckOrdinaryEmbedding(tensor, 256, vocabulary, &result, nullptr));
+  }
 }
 
 TEST(ComponentConfigurationTest, FullVocabularyIsBoundedToReachedHeadFormats) {

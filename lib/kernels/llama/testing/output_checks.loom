@@ -1,10 +1,4 @@
 // Explicit checkpoint IDs for this existing independent numerical fixture.
-config.def @llama.publication.end_text_id = 128001 : i32
-
-config.def @llama.publication.end_message_id = 128008 : i32
-
-config.def @llama.publication.end_turn_id = 128009 : i32
-
 kernel.decl @qwen38_greedy_argmax_f32(%v$3: index) launch(%v$4: index, %logits: buffer, %ids: buffer)
 
 kernel.decl @qwen38_greedy_argmax_partial_rows_f32(%r$7: index, %v$8: index) launch(%r$9: index, %v$10: index, %logits: buffer, %partial: buffer, %ids: buffer)

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Maintained test call wiring; numerical bodies are linked from owned kernels.
 
-config.def @llama.model.hidden_size = 3072 : index
+config.def @loomify.model.hidden_size = 3072 : index
 
-config.def @llama.model.rms_epsilon = 1.0000000000000001e-05 : f32
+config.def @loomify.model.rms_epsilon = 1.0000000000000001e-05 : f32
 
 kernel.decl @llama32_rmsnorm_f32(%token_count0$2: index) launch(%token_count0$3: index, %input: buffer, %weight: buffer, %output: buffer)
 

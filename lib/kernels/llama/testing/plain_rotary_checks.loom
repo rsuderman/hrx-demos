@@ -7,23 +7,23 @@
 // fixed3e-5 absolute budget; cached key allows one F16 rounding step.
 // Nonidentity pages3/2/1/0, active count1/capacity2, nonzero packet/map/cache
 // origins, and exact full-buffer guards isolate routing and state ownership.
-config.def @llama.model.hidden_size = 2048 : index
+config.def @loomify.model.hidden_size = 2048 : index
 
-config.def @llama.model.query_heads = 16 : index
+config.def @loomify.model.query_heads = 16 : index
 
-config.def @llama.model.kv_heads = 8 : index
+config.def @loomify.model.kv_heads = 8 : index
 
-config.def @llama.model.head_size = 128 : index
+config.def @loomify.model.head_size = 128 : index
 
-config.def @llama.model.kv_size = 1024 : index
+config.def @loomify.model.kv_size = 1024 : index
 
-config.def @llama.model.layer_count = 1 : index
+config.def @loomify.model.layer_count = 1 : index
 
-config.def @llama.attention.cache_capacity = 256 : index
+config.def @loomify.attention.cache_capacity = 256 : index
 
-config.def @llama.attention.pool_capacity = 256 : index
+config.def @loomify.attention.pool_capacity = 256 : index
 
-config.def @llama.model.rotary_step = 0.74989420933245587 : f32
+config.def @loomify.model.rotary_step = 0.74989420933245587 : f32
 
 kernel.decl @llama32_unit_rope_factors() launch(%factors: buffer)
 

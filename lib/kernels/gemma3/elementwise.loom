@@ -1,7 +1,5 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-config.decl @gemma3.model.hidden_size : index
-
 func.decl @llm.active_row(%row: index, %begin: index, %fixed_count: i32, %origin: offset, %count: buffer) -> (i1)
 
 template.decl @llm.residual_add_f32.row(%hidden: index, %rows: index, %row: index, %lhs: buffer, %rhs: buffer, %out: buffer)
@@ -10,7 +8,7 @@ template.decl @llm.geglu_tanh_f32.row(%width: index, %rows: index, %row: index, 
 
 kernel.def @gemma3_residual(%rows0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %hidden = config.get @gemma3.model.hidden_size : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %bias = index.constant 1023 : index
   %tile = index.constant 1024 : index
   %rounded = index.add %hidden, %bias : index
@@ -26,7 +24,7 @@ kernel.def @gemma3_residual(%rows0: index) {
   %dynamic = scalar.constant -1 : i32
   %active = func.call @llm.active_row(%row, %zero, %dynamic, %origin, %count) : (index, index, i32, offset, buffer) -> (i1)
   scf.if %active {
-    %hidden = config.get @gemma3.model.hidden_size : index
+    %hidden = config.get @loomify.model.hidden_size : index
     template.apply<@llm.residual_add_f32.row>(%hidden, %rows, %row, %residual, %source, %residual) : (index, index, index, buffer, buffer, buffer)
   }
   kernel.return

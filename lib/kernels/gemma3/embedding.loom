@@ -1,14 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Gemma epoch gather reuses the owned codecs and applies sqrt(E) once.
-config.decl @gemma3.model.hidden_size : index
-
-config.decl @gemma3.model.vocabulary_size : index
-
-config.decl @gemma3.model.embedding_scale : f32
-
-config.decl @gemma3.model.embedding_weight_tag : index
-
 template.decl @llm.embedding.decode_f32_row(%hidden: index, %tag: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)
 
 func.decl @llm.active_row(%row: index, %begin: index, %fixed_count: i32, %origin: offset, %count: buffer) -> (i1)
@@ -22,8 +14,8 @@ kernel.def @gemma3_token_embedding_epoch_q8_f32(%token_count0: index) {
 } launch(%epoch: buffer, %count: buffer, %token_ids: buffer, %weight: buffer, %output: buffer) {
   %token_count_value = kernel.workgroup.count<x> : index
   %token_count = index.assume %token_count_value [range(%token_count_value, 1, 2048)] : index
-  %hidden_size = config.get @gemma3.model.hidden_size : index
-  %vocabulary = config.get @gemma3.model.vocabulary_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
+  %vocabulary = config.get @loomify.model.vocabulary_size : index
   %row_value = kernel.workgroup.id<x> : index
   %row = index.assume %row_value [range(%row_value, 0, 2047), lt(%row_value, %token_count)] : index
   %begin = index.constant 0 : index
@@ -46,8 +38,8 @@ kernel.def @gemma3_token_embedding_epoch_q8_f32(%token_count0: index) {
     %id_value = index.cast %id32 : i32 to index
     %id = index.assume %id_value [range(%id_value, 0, 262207), lt(%id_value, %vocabulary)] : index
     %bounded_id = index.cast %id : index to i32
-    %scale = config.get @gemma3.model.embedding_scale : f32
-    %tag = config.get @gemma3.model.embedding_weight_tag : index
+    %scale = config.get @loomify.model.embedding_scale : f32
+    %tag = config.get @loomify.model.embedding_tag : index
     template.apply<@llm.embedding.decode_f32_row>(%hidden_size, %tag, %bounded_id, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
     // Each thread rescales exactly the packets it decoded, in F32.
     %thread = kernel.workitem.id<x> : index

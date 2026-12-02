@@ -203,14 +203,14 @@ def bank(name, values):
 def fixtures():
     lines = [
         "// Generated independent F64 anchors.\n",
-        f"""config.def @llama.model.query_heads = 24 : index
-config.def @llama.model.kv_heads = 8 : index
-config.def @llama.model.head_size = 128 : index
-config.def @llama.model.kv_size = 1024 : index
-config.def @llama.model.layer_count = 2 : index
-config.def @llama.model.attention_scale = {SCALE!r} : f32
-config.def @llama.attention.cache_capacity = 4096 : index
-config.def @llama.attention.pool_capacity = 4096 : index
+        f"""config.def @loomify.model.query_heads = 24 : index
+config.def @loomify.model.kv_heads = 8 : index
+config.def @loomify.model.head_size = 128 : index
+config.def @loomify.model.kv_size = 1024 : index
+config.def @loomify.model.layer_count = 2 : index
+config.def @loomify.model.attention_scale = {SCALE!r} : f32
+config.def @loomify.attention.cache_capacity = 4096 : index
+config.def @loomify.attention.pool_capacity = 4096 : index
 """,
         """
 template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%co:offset,%cb:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)

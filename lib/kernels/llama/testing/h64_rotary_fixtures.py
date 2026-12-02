@@ -25,14 +25,14 @@ def emit():
     step = f32(500000.0 ** (-2.0 / 64))
     factors = [f32(1 + (i % 5) / 4) for i in range(32)]
     lines = [
-        f"""config.def @llama.model.query_heads = 32 : index
-config.def @llama.model.kv_heads = 8 : index
-config.def @llama.model.head_size = 64 : index
-config.def @llama.model.kv_size = 512 : index
-config.def @llama.model.layer_count = 1 : index
-config.def @llama.model.rotary_step = {step!r} : f32
-config.def @llama.attention.cache_capacity = 128 : index
-config.def @llama.attention.pool_capacity = 128 : index
+        f"""config.def @loomify.model.query_heads = 32 : index
+config.def @loomify.model.kv_heads = 8 : index
+config.def @loomify.model.head_size = 64 : index
+config.def @loomify.model.kv_size = 512 : index
+config.def @loomify.model.layer_count = 1 : index
+config.def @loomify.model.rotary_step = {step!r} : f32
+config.def @loomify.attention.cache_capacity = 128 : index
+config.def @loomify.attention.pool_capacity = 128 : index
 kernel.decl @llama32_rotary_query(%rows: index) launch(%kind: index, %origin: offset, %begin: index, %control: buffer, %factors: buffer, %input: buffer, %output: buffer)
 kernel.decl @llama32_publish_kv(%rows: index) launch(%layer: index, %base: offset, %kind: index, %origin: offset, %begin: index, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %key: buffer, %value: buffer, %cache: buffer)
 """,

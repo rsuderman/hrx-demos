@@ -1,11 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Test-only explicit token identities, independently fixed from checkpoint facts.
-config.def @gemma3.publication.eos_id = 1 : i32
-
-config.def @gemma3.publication.end_turn_id = 106 : i32
-
-kernel.decl @gemma3_publish_epoch_id() launch(%epoch: buffer, %private: buffer, %output: buffer)
+kernel.decl @loomify_publish_epoch_id() launch(%epoch: buffer, %private: buffer, %output: buffer)
 
 func.def inline @fixture.publication.epoch(%outputs: i32, %epoch: buffer) {
   %origin = index.constant 0 : offset
@@ -41,14 +37,14 @@ kernel.def @fixture.publication.initialize() {
 command.def @fixture.publication.actual_0() launch(%epoch: buffer, %private: buffer, %output: buffer) {
   %outputs = scalar.constant 0 : i32
   kernel.launch @fixture.publication.initialize(%outputs, %epoch) : (i32, buffer)
-  kernel.launch @gemma3_publish_epoch_id(%epoch, %private, %output) : (buffer, buffer, buffer)
+  kernel.launch @loomify_publish_epoch_id(%epoch, %private, %output) : (buffer, buffer, buffer)
   command.return
 }
 
 command.def @fixture.publication.actual_1() launch(%epoch: buffer, %private: buffer, %output: buffer) {
   %outputs = scalar.constant 1 : i32
   kernel.launch @fixture.publication.initialize(%outputs, %epoch) : (i32, buffer)
-  kernel.launch @gemma3_publish_epoch_id(%epoch, %private, %output) : (buffer, buffer, buffer)
+  kernel.launch @loomify_publish_epoch_id(%epoch, %private, %output) : (buffer, buffer, buffer)
   command.return
 }
 

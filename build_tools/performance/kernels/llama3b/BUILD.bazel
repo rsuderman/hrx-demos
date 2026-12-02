@@ -27,6 +27,7 @@ genrule(
         "//lib/kernels/llama:norm/norm.loom",
         "//lib/kernels/normalization:rmsnorm_row.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for format in [
     "text",

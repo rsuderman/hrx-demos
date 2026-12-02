@@ -17,42 +17,34 @@ template.decl @llm.ffn.selected_experts_seeded(%C: index, %D: index, %F: index, 
 
 template.decl @llm.routing.sigmoid_top6_encoded(%C: index, %D: index, %X: index, %T: index, %tag: index, %bytes: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%bytes]xi8>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
 
-config.decl @flint.model.leading_dense_layers : index
+func.decl pure @loomify.config.layer_dense_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
-config.decl @flint.model.expert_count : index
+func.decl pure @loomify.config.layer_shared_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
-config.decl @flint.model.expert_width : index
+func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
 
-config.decl @flint.model.experts_per_token : index
-
-func.decl pure @loomify.config.flint_dense_ffn(%layer: index) -> (index, index, index, index, index, index, index)
-
-func.decl pure @loomify.config.flint_shared_ffn(%layer: index) -> (index, index, index, index, index, index, index)
-
-func.decl pure @loomify.config.flint_experts(%layer: index) -> (index, index, index, index, index, index)
-
-func.decl pure @loomify.config.flint_router(%layer: index) -> (index, index)
+func.decl pure @loomify.config.layer_router(%layer: index) -> (index, index)
 
 command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
-  %leading = config.get @flint.model.leading_dense_layers : index
+  %leading = config.get @loomify.model.leading_dense_layers : index
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
   %dense = index.cmp ult, %layer, %leading : index
   scf.if %dense {
-    %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.flint_dense_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+    %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_dense_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
     %g = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
     %u = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
     %d = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
     template.apply<@llm.ffn.matrix_swiglu>(%rows, %hidden, %ffn, %epsilon, %gt, %ut, %dt, %gb, %ub, %db, %residual, %count, %gamma, %g, %u, %d) : (index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>)
   } else {
     %local = index.sub %layer, %leading : index
-    %experts = config.get @flint.model.expert_count : index
-    %expert_width = config.get @flint.model.expert_width : index
-    %top = config.get @flint.model.experts_per_token : index
-    %shared, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.flint_shared_ffn(%local) : (index) -> (index, index, index, index, index, index, index)
-    %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.flint_experts(%local) : (index) -> (index, index, index, index, index, index)
-    %rt, %rb = func.call pure @loomify.config.flint_router(%local) : (index) -> (index, index)
+    %experts = config.get @loomify.model.expert_count : index
+    %expert_width = config.get @loomify.model.expert_width : index
+    %top = config.get @loomify.model.experts_per_token : index
+    %shared, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%local) : (index) -> (index, index, index, index, index, index, index)
+    %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%local) : (index) -> (index, index, index, index, index, index)
+    %rt, %rb = func.call pure @loomify.config.layer_router(%local) : (index) -> (index, index)
     %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%rb]xi8>
     %sg = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
     %su = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>

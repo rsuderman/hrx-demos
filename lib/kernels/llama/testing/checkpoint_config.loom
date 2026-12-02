@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Curated from loom-pipeline/llm/llama/llama_3b/config.loom; independently maintained by Loomify.
 
-config.def @llama.model.hidden_size = 3072 : index
+config.def @loomify.model.hidden_size = 3072 : index
 
-config.def @llama.model.rms_epsilon = 1.0000000000000001e-05 : f32
+config.def @loomify.model.rms_epsilon = 1.0000000000000001e-05 : f32
 
 // GGUF Q/K rows are already permuted for adjacent-pair RoPE.
 // rope_freqs.weight supplies 64 F32 divisors; the base alone is insufficient.

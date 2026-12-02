@@ -517,11 +517,11 @@ def validate(args):
     }
     prior_form = {}
     if gemma:
-        layer_count = facts["gemma3.model.layer_count"]
+        layer_count = facts[prefix + ".model.layer_count"]
         global_factor = layout["rope_scaling_factor"]
         assert math.isfinite(global_factor) and global_factor > 0
         factor_match = re.search(
-            r"config.def @gemma3.model.rope_factor_global = ([^ ]+) : f32",
+            rf"config.def @{prefix}.model.rope_factor_global = ([^ ]+) : f32",
             (args.emitted / "configuration.loom").read_text(),
         )
         assert factor_match and math.isclose(
@@ -536,7 +536,9 @@ def validate(args):
         assert plane_count == 2 * layer_count
         assert (
             plane_token_bytes
-            == 2 * facts["gemma3.model.kv_heads"] * facts["gemma3.model.head_size"]
+            == 2
+            * facts[prefix + ".model.kv_heads"]
+            * facts[prefix + ".model.head_size"]
         )
         assert state_bytes == kv_begin + plane_count * context * plane_token_bytes
         record["window_validation"] = {

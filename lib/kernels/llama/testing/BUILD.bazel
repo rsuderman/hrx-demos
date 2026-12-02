@@ -22,7 +22,9 @@ _NUMERICAL = [
     "//lib/kernels/attention:split_context_h128.loom",
     "//lib/platforms/amdgpu/gfx11:targets.loom",
     "//lib/kernels/llama:configured_provider_sources",
-    "//lib/programs/llama:output.loom",
+    "//lib/programs/output:configured_norm.loom",
+    "//lib/programs/output:publication.loom",
+    "//lib/kernels/publication:epoch_two_stops.loom",
     "//lib/programs/output:last_greedy.loom",
     "//lib/programs/llama:output_interface.loom",
 ]
@@ -43,6 +45,7 @@ _CASES = {
     name = case + "_" + format,
     testonly = True,
     srcs = [case + "_programs.loom"] + helpers + _NUMERICAL,
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for case, helpers in _CASES.items() for format in ([
     "text",
@@ -76,9 +79,16 @@ _DIRECT = {
     ],
 }
 
+[loom_merge(
+    name = name + "_module",
+    testonly = True,
+    srcs = sources + ["//lib/platforms/amdgpu/gfx11:targets.loom"],
+    declarations = "//lib/serving:model_config.loom",
+) for name, sources in _DIRECT.items()]
+
 [loom_test(
     name = name + "_execution_test",
-    srcs = sources + ["//lib/platforms/amdgpu/gfx11:targets.loom"],
+    srcs = [":" + name + "_module"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 ) for name, sources in _DIRECT.items()]
@@ -86,6 +96,7 @@ _DIRECT = {
 loom_test(
     name = "output_execution_test",
     srcs = [
+        "//lib/kernels/llama:output",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "output_checks.loom",
         "checkpoint_config.loom",
@@ -94,7 +105,6 @@ loom_test(
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     deps = [
-        "//lib/kernels/llama:output",
         "//lib/kernels/llama:publication",
     ],
 )
@@ -130,6 +140,7 @@ _CHECKS = {
     "text",
     "bc",
 ] if case in [
+    "head_rows",
     "head_publication",
     "joined_adapters",
 ] else ["bc"])]
@@ -165,8 +176,9 @@ loom_test(
     execution_profiles = [VM_REFERENCE_PROFILE],
 )
 
-loom_test(
-    name = "scalar_data_execution_test",
+loom_merge(
+    name = "scalar_data_module",
+    testonly = True,
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "scalar_data_checks.loom",
@@ -178,6 +190,12 @@ loom_test(
         "//lib/kernels/attention:kv_position.loom",
         "//lib/kernels/elementwise:residual_row.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
+)
+
+loom_test(
+    name = "scalar_data_execution_test",
+    srcs = [":scalar_data_module"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 )
@@ -216,6 +234,7 @@ _PLAIN_PROOFS = {
     name = name + "_" + format,
     testonly = True,
     srcs = sources + ["//lib/platforms/amdgpu/gfx11:targets.loom"],
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for name, sources in _PLAIN_PROOFS.items() for format in [
     "text",
@@ -241,6 +260,7 @@ _PLAIN_PROOFS = {
         "//lib/programs/llama:attention.loom",
         "//lib/programs/llama:attention_rows.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = format,
 ) for format in [
     "text",
@@ -281,6 +301,7 @@ _PLAIN_PROOFS = {
     name = "pool_capacity_%d_%s" % (pool, form),
     testonly = True,
     srcs = [":pool_capacity_%d_fixture" % pool] + _NUMERICAL,
+    declarations = "//lib/serving:model_config.loom",
     output_format = form,
 ) for pool in [
     576,

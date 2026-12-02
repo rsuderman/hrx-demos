@@ -58,9 +58,9 @@ TEST(Gemma3Configuration,
   ASSERT_TRUE(DeriveConfiguration(m, "fixture", {128, 1024}, &f, &e)) << e;
   EXPECT_EQ(f.parameters.size(),
             81); // 2 globals, tied alias, 6*13 layer roles.
-  EXPECT_NE(f.source.find("@gemma3.model.query_size = 1024"),
+  EXPECT_NE(f.source.find("@loomify.model.query_size = 1024"),
             std::string::npos);
-  EXPECT_NE(f.source.find("@gemma3.model.hidden_size = 1152"),
+  EXPECT_NE(f.source.find("@loomify.model.hidden_size = 1152"),
             std::string::npos);
   EXPECT_NE(f.source.find("@ggml.linear_q5_0_q8_1_x4.output_capacity = 6912"),
             std::string::npos);
@@ -134,7 +134,7 @@ TEST(Gemma3Configuration,
   EXPECT_GT(small_down, 0u);
   EXPECT_GT(other_down, 0u);
   EXPECT_EQ(small_down + other_down, 18u);
-  EXPECT_NE(facts.source.find("@gemma3.model.embedding_weight_tag = 7"),
+  EXPECT_NE(facts.source.find("@loomify.model.embedding_tag = 7"),
             std::string::npos);
   EXPECT_NE(
       facts.source.find("@ggml.linear_q5_1_q8_1_x4.output_capacity = 262144"),
@@ -172,11 +172,11 @@ TEST(Gemma3Configuration, RawBFloatModelRetainsActualRolesAndTiedRoot) {
   }
   EXPECT_EQ(raw, 338u); // 337 stored matrices plus the tied output binding.
   EXPECT_EQ(f32, 289u);
-  EXPECT_NE(facts.source.find("@gemma3.model.embedding_weight_tag = 30"),
+  EXPECT_NE(facts.source.find("@loomify.model.embedding_tag = 30"),
             std::string::npos);
-  EXPECT_NE(facts.source.find("@gemma3.model.output_weight_tag = 30"),
+  EXPECT_NE(facts.source.find("@loomify.model.output_tag = 30"),
             std::string::npos);
-  EXPECT_NE(facts.source.find("@gemma3.model.vocabulary_size = 262208"),
+  EXPECT_NE(facts.source.find("@loomify.model.vocabulary_size = 262208"),
             std::string::npos);
   const auto norm = std::find_if(
       descriptor.layers[0].tensors.begin(), descriptor.layers[0].tensors.end(),
@@ -271,10 +271,7 @@ TEST(Gemma3Configuration,
       EXPECT_FALSE(DeriveConfiguration(m, "fixture", {8, 512}, &facts, &error));
       EXPECT_EQ(facts.source, "preserve");
       EXPECT_TRUE(facts.parameters.empty());
-      if (trial == 0 || trial >= 4)
-        EXPECT_EQ(error, "unsupported Gemma3 projection encoding");
-      else
-        EXPECT_FALSE(error.empty());
+      EXPECT_FALSE(error.empty());
     }
   }
 }
@@ -325,22 +322,22 @@ TEST(Gemma3Configuration,
         << e;
     EXPECT_EQ(f.parameters.size(), 627);
     for (const char *fact :
-         {"@gemma3.model.hidden_size = 3840 : index",
-          "@gemma3.model.vocabulary_size = 262208 : index",
-          "@gemma3.model.layer_count = 48 : index",
-          "@gemma3.model.query_heads = 16 : index",
-          "@gemma3.model.kv_heads = 8 : index",
-          "@gemma3.model.query_size = 4096 : index",
-          "@gemma3.model.kv_size = 2048 : index",
+         {"@loomify.model.hidden_size = 3840 : index",
+          "@loomify.model.vocabulary_size = 262208 : index",
+          "@loomify.model.layer_count = 48 : index",
+          "@loomify.model.query_heads = 16 : index",
+          "@loomify.model.kv_heads = 8 : index",
+          "@loomify.model.query_size = 4096 : index",
+          "@loomify.model.kv_size = 2048 : index",
           "@loomify.serving.kv_size = 2048 : index",
-          "@gemma3.model.rope_factor_global = 8.000000000e+00 : f32",
-          "@gemma3.attention.cache_base = 1284 : offset"})
+          "@loomify.model.rope_factor_global = 8.000000000e+00 : f32",
+          "@loomify.attention.cache_base = 1284 : offset"})
       EXPECT_NE(f.source.find(fact), std::string::npos) << fact;
     const auto embedding_tag = tag == 8 ? 8 : 14;
-    EXPECT_NE(f.source.find("@gemma3.model.embedding_weight_tag = " +
+    EXPECT_NE(f.source.find("@loomify.model.embedding_tag = " +
                             std::to_string(embedding_tag)),
               std::string::npos);
-    EXPECT_NE(f.source.find("@gemma3.model.output_weight_tag = " +
+    EXPECT_NE(f.source.find("@loomify.model.output_tag = " +
                             std::to_string(embedding_tag)),
               std::string::npos);
     for (size_t i = 0; i < m.layers.size(); ++i) {
@@ -404,6 +401,40 @@ TEST(Gemma3Configuration, RejectsInvalidLargeGroupingRotaryAndTiedExtents) {
   reject(m);
 }
 
+TEST(Gemma3Configuration, SelectedQueryPreparationHeadBoundIsTransactional) {
+  for (uint64_t heads : {32u, 40u}) {
+    auto catalog = testing::gemma3::LargeCatalog();
+    for (auto &field : catalog.metadata)
+      if (field.key == "gemma3.attention.head_count")
+        field.scalar = heads;
+    for (auto &tensor : catalog.tensors) {
+      if (tensor.name.find(".attn_q.weight") != std::string::npos)
+        tensor.normalized_extents[1] = heads * 256;
+      else if (tensor.name.find(".attn_output.weight") != std::string::npos)
+        tensor.normalized_extents[0] = heads * 256;
+      else
+        continue;
+      ASSERT_TRUE(model::EncodedTensorByteSize(
+          tensor.storage_type, tensor.normalized_extents[0],
+          tensor.normalized_extents[1], &tensor.byte_size));
+    }
+    model::ModelDescriptor model;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &model, &error)) << error;
+    ConfigurationFacts facts;
+    facts.source = "unchanged";
+    EXPECT_EQ(
+        DeriveConfiguration(model, "head-bound", {17, 2048}, &facts, &error),
+        heads == 32)
+        << error;
+    if (heads == 40) {
+      EXPECT_EQ(error, "unsupported decoder attention head geometry");
+      EXPECT_EQ(facts.source, "unchanged");
+      EXPECT_TRUE(facts.parameters.empty());
+    }
+  }
+}
+
 TEST(Gemma3Configuration, ActualCheckpointLogicalReaderAndOwnedConfiguration) {
   const char *path = std::getenv("LOOMIFY_TEST_GEMMA_GGUF");
   if (!path || !*path)
@@ -438,7 +469,8 @@ TEST(Gemma3Configuration, ActualCheckpointLogicalReaderAndOwnedConfiguration) {
   file.reset();
   c = {};
   m = {};
-  EXPECT_NE(f.source.find("@gemma3.model.layer_count = 26"), std::string::npos);
+  EXPECT_NE(f.source.find("@loomify.model.layer_count = 26"),
+            std::string::npos);
 }
 TEST(Gemma3Configuration, ActualBFloatCheckpointRetainsEveryStoredRole) {
   const char *path = std::getenv("LOOMIFY_TEST_GEMMA_BF16_GGUF");

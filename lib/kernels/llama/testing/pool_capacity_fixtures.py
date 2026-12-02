@@ -24,8 +24,8 @@ def main():
     pool = args.pool
     elements = 4 * pool * 1024 + 32
     programs = args.programs.read_text().replace(
-        "@llama.attention.pool_capacity = 512",
-        f"@llama.attention.pool_capacity = {pool}",
+        "@loomify.attention.pool_capacity = 512",
+        f"@loomify.attention.pool_capacity = {pool}",
     )
     checks = args.checks.read_text().replace("2097184", str(elements))
     checks = checks.replace(
