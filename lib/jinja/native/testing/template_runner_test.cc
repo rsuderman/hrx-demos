@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/native/template_runner.h"
 #include "lib/jinja/compiler.h"
+#include "lib/jinja/parser.h"
 #include "gtest/gtest.h"
 #include <cstdlib>
 #include <filesystem>
@@ -194,6 +195,127 @@ TEST_P(TemplateProbeRunnerTest, BatchLinksJinjaNumericHelpers) {
   EXPECT_EQ(baseline, "18.75|3.0");
   EXPECT_EQ(output, baseline);
   EXPECT_TRUE(fs::is_empty(scratch_));
+}
+
+TEST_P(TemplateProbeRunnerTest, BundledLibraryKeepsProgramInputsIndependent) {
+  GeneratedTemplate generated;
+  std::string error;
+  ASSERT_TRUE(Compile("{{ lhs / rhs }}", &generated, &error)) << error;
+  std::unique_ptr<PreparedTemplate> primer, first, second;
+  ASSERT_TRUE(Prepare(generated, &primer, &error)) << error;
+  primer.reset();
+  ASSERT_TRUE(Prepare(generated, &first, &error)) << error;
+  ASSERT_TRUE(Prepare(generated, &second, &error)) << error;
+  std::string output;
+  ASSERT_TRUE(first->Render(R"({"lhs":2,"rhs":4})", &output, &error)) << error;
+  EXPECT_EQ(output, "0.5");
+  EXPECT_FALSE(second->Render(R"({"lhs":8,"rhs":0})", &output, &error));
+  EXPECT_EQ(output, "0.5");
+  ASSERT_TRUE(first->Render(R"({"lhs":3,"rhs":4})", &output, &error)) << error;
+  EXPECT_EQ(output, "0.75");
+  first.reset();
+  ASSERT_TRUE(second->Render(R"({"lhs":1,"rhs":4})", &output, &error)) << error;
+  EXPECT_EQ(output, "0.25");
+  EXPECT_TRUE(fs::is_empty(scratch_));
+}
+
+TEST_P(TemplateProbeRunnerTest, StandardNamedCustomHelpersKeepTheirOwnBytes) {
+  GeneratedTemplate generated;
+  std::string error;
+  ASSERT_TRUE(Compile("{{ value|tojson }}", &generated, &error)) << error;
+  std::unique_ptr<PreparedTemplate> original;
+  ASSERT_TRUE(Prepare(generated, &original, &error)) << error;
+
+  const auto custom = scratch_ / "custom";
+  const std::string jinja = "lib/text/common/jinja.loom";
+  for (const auto &resource : generated.helper_requirements) {
+    const auto target = custom / resource;
+    fs::create_directories(target.parent_path());
+    if (resource != jinja) {
+      fs::copy_file(fs::path(helpers_) / resource, target);
+      continue;
+    }
+    std::ifstream input(fs::path(helpers_) / resource, std::ios::binary);
+    ASSERT_TRUE(input);
+    std::string text((std::istreambuf_iterator<char>(input)), {});
+    const auto begin = text.find("func.def public @jinja.tojson(");
+    ASSERT_NE(begin, std::string::npos);
+    const auto end = text.find("\n}\n", begin);
+    ASSERT_NE(end, std::string::npos);
+    text.replace(begin, end + 3 - begin, R"(
+func.def public @jinja.tojson(%value: buffer, %kind: i64, %indent: i64) -> (buffer) {
+  %result = buffer.constant utf8("custom") : buffer
+  func.return %result : buffer
+}
+)");
+    std::ofstream output(target, std::ios::binary);
+    output << text;
+    ASSERT_TRUE(output);
+  }
+  std::string output;
+  for (int i = 0; i < 2; ++i) {
+    std::unique_ptr<PreparedTemplate> custom_program;
+    ASSERT_TRUE(PreparedTemplate::Prepare(generated, custom.string(), {},
+                                          GetParam(), &custom_program, &error))
+        << error;
+    ASSERT_TRUE(custom_program->Render(R"({"value":7})", &output, &error))
+        << error;
+    EXPECT_EQ(output, "custom");
+  }
+  ASSERT_TRUE(original->Render(R"({"value":7})", &output, &error)) << error;
+  EXPECT_EQ(output, "7");
+}
+
+TEST_P(TemplateProbeRunnerTest, PartialBundledFilesRemainUsableOnReuse) {
+  const std::string source = "{{ [42, 2] }}";
+  Template parsed;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &parsed, &diagnostic))
+      << diagnostic.message;
+  GeneratedTemplate selector;
+  ASSERT_TRUE(CompileTemplateIntegerPair(
+      source, "runner-test.jinja", parsed, "runner.select_partial",
+      "runner.partial.", &selector, &diagnostic))
+      << diagnostic.message;
+  selector.helper_requirements = {"lib/text/common/jinja_float.loom"};
+  for (int i = 0; i < 2; ++i) {
+    std::unique_ptr<PreparedTemplate> prepared;
+    std::string error;
+    ASSERT_TRUE(Prepare(selector, &prepared, &error)) << error;
+    int64_t format = -1, mode = -1;
+    ASSERT_TRUE(prepared->SelectFormat("{}", &format, &mode, &error)) << error;
+    EXPECT_EQ(format, 42);
+    EXPECT_EQ(mode, 2);
+  }
+  EXPECT_TRUE(fs::is_empty(scratch_));
+}
+
+TEST_P(TemplateProbeRunnerTest, RawSourceKeepsBundledOwnerConflict) {
+  GeneratedTemplate generated;
+  std::string error;
+  ASSERT_TRUE(Compile("{{ value|tojson }}", &generated, &error)) << error;
+  std::unique_ptr<PreparedTemplate> primer, prepared;
+  ASSERT_TRUE(Prepare(generated, &primer, &error)) << error;
+  ASSERT_TRUE(Prepare(generated, &prepared, &error)) << error;
+  const auto *prior = prepared.get();
+
+  generated.source += R"(
+func.def public @jinja.tojson(%value: buffer, %kind: i64, %indent: i64) -> (buffer) {
+  func.return %value : buffer
+}
+)";
+  EXPECT_FALSE(Prepare(generated, &prepared, &error));
+  EXPECT_NE(error.find("already defined"), std::string::npos) << error;
+  EXPECT_EQ(prepared.get(), prior);
+
+  GeneratedTemplate composed;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CombineGeneratedTemplates({generated}, generated.entrypoint,
+                                        &composed, &diagnostic))
+      << diagnostic.message;
+  EXPECT_FALSE(Prepare(composed, &prepared, &error));
+  EXPECT_NE(error.find("already defined"), std::string::npos) << error;
+  EXPECT_EQ(prepared.get(), prior);
 }
 
 TEST_P(TemplateProbeRunnerTest, ObservesUpdatedHelperFiles) {

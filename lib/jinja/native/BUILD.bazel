@@ -6,9 +6,37 @@ load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+_BUNDLED_HELPERS = [
+    "//lib/text/common:jinja.loom",
+    "//lib/text/common:jinja_float.loom",
+    "//lib/text/common:jinja_numeric.loom",
+    "//lib/text/common:json.loom",
+    "//lib/text/common:strings.loom",
+    "//lib/text/common:unicode_case.loom",
+    "//lib/text/common:unicode_case_data.loom",
+    "//lib/text/common:unicode_collections.loom",
+]
+
+genrule(
+    name = "bundled_helper_digests",
+    srcs = _BUNDLED_HELPERS,
+    outs = ["bundled_helper_digests.inc"],
+    cmd = """set -eu
+        for source in $(SRCS); do
+          digest=$$(sha256sum "$$source")
+          printf '{"lib/text/common/%s", "%s"},\n' "$${source##*/}" "$${digest%% *}"
+        done > "$@"
+    """,
+)
+
 iree_cc_library(
     name = "template_runner",
-    srcs = ["template_runner.cc"],
+    srcs = [
+        "helper_library.cc",
+        "helper_library.h",
+        "template_runner.cc",
+        ":bundled_helper_digests",
+    ],
     hdrs = ["template_runner.h"],
     cxxopts = ["-std=c++17"],
     deps = [
@@ -19,9 +47,10 @@ iree_cc_library(
         "@hrx_system//loom/src/loom/runtime/program",
         "@hrx_system//loom/src/loom/runtime/program:input",
         "@hrx_system//loom/src/loom/runtime/program:json",
-        "@hrx_system//loom/src/loom/runtime/program:package",
+        "@hrx_system//loom/src/loom/util:digest",
         "@hrx_system//runtime/src/iree/base",
         "@hrx_system//runtime/src/iree/vm",
+        "@hrx_system//runtime/src/iree/vm/bytecode:module",
     ],
 )
 
@@ -43,6 +72,7 @@ cc_test(
     deps = [
         ":template_runner",
         "//lib/jinja:compiler",
+        "//lib/jinja:parser",
         "@googletest//:gtest_main",
     ],
 )

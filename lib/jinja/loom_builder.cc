@@ -480,10 +480,12 @@ void LoomModuleBuilder::AddMacros(LoomMacroGroup macros) {
       std::make_pair(macros.capture_identity, macros.canonical_body),
       macros_.size());
   entries_.emplace_back(MacroIndex{macros_.size()});
+  contains_raw_source_ |= macros.body->ContainsRawSource();
   macros_.push_back(std::move(macros));
 }
 
 void LoomModuleBuilder::AppendRaw(std::string_view source) {
+  contains_raw_source_ |= !source.empty();
   Opaque opaque;
   size_t start = 0;
   for (size_t cursor = 0; cursor < source.size();) {
@@ -537,6 +539,7 @@ void LoomModuleBuilder::AppendRaw(std::string_view source) {
 LoomModuleBuilder
 LoomModuleBuilder::WithSymbolSuffix(std::string_view suffix) const {
   LoomModuleBuilder result;
+  result.contains_raw_source_ = contains_raw_source_;
   if (!error_.empty()) {
     result.Fail(error_);
     return result;
@@ -579,6 +582,7 @@ void LoomModuleBuilder::Merge(const LoomModuleBuilder &other) {
     Fail(other.error_);
     return;
   }
+  contains_raw_source_ |= other.contains_raw_source_;
   SymbolAliases aliases;
   for (const auto &literal : other.literals_) {
     const auto &name = literal.symbol.name;

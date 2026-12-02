@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/native/template_runner.h"
 
+#include "lib/jinja/native/helper_library.h"
 #include "lib/loom/native_linking.h"
 #include "iree/vm/buffer.h"
+#include "iree/vm/bytecode/module.h"
 #include "iree/vm/sync.h"
 #include "loom/runtime/program/input.h"
 #include "loom/runtime/program/json.h"
-#include "loom/runtime/program/package.h"
 #include "loom/runtime/program/program.h"
+#include "loomc/compile.h"
+#include "loomc/emit.h"
+#include "loomc/pass.h"
 #include "loomc/target/vm.h"
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <list>
@@ -58,15 +64,16 @@ namespace fs = std::filesystem;
 
 struct HelperFile {
   std::string path;
+  std::string_view bundled_digest;
   dev_t device;
   ino_t inode;
   off_t size;
   timespec changed;
 
   bool operator==(const HelperFile &other) const {
-    return path == other.path && device == other.device &&
-           inode == other.inode && size == other.size &&
-           changed.tv_sec == other.changed.tv_sec &&
+    return path == other.path && bundled_digest == other.bundled_digest &&
+           device == other.device && inode == other.inode &&
+           size == other.size && changed.tv_sec == other.changed.tv_sec &&
            changed.tv_nsec == other.changed.tv_nsec;
   }
 };
@@ -112,8 +119,9 @@ bool ResolveHelpers(const GeneratedTemplate &generated, const std::string &root,
 #else
     const auto changed = info.st_ctim;
 #endif
-    out->push_back(
-        {canonical.string(), info.st_dev, info.st_ino, info.st_size, changed});
+    out->push_back({canonical.string(),
+                    internal::BundledHelperDigest(relative.string()),
+                    info.st_dev, info.st_ino, info.st_size, changed});
   }
   return true;
 }
@@ -121,13 +129,116 @@ bool ResolveHelpers(const GeneratedTemplate &generated, const std::string &root,
 template <class T, void (*Release)(T *)>
 using Owner = std::unique_ptr<T, decltype(Release)>;
 
-struct HelperSet {
-  std::vector<HelperFile> files;
-  std::vector<Owner<loomc_module_t, loomc_module_release>> modules;
+using Module = Owner<loomc_module_t, loomc_module_release>;
+using Result = Owner<loomc_result_t, loomc_result_release>;
+using VmModule = Owner<iree_vm_module_t, iree_vm_module_release>;
+
+bool CompilerResult(loomc_status_t status, const Result &result,
+                    std::string *error, bool *internal_error) {
+  const bool ok = CompilerOk(status, error);
+  if (ok && loomc_result_succeeded(result.get()))
+    return true;
+  const auto count = loomc_result_diagnostic_count(result.get());
+  if (internal_error)
+    *internal_error = !count;
+  if (error) {
+    if (ok)
+      *error = "native Loom operation failed";
+    for (size_t i = 0; i < count; ++i) {
+      const auto *diagnostic = loomc_result_diagnostic_at(result.get(), i);
+      error->append("\n").append(diagnostic->message.data,
+                                 diagnostic->message.size);
+    }
+  }
+  return false;
+}
+
+bool CreateVmModule(const loomc_byte_sequence_t *bytes,
+                    iree_vm_environment_t *environment, iree_string_view_t name,
+                    iree_vm_module_t **out, std::string *error) {
+  // iree_allocator_system malloc provides the VM's required 8-byte alignment.
+  const auto allocator = iree_allocator_system();
+  const auto size = loomc_byte_sequence_length(bytes);
+  void *image = nullptr;
+  if (!RuntimeOk(iree_allocator_malloc(allocator, size, &image), error))
+    return false;
+  auto *cursor = static_cast<uint8_t *>(image);
+  if (!CompilerOk(loomc_byte_sequence_enumerate(
+                      bytes, {[](void *user, loomc_byte_span_t chunk) {
+                                auto &destination =
+                                    *static_cast<uint8_t **>(user);
+                                std::memcpy(destination, chunk.data,
+                                            chunk.data_length);
+                                destination += chunk.data_length;
+                                return loomc_ok_status();
+                              },
+                              &cursor}),
+                  error)) {
+    iree_allocator_free(allocator, image);
+    return false;
+  }
+  if (RuntimeOk(iree_vm_bytecode_module_create_trusted(
+                    environment, name,
+                    {iree_make_const_byte_span(image, size), allocator},
+                    allocator, out),
+                error))
+    return true;
+  iree_allocator_free(allocator, image);
+  return false;
+}
+
+struct NativeHelperLibrary {
+  Owner<iree_vm_environment_t, iree_vm_environment_free> environment{
+      nullptr, iree_vm_environment_free};
+  VmModule module{nullptr, iree_vm_module_release};
+  std::vector<Module> forwarders;
+  std::vector<std::string> names;
   std::vector<loomc_link_module_provider_t> providers;
   Owner<loomc_link_index_t, loomc_link_index_release> index{
       nullptr, loomc_link_index_release};
 };
+
+struct HelperSet {
+  std::vector<HelperFile> files;
+  std::vector<Module> modules;
+  std::vector<loomc_link_module_provider_t> providers;
+  Owner<loomc_link_index_t, loomc_link_index_release> index{
+      nullptr, loomc_link_index_release};
+  std::vector<std::string> forwarded_sources;
+  std::set<std::string> symbols;
+  std::vector<std::string> exports;
+  mutable std::atomic<bool> prepared_directly{false};
+  mutable std::mutex library_mutex;
+  mutable std::shared_ptr<const NativeHelperLibrary> library;
+};
+
+bool ParseHelper(loomc_context_t *context, loomc_workspace_t *workspace,
+                 std::string_view text, const std::string &path, Module *out,
+                 std::string *error, bool *internal_error) {
+  loomc_source_options_t options{};
+  options.format = LOOMC_SOURCE_FORMAT_TEXT;
+  options.identifier = loomc_make_cstring_view(path.c_str());
+  options.contents = loomc_make_byte_span(text.data(), text.size());
+  options.storage = LOOMC_SOURCE_STORAGE_COPY;
+  loomc_source_t *raw_source = nullptr;
+  if (!CompilerOk(
+          loomc_source_create(&options, loomc_allocator_system(), &raw_source),
+          error)) {
+    if (internal_error)
+      *internal_error = true;
+    return false;
+  }
+  Owner<loomc_source_t, loomc_source_release> source(raw_source,
+                                                     loomc_source_release);
+  loomc_module_t *raw_module = nullptr;
+  loomc_result_t *raw_result = nullptr;
+  const auto status = loomc_module_deserialize_from_source(
+      context, workspace, source.get(), nullptr, loomc_allocator_system(),
+      &raw_module, &raw_result);
+  out->reset(raw_module);
+  Result result(raw_result, loomc_result_release);
+  return CompilerResult(status, result, error, internal_error);
+}
 
 bool CreateWorkspace(loomc_workspace_t **out, std::string *error,
                      bool *internal_error) {
@@ -180,9 +291,79 @@ public:
     return true;
   }
 
-  loomc_target_environment_t *target() const { return target_.get(); }
   loomc_context_t *context() const { return context_.get(); }
   loomc_linker_t *linker() const { return linker_.get(); }
+
+  std::vector<loomc_target_specialization_t>
+  Specialize(const std::vector<const char *> &roots) const {
+    std::vector<loomc_target_specialization_t> specializations;
+    specializations.reserve(roots.size());
+    for (const auto *root : roots)
+      specializations.push_back(
+          {loomc_make_cstring_view(root), profile_.get()});
+    return specializations;
+  }
+
+  bool GetLibrary(const HelperSet &helpers, const GeneratedTemplate &generated,
+                  const std::vector<std::string> &roots,
+                  std::shared_ptr<const NativeHelperLibrary> *out,
+                  bool *record_first_use, std::string *error,
+                  bool *internal_error) const {
+    if (helpers.exports.empty() ||
+        !internal::CanUseHelperLibrary(generated, roots, helpers.symbols))
+      return true;
+    // A one-off preparation does not pay for all of the helper exports.
+    // A succeeding direct preparation makes this snapshot eligible on reuse.
+    if (!helpers.prepared_directly.load(std::memory_order_relaxed)) {
+      *record_first_use = true;
+      return true;
+    }
+    std::lock_guard<std::mutex> lock(helpers.library_mutex);
+    if (!helpers.library) {
+      auto library = std::make_shared<NativeHelperLibrary>();
+      std::string diagnostic;
+      if (!BuildLibrary(helpers, library.get(), &diagnostic)) {
+        if (internal_error)
+          *internal_error = true;
+        return Fail("cannot build bundled Jinja runtime: " + diagnostic, error);
+      }
+      helpers.library = std::move(library);
+    }
+    *out = helpers.library;
+    return true;
+  }
+
+  bool CompileVm(loomc_workspace_t *workspace, loomc_module_t *module,
+                 const loomc_target_specialization_options_t &targets,
+                 iree_vm_environment_t *environment, iree_string_view_t name,
+                 iree_vm_module_t **out, std::string *error,
+                 bool *internal_error) const {
+    loomc_compile_options_t options{};
+    options.next = &targets;
+    options.config_flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+    loomc_result_t *raw_result = nullptr;
+    auto status = loomc_compile_module(compiler_.get(), workspace,
+                                       pipeline_.get(), module, &options,
+                                       loomc_allocator_system(), &raw_result);
+    Result result(raw_result, loomc_result_release);
+    if (!CompilerResult(status, result, error, internal_error))
+      return false;
+    loomc_emit_options_t emit{};
+    emit.artifact_format = loomc_make_cstring_view(LOOMC_ARTIFACT_FORMAT_VM);
+    emit.artifact_flags = LOOMC_EMIT_ARTIFACT_FLAG_PRIMARY;
+    raw_result = nullptr;
+    status = loomc_emit_module(target_.get(), workspace, module, &emit,
+                               loomc_allocator_system(), &raw_result);
+    result.reset(raw_result);
+    if (!CompilerResult(status, result, error, internal_error))
+      return false;
+    const auto *artifact = loomc_result_artifact_at(result.get(), 0);
+    if (internal_error)
+      *internal_error = true;
+    if (!artifact || !loomc_byte_sequence_length(artifact->contents))
+      return Fail("Loom did not emit a VM image", error);
+    return CreateVmModule(artifact->contents, environment, name, out, error);
+  }
 
 private:
   bool Initialize(std::string *error) {
@@ -210,9 +391,117 @@ private:
                                         loomc_allocator_system(), &raw_linker),
                     error))
       return false;
+    Owner<loomc_linker_t, loomc_linker_release> linker(raw_linker,
+                                                       loomc_linker_release);
+    loomc_compiler_t *raw_compiler = nullptr;
+    if (!CompilerOk(loomc_compiler_create(context.get(), nullptr,
+                                          loomc_allocator_system(),
+                                          &raw_compiler),
+                    error))
+      return false;
+    Owner<loomc_compiler_t, loomc_compiler_release> compiler(
+        raw_compiler, loomc_compiler_release);
+    loomc_target_pipeline_options_t pipeline_options{};
+    pipeline_options.control_flow_lowering =
+        LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG;
+    loomc_pass_program_t *raw_pipeline = nullptr;
+    loomc_result_t *raw_result = nullptr;
+    auto status = loomc_pass_program_create_from_target_pipeline(
+        context.get(), &pipeline_options, loomc_allocator_system(),
+        &raw_pipeline, &raw_result);
+    Owner<loomc_pass_program_t, loomc_pass_program_release> pipeline(
+        raw_pipeline, loomc_pass_program_release);
+    Result result(raw_result, loomc_result_release);
+    if (!CompilerResult(status, result, error, nullptr))
+      return false;
+    loomc_target_profile_t *raw_profile = nullptr;
+    if (!CompilerOk(loomc_target_profile_select(
+                        target.get(), loomc_make_cstring_view("vm:core"),
+                        loomc_allocator_system(), &raw_profile),
+                    error))
+      return false;
+    profile_.reset(raw_profile);
+    pipeline_ = std::move(pipeline);
+    compiler_ = std::move(compiler);
     target_ = std::move(target);
     context_ = std::move(context);
-    linker_.reset(raw_linker);
+    linker_ = std::move(linker);
+    return true;
+  }
+
+  bool BuildLibrary(const HelperSet &helpers, NativeHelperLibrary *out,
+                    std::string *error) const {
+    loomc_workspace_t *raw_workspace = nullptr;
+    if (!CreateWorkspace(&raw_workspace, error, nullptr))
+      return false;
+    Owner<loomc_workspace_t, loomc_workspace_release> workspace(
+        raw_workspace, loomc_workspace_release);
+    std::vector<const char *> roots;
+    for (const auto &root : helpers.exports)
+      roots.push_back(root.c_str());
+    std::vector<loomc_string_view_t> root_names;
+    for (const auto *root : roots)
+      root_names.push_back(loomc_make_cstring_view(root));
+    const auto specializations = Specialize(roots);
+    loomc_target_specialization_options_t targets{};
+    targets.type = LOOMC_STRUCTURE_TYPE_TARGET_SPECIALIZATION_OPTIONS;
+    targets.structure_size = sizeof(targets);
+    targets.specializations = specializations.data();
+    targets.specialization_count = specializations.size();
+    loomc_link_options_t options{};
+    options.next = &targets;
+    options.mode = LOOMC_LINK_MODE_LINK;
+    options.root_symbols = root_names.data();
+    options.root_symbol_count = root_names.size();
+    options.module_providers = helpers.providers.data();
+    options.module_provider_count = helpers.providers.size();
+    options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+    loomc_module_t *raw_linked = nullptr;
+    loomc_result_t *raw_result = nullptr;
+    auto status = loomc_link_module(linker_.get(), workspace.get(), &options,
+                                    &raw_linked, &raw_result);
+    Module linked(raw_linked, loomc_module_release);
+    Result result(raw_result, loomc_result_release);
+    if (!CompilerResult(status, result, error, nullptr))
+      return false;
+
+    iree_vm_environment_t *environment = nullptr;
+    if (!RuntimeOk(
+            iree_vm_environment_allocate(iree_allocator_system(), &environment),
+            error))
+      return false;
+    out->environment.reset(environment);
+    iree_vm_module_t *vm_module = nullptr;
+    if (!CompileVm(workspace.get(), linked.get(), targets, environment,
+                   IREE_SV("jinja_rt"), &vm_module, error, nullptr))
+      return false;
+    out->module.reset(vm_module);
+
+    // Cache-owned parsing storage is separate from compilation scratch.
+    loomc_workspace_t *raw_forwarder_workspace = nullptr;
+    if (!CreateWorkspace(&raw_forwarder_workspace, error, nullptr))
+      return false;
+    Owner<loomc_workspace_t, loomc_workspace_release> forwarder_workspace(
+        raw_forwarder_workspace, loomc_workspace_release);
+    out->names.reserve(helpers.files.size());
+    for (size_t i = 0; i < helpers.files.size(); ++i) {
+      const auto &file = helpers.files[i];
+      Module module(nullptr, loomc_module_release);
+      if (!ParseHelper(context_.get(), forwarder_workspace.get(),
+                       helpers.forwarded_sources[i], file.path, &module, error,
+                       nullptr))
+        return false;
+      const auto &name = out->names.emplace_back(file.path);
+      out->providers.push_back({module.get(),
+                                loomc_make_cstring_view(name.c_str()),
+                                LOOMC_LINK_PROVIDER_ROLE_INPUT});
+      out->forwarders.push_back(std::move(module));
+    }
+    loomc_link_index_t *index = nullptr;
+    if (!hrx::loom::IndexLinkProducts(context_.get(), out->providers, &index,
+                                      error, nullptr))
+      return false;
+    out->index.reset(index);
     return true;
   }
 
@@ -225,16 +514,49 @@ private:
       return false;
     Owner<loomc_workspace_t, loomc_workspace_release> workspace(
         raw_workspace, loomc_workspace_release);
+    std::set<std::string> dependencies;
+    bool bundled = std::all_of(
+        helpers->files.begin(), helpers->files.end(),
+        [](const auto &file) { return !file.bundled_digest.empty(); });
     for (const auto &file : helpers->files) {
-      loomc_module_t *module = nullptr;
-      if (!hrx::loom::ReadLinkProduct(context_.get(), workspace.get(),
-                                      file.path, &module, error,
-                                      resources_unavailable, internal_error))
-        return false;
-      helpers->modules.emplace_back(module, loomc_module_release);
-      helpers->providers.push_back({module,
+      Module module(nullptr, loomc_module_release);
+      if (bundled) {
+        std::ifstream input(file.path, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+        std::string forwarded;
+        bundled = input &&
+                  internal::MatchesBundledHelper(bytes, file.bundled_digest) &&
+                  internal::PrepareHelperForwarders(
+                      bytes, &forwarded, &helpers->exports, &helpers->symbols,
+                      &dependencies);
+        if (bundled) {
+          if (!ParseHelper(context_.get(), workspace.get(), bytes, file.path,
+                           &module, error, internal_error))
+            return false;
+          helpers->forwarded_sources.push_back(std::move(forwarded));
+        }
+      }
+      if (!module) {
+        loomc_module_t *raw_module = nullptr;
+        if (!hrx::loom::ReadLinkProduct(context_.get(), workspace.get(),
+                                        file.path, &raw_module, error,
+                                        resources_unavailable, internal_error))
+          return false;
+        module.reset(raw_module);
+      }
+      helpers->providers.push_back({module.get(),
                                     loomc_make_cstring_view(file.path.c_str()),
                                     LOOMC_LINK_PROVIDER_ROLE_INPUT});
+      helpers->modules.push_back(std::move(module));
+    }
+    // The original linker accepts a subset when the request does not reach
+    // its missing dependencies. Only compile the entire closed helper set.
+    if (!bundled ||
+        !std::includes(helpers->symbols.begin(), helpers->symbols.end(),
+                       dependencies.begin(), dependencies.end())) {
+      helpers->exports.clear();
+      helpers->symbols.clear();
+      helpers->forwarded_sources.clear();
     }
     return true;
   }
@@ -246,20 +568,35 @@ private:
                                                          loomc_context_release};
   Owner<loomc_linker_t, loomc_linker_release> linker_{nullptr,
                                                       loomc_linker_release};
+  Owner<loomc_compiler_t, loomc_compiler_release> compiler_{
+      nullptr, loomc_compiler_release};
+  Owner<loomc_pass_program_t, loomc_pass_program_release> pipeline_{
+      nullptr, loomc_pass_program_release};
+  Owner<loomc_target_profile_t, loomc_target_profile_release> profile_{
+      nullptr, loomc_target_profile_release};
   std::list<std::shared_ptr<HelperSet>> cache_;
 };
 
-bool LinkInMemory(const GeneratedTemplate &generated,
-                  const std::vector<std::string> &entrypoints,
-                  std::vector<HelperFile> files, bool library_helpers,
-                  bool bytecode, loomc_target_environment_t **target,
-                  loom_runtime_package_t **package, std::string *error,
-                  bool *resources_unavailable, bool *internal_error) {
+bool CompileInMemory(const GeneratedTemplate &generated,
+                     const std::vector<std::string> &entrypoints,
+                     std::vector<HelperFile> files, bool library_helpers,
+                     bool bytecode, iree_vm_environment_t *environment,
+                     iree_vm_module_t **out,
+                     std::shared_ptr<const NativeHelperLibrary> *library,
+                     std::shared_ptr<const HelperSet> *first_use,
+                     std::string *error, bool *resources_unavailable,
+                     bool *internal_error) {
   static TemplateCompiler compiler;
   std::shared_ptr<const HelperSet> helpers;
   if (!compiler.GetHelpers(std::move(files), library_helpers, &helpers, error,
                            resources_unavailable, internal_error))
     return false;
+  bool record_first_use = false;
+  if (!compiler.GetLibrary(*helpers, generated, entrypoints, library,
+                           &record_first_use, error, internal_error))
+    return false;
+  if (record_first_use)
+    *first_use = helpers;
   loomc_workspace_t *raw_workspace = nullptr;
   if (!CreateWorkspace(&raw_workspace, error, internal_error))
     return false;
@@ -270,42 +607,54 @@ bool LinkInMemory(const GeneratedTemplate &generated,
   roots.reserve(entrypoints.size());
   for (const auto &entrypoint : entrypoints)
     roots.push_back(entrypoint.c_str());
+  const auto specializations = compiler.Specialize(roots);
+  loomc_target_specialization_options_t targets{};
+  targets.type = LOOMC_STRUCTURE_TYPE_TARGET_SPECIALIZATION_OPTIONS;
+  targets.structure_size = sizeof(targets);
+  targets.specializations = specializations.data();
+  targets.specialization_count = specializations.size();
+
   loomc_module_t *raw_linked = nullptr;
   const std::vector<loomc_link_module_provider_t> no_primary_helpers;
+  const auto &providers = *library ? (*library)->providers : helpers->providers;
+  const auto &index = *library ? (*library)->index : helpers->index;
   if (!hrx::loom::LinkPreparedProducts(
           compiler.context(), compiler.linker(), workspace.get(),
-          library_helpers ? helpers->index.get() : nullptr,
-          library_helpers ? no_primary_helpers : helpers->providers,
-          generated.source, roots, &raw_linked, error, internal_error))
+          library_helpers ? index.get() : nullptr,
+          library_helpers ? no_primary_helpers : providers, generated.source,
+          roots, &raw_linked, error, internal_error, &targets))
     return false;
-  Owner<loomc_module_t, loomc_module_release> linked(raw_linked,
-                                                     loomc_module_release);
+  Module linked(raw_linked, loomc_module_release);
   if (!hrx::loom::RequireRootDefinitions(compiler.context(), linked.get(),
                                          roots, error, internal_error))
     return false;
 
-  if (internal_error)
-    *internal_error = true;
-  loomc_module_serialize_options_t options{};
-  options.format =
-      bytecode ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT;
-  loomc_source_t *raw_source = nullptr;
-  if (!CompilerOk(loomc_module_serialize_to_source(linked.get(), &options,
-                                                   loomc_allocator_system(),
-                                                   &raw_source),
-                  error))
-    return false;
-  Owner<loomc_source_t, loomc_source_release> source(raw_source,
-                                                     loomc_source_release);
-  const auto bytes = loomc_source_contents(source.get());
-  const loom_runtime_package_file_t file{
-      IREE_SV("template.loom"),
-      iree_make_const_byte_span(bytes.data, bytes.data_length)};
-  *target = compiler.target();
-  return RuntimeOk(loom_runtime_package_create(IREE_SV("package.json"), 1,
-                                               &file, iree_allocator_system(),
-                                               package),
-                   error);
+  if (bytecode) {
+    if (internal_error)
+      *internal_error = true;
+    loomc_module_serialize_options_t options{};
+    options.format = LOOMC_SOURCE_FORMAT_BYTECODE;
+    loomc_source_t *raw_source = nullptr;
+    if (!CompilerOk(loomc_module_serialize_to_source(linked.get(), &options,
+                                                     loomc_allocator_system(),
+                                                     &raw_source),
+                    error))
+      return false;
+    Owner<loomc_source_t, loomc_source_release> source(raw_source,
+                                                       loomc_source_release);
+    loomc_module_t *raw_round_trip = nullptr;
+    loomc_result_t *raw_result = nullptr;
+    auto status = loomc_module_deserialize_from_source(
+        compiler.context(), workspace.get(), source.get(), nullptr,
+        loomc_allocator_system(), &raw_round_trip, &raw_result);
+    Module round_trip(raw_round_trip, loomc_module_release);
+    Result result(raw_result, loomc_result_release);
+    if (!CompilerResult(status, result, error, internal_error))
+      return false;
+    linked = std::move(round_trip);
+  }
+  return compiler.CompileVm(workspace.get(), linked.get(), targets, environment,
+                            IREE_SV("model"), out, error, internal_error);
 }
 } // namespace
 
@@ -328,14 +677,6 @@ struct PreparedTemplate::Impl {
     if (!ResolveHelpers(generated, helper_root, &helpers, error,
                         resources_unavailable))
       return false;
-    loomc_target_environment_t *target = nullptr;
-    loom_runtime_package_t *raw_package = nullptr;
-    if (!LinkInMemory(generated, entrypoints, std::move(helpers),
-                      library_helpers, bytecode, &target, &raw_package, error,
-                      resources_unavailable, internal_error))
-      return false;
-    Owner<loom_runtime_package_t, loom_runtime_package_release> package(
-        raw_package, loom_runtime_package_release);
     if (!RuntimeOk(
             iree_vm_environment_allocate(iree_allocator_system(), &environment),
             error) ||
@@ -351,38 +692,34 @@ struct PreparedTemplate::Impl {
                        environment, tokenizer, iree_allocator_system(), &input),
                    error))
       return false;
-    iree_vm_module_t *libraries[] = {json, input};
+    std::vector<iree_vm_module_t *> libraries{json, input};
     std::vector<iree_string_view_t> runtime_roots;
     runtime_roots.reserve(entrypoints.size());
     for (const auto &entrypoint : entrypoints)
       runtime_roots.push_back(View(entrypoint));
-    loom_runtime_sources_t sources{};
-    sources.package = package.get();
-    loom_runtime_compilation_report_t report{};
-    const auto status = loom_runtime_program_allocate(
-        target, environment, &sources, IREE_SV("template.loom"),
-        runtime_roots.size(), runtime_roots.data(),
-        iree_vm_module_span_from_array(libraries), &report,
-        iree_allocator_system(), &program);
-    package.reset();
-    if (!RuntimeOk(status, error)) {
-      if (internal_error && report.diagnostic_count)
-        *internal_error = false;
-      if (error)
-        for (iree_host_size_t i = 0; i < report.diagnostic_count; ++i) {
-          const auto &entry = report.diagnostics[i];
-          error->append("\n").append(
-              entry.message,
-              std::min<uint64_t>(entry.message_length, sizeof(entry.message)));
-        }
+    iree_vm_module_t *raw_module = nullptr;
+    std::shared_ptr<const HelperSet> first_use;
+    if (!CompileInMemory(generated, entrypoints, std::move(helpers),
+                         library_helpers, bytecode, environment, &raw_module,
+                         &helper_library, &first_use, error,
+                         resources_unavailable, internal_error))
       return false;
-    }
+    VmModule module(raw_module, iree_vm_module_release);
+    if (helper_library)
+      libraries.push_back(helper_library->module.get());
+    if (!RuntimeOk(loom_runtime_program_link(
+                       module.get(), {libraries.data(), libraries.size()},
+                       iree_allocator_system(), &program),
+                   error))
+      return false;
     entries.resize(runtime_roots.size());
     for (size_t i = 0; i < runtime_roots.size(); ++i)
       if (!RuntimeOk(loom_runtime_program_lookup(program, runtime_roots[i],
                                                  &entries[i]),
                      error))
         return false;
+    if (first_use)
+      first_use->prepared_directly.store(true, std::memory_order_relaxed);
     return true;
   }
 
@@ -392,6 +729,7 @@ struct PreparedTemplate::Impl {
   loom_runtime_program_t *program = nullptr;
   iree_vm_ref_types_t types{};
   std::vector<iree_vm_function_t> entries;
+  std::shared_ptr<const NativeHelperLibrary> helper_library;
   std::mutex invocation_mutex;
   iree_vm_buffer_t *empty_call = nullptr;
 };

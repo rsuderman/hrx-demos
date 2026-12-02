@@ -4,6 +4,7 @@
 #define HRX_SOLUTIONS_LIB_LOOM_NATIVE_LINKING_H_
 
 #include "loomc/link.h"
+#include "loomc/target.h"
 #include <string>
 #include <vector>
 #include <utility>
@@ -48,7 +49,8 @@ bool LinkPreparedProducts(
     loomc_link_index_t *,
     const std::vector<loomc_link_module_provider_t> &primary_helpers,
     const std::string &configuration, const std::vector<const char *> &roots,
-    loomc_module_t **out, std::string *error, bool *internal_error);
+    loomc_module_t **out, std::string *error, bool *internal_error,
+    const loomc_target_specialization_options_t *targets = nullptr);
 
 // Requires each requested global root to have a concrete definition rather
 // than only a declaration. Does not mutate or take ownership of the module.

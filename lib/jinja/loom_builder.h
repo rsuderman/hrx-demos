@@ -172,6 +172,7 @@ public:
   const std::vector<LoomLiteral> &Literals() const { return literals_; }
   const std::vector<LoomMacroGroup> &MacroGroups() const { return macros_; }
   const std::string &Error() const { return error_; }
+  bool ContainsRawSource() const { return contains_raw_source_; }
   std::string Source() const;
   std::optional<std::string_view> AppendedSource(std::string_view source) const;
   static std::string LiteralDeclaration(const LoomLiteral &literal);
@@ -215,6 +216,7 @@ private:
   std::set<std::string> definitions_;
   std::map<std::pair<std::string, std::string>, size_t> macro_keys_;
   std::string error_;
+  bool contains_raw_source_ = false;
 };
 
 } // namespace hrx::jinja::internal

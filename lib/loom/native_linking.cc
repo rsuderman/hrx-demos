@@ -200,18 +200,20 @@ bool ParseConfiguration(loomc_context_t *context, loomc_workspace_t *workspace,
   return Status(status, error, internal_error) && Result(parsed.get(), error);
 }
 
-bool LinkProducts(loomc_context_t *context, loomc_linker_t *linker,
-                  loomc_workspace_t *workspace, loomc_link_index_t *index,
-                  const std::vector<loomc_link_module_provider_t> &providers,
-                  const std::vector<const char *> &roots,
-                  const LateConfiguration &late, loomc_module_t **out,
-                  std::string *error, bool *internal_error) {
+bool LinkProducts(
+    loomc_context_t *context, loomc_linker_t *linker,
+    loomc_workspace_t *workspace, loomc_link_index_t *index,
+    const std::vector<loomc_link_module_provider_t> &providers,
+    const std::vector<const char *> &roots, const LateConfiguration &late,
+    loomc_module_t **out, std::string *error, bool *internal_error,
+    const loomc_target_specialization_options_t *targets = nullptr) {
   std::vector<loomc_string_view_t> root_names;
   for (const char *root : roots)
     root_names.push_back(loomc_make_cstring_view(root));
   loomc_link_options_t options{};
   options.type = LOOMC_STRUCTURE_TYPE_LINK_OPTIONS;
   options.structure_size = sizeof(options);
+  options.next = targets;
   options.mode = LOOMC_LINK_MODE_LINK;
   options.link_index = index;
   options.module_providers = providers.data();
@@ -345,7 +347,8 @@ bool LinkPreparedProducts(
     loomc_workspace_t *workspace, loomc_link_index_t *index,
     const std::vector<loomc_link_module_provider_t> &primary_helpers,
     const std::string &configuration, const std::vector<const char *> &roots,
-    loomc_module_t **out, std::string *error, bool *internal_error) {
+    loomc_module_t **out, std::string *error, bool *internal_error,
+    const loomc_target_specialization_options_t *targets) {
   Module config(nullptr, loomc_module_release);
   if (!ParseConfiguration(context, workspace, configuration, &config, error,
                           internal_error))
@@ -356,6 +359,6 @@ bool LinkPreparedProducts(
   providers.insert(providers.end(), primary_helpers.begin(),
                    primary_helpers.end());
   return LinkProducts(context, linker, workspace, index, providers, roots, {},
-                      out, error, internal_error);
+                      out, error, internal_error, targets);
 }
 } // namespace hrx::loom
