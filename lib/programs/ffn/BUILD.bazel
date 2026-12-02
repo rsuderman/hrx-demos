@@ -71,6 +71,7 @@ filegroup(
     name = "direct_routed_sources",
     srcs = [
         "direct_routed.loom",
+        ":grouped_generic_program_sources",
         "//lib/kernels/experts:all_sources",
         "//lib/kernels/routing:all_sources",
     ],
@@ -86,7 +87,10 @@ filegroup(
 
 [loom_merge(
     name = "direct_routed" + ("_text" if format == "text" else ""),
-    srcs = [":direct_routed_sources"],
+    srcs = [
+        ":direct_routed_sources",
+        ":grouped_generic_physical_sources",
+    ],
     output_format = format,
 ) for format in [
     "bc",
@@ -248,14 +252,29 @@ filegroup(
 exports_files(["grouped_generic_experts.loom"])
 
 filegroup(
-    name = "grouped_generic_experts_sources",
+    name = "grouped_generic_program_sources",
     srcs = [
         "grouped_generic_experts.loom",
+        "//lib/kernels/experts:grouped_selection.loom",
         ":grouped_half_experts_sources",
-        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_bindings",
-        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
         "//lib/kernels/projection:q5k_f16_staging.loom",
         "//lib/kernels/projection:q5k_codec.loom",
+    ],
+)
+
+filegroup(
+    name = "grouped_generic_physical_sources",
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_bindings",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
+    ],
+)
+
+filegroup(
+    name = "grouped_generic_experts_sources",
+    srcs = [
+        ":grouped_generic_program_sources",
+        ":grouped_generic_physical_sources",
     ],
 )
 

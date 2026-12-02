@@ -107,6 +107,20 @@ TEST(PlatformMaterialization, qwen3moe) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::qwen3moe::Catalog());
 }
+TEST(PlatformMaterialization, qwen3moeGroupedPrefillPreservesSmallDecode) {
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(testing::qwen3moe::Catalog(2), &ir,
+                                          256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+}
+
 TEST(Qwen3MoeReader, PreservesOrdinaryAttentionAndTrueExpertRanks) {
   for (bool q8 : {false, true}) {
     auto catalog = testing::qwen3moe::Catalog(48, q8);

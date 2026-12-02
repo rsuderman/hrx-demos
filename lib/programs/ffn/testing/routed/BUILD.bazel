@@ -97,6 +97,7 @@ filegroup(
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:rms_routed_sources",
+        "//lib/programs/ffn:grouped_generic_physical_sources",
     ],
 ) for capacity in [
     1,
@@ -235,6 +236,7 @@ loom_provider_checks(
     provider_name = "provider",
     provider_srcs = [
         ":observed_stages",
+        "//lib/programs/ffn:grouped_generic_physical_sources",
         "activation.loom",
         "formats.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -884,4 +886,29 @@ cc_test(
         "@hrx_system//loom/binding/c:loomc",
         "@hrx_system//loom/binding/c/target/amdgpu",
     ],
+)
+
+_SELECTED_GENERIC_GENERATORS = [
+    "//lib/programs/ffn:grouped_generic_experts.loom",
+    "//lib/kernels/experts/testing:grouped_generic_fixtures.py",
+    "//lib/kernels/experts/testing:grouped_half_fixtures.py",
+    "//lib/kernels/experts/testing:baseline_fixtures.py",
+    "fixtures.py",
+    "//lib/programs/projection/testing/matrix:scenario_helpers",
+]
+
+genrule(
+    name = "selected_generic_fixtures",
+    testonly = True,
+    srcs = ["selected_generic_fixtures.py"] + _SELECTED_GENERIC_GENERATORS,
+    outs = ["selected_generic_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location selected_generic_fixtures.py) $(locations " + ") $(locations ".join(_SELECTED_GENERIC_GENERATORS) + ") $@ && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $@",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+)
+
+loom_checks(
+    name = "selected_generic",
+    checks = [":selected_generic_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
 )

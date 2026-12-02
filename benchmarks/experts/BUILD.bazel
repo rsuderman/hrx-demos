@@ -95,6 +95,8 @@ cc_binary(
         "//lib/loomify:configuration_fixture",
         "//lib/loomify/testing:gptoss_fixture",
         "//lib/loomify/testing:gemma4_fixture",
+        "//lib/loomify/testing:qwen3moe_fixture",
+        "//lib/loomify/testing:mellum_fixture",
         "//tools/model:model_descriptor",
     ],
 )
@@ -109,6 +111,8 @@ cc_binary(
     "gptoss",
     "gemma4_q8",
     "gemma4_q5",
+    "qwen3moe",
+    "mellum",
 ]]
 
 [genrule(
@@ -124,6 +128,8 @@ cc_binary(
     "gptoss",
     "gemma4_q8",
     "gemma4_q5",
+    "qwen3moe",
+    "mellum",
 ]]
 
 [loom_merge(
@@ -131,15 +137,23 @@ cc_binary(
     testonly = True,
     srcs = [
         ":" + profile + "_configuration",
-        "//lib/architectures/" + ("gpt-oss" if profile == "gptoss" else "gemma4") + (":implementation_text" if form == "text" else ":implementation"),
+        "//lib/architectures/" + ("gpt-oss" if profile == "gptoss" else profile if profile in [
+            "qwen3moe",
+            "mellum",
+        ] else "gemma4") + (":implementation_text" if form == "text" else ":implementation"),
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:implementation_text" if form == "text" else "//lib/platforms/amdgpu/gfx11/projection:implementation",
-    ] + (["//lib/kernels/attention:padded_rows.loom"] if profile == "gptoss" else ["//lib/platforms/amdgpu/gfx11:attention_h512_implementation"]),
+    ] + ([] if profile in [
+        "qwen3moe",
+        "mellum",
+    ] else (["//lib/kernels/attention:padded_rows.loom"] if profile == "gptoss" else ["//lib/platforms/amdgpu/gfx11:attention_h512_implementation"])),
     output_format = form,
 ) for profile in [
     "gptoss",
     "gemma4_q8",
     "gemma4_q5",
+    "qwen3moe",
+    "mellum",
 ] for form in [
     "text",
     "bc",
@@ -154,6 +168,8 @@ cc_binary(
     "gptoss",
     "gemma4_q8",
     "gemma4_q5",
+    "qwen3moe",
+    "mellum",
 ]]
 
 # Complete indexed expert regions; baseline/candidate source snapshots stay external.
@@ -273,3 +289,36 @@ _GENERIC_GENERATORS = [
     (256, "spread"),
     (32, "concentrated"),
 ]]
+
+# Qualified regions use the common caller with explicit baseline/selected policy.
+_SELECTED_CASES = [(family, 256, active) for family in [
+    "qwen3moe",
+    "lfm2moe",
+    "mellum",
+    "qwen35moe",
+    "qwen35moe_large",
+    "flint",
+    "flint_bf16",
+] for active in [
+    129,
+    256,
+]] + [("qwen3moe", 512, 257)]
+
+[genrule(
+    name = "selected_" + family + "_c" + str(capacity) + "_n" + str(active) + "_fixtures",
+    testonly = True,
+    srcs = ["selection_fixtures.py"] + _GENERIC_GENERATORS,
+    outs = [
+        "selected_" + family + "_c" + str(capacity) + "_n" + str(active) + ".loom",
+        "selected_" + family + "_c" + str(capacity) + "_n" + str(active) + ".loom.bounds.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location selection_fixtures.py) $(locations " + ") $(locations ".join(_GENERIC_GENERATORS) + ") $(location selected_" + family + "_c" + str(capacity) + "_n" + str(active) + ".loom) " + family + " " + str(capacity) + " " + str(active) + " 256 spread && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location selected_" + family + "_c" + str(capacity) + "_n" + str(active) + ".loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for family, capacity, active in _SELECTED_CASES]
+
+[loom_checks(
+    name = "selected_" + family + "_c" + str(capacity) + "_n" + str(active),
+    checks = [":selected_" + family + "_c" + str(capacity) + "_n" + str(active) + ".loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "generic_provider",
+) for family, capacity, active in _SELECTED_CASES]

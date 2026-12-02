@@ -26,8 +26,66 @@ def floats(values):
     return struct.pack("<" + "f" * len(values), *values)
 
 
-def rows_initializer(out, name, rows, columns, stride, up_offset=0):
+def rows_initializer(out, name, rows, columns, stride, up_offset=0, *, batch_rows=1):
     """Repeat independently encoded rows, preserving the provider's real stride."""
+    if batch_rows not in (1, 64):
+        raise ValueError(
+            "periodic row setup supports only the default or 64-row batches"
+        )
+    experts = sorted({expert for expert, _ in rows})
+    # Coarsening is opt-in and only applies to complete, equal-sized periods in
+    # disjoint expert regions. Sparse recipes retain their original store order.
+    sizes = {len(wire) for wire in rows.values()}
+    batched = (
+        batch_rows == 64
+        and columns >= 0
+        and up_offset >= 0
+        and len(sizes) == 1
+        and min(sizes) > 0
+        and stride >= up_offset + columns * next(iter(sizes))
+        and all(expert >= 0 for expert in experts)
+        and set(rows)
+        == {(expert, channel) for expert in experts for channel in range(4)}
+    )
+    if batched:
+        size = next(iter(sizes))
+        complete, remainder = divmod(columns, 64)
+        for expert in experts:
+            chunk = b"".join(rows[expert, channel] for channel in range(4)) * 16
+            if complete:
+                out.add(
+                    f'global.rodata.def @{name}.e{expert}.chunk = bytes("{chunk.hex()}")'
+                )
+            if remainder:
+                out.add(
+                    f'global.rodata.def @{name}.e{expert}.tail = bytes("{chunk[:remainder * size].hex()}")'
+                )
+        out.func(name, ["destination"])
+        out.add("  %begin = index.constant 0 : index")
+        out.add("  %step = index.constant 1 : index")
+        out.add(f"  %blocks = index.constant {complete} : index")
+        out.add(f"  %chunk_bytes = index.constant {64 * size} : offset")
+        for expert in experts:
+            base = expert * stride + up_offset
+            if complete:
+                out.add(
+                    f"""  %source{expert} = global.load @{name}.e{expert}.chunk : buffer
+  %base{expert} = index.constant {base} : offset
+  scf.for %block{expert} = [%begin to %blocks step %step] {{
+    %co{expert} = index.scale %block{expert}, %chunk_bytes : index, offset -> offset
+    %at{expert} = index.add %co{expert}, %base{expert} : offset
+    buffer.copy %source{expert}[%origin], %destination[%at{expert}], %chunk_bytes
+  }}"""
+                )
+            if remainder:
+                out.add(
+                    f"""  %tail{expert} = global.load @{name}.e{expert}.tail : buffer
+  %tail_at{expert} = index.constant {base + complete * 64 * size} : offset
+  %tail_bytes{expert} = index.constant {remainder * size} : offset
+  buffer.copy %tail{expert}[%origin], %destination[%tail_at{expert}], %tail_bytes{expert}"""
+                )
+        out.end()
+        return
     for (expert, channel), wire in rows.items():
         out.add(
             f'global.rodata.def @{name}.e{expert}.c{channel} = bytes("{wire.hex()}")'
@@ -85,9 +143,13 @@ def wire_row(h, family, tag, expert, channel, width, operand):
     return bytes(data), values
 
 
-def dot(h, values, weights, quantized):
+def dot(h, values, weights, quantized, allow_half_scale_zero=False):
     if quantized:
-        codes, metadata = h.quantize(values, enforce_fixture_domain=False)
+        codes, metadata = h.quantize(
+            values,
+            enforce_fixture_domain=False,
+            allow_half_scale_zero=allow_half_scale_zero,
+        )
         return h.F(
             math.fsum(
                 codes[i] * metadata[i // 32][0] * w for i, w in enumerate(weights)

@@ -54,3 +54,5 @@ exports_files([
     "grouped_half.loom",
     "grouped_half_epilogue.loom",
 ])
+
+exports_files(["grouped_selection.loom"])

@@ -74,6 +74,19 @@ TEST(PlatformMaterialization, laguna) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::laguna::Catalog());
 }
+TEST(PlatformMaterialization, lagunaGroupedPrefillPreservesSmallDecode) {
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(testing::laguna::Catalog(), &ir, 256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+}
+
 TEST(LagunaConfiguration, PreservesDenseRoutedSharedAndBothAttentionProfiles) {
   const auto c = testing::laguna::Catalog();
   model::ModelDescriptor m;

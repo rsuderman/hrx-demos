@@ -55,6 +55,31 @@ TEST(PlatformMaterialization, flint) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::flint::Catalog());
 }
+TEST(PlatformMaterialization, flintGroupedPrefillPreservesSmallDecode) {
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(testing::flint::Catalog(false), &ir,
+                                          256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(testing::flint::Catalog(true), &ir,
+                                          256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+}
+
 TEST(FlintConfiguration, ExtractsSchedulesAndActualIndependentRoles) {
   for (bool bf16 : {false, true}) {
     auto c = testing::flint::Catalog(bf16);

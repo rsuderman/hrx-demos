@@ -4,6 +4,8 @@
 #include "lib/loomify/testing/gemma4_fixture.h"
 #include "lib/loomify/testing/gptoss_fixture.h"
 #include "lib/loomify/testing/publication_fixture.h"
+#include "lib/loomify/testing/qwen3moe_fixture.h"
+#include "lib/loomify/testing/mellum_fixture.h"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -14,9 +16,17 @@ int main(int argc, char **argv) {
     return 1;
   const std::string profile = argv[1];
   const bool gpt = profile == "gptoss";
-  auto catalog = gpt ? hrx::loomify_gguf::testing::gptoss::Catalog()
-                     : hrx::loomify_gguf::testing::Gemma4Catalog();
-  const std::string prefix = profile == "gemma4_q5" ? "blk.3." : "blk.0.";
+  const bool qwen = profile == "qwen3moe";
+  const bool mellum = profile == "mellum";
+  const bool swiglu = qwen || mellum;
+  auto catalog = qwen     ? hrx::loomify_gguf::testing::qwen3moe::Catalog(2)
+                 : mellum ? hrx::loomify_gguf::testing::mellum::Catalog(3)
+                 : gpt    ? hrx::loomify_gguf::testing::gptoss::Catalog()
+                          : hrx::loomify_gguf::testing::Gemma4Catalog();
+  const std::string prefix = qwen                     ? "blk.1."
+                             : mellum                 ? "blk.2."
+                             : profile == "gemma4_q5" ? "blk.3."
+                                                      : "blk.0.";
   // Retain actual catalog facts, with compact synthetic FFN storage. No model
   // bytes are loaded; unused tensors follow the selected layer's FFN
   // parameters.
@@ -54,7 +64,7 @@ int main(int argc, char **argv) {
     next += (it->byte_size + 255) / 256 * 256;
   }
   catalog.file_size = next;
-  if (used > (gpt ? 536870912u : 805306368u))
+  if (used > ((gpt || swiglu) ? 536870912u : 805306368u))
     return 1;
   hrx::model::ModelDescriptor descriptor;
   hrx::loomify_gguf::ConfigurationFacts configuration;
@@ -63,17 +73,26 @@ int main(int argc, char **argv) {
     std::cerr << error << '\n';
     return 1;
   }
-  if (!gpt)
+  if (!gpt && !swiglu)
     descriptor.rope.proportional_pairs = 64;
   if (!hrx::loomify_gguf::DeriveConfiguration(
-          descriptor, "constructed-ffn-fixture", {64, 256}, &configuration,
+          descriptor, "constructed-ffn-fixture",
+          {swiglu ? 256u : 64u, swiglu ? 512u : 256u}, &configuration,
           &error)) {
     std::cerr << error << '\n';
     return 1;
   }
   std::ofstream output(argv[2]);
-  output << hrx::loomify_gguf::testing::StopFacts({199999, 200012, 200002})
+  output << (swiglu ? hrx::loomify_gguf::testing::StopFacts({2, 4})
+                    : hrx::loomify_gguf::testing::StopFacts(
+                          {199999, 200012, 200002}))
          << configuration.source;
+  if (swiglu) {
+    const std::string family = qwen ? "qwen3moe" : "mellum";
+    output << "config.def @" << family << ".publication.end_text_id = 2 : i32\n"
+           << "config.def @" << family
+           << ".publication.end_turn_id = 4 : i32\n";
+  }
   if (gpt)
     output << "config.def @gpt-oss.publication.end_text_id = 199999 : i32\n"
               "config.def @gpt-oss.publication.end_message_id = 200012 : i32\n"

@@ -14,10 +14,22 @@ def generate(helper, profile, destination):
     import preparation_subjects_fixtures as prep
 
     gpt = profile == "gptoss"
-    width = 2880 if gpt else 2816
-    bank = 536870912 if gpt else 805306368
-    layer = 3 if profile == "gemma4_q5" else 0
-    down_tag = 6 if layer else 8
+    swiglu = profile in ("qwen3moe", "mellum")
+    capacity = 256 if swiglu else 64
+    active_counts = (256, 129, 0, 256) if swiglu else (64, 16, 0, 64)
+    width = (
+        (2048 if profile == "qwen3moe" else 2304) if swiglu else (2880 if gpt else 2816)
+    )
+    bank = 536870912 if gpt or swiglu else 805306368
+    layer = (
+        (1 if profile == "qwen3moe" else 2)
+        if swiglu
+        else (3 if profile == "gemma4_q5" else 0)
+    )
+    down_tag = (14 if profile == "qwen3moe" else 6) if swiglu else (6 if layer else 8)
+    expert_width, experts = (
+        ((768, 128) if profile == "qwen3moe" else (896, 64)) if swiglu else (0, 0)
+    )
     f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]
     half = lambda x: struct.unpack("<e", struct.pack("<e", x))[0]
     epsilon = f32(9.999999974752427e-7)
@@ -92,15 +104,15 @@ kernel.def @model_fixture.fill_f32(%n:index) {
     buffers = [
         ("root", "i8", bank, 77),
         ("root_copy", "i8", bank, -11),
-        ("residual", "f32", 64 * width, -991.0),
+        ("residual", "f32", capacity * width, -991.0),
         ("count", "i32", 3, -99),
         ("parameter_flags", "i32", 256, -1),
         ("replay_flags", "i32", 256, -1),
     ]
-    buffers += [("out" + str(i), "f32", 64 * width, -777.0) for i in range(4)]
-    initial = [f32((-1 if r % 2 else 1) * (1 + (r % 3) / 4)) for r in range(64)]
+    buffers += [("out" + str(i), "f32", capacity * width, -777.0) for i in range(4)]
+    initial = [f32((-1 if r % 2 else 1) * (1 + (r % 3) / 4)) for r in range(capacity)]
     outputs = {
-        "count": prep.bytes_of([64, 0, 0], "i"),
+        "count": prep.bytes_of([capacity, 0, 0], "i"),
         "parameter_flags": prep.bytes_of([1] * 256, "i"),
         "replay_flags": prep.bytes_of([1] * 256, "i"),
     }
@@ -111,7 +123,7 @@ kernel.def @model_fixture.fill_f32(%n:index) {
             prep.bytes_of([v for v in initial for _ in range(width)], "f"),
         )
     )
-    command = f"  %L=index.constant {layer}:index\n  %C=index.constant 64:index\n  %o=index.constant 0:offset\n  %zero8=scalar.constant 0:i8\n  %onef=scalar.constant 1.0:f32\n  %halff=scalar.constant 0.5:f32\n"
+    command = f"  %L=index.constant {layer}:index\n  %C=index.constant {capacity}:index\n  %o=index.constant 0:offset\n  %zero8=scalar.constant 0:i8\n  %onef=scalar.constant 1.0:f32\n  %halff=scalar.constant 0.5:f32\n"
     roles = (
         [
             ("gamma", "post_attention_norm.weight", "2880xf32", 11520),
@@ -156,10 +168,38 @@ kernel.def @model_fixture.fill_f32(%n:index) {
             ("mng", "post_ffw_norm_2.weight", "2816xf32", 11264),
         ]
     )
+    if swiglu:
+
+        def wire_bytes(tag, k, n):
+            block, size = {12: (256, 144), 13: (256, 176), 14: (256, 210), 6: (32, 22)}[
+                tag
+            ]
+            return experts * n * (k // block) * size
+
+        gate_bytes = wire_bytes(12, width, expert_width)
+        up_tag = 12 if profile == "qwen3moe" else 13
+        up_bytes = wire_bytes(up_tag, width, expert_width)
+        down_bytes = wire_bytes(down_tag, expert_width, width)
+        roles = [
+            ("gamma", "ffn_norm.weight", f"{width}xf32", width * 4),
+            (
+                "router",
+                "ffn_gate_inp.weight",
+                f"{experts}x{width}xf32",
+                experts * width * 4,
+            ),
+            ("eg", "ffn_gate_exps.weight", f"{gate_bytes}xi8", gate_bytes),
+            ("eu", "ffn_up_exps.weight", f"{up_bytes}xi8", up_bytes),
+            ("ed", "ffn_down_exps.weight", f"{down_bytes}xi8", down_bytes),
+        ]
     for role, tensor, shape, nbytes in roles:
         command += f'  %{role}=command.parameter %root,"blk.{{}}.{tensor}"[%L]:view<{shape}>\n  %{role}_n=index.constant {nbytes}:index\n  kernel.launch @model_fixture.fill[%{role}_n](%{role}_n,%zero8,%{role}):[index](index,i8,view<{shape}>)\n'
-    ones = ["gamma"] if gpt else ["pre", "epre", "rscale", "escale", "dng", "mng"]
-    for role in ones + ([] if gpt else ["post"]):
+    ones = (
+        ["gamma"]
+        if gpt or swiglu
+        else ["pre", "epre", "rscale", "escale", "dng", "mng"]
+    )
+    for role in ones + ([] if gpt or swiglu else ["post"]):
         n = 128 if role == "escale" else width
         command += (
             f"  %{role}_f=index.constant {n}:index\n  kernel.launch @model_fixture.fill_f32[%{role}_f](%{role}_f,%"
@@ -201,7 +241,7 @@ kernel.def @model_fixture.fill_f32(%n:index) {
     else:
         # Logical constant +1 times explicit exact half scales; independent of
         # production decoder helpers. Only the eight selected experts are live.
-        for role, period, length, scale_hi in [
+        patterns = [
             ("egu", 144, 285474816 // 16, 20),
             (
                 "ed",
@@ -209,10 +249,43 @@ kernel.def @model_fixture.fill_f32(%n:index) {
                 (174456832 if down_tag == 6 else 269615104) // 16,
                 12,
             ),
-        ]:
+        ]
+        if swiglu:
+            patterns = [
+                ("eg", 144, gate_bytes * 8 // experts, 20),
+                ("eu", 144 if up_tag == 12 else 176, up_bytes * 8 // experts, 20),
+                ("ed", 210 if down_tag == 14 else 22, down_bytes * 8 // experts, 12),
+            ]
+        for role, period, length, scale_hi in patterns:
             recipe = []
             for i in range(period):
-                if i == 0:
+                if swiglu and period == 210:
+                    v = (
+                        17
+                        if i < 128
+                        else (
+                            170
+                            if i < 192
+                            else 1 if i < 208 else 0 if i == 208 else scale_hi
+                        )
+                    )
+                elif swiglu and period in (144, 176):
+                    v = (
+                        scale_hi
+                        if i == 1
+                        else (
+                            1
+                            if (4 <= i < 8 or 12 <= i < 16)
+                            else 17 if i >= (16 if period == 144 else 48) else 0
+                        )
+                    )
+                elif swiglu and period == 22:
+                    v = (
+                        scale_hi
+                        if i == 1
+                        else 255 if 2 <= i < 6 else 17 if i >= 6 else 0
+                    )
+                elif i == 0:
                     v = 0
                 elif i == 1:
                     v = scale_hi
@@ -252,18 +325,22 @@ kernel.def @model_fixture.fill_f32(%n:index) {
 """)
             shape = next(shape for key, _, shape, _ in roles if key == role)
             command += f"  kernel.launch @model_fixture.pattern_{role}[](%{role}):[](view<{shape}>)\n"
-    command += f"  %bank_size=index.constant {bank}:index\n  %row_bytes=index.constant {64*width*4}:index\n  kernel.launch @model_fixture.copy[%bank_size](%bank_size,%root,%root_copy):[index](index,buffer,buffer)\n"
-    family = "decoder" if gpt else "gemma4"
+    command += f"  %bank_size=index.constant {bank}:index\n  %row_bytes=index.constant {capacity*width*4}:index\n  kernel.launch @model_fixture.copy[%bank_size](%bank_size,%root,%root_copy):[index](index,buffer,buffer)\n"
+    family = (
+        ("decoder" if profile == "qwen3moe" else "mellum")
+        if swiglu
+        else ("decoder" if gpt else "gemma4")
+    )
     text.append(
         f"command.decl @loomify.{family}.ffn(%layer:index,"
-        + ("%phase:index," if gpt else "")
+        + ("%phase:index," if gpt or swiglu else "")
         + "%C:index) launch(%parameters:buffer,%residual:buffer,%count:buffer)\n"
     )
-    for step, active in enumerate((64, 16, 0, 64)):
+    for step, active in enumerate(active_counts):
         # Typed GPU setup copies deterministic rows and updates the real count packet.
         text.append(f"""kernel.def @model_fixture.reset{step}() {{
   %one=index.constant 1:index
-  %groups=index.constant 64:index
+  %groups=index.constant {capacity}:index
   %threads=index.constant 256:index
   kernel.launch.config workgroups(%groups,%one,%one) workgroup_size(%threads,%one,%one):index
 }} launch(%residual:buffer,%count:buffer) {{
@@ -271,13 +348,13 @@ kernel.def @model_fixture.fill_f32(%n:index) {
   %lane=kernel.workitem.id<x>:index
   %o=index.constant 0:offset
   %bank=global.load @{name}.input:buffer
-  %src=buffer.view %bank[%o]:buffer -> view<64x{width}xf32>
-  %dst=buffer.view %residual[%o]:buffer -> view<64x{width}xf32>
+  %src=buffer.view %bank[%o]:buffer -> view<{capacity}x{width}xf32>
+  %dst=buffer.view %residual[%o]:buffer -> view<{capacity}x{width}xf32>
   %n=index.constant {width}:index
   %stride=index.constant 256:index
   scf.for %c=[%lane to %n step %stride] {{
-    %v=view.load %src[%r,%c]:view<64x{width}xf32> -> f32
-    view.store %v,%dst[%r,%c]:f32,view<64x{width}xf32>
+    %v=view.load %src[%r,%c]:view<{capacity}x{width}xf32> -> f32
+    view.store %v,%dst[%r,%c]:f32,view<{capacity}x{width}xf32>
   }}
   %z=index.constant 0:index
   %row0=index.cmp eq,%r,%z:index
@@ -295,8 +372,8 @@ kernel.def @model_fixture.fill_f32(%n:index) {
 }}
 """)
         command += f"  kernel.launch @model_fixture.reset{step}[](%residual,%count):[](buffer,buffer)\n"
-        if gpt:
-            command += f"  %phase{step}=index.constant 0:index\n  command.launch @loomify.decoder.ffn[%L,%phase{step},%C](%root,%residual,%count):[index,index,index](buffer,buffer,buffer)\n"
+        if gpt or swiglu:
+            command += f"  %phase{step}=index.constant 0:index\n  command.launch @loomify.{family}.ffn[%L,%phase{step},%C](%root,%residual,%count):[index,index,index](buffer,buffer,buffer)\n"
         else:
             command += "  command.launch @loomify.gemma4.ffn[%L,%C](%root,%residual,%count):[index,index](buffer,buffer,buffer)\n"
         command += f"  kernel.launch @model_fixture.copy[%row_bytes](%row_bytes,%residual,%out{step}):[index](index,buffer,buffer)\n"
@@ -304,6 +381,19 @@ kernel.def @model_fixture.fill_f32(%n:index) {
         for r, x in enumerate(initial):
             if r >= active:
                 row = [x] * 4
+            elif swiglu:
+                # Uniform logical +1 coefficients times exact half scales.
+                # Independent RMS/SwiGLU/F16-stage/down/residual oracle; no GPU values.
+                normalized = f32(x / math.sqrt(f32(x * x) + epsilon))
+                if active >= 256:
+                    normalized = half(normalized)
+                gate = f32(normalized * width / 1024)
+                sigmoid = f32(1 / (1 + math.exp(-gate)))
+                hidden = f32(f32(gate * sigmoid) * gate)
+                if active >= 256:
+                    hidden = half(hidden)
+                routed = f32(hidden * expert_width / 4096)
+                row = [f32(x + routed)] * 4
             elif gpt:
                 row = [f32(x + 0.1875 + c * 0.0625) for c in range(4)]
             else:
@@ -339,13 +429,13 @@ kernel.def @model_fixture.fill_f32(%n:index) {
         unchecked=["root", "root_copy"],
     )
     # Exact inactive preservation complements the rounding-aware active oracle.
-    for step, active in enumerate((64, 16, 0, 64)):
-        if active == 64:
+    for step, active in enumerate(active_counts):
+        if active == capacity:
             continue
-        n = (64 - active) * width
+        n = (capacity - active) * width
         scenario = scenario.replace(
             "    check.compare<",
-            f"    %inactive{step}=check.tensor.view %out{step} offset({active*width*4}):tensor<{64*width}xf32> -> tensor<{n}xf32>\n    check.compare<",
+            f"    %inactive{step}=check.tensor.view %out{step} offset({active*width*4}):tensor<{capacity*width}xf32> -> tensor<{n}xf32>\n    check.compare<",
             1,
         )
         scenario = scenario.replace(

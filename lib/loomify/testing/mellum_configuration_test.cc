@@ -65,6 +65,19 @@ TEST(PlatformMaterialization, mellum) {
       materialized.find("kernel.launch @llm.routing.weighted_topk_seeded["),
       std::string::npos);
 }
+TEST(PlatformMaterialization, mellumGroupedPrefillPreservesSmallDecode) {
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(testing::mellum::Catalog(), &ir, 256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+}
+
 TEST(MellumConfiguration, PreservesOriginalRankThreeAndLayerSchedule) {
   auto c = testing::mellum::Catalog();
   model::ModelDescriptor m;

@@ -57,6 +57,40 @@ kernel.def target(@llm.platform.experts.wave32) @rows.observe() {
                 initializers=f"  func.call @{name}.write(%data):(buffer)\n",
             )
         )
+    # Complete periods exercise coarsening, sub-chunk/tail cases, sparse expert
+    # regions and untouched prefix/inter-expert/suffix bytes. Both initializers
+    # must independently match exactly the same complete byte owner.
+    for columns in (0, 1, 63, 64, 65, 129):
+        size, up_offset = 17, 7
+        stride = columns * size + up_offset + 11
+        total = 4 * stride + 23
+        rows = {
+            (expert, channel): bytes(
+                (i * 37 + expert * 71 + channel * 43) % 256 for i in range(size)
+            )
+            for expert in (0, 2)
+            for channel in range(4)
+        }
+        gold = bytearray([99] * total)
+        for expert in (0, 2):
+            for column in range(columns):
+                begin = expert * stride + up_offset + column * size
+                gold[begin : begin + size] = rows[expert, column % 4]
+        for batch in (1, 64):
+            name = f"rows.periodic{columns}.batch{batch}"
+            baseline.rows_initializer(
+                out, name + ".write", rows, columns, stride, up_offset, batch_rows=batch
+            )
+            out.add(
+                prep.scenario(
+                    name,
+                    [("data", "i8", total, 99)],
+                    {},
+                    {"data": bytes(gold)},
+                    "  kernel.launch @rows.observe(%data):(buffer)\n",
+                    initializers=f"  func.call @{name}.write(%data):(buffer)\n",
+                )
+            )
     Path(destination).write_text("".join(out.lines))
 
 

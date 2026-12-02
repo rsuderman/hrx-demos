@@ -59,7 +59,17 @@ def emit_case(
     quantized=False,
     combine=False,
     benchmark=False,
+    selection_minimum=None,
+    allow_half_scale_zero=False,
+    seeded=False,
+    setup_batch_rows=1,
 ):
+    # A retained raw benchmark must keep the old producer after public policy
+    # adoption; invoke the explicit zero-minimum common path, never the selector.
+    if quantized and combine and selection_minimum is None:
+        selection_minimum = 0
+    if seeded and (not combine or selection_minimum is None):
+        raise ValueError("seeded checks require the explicit common composition")
     name = f"grouped_generic_c{c}_d{d}_f{f}_x{x}_t{t}_{'_'.join(map(str,tags))}_{distribution}_a{active}"
     name = case_name or name
     emit = h.Emit()
@@ -99,7 +109,9 @@ def emit_case(
                     values if quantized else [half(v) for v in values]
                 )
         role = ("gate", "up", "down")[operand]
-        baseline.rows_initializer(emit, name + "." + role, rows, columns, stride)
+        baseline.rows_initializer(
+            emit, name + "." + role, rows, columns, stride, batch_rows=setup_batch_rows
+        )
         initializers += f"  func.call @{name}.{role}(%{role}) : (buffer)\n"
         banks.append(decoded)
         sizes.append(x * stride)
@@ -129,7 +141,11 @@ def emit_case(
         contraction = (
             (
                 lambda values, coefficients, restore: baseline.dot(
-                    h, values, coefficients, True
+                    h,
+                    values,
+                    coefficients,
+                    True,
+                    allow_half_scale_zero=allow_half_scale_zero,
                 )
             )
             if quantized
@@ -236,9 +252,23 @@ def emit_case(
         buffers.insert(3, ("weights", "f32", c * t, -777.0))
         buffers[-1] = ("product", "f32", c * d, -991.0)
         combined = []
+        seeds = []
         for token in range(c):
             for channel in range(d):
                 value = 0.0
+                if seeded:
+                    seed = f32(
+                        1
+                        + math.fsum(
+                            abs(
+                                weights[token * t + slot]
+                                * result[(token * t + slot) * d + channel]
+                            )
+                            for slot in range(t)
+                        )
+                    )
+                    seeds.append(seed)
+                    value = seed if token < live else 0.0
                 for slot in range(t):
                     value = h.fmadd(
                         weights[token * t + slot],
@@ -247,10 +277,29 @@ def emit_case(
                     )
                 combined.append(value)
         result = combined
-        if quantized:
+        if seeded:
+            inputs_by_role["seed"] = prep.bytes_of(seeds, "f")
+            buffers.insert(-1, ("seed", "f32", c * d, -777.0))
+        if quantized or selection_minimum is not None:
             # Invoke the existing complete selected expert sequence, including
             # both split-Q8 preparations and the production weighted combine.
             declaration += "template.decl @llm.ffn.selected_experts(%C:index,%D:index,%F:index,%X:index,%T:index,%gt:index,%ut:index,%dt:index,%GB:index,%UB:index,%DB:index,%count:buffer,%input:buffer,%ids:buffer,%weights:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%output:buffer)\n"
+            selected_name = "selected_experts"
+            if selection_minimum is not None:
+                selected_name = "selected_experts_body_with_minimum"
+                declaration = (
+                    declaration.replace(
+                        "@llm.ffn.selected_experts(", "@llm.ffn." + selected_name + "("
+                    )
+                    .replace(
+                        "%DB:index,%count:buffer",
+                        "%DB:index,%minimum:index,%count:buffer",
+                    )
+                    .replace(
+                        "%output:buffer)\n",
+                        "%output:buffer,%seeded:i1,%post_add:i1,%seed:buffer)\n",
+                    )
+                )
             command = "  %origin=index.constant 0:offset\n" + "".join(
                 f"  %{n}=index.constant {v}:index\n"
                 for (n, _), v in zip(params, constants)
@@ -258,14 +307,30 @@ def emit_case(
             for role, size in zip(("gate", "up", "down"), sizes):
                 command += f"  %{role}_v=buffer.view %{role}[%origin]:buffer -> view<{size}xi8>\n"
             command += (
-                "  template.apply<@llm.ffn.selected_experts>("
+                (
+                    f"  %minimum=index.constant {selection_minimum}:index\n  %no=scalar.constant false:i1\n"
+                    if selection_minimum is not None
+                    else ""
+                )
+                + ("  %yes=scalar.constant true:i1\n" if seeded else "")
+                + "  template.apply<@llm.ffn."
+                + selected_name
+                + ">("
                 + ",".join("%" + n for n, _ in params[:11])
-                + ",%count,%input,%ids,%weights,%gate_v,%up_v,%down_v,%product):("
+                + (",%minimum" if selection_minimum is not None else "")
+                + ",%count,%input,%ids,%weights,%gate_v,%up_v,%down_v,%product"
+                + (
+                    (",%yes,%no,%seed" if seeded else ",%no,%no,%product")
+                    if selection_minimum is not None
+                    else ""
+                )
+                + "):("
                 + ",".join(
-                    ["index"] * 11
+                    ["index"] * (12 if selection_minimum is not None else 11)
                     + ["buffer"] * 4
                     + [f"view<{size}xi8>" for size in sizes]
                     + ["buffer"]
+                    + (["i1", "i1", "buffer"] if selection_minimum is not None else [])
                 )
                 + ")\n"
             )

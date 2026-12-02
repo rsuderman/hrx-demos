@@ -17,6 +17,7 @@ loom_merge(
     srcs = [
         ":implementation",
         "testing/layer_roots.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
 )
 

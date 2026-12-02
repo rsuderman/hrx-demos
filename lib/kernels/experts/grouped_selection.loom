@@ -1,0 +1,77 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Count-only large launch adapters; numerical bodies belong to the shared engine.
+target.decl @llm.platform.experts.wave32
+
+func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
+
+template.decl @llm.experts.group_counts.body(%X: index, %T: index, %B: index, %clamp: i1, %tokens_arg: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+template.decl @llm.experts.group_offsets.body(%X: index, %T: index, %B: index, %clamp: i1, %publish_occupied: i1, %occupied: buffer, %tokens_arg: index, %rows_arg: index, %counts: buffer, %offsets: buffer, %inverse_map: buffer, %forward_map: buffer, %tile_experts: buffer)
+
+template.decl @llm.experts.group_pack.body(%X: index, %T: index, %B: index, %clamp: i1, %tokens_arg: index, %rows_arg: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse_map: buffer, %forward_map: buffer, %tile_experts: buffer)
+
+template.decl @llm.experts.group64_scatter.body(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer)
+
+template.decl @llm.experts.prepare_half.body(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_counts_large(%M: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%experts, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %X: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer) {
+  %B = index.constant 64 : index
+  %clamp = scalar.constant true : i1
+  template.apply<@llm.experts.group_counts.body>(%X, %T, %B, %clamp, %M_arg, %count, %ids, %counts) : (index, index, index, i1, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.group64_offsets_large(%M: index, %G: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%one, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %X: index, %T: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer) {
+  %B = index.constant 64 : index
+  %clamp = scalar.constant true : i1
+  %publish = scalar.constant true : i1
+  template.apply<@llm.experts.group_offsets.body>(%X, %T, %B, %clamp, %publish, %occupied, %M_arg, %G_arg, %counts, %offsets, %inverse, %forward, %tiles) : (index, index, index, i1, i1, buffer, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_pack_large(%M: index, %G: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%experts, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %X: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer) {
+  %B = index.constant 64 : index
+  %clamp = scalar.constant true : i1
+  template.apply<@llm.experts.group_pack.body>(%X, %T, %B, %clamp, %M_arg, %G_arg, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : (index, index, index, i1, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.prepare_half_large(%M: index, %R: index, %minimum: index, %selection_count: view<3xi32>) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %selection_large = scalar.constant true : i1
+  %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%R, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %R_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

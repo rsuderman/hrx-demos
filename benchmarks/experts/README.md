@@ -83,8 +83,8 @@ separate native subjects with identical input recipes and cache settings.
 Indexed `_small` pack/pair/single entries accept a minimum count. Minimum0
 retains unconditional dispatch; positive minima run only the complementary
 small route, including invalid signed counts so scratch is fully zeroed.
-The public FFN operation continues to use minimum0. Choosing a crossover or
-composing a large producer is outside these benchmarks. Indexed bodies keep
+The public FFN selector retains this path for unqualified workloads and uses
+the complete-region cases below to qualify grouped selection. Indexed bodies keep
 literal codec binding and fixed32/64/96-thread schedule adapters; split-Q8
 metadata and ordered wave reductions are shared across those adapters.
 
@@ -127,3 +127,48 @@ same batch size. Spread may select ring 1 for both requested policies because
 its touched experts already exceed 64 MiB. Record active-expert counts and touched
 weight estimates; a large mostly unused weight binding alone is insufficient
 cache-residency evidence. These are operation results, not whole-model rates.
+
+
+## Common selected-expert policy regions
+
+`selected_<profile>_c256_n<129|256>` compares explicit minimum0/raw with
+minimum256 selection through the same common producer and one weighted combine.
+Supplied IDs and signed weights are identical; routers, RMS, shared experts and
+residuals are outside both arms. Full input preparation, grouping/maps, both
+projections, hidden preparation, scatter and combine remain inside timing.
+The profile labels identify existing consumers of this hot region:
+
+| Profile | D / F / experts / topK | gate / up / down tags |
+| --- | --- | --- |
+| qwen3moe | 2048 / 768 / 128 / 8 | 12 / 12 / 14 |
+| lfm2moe | 2048 / 1536 / 64 / 4 | 12 / 12 / 14 |
+| mellum | 2304 / 896 / 64 / 8 | 12 / 13 / 6 |
+| qwen35moe (also Laguna) | 2048 / 512 / 256 / 8 | 12 / 12 / 12 |
+| qwen35moe_large | 3072 / 1024 / 256 / 8 | 12 / 12 / 12 |
+| flint | 2048 / 512 / 256 / 6 | 12 / 12 / 12 |
+| flint_bf16 | 2048 / 512 / 256 / 6 | 8 / 8 / 8 |
+
+The Flint BF16 variant names its router format; its expert weights are Q8_0.
+Laguna shares one identical common-region case instead of duplicating timing.
+`selected_qwen3moe_c512_n257` isolates the lower edge of the ordinary 512-row
+bucket; ordinary 256-token work fits the smaller 256-row root.
+
+Each module contains `raw` and `selected` scenarios and corresponding
+`bench_experts_selected_<profile>_c<C>_n<N>_m256_spread_<arm>` subjects.
+Use raw/raw for matched A/A and raw/selected for A/B with the existing native
+benchmark tooling. At N129 the selected arm must execute its indexed fallback;
+at N256/257 it must execute the grouped producer. This makes fallback overhead
+visible without changing IDs, reset boundaries or independent expectations.
+Both numerical paths retain their own split-Q8 or scaled-F16 oracle; the Q8
+fixture explicitly models production half-rounded scales, including zero from
+finite positive scale underflow. Existing strict fixture defaults remain.
+
+These cases opt into 64-row periodic host initialization copies. Logical bank
+bytes and actual timed commands are unchanged; full-byte owner witnesses cover
+strides, sparse experts, tails and guards. Setup constants become larger while
+VM copy counts fall; account for both constants and banks in the physical-memory
+budget. Initialization and golden generation remain outside timing.
+All spread cases touch more than 64 MiB of weights at ring1, so ring1 is not
+also evidence of a distinct cache-hot workload. Retain every A/A and fallback
+inconclusive result alongside gains; these isolated results do not establish
+whole-model throughput.

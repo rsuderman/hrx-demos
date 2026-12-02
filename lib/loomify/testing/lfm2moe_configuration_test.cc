@@ -78,6 +78,19 @@ TEST(PlatformMaterialization, lfm2moe) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::Lfm2MoeCatalog());
 }
+TEST(PlatformMaterialization, lfm2moeGroupedPrefillPreservesSmallDecode) {
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(testing::Lfm2MoeCatalog(), &ir, 256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+}
+
 TEST(Lfm2MoeFacts, CompleteLayerRoleAndFormatTable) {
   Check(testing::Lfm2MoeCatalog());
 }

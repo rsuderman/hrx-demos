@@ -28,14 +28,16 @@ bool Ok(loomc_status_t status) {
 }
 } // namespace
 void CheckPlatformMaterialization(const model::GgufCatalog &catalog,
-                                  std::string *materialized) {
+                                  std::string *materialized,
+                                  uint64_t prefill_capacity) {
   model::ModelDescriptor m;
   std::string error;
   ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
-  CheckPlatformMaterialization(m, materialized);
+  CheckPlatformMaterialization(m, materialized, prefill_capacity);
 }
 void CheckPlatformMaterialization(const model::ModelDescriptor &m,
-                                  std::string *materialized) {
+                                  std::string *materialized,
+                                  uint64_t prefill_capacity) {
   SCOPED_TRACE(m.family);
   const auto *arch = SelectArchitecture(m.family);
   const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
@@ -44,7 +46,8 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m,
   ASSERT_EQ(platform->products.size(), 4u);
   ConfigurationFacts facts;
   std::string error;
-  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &facts, &error))
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {prefill_capacity, 512}, &facts,
+                                  &error))
       << error;
   auto source = facts.source + StopFacts({1, 2, 3});
   // Explicit fixture publication slots. The numerical test has no vocabulary

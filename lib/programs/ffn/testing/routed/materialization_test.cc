@@ -5,6 +5,7 @@
 #include "lib/loomify/linking.h"
 #include "loomc/context.h"
 #include "loomc/module.h"
+#include "loomc/source.h"
 #include "loomc/status.h"
 #include "loomc/target/amdgpu.h"
 #include "loomc/workspace.h"
@@ -59,6 +60,7 @@ struct Case {
   bool residual = false;
   bool small_matmul = false;
   int minimum = 0;
+  int expected_grouped = -1;
 };
 int64_t WeightBytes(int tag) {
   // Independent fixed-profile wire extents: 128 * 2048 * 768 values.
@@ -654,6 +656,31 @@ std::vector<Case> Cases() {
   structural.gate_bytes = structural.up_bytes = structural.down_bytes =
       212336640;
   cases.push_back(structural);
+  for (int capacity : {256, 512}) {
+    Case raw_domain = structural;
+    raw_domain.name = "indexed_only_192_c" + std::to_string(capacity);
+    raw_domain.capacity = capacity;
+    raw_domain.expected_grouped = 0;
+    cases.push_back(raw_domain);
+  }
+  for (int capacity : {17, 256, 512}) {
+    Case policy;
+    policy.name = "selected_policy_c" + std::to_string(capacity);
+    policy.selected = true;
+    policy.capacity = capacity;
+    policy.expected_grouped = capacity >= 256;
+    cases.push_back(policy);
+  }
+  Case sparse_density;
+  sparse_density.name = "selected_policy_low_assignment_density";
+  sparse_density.selected = true;
+  sparse_density.capacity = 256;
+  sparse_density.experts = 256;
+  sparse_density.topk = 4;
+  sparse_density.gate_bytes = sparse_density.up_bytes =
+      sparse_density.down_bytes = 226492416;
+  sparse_density.expected_grouped = 0;
+  cases.push_back(sparse_density);
   Case maximum = structural;
   maximum.name = "structural_maximum_byte_products";
   maximum.hidden = 3072;
@@ -831,6 +858,20 @@ TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
     Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                        loomc_module_release);
     EXPECT_EQ(succeeded, input.expected) << error;
+    if (succeeded && input.expected_grouped >= 0) {
+      loomc_source_t *raw_text = nullptr;
+      status = loomc_module_serialize_text_to_source(
+          raw_module, nullptr, loomc_allocator_system(), &raw_text);
+      ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+      Owner<loomc_source_t, loomc_source_release> text(raw_text,
+                                                       loomc_source_release);
+      const auto bytes = loomc_source_contents(raw_text);
+      const std::string ir(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+      EXPECT_EQ(ir.find("kernel.launch @llm.experts.group64_counts_large[") !=
+                    std::string::npos,
+                input.expected_grouped != 0);
+    }
     if (!input.expected) {
       EXPECT_EQ(raw_module, nullptr);
       EXPECT_FALSE(error.empty());

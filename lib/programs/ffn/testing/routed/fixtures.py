@@ -32,7 +32,7 @@ def weight_bytes(tag, hidden=768, experts=128, model_width=2048):
     return experts * model_width * hidden // values * size
 
 
-def quantize(values, enforce_fixture_domain=True):
+def quantize(values, enforce_fixture_domain=True, allow_half_scale_zero=False):
     codes, meta = [], []
     for start in range(0, len(values), 32):
         xs = values[start : start + 32]
@@ -43,7 +43,12 @@ def quantize(values, enforce_fixture_domain=True):
             assert all(math.isfinite(value) for value in xs), xs
         d = F(maximum / 127)
         if not enforce_fixture_domain and maximum:
-            assert math.isfinite(d) and d > 0 and math.isfinite(H(d)) and H(d) > 0, d
+            # The real split packet stores an F16-rounded scale in its F32
+            # metadata slot. Explicit extended cases may exercise a valid zero
+            # after that rounding; keep the original fixture domain by default.
+            rounded = H(d)
+            assert math.isfinite(d) and d > 0 and math.isfinite(rounded), d
+            assert rounded > 0 or (allow_half_scale_zero and rounded == 0), d
         qs = []
         for x in xs:
             q = F(x / d) if maximum else 0
@@ -135,7 +140,38 @@ def decode(data, tag, k):
     return code, F(struct.unpack_from("<e", data, 208)[0] * scale), 0.0
 
 
-def dot(tag, expert, channel, values, up=False, amplitude=1, model_width=2048):
+def dot(
+    tag,
+    expert,
+    channel,
+    values,
+    up=False,
+    amplitude=1,
+    model_width=2048,
+    scaled_f16=False,
+):
+    if scaled_f16:
+        # Independent scalar reference for the selected precision: normalize by
+        # an exact power of two, round both operands to F16, restore in F32.
+        maximum = max(map(abs, values))
+        exponent = max(0, min(100, math.frexp(maximum)[1] - 1 - 13)) if maximum else 0
+        inverse = 2.0**exponent
+        products = []
+        block_values = BLOCKS[tag][0]
+        for start in range(0, len(values), block_values):
+            data = packet(
+                tag,
+                expert,
+                channel,
+                start // block_values,
+                up,
+                down=len(values) != model_width,
+                amplitude=amplitude,
+            )
+            for i, value in enumerate(values[start : start + block_values]):
+                code, scale, minimum = decode(data, tag, i)
+                products.append(H(F(value / inverse)) * H(F(code * scale - minimum)))
+        return F(F(math.fsum(products)) * inverse)
     qs, metadata = quantize(values)
     parts = []
     for start in range(0, len(values), 32):
@@ -1095,6 +1131,7 @@ def expert_hidden(
     up_amplitude=1,
     hidden=768,
     model_width=2048,
+    scaled_f16=False,
 ):
     xs = xrow(row, model_width) if xs is None else xs
     dots = [
@@ -1107,6 +1144,7 @@ def expert_hidden(
                 xs,
                 amplitude=gate_amplitude,
                 model_width=model_width,
+                scaled_f16=scaled_f16,
             ),
             dot(
                 up_tag,
@@ -1116,6 +1154,7 @@ def expert_hidden(
                 True,
                 amplitude=up_amplitude,
                 model_width=model_width,
+                scaled_f16=scaled_f16,
             ),
         )
         for ch in (0, 1, hidden - 1)
@@ -1124,7 +1163,8 @@ def expert_hidden(
     for ch, gate, up in dots:
         assert abs(gate) <= 8 and abs(up) <= 8, (gate, up)
         values[ch] = F(gate / (1 + math.exp(-gate)) * up)
-    quantize(values)  # Composite fixture must itself remain in frozen pack domain.
+    if not scaled_f16:
+        quantize(values)  # The split-Q8 branch retains its frozen pack domain.
     return dots, values
 
 
@@ -1859,6 +1899,9 @@ def emit_formats_composition(
     ]
     assert gate_tag in GATE_TAGS and up_tag in GATE_TAGS and down_tag in DOWN_TAGS
     ga, ua = map(format_projection_amplitude, (gate_tag, up_tag))
+    # xrow repeats every three tokens. Cache deterministic projections by the
+    # complete input recipe; weights and the ordered mix remain token-specific.
+    hidden_cache, down_cache = {}, {}
     emit_weight_initializer(
         out,
         "format_gate",
@@ -1977,25 +2020,45 @@ def emit_formats_composition(
                 ]
             else:
                 _, _, ids, weights = route(t, 1, experts)
-            hidden = [
-                expert_hidden(
-                    t,
-                    expert,
-                    gate_tag=gate_tag,
-                    up_tag=up_tag,
-                    gate_amplitude=ga,
-                    up_amplitude=ua,
-                    hidden=expert_width,
-                    model_width=model_width,
-                )[1]
-                for expert in ids
-            ]
+            # The selector's declared precision is an input to the oracle;
+            # small/unselected/invalid counts retain split-Q8 expectations.
+            grouped = (
+                256 <= a <= c
+                and experts in (64, 128, 256)
+                and 256 * fanout >= 6 * experts
+            )
+            hidden = []
+            for expert in ids:
+                key = (t % 3, expert, grouped)
+                if key not in hidden_cache:
+                    hidden_cache[key] = expert_hidden(
+                        t,
+                        expert,
+                        gate_tag=gate_tag,
+                        up_tag=up_tag,
+                        gate_amplitude=ga,
+                        up_amplitude=ua,
+                        hidden=expert_width,
+                        model_width=model_width,
+                        scaled_f16=grouped,
+                    )[1]
+                hidden.append(hidden_cache[key])
             for ch in (0, 1, (model_width - 1)):
                 result = (
                     (0.125 if ch == 0 else -0.25 if ch == 1 else 0.5) if seeded else 0.0
                 )
                 for k, expert in enumerate(ids):
-                    value = dot(down_tag, expert, ch, hidden[k])
+                    key = (t % 3, expert, grouped, ch)
+                    if key not in down_cache:
+                        down_cache[key] = dot(
+                            down_tag,
+                            expert,
+                            ch,
+                            hidden[k],
+                            model_width=model_width,
+                            scaled_f16=grouped,
+                        )
+                    value = down_cache[key]
                     assert abs(value) <= 16, value
                     result = fmadd(weights[k], value, result)
                 out.put("out", t * model_width + ch, result, c * model_width)

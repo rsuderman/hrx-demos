@@ -144,6 +144,29 @@ void Relayout(model::GgufCatalog &c) {
 TEST(PlatformMaterialization, qwen35moe) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog());
 }
+TEST(PlatformMaterialization, qwen35moeGroupedPrefillPreservesSmallDecode) {
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(Catalog(2048, 512, 4), &ir, 256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(Catalog(3072, 1024, 4), &ir, 256);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+  }
+}
+
 TEST(Qwen35Moe, WiderRoutedGeometryUsesExistingConfigurationFacts) {
   auto c = Catalog(3072);
   model::ModelDescriptor m;
