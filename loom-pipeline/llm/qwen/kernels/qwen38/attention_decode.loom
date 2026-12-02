@@ -7,19 +7,19 @@ config.decl @qwen.model.head_scratch_bytes : index
 
 config.decl @qwen.model.head_gate_size : index
 
-config.decl @qwen.model.attention_heads : index
+config.decl @loomify.model.query_heads : index
 
-config.decl @qwen.model.attention_scale : f32
+config.decl @loomify.model.attention_scale : f32
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @qwen.model.head_divisor : f32
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
-config.decl @qwen.model.kv_heads : index
+config.decl @loomify.model.kv_heads : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
 config.decl @qwen.model.query_gate_size : index
 
@@ -28,25 +28,25 @@ template.decl @qwen38.attention.rope_text_value(%position: i32, %lane0: index, %
 // Qwen3.8-27B token-one full-attention primitives. The model projects Q and
 // its sigmoid gate together as 24 adjacent [query, gate] head pairs, while K
 // and V use four 256-wide heads.
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
 // Normalizes and rotates 24 query heads while extracting their colocated
 // sigmoid gates. One workgroup owns one complete 256-wide head.
 kernel.def export("qwen38_attention_query_prepare_decode") @qwen38_attention_query_prepare_decode() {
   %unit = index.constant 1 : index
-  %head_count = config.get @qwen.model.attention_heads : index
+  %head_count = config.get @loomify.model.query_heads : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%head_count, %unit, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%epsilon: f32, %control: buffer, %query_gate_projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer) {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %shape_head_size = config.get @qwen.model.head_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %shape_head_size = config.get @loomify.model.head_size : index
   %shape_query_gate_size = config.get @qwen.model.query_gate_size : index
   %head0 = kernel.workgroup.id<x> : index
   %head = index.assume %head0 [range(%head0, 0, 23)] : index
   %lane0 = kernel.workitem.id<x> : index
   %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
   %c0_offset = index.constant 0 : offset
-  %c256 = config.get @qwen.model.head_size : index
+  %c256 = config.get @loomify.model.head_size : index
   %c512 = config.get @qwen.model.head_gate_size : index
   %projection_view = buffer.view %query_gate_projection[%c0_offset] : buffer -> view<[%shape_query_gate_size]xf32>
   %control_view = buffer.view %control[%c0_offset] : buffer -> view<1xi32>
@@ -80,20 +80,20 @@ kernel.def export("qwen38_attention_query_prepare_decode") @qwen38_attention_que
 // into the session cache at the dynamic token position.
 kernel.def export("qwen38_attention_kv_prepare_decode") @qwen38_attention_kv_prepare_decode() {
   %unit = index.constant 1 : index
-  %head_count = config.get @qwen.model.kv_heads : index
+  %head_count = config.get @loomify.model.kv_heads : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%head_count, %unit, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%epsilon: f32, %control: buffer, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %key_cache: buffer, %value_cache: buffer) {
-  %shape_head_size = config.get @qwen.model.head_size : index
-  %shape_kv_size = config.get @qwen.model.kv_size : index
-  %cache_capacity = config.get @qwen38.attention.cache_capacity : index
+  %shape_head_size = config.get @loomify.model.head_size : index
+  %shape_kv_size = config.get @loomify.model.kv_size : index
+  %cache_capacity = config.get @loomify.attention.cache_capacity : index
   %head0 = kernel.workgroup.id<x> : index
   %head = index.assume %head0 [range(%head0, 0, 3)] : index
   %lane0 = kernel.workitem.id<x> : index
   %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
   %c0_offset = index.constant 0 : offset
-  %c256 = config.get @qwen.model.head_size : index
-  %c1024 = config.get @qwen.model.kv_size : index
+  %c256 = config.get @loomify.model.head_size : index
+  %c1024 = config.get @loomify.model.kv_size : index
   %key_projection_view = buffer.view %key_projection[%c0_offset] : buffer -> view<[%shape_kv_size]xf32>
   %value_projection_view = buffer.view %value_projection[%c0_offset] : buffer -> view<[%shape_kv_size]xf32>
   %control_view = buffer.view %control[%c0_offset] : buffer -> view<1xi32>
@@ -131,17 +131,17 @@ kernel.def export("qwen38_attention_kv_prepare_decode") @qwen38_attention_kv_pre
 // while traversing the dynamic visible cache prefix.
 kernel.def export("qwen38_attention_decode") @qwen38_attention_decode() {
   %unit = index.constant 1 : index
-  %head_count = config.get @qwen.model.attention_heads : index
+  %head_count = config.get @loomify.model.query_heads : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%head_count, %unit, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer) {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %cache_capacity = config.get @qwen38.attention.cache_capacity : index
-  %query_heads = config.get @qwen.model.attention_heads : index
-  %key_heads = config.get @qwen.model.kv_heads : index
-  %c256 = config.get @qwen.model.head_size : index
-  %c1024 = config.get @qwen.model.kv_size : index
-  %attention_scale = config.get @qwen.model.attention_scale : f32
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %cache_capacity = config.get @loomify.attention.cache_capacity : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %key_heads = config.get @loomify.model.kv_heads : index
+  %c256 = config.get @loomify.model.head_size : index
+  %c1024 = config.get @loomify.model.kv_size : index
+  %attention_scale = config.get @loomify.model.attention_scale : f32
   %head0 = kernel.workgroup.id<x> : index
   %lane0 = kernel.workitem.id<x> : index
   %c0_offset = index.constant 0 : offset
@@ -153,9 +153,9 @@ kernel.def export("qwen38_attention_decode") @qwen38_attention_decode() {
 }
 
 check.case public @qwen38_attention_decode_known_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %shape_head_size = config.get @qwen.model.head_size : index
-  %shape_kv_size = config.get @qwen.model.kv_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %shape_head_size = config.get @loomify.model.head_size : index
+  %shape_kv_size = config.get @loomify.model.kv_size : index
   %shape_query_gate_size = config.get @qwen.model.query_gate_size : index
   %epsilon = check.literal value(9.9999999999999995e-07) : f32
   %control = check.generate.fill value(0) : tensor<1xi32>

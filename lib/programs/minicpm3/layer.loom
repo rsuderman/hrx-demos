@@ -1,10 +1,10 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-config.decl @minicpm3.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @minicpm3.model.layer_count : index
+config.decl @loomify.model.layer_count : index
 
-config.decl @minicpm3.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$10: index, %width$11: index) launch(%rows$12: index, %width$13: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
@@ -13,8 +13,8 @@ command.decl @loomify.minicpm3.attention(%layer: index, %phase: index, %rows: in
 command.decl @loomify.minicpm3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
 
 command.def @loomify.minicpm3.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @minicpm3.model.hidden_size : index
-  %epsilon = config.get @minicpm3.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
   %normalized_elements = index.mul %rows, %hidden : index

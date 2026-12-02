@@ -13,17 +13,17 @@ template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input
 // Curated from loom-pipeline/llm/qwen/programs/qwen38/attention_layer_prefill.loom.
 // Ordinary canonical 0.8B text branch; verification=0, positive epoch spans.
 // All complete-layer norms/residuals and shared FFN occur exactly once.
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
 config.decl @qwen.model.query_gate_size : index
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 config.decl @qwen.model.hidden_capacity_bytes : index
 
@@ -39,7 +39,7 @@ config.decl @qwen.model.ffn_capacity_bytes : index
 
 config.decl @qwen.model.kv_plane_token_bytes : index
 
-config.decl @qwen38.attention.pool_capacity : index
+config.decl @loomify.attention.pool_capacity : index
 
 kernel.decl @qwen38_rmsnorm_f32_prefill(%token_count: index) launch(%token_capacity: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -63,12 +63,12 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   %origin = index.constant 0 : offset
   %fixed_count = scalar.constant -1 : i32
   %query_tag, %key_tag, %value_tag, %output_tag, %query_bytes, %key_bytes, %value_bytes, %output_bytes = func.call pure @loomify.config.attention_projections(%attention_ordinal) : (index) -> (index, index, index, index, index, index, index, index)
-  %hidden_size = config.get @qwen.model.hidden_size : index
-  %attention_size = config.get @qwen.model.attention_width : index
-  %kv_size = config.get @qwen.model.kv_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
+  %attention_size = config.get @loomify.model.query_size : index
+  %kv_size = config.get @loomify.model.kv_size : index
   %query_gate_size = config.get @qwen.model.query_gate_size : index
-  %head_size = config.get @qwen.model.head_size : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %head_size = config.get @loomify.model.head_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %input_norm_weight = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden_size]xf32>
   %query_weight = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%query_bytes]xi8>
   %query_norm_weight = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head_size]xf32>
@@ -112,7 +112,7 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   }
   %query = buffer.alloca<global> align(256) %attention_allocation : buffer
   %gate = buffer.alloca<global> align(256) %attention_allocation : buffer
-  %pool = config.get @qwen38.attention.pool_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
   %plane_token_bytes = config.get @qwen.model.kv_plane_token_bytes : index
   %plane_bytes0 = index.mul %pool, %plane_token_bytes : index
   %two = index.constant 2 : index

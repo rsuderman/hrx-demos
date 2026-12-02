@@ -4,11 +4,11 @@
 // Independently maintained by Loomify; ordinary Qwen text attention.
 
 // Model geometry is supplied by the selected architecture catalog.
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
 config.decl @qwen.model.rope_half : index
 
-config.decl @qwen.model.rope_log_step : f32
+config.decl @loomify.model.rope_log_step : f32
 
 config.decl @qwen.model.rope_size : index
 
@@ -26,10 +26,10 @@ template.decl @qwen38.attention.rope_text_value(%position: i32, %lane0: index, %
 template.decl @llm.attention.rope_neox_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane0: index, %head_data: buffer) -> (f32)
 
 template.def<@qwen38.attention.rope_text_value> device @qwen38_attention_rope_text_value(%position: i32, %lane0: index, %normalized_head: buffer) -> (f32) {
-  %head_size = config.get @qwen.model.head_size : index
+  %head_size = config.get @loomify.model.head_size : index
   %rope_half = config.get @qwen.model.rope_half : index
   %rope_size = config.get @qwen.model.rope_size : index
-  %log_step = config.get @qwen.model.rope_log_step : f32
+  %log_step = config.get @loomify.model.rope_log_step : f32
   %result = template.apply<@llm.attention.rope_neox_value>(%head_size, %rope_half, %rope_size, %log_step, %position, %lane0, %normalized_head) : (index, index, index, f32, i32, index, buffer) -> (f32)
   template.return %result : f32
 }

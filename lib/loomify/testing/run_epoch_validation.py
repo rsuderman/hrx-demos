@@ -377,17 +377,17 @@ def validate(args):
         )
     }
     if qwen:
-        state_begin = facts["qwen.model.gdn_slot_origin"]
-        kv_begin = facts["qwen.model.private_row_stride"]
+        state_begin = facts["loomify.serving.recurrent_origin"]
+        kv_begin = facts["loomify.attention.cache_base"]
         state_bytes = kv_begin + context * facts["qwen.model.target_kv_token_bytes"]
         residual_bytes = facts["qwen.model.hidden_capacity_bytes"]
         metadata_bytes = 4192
-        map_origin = facts["qwen.model.map_origin"]
+        map_origin = facts["loomify.attention.map_origin"]
         eos = 0  # Qwen numerical publication returns the raw selected token.
-        vocabulary = facts["qwen.model.vocabulary_size"]
+        vocabulary = facts["loomify.model.vocabulary_size"]
         plane_count = facts["qwen.model.target_kv_planes"]
         plane_token_bytes = facts["qwen.model.kv_plane_token_bytes"]
-        gdn_end = state_begin + facts["qwen.model.gdn_state_bytes"]
+        gdn_end = state_begin + facts["loomify.serving.recurrent_bytes"]
     else:
         prefix = (
             "loomify"
@@ -403,10 +403,10 @@ def validate(args):
             state_bytes = facts["gemma4.model.cache_bytes"]
             residual_bytes = tokens_capacity * hidden * 4
             metadata_bytes = 2064
-            map_origin = facts["gemma4.model.map_origin"]
-            eos = facts["gemma4.publication.end_turn_id"]
-            vocabulary = facts["gemma4.model.vocabulary_size"]
-            plane_count = 2 * facts["gemma4.model.layer_count"]
+            map_origin = facts["loomify.attention.map_origin"]
+            eos = facts["loomify.publication.terminal_id"]
+            vocabulary = facts["loomify.model.vocabulary_size"]
+            plane_count = 2 * facts["loomify.model.layer_count"]
             plane_token_bytes = 2 * facts["gemma4.model.padded_kv_width"]
             gdn_end = state_begin
         else:

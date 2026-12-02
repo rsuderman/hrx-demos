@@ -1703,4 +1703,18 @@ TEST_P(LinkedConfigTest, CanonicalSharedRootNeedsNoMatrixOrAttentionFacts) {
 }
 INSTANTIATE_TEST_SUITE_P(SourceAndBytecode, LinkedConfigTest,
                          ::testing::Bool());
+TEST(ArchitectureRegistry, GatedDeltaRetainsCustomHostManagedStateBoundary) {
+  for (const char *family : {"qwen35", "qwen35moe"}) {
+    const auto *entry = SelectArchitecture(family);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_EQ(entry->roots.size(), 2u);
+    EXPECT_STREQ(entry->roots[0], "generated.qwen_epoch");
+    EXPECT_STREQ(entry->roots[1], "generated.qwen_decode_epoch");
+    EXPECT_STREQ(entry->decode_root, entry->roots[1]);
+    EXPECT_EQ(entry->publication_layout, PublicationLayout::kHostManaged);
+    ASSERT_EQ(entry->runtime_pool_keys.size(), 1u);
+    EXPECT_STREQ(entry->runtime_pool_keys[0],
+                 "loomify.attention.pool_capacity");
+  }
+}
 } // namespace

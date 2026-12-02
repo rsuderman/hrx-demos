@@ -1338,8 +1338,14 @@ TEST_F(TokenPolicyTest, MiniCpm3SingleImEndWithoutEndoftext) {
   ASSERT_EQ(facts->raw_stops.size(), 1u);
   EXPECT_EQ(facts->raw_stops[0].piece, "<|im_end|>");
   EXPECT_EQ(facts->raw_stops[0].id, 4);
+  EXPECT_GT(facts->effective_stops.size(), facts->raw_stops.size());
   EXPECT_EQ(facts->configuration_source,
-            "config.def @minicpm3.publication.eos_id = 4 : i32\n");
+            "config.def @loomify.publication.raw_count = 1 : index\n"
+            "config.def @loomify.publication.raw_first = 4 : i32\n"
+            "config.def @loomify.publication.raw_second = 0 : i32\n");
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
   for (int invalid = 0; invalid < 3; ++invalid) {
     facts->configuration_source = "prior";
     Open(false, true, false, "<|im_end|>", false, false, false, false, false,
@@ -2143,9 +2149,14 @@ TEST_F(TokenPolicyTest, Gemma4RoutedStopsResolveRelocatedVocabularyIdentities) {
       EXPECT_EQ(facts->raw_stops[1].id, 7);
       EXPECT_EQ(facts->raw_stops[1].piece, "<turn|>");
       EXPECT_EQ(facts->terminal_index, 1u);
-      EXPECT_EQ(
-          facts->configuration_source,
-          "config.def @gemma4.publication.end_text_id = 2 : i32\nconfig.def @gemma4.publication.end_turn_id = 7 : i32\n");
+      EXPECT_GT(facts->effective_stops.size(), facts->raw_stops.size());
+      EXPECT_EQ(facts->configuration_source,
+                "config.def @loomify.publication.raw_count = 2 : index\n"
+                "config.def @loomify.publication.raw_first = 2 : i32\n"
+                "config.def @loomify.publication.raw_second = 7 : i32\n");
+      EXPECT_NE(facts->effective_source.find(
+                    "@loomify.publication.terminal_id = 7 : i32"),
+                std::string::npos);
     }
   }
 }

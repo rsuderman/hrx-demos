@@ -12,7 +12,7 @@ using Offset = loom::type::offset;
 using Input = loom::type::buffer<const float>;
 using Output = loom::type::buffer<unsigned char>;
 
-[[loom::config("qwen.model.hidden_size")]] extern const Index hidden_size;
+[[loom::config("loomify.model.hidden_size")]] extern const Index hidden_size;
 [[loom::config("qwen.model.hidden_divisor")]] extern const float hidden_divisor;
 
 // These are the existing raw-buffer families. All reusable callers dispatch

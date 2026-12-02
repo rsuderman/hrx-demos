@@ -7,27 +7,27 @@
 // resulting online-softmax states without a host round trip.
 
 // Model geometry is supplied by the selected architecture catalog.
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
-config.decl @qwen.model.attention_heads : index
+config.decl @loomify.model.query_heads : index
 
 config.decl @qwen.model.attention_partial_bytes : index
 
-config.decl @qwen.model.attention_scale : f32
+config.decl @loomify.model.attention_scale : f32
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @qwen.model.gdn_qkv_size : index
 
 config.decl @qwen.model.hidden_capacity_bytes : index
 
-config.decl @qwen.model.kv_heads : index
+config.decl @loomify.model.kv_heads : index
 
 amdgpu.target<gfx11-generic> @qwen38_attention_decode_split_gfx11_wave64 {subgroup_size = 64}
 
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
 config.decl @qwen38.attention.decode_split_count : %value: index where [range(%value, 1, 64)]
 
@@ -248,20 +248,20 @@ template.def<@llm.attention.split_partial_h256> device @llm_attention_split_part
 
 kernel.def export("qwen38_attention_decode_split_partial") @qwen38_attention_decode_split_partial() {
   %unit = index.constant 1 : index
-  %key_head_count = config.get @qwen.model.kv_heads : index
+  %key_head_count = config.get @loomify.model.kv_heads : index
   %split_count = config.get @qwen38.attention.decode_split_count : index
   %workgroup_count = index.mul %key_head_count, %split_count : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%workgroup_count, %unit, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%control: buffer, %query: buffer, %key_cache: buffer, %value_cache: buffer, %partials: buffer) {
-  %attention_scale = config.get @qwen.model.attention_scale : f32
-  %query_width = config.get @qwen.model.attention_width : index
-  %cache_capacity = config.get @qwen38.attention.cache_capacity : index
+  %attention_scale = config.get @loomify.model.attention_scale : f32
+  %query_width = config.get @loomify.model.query_size : index
+  %cache_capacity = config.get @loomify.attention.cache_capacity : index
   %split_count = config.get @qwen38.attention.decode_split_count : index
-  %query_heads = config.get @qwen.model.attention_heads : index
-  %key_heads = config.get @qwen.model.kv_heads : index
-  %head_size = config.get @qwen.model.head_size : index
-  %cache_width = config.get @qwen.model.kv_size : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %key_heads = config.get @loomify.model.kv_heads : index
+  %head_size = config.get @loomify.model.head_size : index
+  %cache_width = config.get @loomify.model.kv_size : index
   template.apply<@llm.attention.split_partial_h256>(%attention_scale, %query_width, %cache_capacity, %split_count, %query_heads, %key_heads, %head_size, %cache_width, %control, %query, %key_cache, %value_cache, %partials) : (f32, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
@@ -580,20 +580,20 @@ template.def<@llm.attention.split_wmma_partial_h256> device @llm_attention_split
 
 kernel.def target(@qwen38_attention_decode_split_gfx11_wave64) export("qwen38_attention_decode_split_wmma_partial") @qwen38_attention_decode_split_wmma_partial() {
   %unit = index.constant 1 : index
-  %key_head_count = config.get @qwen.model.kv_heads : index
+  %key_head_count = config.get @loomify.model.kv_heads : index
   %split_count = config.get @qwen38.attention.decode_split_count : index
   %workgroup_count = index.mul %key_head_count, %split_count : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%workgroup_count, %unit, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%token_count_data: index, %token_ordinal_data: index, %control_position_index_data: index, %control: buffer, %query: buffer, %key_cache: buffer, %value_cache: buffer, %partials: buffer) {
-  %cache_width = config.get @qwen.model.kv_size : index
-  %attention_scale = config.get @qwen.model.attention_scale : f32
-  %query_width = config.get @qwen.model.attention_width : index
-  %cache_capacity = config.get @qwen38.attention.cache_capacity : index
+  %cache_width = config.get @loomify.model.kv_size : index
+  %attention_scale = config.get @loomify.model.attention_scale : f32
+  %query_width = config.get @loomify.model.query_size : index
+  %cache_capacity = config.get @loomify.attention.cache_capacity : index
   %split_count = config.get @qwen38.attention.decode_split_count : index
-  %query_heads = config.get @qwen.model.attention_heads : index
-  %key_heads = config.get @qwen.model.kv_heads : index
-  %head_size = config.get @qwen.model.head_size : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %key_heads = config.get @loomify.model.kv_heads : index
+  %head_size = config.get @loomify.model.head_size : index
   template.apply<@llm.attention.split_wmma_partial_h256>(%cache_width, %attention_scale, %query_width, %cache_capacity, %split_count, %query_heads, %key_heads, %head_size, %token_count_data, %token_ordinal_data, %control_position_index_data, %control, %query, %key_cache, %value_cache, %partials) : (index, f32, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
@@ -653,15 +653,15 @@ template.def<@llm.attention.split_reduce_h256> device @llm_attention_split_reduc
 
 kernel.def export("qwen38_attention_decode_split_reduce") @qwen38_attention_decode_split_reduce() {
   %unit = index.constant 1 : index
-  %head_count = config.get @qwen.model.attention_heads : index
+  %head_count = config.get @loomify.model.query_heads : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%head_count, %unit, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%token_count_data: index, %token_ordinal_data: index, %gate: buffer, %partials: buffer, %output: buffer) {
-  %query_width = config.get @qwen.model.attention_width : index
+  %query_width = config.get @loomify.model.query_size : index
   %split_count = config.get @qwen38.attention.decode_split_count : index
-  %query_heads = config.get @qwen.model.attention_heads : index
-  %key_heads = config.get @qwen.model.kv_heads : index
-  %head_size = config.get @qwen.model.head_size : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %key_heads = config.get @loomify.model.kv_heads : index
+  %head_size = config.get @loomify.model.head_size : index
   template.apply<@llm.attention.split_reduce_h256>(%query_width, %split_count, %query_heads, %key_heads, %head_size, %token_count_data, %token_ordinal_data, %gate, %partials, %output) : (index, index, index, index, index, index, index, buffer, buffer, buffer)
   kernel.return
 }
@@ -669,7 +669,7 @@ kernel.def export("qwen38_attention_decode_split_reduce") @qwen38_attention_deco
 // Differentially exercises all six queries in each GQA group across ten
 // single-token context splits.
 check.case public @qwen38_attention_decode_split_differential_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
   %shape_gdn_qkv_size = config.get @qwen.model.gdn_qkv_size : index
   %token_count = check.literal value(1) : index
   %token_ordinal = check.literal value(0) : index
@@ -698,7 +698,7 @@ check.case public @qwen38_attention_decode_split_differential_case {
 // arithmetic schedule while concurrent launches write disjoint partial and
 // output slices.
 check.case public @qwen38_attention_decode_split_m4_differential_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
   %shape_attention_partial_bytes = config.get @qwen.model.attention_partial_bytes : index
   %token_count = check.literal value(4) : index
   %token_ordinal0 = check.literal value(0) : index
@@ -734,7 +734,7 @@ check.case public @qwen38_attention_decode_split_m4_differential_case {
 // Production-shaped 10K-context cases keep the original and split schedules
 // independently benchmarkable under the same input geometry.
 check.case public @qwen38_attention_decode_10k_baseline_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
   %control = check.generate.fill value(10239) : tensor<1xi32>
   %query = check.generate.fill value(0.125) : tensor<[%shape_attention_width]xf32>
@@ -747,7 +747,7 @@ check.case public @qwen38_attention_decode_10k_baseline_case {
 }
 
 check.case public @qwen38_attention_decode_10k_split_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
   %token_count = check.literal value(1) : index
   %token_ordinal = check.literal value(0) : index
@@ -764,7 +764,7 @@ check.case public @qwen38_attention_decode_10k_split_case {
 }
 
 check.case public @qwen38_attention_decode_10k_split_wmma_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
   %token_count = check.literal value(1) : index
   %token_ordinal = check.literal value(0) : index

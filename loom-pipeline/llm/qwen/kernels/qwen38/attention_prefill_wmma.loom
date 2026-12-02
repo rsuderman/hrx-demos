@@ -9,21 +9,21 @@
 // concrete wrappers resolve the model's cache-capacity configuration.
 
 // Model geometry is supplied by the selected architecture catalog.
-config.decl @qwen.model.kv_heads : index
+config.decl @loomify.model.kv_heads : index
 
-config.decl @qwen.model.attention_heads : index
+config.decl @loomify.model.query_heads : index
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
-config.decl @qwen.model.attention_scale : f32
+config.decl @loomify.model.attention_scale : f32
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 amdgpu.target<gfx11-generic> @qwen38_attention_prefill_gfx11_wave64 {subgroup_size = 64}
 
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
 kernel.decl @qwen38_attention_prefill_reference(%token_count: index) launch(%control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
 
@@ -461,12 +461,12 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
 }
 
 template.def<@qwen38.attention.wmma> device @qwen38_attention_wmma(%logical_capacity: index, %query_tile: index, %query_head: index, %workitem: index, %subgroup: index, %lane: index, %control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %control_origin: offset, %token_begin: index, %key_cache_origin: offset, %value_cache_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index) {
-  %shape_kv_size = config.get @qwen.model.kv_size : index
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %query_heads = config.get @qwen.model.attention_heads : index
-  %key_heads = config.get @qwen.model.kv_heads : index
-  %c256 = config.get @qwen.model.head_size : index
-  %attention_scale = config.get @qwen.model.attention_scale : f32
+  %shape_kv_size = config.get @loomify.model.kv_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %key_heads = config.get @loomify.model.kv_heads : index
+  %c256 = config.get @loomify.model.head_size : index
+  %attention_scale = config.get @loomify.model.attention_scale : f32
   template.apply<@llm.attention.prefill_wmma_h256>(%shape_kv_size, %shape_attention_width, %query_heads, %key_heads, %c256, %attention_scale, %logical_capacity, %query_tile, %query_head, %workitem, %subgroup, %lane, %control, %query, %gate, %key_cache, %value_cache, %output, %control_origin, %token_begin, %key_cache_origin, %value_cache_origin, %map, %map_origin, %pool_capacity) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset, buffer, offset, index)
   template.return
 }
@@ -476,8 +476,8 @@ kernel.def target(@qwen38_attention_prefill_gfx11_wave64) export("qwen38_attenti
   %c1 = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
-  %c24 = config.get @qwen.model.attention_heads : index
-  %c256 = config.get @qwen.model.head_size : index
+  %c24 = config.get @loomify.model.query_heads : index
+  %c256 = config.get @loomify.model.head_size : index
   %padded_token_count = index.add %token_count, %c15 : index
   %query_tile_count = index.div %padded_token_count, %c16 : index
   kernel.launch.config workgroups(%query_tile_count, %c24, %c1) workgroup_size(%c256, %c1, %c1) : index
@@ -492,7 +492,7 @@ kernel.def target(@qwen38_attention_prefill_gfx11_wave64) export("qwen38_attenti
   %origin = index.constant 0 : offset
   %token_begin = index.constant 0 : index
   %query_noalias, %gate_noalias, %key_noalias, %value_noalias, %output_noalias = buffer.assume.noalias %query, %gate, %key_cache, %value_cache, %output : buffer, buffer, buffer, buffer, buffer
-  %logical_capacity = config.get @qwen38.attention.cache_capacity : index
+  %logical_capacity = config.get @loomify.attention.cache_capacity : index
   template.apply<@qwen38.attention.wmma>(%logical_capacity, %query_tile, %query_head, %workitem, %subgroup, %lane, %control, %query_noalias, %gate_noalias, %key_noalias, %value_noalias, %output_noalias, %origin, %token_begin, %origin, %origin, %control, %origin, %token_begin) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset, buffer, offset, index)
   kernel.return
 }
@@ -501,8 +501,8 @@ kernel.def target(@qwen38_attention_prefill_gfx11_wave64) export("qwen38_attenti
 // tail. Constant V isolates causal coverage, GQA addressing, softmax, and all
 // four output-channel tiles without requiring a separate mask allocation.
 check.case public @qwen38_attention_prefill_f16_wmma_known_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %shape_kv_size = config.get @qwen.model.kv_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %shape_kv_size = config.get @loomify.model.kv_size : index
   %token_count = check.literal value(17) : index
   %control = check.generate.iota offset(17) step(47) : tensor<2xi32>
   %query = check.generate.fill value(0.0) : tensor<17x[%shape_attention_width]xf32>

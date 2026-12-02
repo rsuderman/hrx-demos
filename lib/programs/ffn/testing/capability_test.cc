@@ -223,7 +223,7 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
   SCOPED_TRACE(v.name);
   const bool bytecode = std::get<1>(GetParam());
   const bool compatible_provider = v.profile == 0;
-  const char *family = compatible_provider ? "loomify" : "qwen";
+  const char *family = "loomify";
   loomc_target_environment_t *raw_environment = nullptr;
   auto status = loomc_target_environment_create_amdgpu(loomc_allocator_system(),
                                                        &raw_environment);

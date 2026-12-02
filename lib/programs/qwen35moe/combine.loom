@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
 
@@ -11,7 +11,7 @@ kernel.def @loomify.qwen35moe.combine(%rows0: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%one, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%count: buffer, %logits: buffer, %shared: buffer, %routed: buffer) {
-  %width = config.get @qwen.model.hidden_size : index
+  %width = config.get @loomify.model.hidden_size : index
   %rows = kernel.workgroup.count<y> : index
   %row0 = kernel.workgroup.id<y> : index
   %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index

@@ -13,7 +13,7 @@ from preparation_subjects_fixtures import bytes_of, scenario, bitwise_equal_kern
 def emit(width):
     out = [
         f"""
-config.def @qwen.model.hidden_size = {width} : index
+config.def @loomify.model.hidden_size = {width} : index
 config.def @qwen.model.hidden_row_bytes = {width*4} : index
 config.def @qwen.model.hidden_divisor = {float(width)} : f32
 config.def @ggml.quantize_q8_1_x4.group_capacity = {width//128} : index

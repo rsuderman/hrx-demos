@@ -8,11 +8,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <limits>
 #include <memory>
 #include <set>
 namespace hrx::loomify_gguf {
 namespace {
-model::GgufCatalog MiniCpm3Catalog() {
+model::GgufCatalog MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1) {
   model::GgufCatalog c;
   c.architecture = "minicpm3";
   c.name = "MiniCPM3 low-rank fixture";
@@ -21,7 +22,7 @@ model::GgufCatalog MiniCpm3Catalog() {
                                        {"embedding_length", 2560},
                                        {"vocab_size", 73448},
                                        {"context_length", 32768},
-                                       {"feed_forward_length", 6400},
+                                       {"feed_forward_length", ffn},
                                        {"attention.head_count", 40},
                                        {"attention.head_count_kv", 40},
                                        {"attention.key_length", 96},
@@ -60,9 +61,10 @@ model::GgufCatalog MiniCpm3Catalog() {
     tensor(p + "attn_kv_a_norm.weight", 0, 256);
     tensor(p + "attn_kv_b.weight", 12, 256, 5120);
     tensor(p + "attn_output.weight", 12, 2560, 2560);
-    tensor(p + "ffn_gate.weight", 12, 2560, 6400);
-    tensor(p + "ffn_up.weight", 12, 2560, 6400);
-    tensor(p + "ffn_down.weight", i % 2 ? 12 : 14, 6400, 2560);
+    tensor(p + "ffn_gate.weight", 12, 2560, ffn);
+    tensor(p + "ffn_up.weight", 12, 2560, ffn);
+    tensor(p + "ffn_down.weight", down < 0 ? (i % 2 ? 12 : 14) : down, ffn,
+           2560);
   }
   return c;
 }
@@ -80,6 +82,7 @@ TEST(MiniCpm3, OriginalRanksAndDistinctLogicalPhysicalHeads) {
   EXPECT_EQ(m.key_head_width, 96u);
   EXPECT_EQ(m.value_head_width, 64u);
   EXPECT_EQ(m.rope.original_context, 32768u);
+  EXPECT_EQ(m.layers[0].rope_width, 32u);
   EXPECT_EQ(m.layers[61].tensors.size(), 12u);
   EXPECT_TRUE(m.output_tied_to_embedding);
   for (const auto rows : {1u, 8u, 17u, 65u}) {
@@ -87,13 +90,15 @@ TEST(MiniCpm3, OriginalRanksAndDistinctLogicalPhysicalHeads) {
     ASSERT_TRUE(DeriveConfiguration(m, "fixture", {rows, 4096}, &f, &error))
         << error;
     EXPECT_EQ(f.parameters.size(), 749u);
-    EXPECT_NE(f.source.find("@minicpm3.model.key_head_size = 96 : index"),
+    EXPECT_NE(f.source.find("@loomify.model.key_head_size = 96 : index"),
               std::string::npos);
-    EXPECT_NE(f.source.find("@minicpm3.model.value_head_size = 64 : index"),
+    EXPECT_NE(f.source.find("@loomify.model.value_head_size = 64 : index"),
               std::string::npos);
-    EXPECT_NE(f.source.find("@minicpm3.model.physical_head_size = 128 : index"),
+    EXPECT_NE(f.source.find("@loomify.model.head_size = 128 : index"),
               std::string::npos);
     EXPECT_NE(f.source.find("@loomify.serving.kv_size = 5120 : index"),
+              std::string::npos);
+    EXPECT_NE(f.source.find("@loomify.serving.layer_count = 62 : index"),
               std::string::npos);
     std::set<std::string> names;
     for (const auto &b : f.parameters) {
@@ -104,6 +109,93 @@ TEST(MiniCpm3, OriginalRanksAndDistinctLogicalPhysicalHeads) {
     }
     EXPECT_EQ(names.size(), 748u);
   }
+}
+TEST(MiniCpm3, DeclarativeSizeAndQuantVariantsUseExistingOperations) {
+  for (const auto &[width, tag] :
+       std::vector<std::pair<uint64_t, int>>{{6144, 12}, {6656, 14}}) {
+    model::ModelDescriptor m;
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(
+        model::LoadModelDescriptor(MiniCpm3Catalog(width, tag), &m, &error))
+        << error;
+    ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 4096}, &facts, &error))
+        << error;
+    ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(m);
+    EXPECT_EQ(m.layers[61].feed_forward_width, width);
+    EXPECT_NE(facts.source.find("@loomify.model.hidden_size = 2560 : index"),
+              std::string::npos);
+    EXPECT_EQ(facts.source.find("config.def @minicpm3.attention."),
+              std::string::npos);
+    for (const auto &p : facts.parameters)
+      if (p.role == "ffn_down") {
+        EXPECT_EQ(p.tensor.storage_type, uint32_t(tag));
+        EXPECT_EQ(p.tensor.normalized_extents[0], int64_t(width));
+      }
+  }
+}
+TEST(MiniCpm3, SelectedFfnBoundsAndOriginalEncodingRemainTransactional) {
+  for (const auto width : {256u, 32768u, 255u, 33024u}) {
+    model::ModelDescriptor m;
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(MiniCpm3Catalog(width), &m, &error))
+        << error;
+    facts.source = "prior";
+    EXPECT_EQ(DeriveConfiguration(m, "fixture", {17, 32768}, &facts, &error),
+              width == 256 || width == 32768)
+        << width << ": " << error;
+    if (width == 255 || width == 33024)
+      EXPECT_EQ(facts.source, "prior");
+  }
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(MiniCpm3Catalog(), &m, &error))
+      << error;
+  for (int mutation = 0; mutation < 9; ++mutation) {
+    auto bad = m;
+    auto &tensor =
+        std::find_if(bad.layers[0].tensors.begin(), bad.layers[0].tensors.end(),
+                     [](const auto &b) { return b.role == "query_a"; })
+            ->tensor;
+    if (mutation == 0)
+      tensor.rank = 1;
+    if (mutation == 1)
+      tensor.byte_size--;
+    if (mutation == 2)
+      bad.layers[0].tensors.push_back(bad.layers[0].tensors[2]);
+    if (mutation == 3)
+      bad.rms_epsilon = std::numeric_limits<double>::infinity();
+    if (mutation == 4)
+      bad.rope.scaling_factor = 2;
+    if (mutation == 5)
+      bad.globals.push_back(bad.globals[3]);
+    if (mutation == 6)
+      bad.layers[0].feed_forward_width = 0;
+    if (mutation == 7)
+      bad.layers[0].attention_window = 64;
+    if (mutation == 8)
+      bad.layers[0].rope_width = 0;
+    ConfigurationFacts facts;
+    facts.source = "prior";
+    EXPECT_FALSE(DeriveConfiguration(bad, "fixture", {8, 64}, &facts, &error))
+        << mutation;
+    EXPECT_EQ(facts.source, "prior");
+  }
+}
+TEST(MiniCpm3, LogicalRotaryParsingRemainsSeparateFromSelectedAdmission) {
+  auto catalog = MiniCpm3Catalog();
+  catalog.metadata.push_back(
+      {"minicpm3.rope.scaling.type", 8, std::string("yarn")});
+  catalog.metadata.push_back({"minicpm3.rope.scaling.factor", 12, 4.0});
+  model::ModelDescriptor model;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &model, &error)) << error;
+  EXPECT_EQ(model.rope.scaling_kind, "yarn");
+  ConfigurationFacts facts;
+  facts.source = "prior";
+  EXPECT_FALSE(DeriveConfiguration(model, "fixture", {8, 64}, &facts, &error));
+  EXPECT_EQ(facts.source, "prior");
 }
 TEST(MiniCpm3, RejectMalformedNativeFactsTransactionally) {
   model::ModelDescriptor original;

@@ -3,7 +3,7 @@
 // Independent Q5_K encoded rows and mathematical dequantization. Width$WIDTH$,
 // all$BLOCKS$blocks and all8scale/min groups, nonzero origins, reordered IDs,
 // mixed signs and non-F16-representable results; inactive row and bank guards.
-config.def @qwen.model.hidden_size = $WIDTH$ : index
+config.def @loomify.model.hidden_size = $WIDTH$ : index
 
 config.def @qwen.model.hidden_row_bytes = $OUTPUT_VALUES$ : index
 

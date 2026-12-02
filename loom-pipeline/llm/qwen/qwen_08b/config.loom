@@ -7,13 +7,13 @@
 // Qwen3.5 0.8B UD-Q5_K_XL variant bindings.
 // Model dimensions and fixed numerical constants.
 // MTP geometry is an inactive binding for this checkpoint; preparation still rejects MTP.
-config.def @qwen.model.attention_heads = 8 : index
+config.def @loomify.model.query_heads = 8 : index
 
-config.def @qwen.model.attention_scale = 0.0625 : f32
+config.def @loomify.model.attention_scale = 0.0625 : f32
 
-config.def @qwen.model.attention_width = 2048 : index
+config.def @loomify.model.query_size = 2048 : index
 
-config.def @qwen.model.base_layers = 24 : index
+config.def @loomify.model.layer_count = 24 : index
 
 config.def @qwen.model.checkpoint_layers = 24 : index
 
@@ -37,19 +37,19 @@ config.def @qwen.model.gdn_value_heads = 16 : index
 
 config.def @qwen.model.gdn_width = 2048 : index
 
-config.def @qwen.model.group_count = 6 : index
+config.def @loomify.model.attention_layer_count = 6 : index
 
 config.def @qwen.model.head_divisor = 256.0 : f32
 
-config.def @qwen.model.head_size = 256 : index
+config.def @loomify.model.head_size = 256 : index
 
 config.def @qwen.model.hidden_divisor = 1024.0 : f32
 
-config.def @qwen.model.hidden_size = 1024 : index
+config.def @loomify.model.hidden_size = 1024 : index
 
-config.def @qwen.model.kv_heads = 2 : index
+config.def @loomify.model.kv_heads = 2 : index
 
-config.def @qwen.model.kv_size = 512 : index
+config.def @loomify.model.kv_size = 512 : index
 
 config.def @qwen.model.mtp_concat_size = 2048 : index
 
@@ -57,11 +57,11 @@ config.def @qwen.model.mtp_layer = 24 : index
 
 config.def @qwen.model.query_gate_size = 4096 : index
 
-config.def @qwen.model.rms_epsilon = 9.9999999999999995e-07 : f32
+config.def @loomify.model.rms_epsilon = 9.9999999999999995e-07 : f32
 
 config.def @qwen.model.rope_half = 32 : index
 
-config.def @qwen.model.rope_log_step = -0.50369048118591309 : f32
+config.def @loomify.model.rope_log_step = -0.50369048118591309 : f32
 
 config.def @qwen.model.rope_size = 64 : index
 
@@ -75,7 +75,7 @@ config.def @qwen.model.rope_theta = 10000000.0 : f32
 // Q6 embeddings round through F16; mixed-encoding layer masks select canonical recipes.
 config.def @qwen.model.embedding_quantization = 6 : index
 
-config.def @qwen.model.tie_word_embeddings = 1 : index
+config.def @loomify.model.tie_word_embeddings = 1 : index
 
 config.def @qwen.model.ffn_gate_q4_layers = 2230016 : i32
 
@@ -103,7 +103,7 @@ config.def @qwen.model.key_q5_weight_bytes = 360448 : index
 
 config.def @qwen.model.key_q6_weight_bytes = 430080 : index
 
-config.def @qwen.model.embedding_weight_bytes = 208588800 : index
+config.def @loomify.model.embedding_weight_bytes = 208588800 : index
 
 config.def @qwen.model.ffn_down_weight_bytes = 3010560 : index
 
@@ -121,7 +121,7 @@ config.def @qwen.model.key_weight_bytes = 430080 : index
 
 config.def @qwen.model.mtp_projection_weight_bytes = 0 : index
 
-config.def @qwen.model.output_weight_bytes = 208588800 : index
+config.def @loomify.model.output_weight_bytes = 208588800 : index
 
 config.def @qwen.model.projection_weight_bytes = 1441792 : index
 
@@ -188,7 +188,7 @@ config.def @qwen.model.projection_q8_row_bytes = 2304 : index
 
 config.def @qwen.model.query_gate_row_bytes = 16384 : index
 
-config.def @qwen.model.vocabulary_size = 248320 : index
+config.def @loomify.model.vocabulary_size = 248320 : index
 
 config.def @qwen.model.argmax_partial_row_bytes = 244 : index
 
@@ -204,7 +204,7 @@ config.def @qwen.model.gdn_qkv_capture_bytes = 98304 : index
 
 config.def @qwen.model.gdn_qkv_row_bytes = 24576 : index
 
-config.def @qwen.model.gdn_state_bytes = 20201472 : index
+config.def @loomify.serving.recurrent_bytes = 20201472 : index
 
 config.def @qwen.model.gdn_value_channels_per_key_head = 128 : index
 

@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
         wrappers
             << "command.def public @validated.gemma4." << name
             << "() launch(%parameters:buffer,%normal:buffer,%count:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%output:buffer) {\n"
-            << " %C = config.get @runner.gemma4.prefill_token_count : index\n"
+            << " %C = config.get @loomify.serving.token_capacity : index\n"
             << " %layer = index.constant " << layer << " : index\n"
             << " %origin = index.constant 12 : offset\n"
             << " command.launch @loomify.gemma4.attention[%layer,%C,%origin](%parameters,%normal,%count,%epoch,%map,%cache,%output) : [index,index,offset](buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n command.return\n}\n";
@@ -172,7 +172,7 @@ int main(int argc, char **argv) {
          << ",\"hidden\":" << descriptor.embedding_width
          << ",\"kv\":" << fact("gemma4.model.padded_kv_width")
          << ",\"cache_base\":" << fact("loomify.serving.cache_base")
-         << ",\"map_origin\":" << fact("gemma4.model.map_origin")
+         << ",\"map_origin\":" << fact("loomify.attention.map_origin")
          << ",\"cache_bytes\":" << fact("gemma4.model.cache_bytes")
          << ",\"map_bytes\":" << 2048 + 4 * ((capacity + 63) / 64)
          << ",\"layer_input_width\":" << descriptor.layer_input_width

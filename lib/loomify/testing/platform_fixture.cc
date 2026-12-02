@@ -50,6 +50,14 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m,
                                   &error))
       << error;
   auto source = facts.source + StopFacts({1, 2, 3});
+  // Preserve the original synthetic one/two raw slots, separately from the
+  // deliberately larger effective convention set above.
+  source += "config.def @loomify.publication.raw_count = " +
+            std::to_string(m.family == "minicpm3" ? 1 : 2) +
+            " : index\n"
+            "config.def @loomify.publication.raw_first = 2 : i32\n"
+            "config.def @loomify.publication.raw_second = 2 : i32\n";
+
   // Explicit fixture publication slots. The numerical test has no vocabulary
   // or publication-rule admission claim.
   for (const auto *slot :

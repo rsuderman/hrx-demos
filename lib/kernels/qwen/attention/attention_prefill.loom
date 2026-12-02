@@ -14,21 +14,21 @@ config.decl @qwen.model.head_scratch_bytes : index
 
 config.decl @qwen.model.kv_row_bytes : index
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @qwen.model.query_gate_size : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
-config.decl @qwen.model.attention_heads : index
+config.decl @loomify.model.query_heads : index
 
-config.decl @qwen.model.attention_scale : f32
+config.decl @loomify.model.attention_scale : f32
 
 config.decl @qwen.model.head_divisor : f32
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
-config.decl @qwen.model.kv_heads : index
+config.decl @loomify.model.kv_heads : index
 
 config.decl @qwen.model.query_gate_row_bytes : index
 
@@ -45,19 +45,19 @@ template.decl @qwen38.attention.kv_prepare(%logical_capacity: index, %head: inde
 // The issue-time control buffer contains the active token count followed by
 // the first absolute token position. One compiled entry therefore handles
 // fresh prompts and appended prompt spans without specializing on positions.
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
 // Normalizes and rotates every query head while extracting its colocated
 // sigmoid gate. One workgroup owns one complete token/head pair.
 template.def<@qwen38.attention.query_prepare> device @qwen38_attention_query_prepare(%head: index, %token0: index, %lane: index, %control: buffer, %epsilon: f32, %query_gate_projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer, %control_origin: offset, %token_begin: index) {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
   %shape_query_gate_size = config.get @qwen.model.query_gate_size : index
-  %shape_head_size = config.get @qwen.model.head_size : index
+  %shape_head_size = config.get @loomify.model.head_size : index
   %shape_query_gate_row_bytes = config.get @qwen.model.query_gate_row_bytes : index
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c0_offset = index.constant 0 : offset
-  %c256 = config.get @qwen.model.head_size : index
+  %c256 = config.get @loomify.model.head_size : index
   %c512 = config.get @qwen.model.head_gate_size : index
   %control_view = buffer.view %control[%control_origin] : buffer -> view<2xi32>
   %token_count_i32 = view.load %control_view[%c0] : view<2xi32> -> i32
@@ -107,7 +107,7 @@ template.def<@qwen38.attention.query_prepare> device @qwen38_attention_query_pre
 kernel.def export("qwen38_attention_query_prepare_prefill") @qwen38_attention_query_prepare_prefill(%token_count: index) {
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 512)] : index
   %unit = index.constant 1 : index
-  %head_count = config.get @qwen.model.attention_heads : index
+  %head_count = config.get @loomify.model.query_heads : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%head_count, %bounded_token_count, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%control: buffer, %epsilon: f32, %query_gate_projection: buffer, %norm_weight: buffer, %query: buffer, %gate: buffer) {
@@ -127,15 +127,15 @@ kernel.def export("qwen38_attention_query_prepare_prefill") @qwen38_attention_qu
 // Logical extent bounds positions and page maps independently of pool size;
 // concrete wrappers supply both capacities as specialization operands.
 template.def<@qwen38.attention.kv_prepare> device @qwen38_attention_kv_prepare(%logical_capacity: index, %head: index, %token0: index, %lane: index, %control: buffer, %epsilon: f32, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %key_cache: buffer, %value_cache: buffer, %control_origin: offset, %token_begin: index, %key_origin: offset, %value_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index) {
-  %shape_kv_size = config.get @qwen.model.kv_size : index
-  %shape_head_size = config.get @qwen.model.head_size : index
+  %shape_kv_size = config.get @loomify.model.kv_size : index
+  %shape_head_size = config.get @loomify.model.head_size : index
   %zero = index.constant 0 : index
   %paged = index.cmp ne, %pool_capacity, %zero : index
   %physical_capacity = scf.select %paged, %pool_capacity, %logical_capacity : index
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c0_offset = index.constant 0 : offset
-  %c256 = config.get @qwen.model.head_size : index
+  %c256 = config.get @loomify.model.head_size : index
   %control_view = buffer.view %control[%control_origin] : buffer -> view<2xi32>
   %token_count_i32 = view.load %control_view[%c0] : view<2xi32> -> i32
   %token_count0 = index.cast %token_count_i32 : i32 to index
@@ -182,7 +182,7 @@ template.def<@qwen38.attention.kv_prepare> device @qwen38_attention_kv_prepare(%
 kernel.def export("qwen38_attention_kv_prepare_prefill") @qwen38_attention_kv_prepare_prefill(%token_count: index) {
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 512)] : index
   %unit = index.constant 1 : index
-  %head_count = config.get @qwen.model.kv_heads : index
+  %head_count = config.get @loomify.model.kv_heads : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%head_count, %bounded_token_count, %unit) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%control: buffer, %epsilon: f32, %key_projection: buffer, %value_projection: buffer, %norm_weight: buffer, %key_cache: buffer, %value_cache: buffer) {
@@ -193,7 +193,7 @@ kernel.def export("qwen38_attention_kv_prepare_prefill") @qwen38_attention_kv_pr
   %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
   %origin = index.constant 0 : offset
   %token_begin = index.constant 0 : index
-  %logical_capacity = config.get @qwen38.attention.cache_capacity : index
+  %logical_capacity = config.get @loomify.attention.cache_capacity : index
   template.apply<@qwen38.attention.kv_prepare>(%logical_capacity, %head, %token, %lane, %control, %epsilon, %key_projection, %value_projection, %norm_weight, %key_cache, %value_cache, %origin, %token_begin, %origin, %origin, %control, %origin, %token_begin) : (index, index, index, index, buffer, f32, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset, buffer, offset, index)
   kernel.return
 }

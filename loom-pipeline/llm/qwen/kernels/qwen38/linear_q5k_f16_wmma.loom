@@ -3,13 +3,13 @@ config.decl @qwen.model.hidden_q8_row_bytes : index
 
 config.decl @qwen.model.hidden_qk_blocks : index
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @qwen.model.ffn_size : index
 
 config.decl @qwen.model.gdn_qkv_size : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 template.decl @ggml.q5k.scale_min(%weight: buffer, %block_byte_base: offset, %group: index) -> (f32, f32)
 

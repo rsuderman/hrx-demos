@@ -43,10 +43,10 @@ def config(profile, prep):
     D = L * P
     s = prep.fixture_config(tokens=C, outputs=D, groups=C * (E // 128))
     for key, value, kind in [
-        ("runner.gemma4.prefill_token_count", C, "index"),
-        ("gemma4.model.hidden_size", E, "index"),
-        ("gemma4.model.vocabulary_size", V, "index"),
-        ("gemma4.model.layer_count", L, "index"),
+        ("loomify.serving.token_capacity", C, "index"),
+        ("loomify.model.hidden_size", E, "index"),
+        ("loomify.model.vocabulary_size", V, "index"),
+        ("loomify.model.layer_count", L, "index"),
         ("gemma4.model.layer_input_width", P, "index"),
         ("gemma4.model.layer_input_projection_tag", 30, "index"),
         ("gemma4.model.layer_input_projection_bytes", E * D * 2, "index"),
@@ -55,7 +55,7 @@ def config(profile, prep):
         ("gemma4.model.layer_input_model_scale", F(1 / math.sqrt(E)), "f32"),
         ("gemma4.model.layer_input_embedding_scale", 16.0, "f32"),
         ("gemma4.model.layer_input_combine_scale", F(1 / math.sqrt(2)), "f32"),
-        ("gemma4.model.rms_epsilon", F(1e-6), "f32"),
+        ("loomify.model.rms_epsilon", F(1e-6), "f32"),
     ]:
         s += f"config.def @{key} = {value} : {kind}\n"
     s += "func.def public pure inline @loomify.config.layer_ple(%layer:index) -> (index,index,index,index) {\n %tag=index.constant 0:index\n"

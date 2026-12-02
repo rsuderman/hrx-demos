@@ -3,9 +3,9 @@
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-config.decl @qwen.model.attention_heads : index
+config.decl @loomify.model.query_heads : index
 
-config.decl @qwen.model.kv_heads : index
+config.decl @loomify.model.kv_heads : index
 
 config.decl @qwen.model.kv_plane_token_bytes : index
 
@@ -23,9 +23,9 @@ template.decl @qwen38.attention.kv_prepare(%logical_capacity: index, %head: inde
 
 template.decl @qwen38.attention.wmma(%logical_capacity: index, %query_tile: index, %query_head: index, %workitem: index, %subgroup: index, %lane: index, %control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %control_origin: offset, %token_begin: index, %key_cache_origin: offset, %value_cache_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index)
 
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
-config.decl @qwen38.attention.pool_capacity : %value: index where [range(%value, 0, 4194304)]
+config.decl @loomify.attention.pool_capacity : %value: index where [range(%value, 0, 4194304)]
 
 amdgpu.target<gfx11-generic> @qwen38_attention_spans_gfx11_wave64 {subgroup_size = 64}
 
@@ -34,7 +34,7 @@ amdgpu.target<gfx11-generic> @qwen38_attention_spans_gfx11_wave64 {subgroup_size
 kernel.def export("qwen38_attention_query_prepare_spans") @qwen38_attention_query_prepare_spans(%token_capacity: index, %span_capacity: index) {
   %tokens = index.assume %token_capacity [range(%token_capacity, 1, 512)] : index
   %spans = index.assume %span_capacity [range(%span_capacity, 1, 64)] : index
-  %heads = config.get @qwen.model.attention_heads : index
+  %heads = config.get @loomify.model.query_heads : index
   %threads = index.constant 256 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %tokens, %spans) workgroup_size(%threads, %one, %one) : index
@@ -58,7 +58,7 @@ kernel.def export("qwen38_attention_query_prepare_spans") @qwen38_attention_quer
 kernel.def export("qwen38_attention_kv_prepare_spans") @qwen38_attention_kv_prepare_spans(%token_capacity: index, %span_capacity: index) {
   %tokens = index.assume %token_capacity [range(%token_capacity, 1, 512)] : index
   %spans = index.assume %span_capacity [range(%span_capacity, 1, 64)] : index
-  %heads = config.get @qwen.model.kv_heads : index
+  %heads = config.get @loomify.model.kv_heads : index
   %threads = index.constant 256 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %tokens, %spans) workgroup_size(%threads, %one, %one) : index
@@ -73,8 +73,8 @@ kernel.def export("qwen38_attention_kv_prepare_spans") @qwen38_attention_kv_prep
     %lane = index.assume %lane_value [range(%lane_value, 0, 255)] : index
     %control_origin, %token_begin, %row = func.call @qwen38_span_binding(%epoch, %span) : (buffer, index) -> (offset, index, index)
     %key_origin = func.call @qwen38_row_kv_origin(%rows, %row, %layer_origin) : (buffer, index, offset) -> (offset)
-    %logical_capacity = config.get @qwen38.attention.cache_capacity : index
-    %pool_capacity = config.get @qwen38.attention.pool_capacity : index
+    %logical_capacity = config.get @loomify.attention.cache_capacity : index
+    %pool_capacity = config.get @loomify.attention.pool_capacity : index
     %zero = index.constant 0 : index
     %paged = index.cmp ne, %pool_capacity, %zero : index
     %cache_capacity = scf.select %paged, %pool_capacity, %logical_capacity : index
@@ -98,7 +98,7 @@ kernel.def target(@qwen38_attention_spans_gfx11_wave64) export("qwen38_attention
   %sixteen = index.constant 16 : index
   %padded_tokens = index.add %tokens, %fifteen : index
   %tiles = index.div %padded_tokens, %sixteen : index
-  %heads = config.get @qwen.model.attention_heads : index
+  %heads = config.get @loomify.model.query_heads : index
   %threads = index.constant 256 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%tiles, %heads, %spans) workgroup_size(%threads, %one, %one) : index
@@ -123,8 +123,8 @@ kernel.def target(@qwen38_attention_spans_gfx11_wave64) export("qwen38_attention
       %subgroup = index.assume %subgroup_value [range(%subgroup_value, 0, 3)] : index
       %lane = kernel.subgroup.lane.id : index
       %key_origin = func.call @qwen38_row_kv_origin(%rows_noalias, %row, %layer_origin) : (buffer, index, offset) -> (offset)
-      %logical_capacity = config.get @qwen38.attention.cache_capacity : index
-      %pool_capacity = config.get @qwen38.attention.pool_capacity : index
+      %logical_capacity = config.get @loomify.attention.cache_capacity : index
+      %pool_capacity = config.get @loomify.attention.pool_capacity : index
       %zero = index.constant 0 : index
       %paged = index.cmp ne, %pool_capacity, %zero : index
       %cache_capacity = scf.select %paged, %pool_capacity, %logical_capacity : index

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Maintained test call wiring; numerical bodies are linked from owned kernels.
 
-config.def @qwen.model.hidden_size = 1024 : index
+config.def @loomify.model.hidden_size = 1024 : index
 
 config.def @qwen.model.ffn_size = 3584 : index
 

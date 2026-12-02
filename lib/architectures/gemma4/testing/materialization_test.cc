@@ -69,7 +69,7 @@ TEST(Gemma4Materialization,
           ConfigurationFacts configuration;
           ConfigurationSettings settings{rows, rows == 1 ? 262144u : 1088u};
           if (late_pool)
-            settings.runtime_pool_keys = {"gemma4.model.pool_capacity"};
+            settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
           ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture.gguf", settings,
                                           &configuration, &error))
               << error;
@@ -122,7 +122,7 @@ TEST(Gemma4Materialization,
             for (const auto *pool : {"4096", "74880"})
               ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
                   context, workspace, module,
-                  {{"gemma4.model.pool_capacity", pool}}, &error))
+                  {{"loomify.attention.pool_capacity", pool}}, &error))
                   << error;
           for (auto format :
                {LOOMC_SOURCE_FORMAT_TEXT, LOOMC_SOURCE_FORMAT_BYTECODE}) {
@@ -142,7 +142,7 @@ TEST(Gemma4Materialization,
                 loomc_module_t *bound = nullptr;
                 ASSERT_TRUE(LinkConfiguredProducts(
                     context, workspace,
-                    "config.def @gemma4.model.pool_capacity = " +
+                    "config.def @loomify.attention.pool_capacity = " +
                         std::to_string(pool) + " : index\n",
                     {path.string()}, roots, true, &bound, &error))
                     << error;

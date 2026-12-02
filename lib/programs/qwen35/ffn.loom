@@ -78,14 +78,14 @@ template.decl @llm.ffn.down_prefill(%hidden_size: index, %ffn_size: index, %use_
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 command.def public @qwen38_ffn_gate_up_decode(%layer: index) launch(%parameters: buffer, %post_normalized_q8: buffer, %swiglu: buffer) where [range(%layer, 0, 63)] {
   %projection_implementation = config.get @qwen.model.projection_implementation : index
   %recipe_zero = index.constant 0 : index
   %use_generic_quantized_projections = index.cmp ne, %projection_implementation, %recipe_zero : index
   %lookup_ffn, %gate_tag, %up_tag, %down_tag, %shape_ffn_gate_weight_bytes, %up_bytes, %down_bytes = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %canonical = index.constant 1 : index
   template.apply<@loomify.ffn.admit>(%hidden_size, %lookup_ffn, %canonical) : (index, index, index)
   %format_q4 = index.constant 12 : index
@@ -117,7 +117,7 @@ command.def @loomify.qwen.ffn_gate_up_prefill(%token_count: index, %schedule_tok
   %recipe_zero = index.constant 0 : index
   %use_generic_quantized_projections = index.cmp ne, %projection_implementation, %recipe_zero : index
   %lookup_ffn, %gate_tag, %up_tag, %down_tag, %shape_ffn_gate_weight_bytes, %up_bytes, %down_bytes = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %canonical = index.constant 1 : index
   template.apply<@loomify.ffn.admit>(%hidden_size, %lookup_ffn, %canonical) : (index, index, index)
   %format_q4 = index.constant 12 : index
@@ -187,7 +187,7 @@ command.def public @qwen38_ffn_down_decode(%layer: index) launch(%parameters: bu
   %recipe_zero = index.constant 0 : index
   %use_generic_quantized_projections = index.cmp ne, %projection_implementation, %recipe_zero : index
   %lookup_ffn, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %shape_ffn_down_weight_bytes = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %canonical = index.constant 1 : index
   template.apply<@loomify.ffn.admit>(%hidden_size, %lookup_ffn, %canonical) : (index, index, index)
   %format_q4 = index.constant 12 : index
@@ -225,7 +225,7 @@ command.def @loomify.qwen.ffn_down_prefill(%token_count: index, %schedule_token_
   %recipe_zero = index.constant 0 : index
   %use_generic_quantized_projections = index.cmp ne, %projection_implementation, %recipe_zero : index
   %lookup_ffn, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %shape_ffn_down_weight_bytes = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %canonical = index.constant 1 : index
   template.apply<@loomify.ffn.admit>(%hidden_size, %lookup_ffn, %canonical) : (index, index, index)
   %format_q4 = index.constant 12 : index

@@ -6,7 +6,13 @@
 #include <optional>
 #include <cstdint>
 namespace hrx::model {
-enum class DecoderAttention { kPlain, kBiased, kHeadNorm, kLowRank };
+enum class DecoderAttention {
+  kPlain,
+  kBiased,
+  kHeadNorm,
+  kLowRank,
+  kMixedWidth
+};
 enum class DecoderRotary { kPlain, kYarn, kTemperature, kLongRope, kAdjacent };
 enum class DecoderWindow {
   kNone,
@@ -49,10 +55,17 @@ enum class DecoderRouting {
   kNormalizedSigmoid,
   kSelectedLogits,
   kCorrectedSigmoidTop8,
-  kCorrectedSigmoidTop4
+  kCorrectedSigmoidTop4,
+  kGatedSharedSoftmax
 };
 
-enum class SourcePublication { kEos, kTextAndTurn, kThreeStops, kEosAndTurn };
+enum class SourcePublication {
+  kEos,
+  kTextAndTurn,
+  kThreeStops,
+  kEosAndTurn,
+  kHostManaged
+};
 struct DecoderGeometry {
   uint32_t hidden_min = 128, hidden_multiple = 32;
   uint32_t head_width = 128, alternate_head_width = 0;
@@ -65,6 +78,7 @@ struct DecoderMixer {
   bool required_frequencies = false;
   bool require_all_tensors = false;
   bool decision_policy = false;
+  bool gated_delta = false;
 };
 enum class TextVision { kNone, kSections, kInterleavedSections };
 // Semantic differences of the ordinary causal RMS/SwiGLU sequence. Product
@@ -94,6 +108,8 @@ struct ArchitectureSpec {
   bool untied_output_required = false;
   const char *expert_correction_role = nullptr;
   DecoderMixer mixer;
+  const char *feed_forward_key = "feed_forward_length";
+  bool raw_publication = false;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
 } // namespace hrx::model

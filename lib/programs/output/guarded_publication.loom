@@ -1,0 +1,34 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @loomify.serving.token_capacity : index
+
+config.decl @loomify.attention.cache_capacity : index
+
+config.decl @loomify.publication.raw_count : index
+
+config.decl @loomify.publication.raw_first : i32
+
+config.decl @loomify.publication.raw_second : i32
+
+template.decl @llm.publication.epoch_packet(%two: i1, %first: i32, %second: i32, %epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
+
+func.decl @llm.epoch.valid_chunk(%rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1)
+
+kernel.def @loomify_publish_valid_chunk_epoch_id() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer) {
+  %rows = config.get @loomify.serving.token_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %origin = index.constant 12 : offset
+  %valid = func.call @llm.epoch.valid_chunk(%rows, %capacity, %origin, %epoch) : (index, index, offset, buffer) -> (i1)
+  scf.if %valid {
+    %count = config.get @loomify.publication.raw_count : index
+    %first = config.get @loomify.publication.raw_first : i32
+    %second = config.get @loomify.publication.raw_second : i32
+    %two_count = index.constant 2 : index
+    %two = index.cmp eq, %count, %two_count : index
+    template.apply<@llm.publication.epoch_packet>(%two, %first, %second, %epoch, %selected_ids, %output_ids) : (i1, i32, i32, buffer, buffer, buffer)
+  }
+  kernel.return
+}

@@ -92,12 +92,14 @@ void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
 }
 void ReadDecoderDimensions(const Loader &l, ModelDescriptor &m,
                            bool allow_zero_kv, bool allow_auxiliary_tail,
-                           DecoderCausality causality) {
+                           DecoderCausality causality,
+                           bool allow_unequal_head_widths) {
   for (const char *key : {"expert_count", "expert_used_count"})
     if (l.Int(key, 0, false) != 0)
       l.Fail(std::string("unsupported MoE/MTP feature: ") + l.prefix + key);
   ReadDecoderGeometry(l, m, allow_zero_kv, allow_auxiliary_tail,
-                      "feed_forward_length", false, causality);
+                      "feed_forward_length", allow_unequal_head_widths,
+                      causality);
 }
 void ReadVisionLanguageTextFacts(const Loader &l, ModelDescriptor &m,
                                  bool interleaved) {
@@ -252,23 +254,29 @@ void BindRoutedExpertWeights(const Loader &l, const ModelDescriptor &m,
   l.BindExpert(m, d.tensors, "expert_down", f, e, x, d.index);
 }
 void BindAttention(const Loader &l, const ModelDescriptor &m,
-                   LayerDescriptor &d, uint64_t query_width) {
+                   LayerDescriptor &d, uint64_t query_width, bool alias_value) {
   const auto prefix = "blk." + std::to_string(d.index) + ".";
   if (FindTensor(l.catalog, prefix + "attn_qkv.weight"))
     l.Fail("unsupported fused attention QKV layout: " + prefix);
   const auto e = m.embedding_width;
   l.Bind(m, d.tensors, "query", {e, query_width}, d.index);
-  l.Bind(m, d.tensors, "key", {e, Product(m.key_head_width, d.kv_heads)},
-         d.index);
-  l.Bind(m, d.tensors, "value", {e, Product(m.value_head_width, d.kv_heads)},
-         d.index);
+  const auto key = d.key_head_width ? d.key_head_width : m.key_head_width;
+  const auto value =
+      d.value_head_width ? d.value_head_width : m.value_head_width;
+  l.Bind(m, d.tensors, "key", {e, Product(key, d.kv_heads)}, d.index);
+  if (!alias_value)
+    l.Bind(m, d.tensors, "value", {e, Product(value, d.kv_heads)}, d.index);
   l.Bind(m, d.tensors, "attention_output",
-         {Product(m.key_head_width, d.query_heads), e}, d.index);
+         {Product(d.value_head_width ? d.value_head_width : m.key_head_width,
+                  d.query_heads),
+          e},
+         d.index);
 }
 void BindHeadNorms(const Loader &l, const ModelDescriptor &m,
                    LayerDescriptor &d) {
-  l.Bind(m, d.tensors, "query_norm", {m.key_head_width}, d.index);
-  l.Bind(m, d.tensors, "key_norm", {m.key_head_width}, d.index);
+  const auto head = d.key_head_width ? d.key_head_width : m.key_head_width;
+  l.Bind(m, d.tensors, "query_norm", {head}, d.index);
+  l.Bind(m, d.tensors, "key_norm", {head}, d.index);
 }
 const char *HeadNormTensorSuffix(std::string_view role) {
   if (role == "query_norm")

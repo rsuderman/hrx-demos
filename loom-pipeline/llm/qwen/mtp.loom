@@ -9,19 +9,19 @@
 // Model geometry is supplied by the selected architecture catalog.
 config.decl @qwen.model.checkpoint_layers : index
 
-config.decl @qwen.model.embedding_weight_bytes : index
+config.decl @loomify.model.embedding_weight_bytes : index
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
 config.decl @qwen.model.hidden_capacity_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.key_weight_bytes : index
 
 config.decl @qwen.model.kv_capacity_bytes : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
 config.decl @qwen.model.mtp_concat_size : index
 
@@ -33,11 +33,11 @@ config.decl @qwen.model.projection_capacity_bytes : index
 
 config.decl @qwen.model.qkv_capacity_bytes : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 config.decl @qwen.model.value_weight_bytes : index
 
-config.decl @runner.qwen38.prefill_token_count : %value: index where [range(%value, 1, 512)]
+config.decl @loomify.serving.token_capacity : %value: index where [range(%value, 1, 512)]
 
 config.decl @runner.qwen38.span_capacity : %value: index where [range(%value, 1, 64)]
 
@@ -79,22 +79,22 @@ kernel.decl @qwen38_mtp_proposal_advance(%round: index) launch(%round_value: ind
 // parameter roots bind views of the proposal block's existing weight storage.
 // Carry publication cannot race readers of the preceding committed hidden row.
 command.def public @qwen38_mtp_warm() launch(%embedding_parameters: buffer, %input_parameters: buffer, %attention_norm_parameters: buffer, %key_parameters: buffer, %key_norm_parameters: buffer, %value_parameters: buffer, %norm_parameters: buffer, %target_residual: buffer, %epoch: buffer, %rows: buffer, %cache: buffer, %carry: buffer, %input_tokens: buffer) {
-  %shape_embedding_weight_bytes = config.get @qwen.model.embedding_weight_bytes : index
-  %shape_head_size = config.get @qwen.model.head_size : index
+  %shape_embedding_weight_bytes = config.get @loomify.model.embedding_weight_bytes : index
+  %shape_head_size = config.get @loomify.model.head_size : index
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_key_weight_bytes = config.get @qwen.model.key_weight_bytes : index
   %shape_kv_capacity_bytes = config.get @qwen.model.kv_capacity_bytes : index
   %shape_mtp_layer = config.get @qwen.model.mtp_layer : index
   %shape_mtp_projection_weight_bytes = config.get @qwen.model.mtp_projection_weight_bytes : index
   %shape_qkv_capacity_bytes = config.get @qwen.model.qkv_capacity_bytes : index
   %shape_value_weight_bytes = config.get @qwen.model.value_weight_bytes : index
-  %tokens = config.get @runner.qwen38.prefill_token_count : index
+  %tokens = config.get @loomify.serving.token_capacity : index
   %spans = config.get @runner.qwen38.span_capacity : index
   %capacity = index.constant 512 : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %concat_size = config.get @qwen.model.mtp_concat_size : index
-  %key_value_size = config.get @qwen.model.kv_size : index
+  %key_value_size = config.get @loomify.model.kv_size : index
   %zero = index.constant 0 : index
   %thirty_two = index.constant 32 : index
   %sixty_five = config.get @qwen.model.checkpoint_layers : index
@@ -115,7 +115,7 @@ command.def public @qwen38_mtp_warm() launch(%embedding_parameters: buffer, %inp
   } else {
     scf.yield %tokens : index
   }
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %embedding_weight = command.parameter %embedding_parameters, "token_embd.weight" : view<[%shape_embedding_weight_bytes]xi8>
   %embedding_norm = command.parameter %input_parameters, "blk.{}.nextn.enorm.weight"[%shape_mtp_layer] : view<[%shape_hidden_size]xf32>
   %hidden_norm = command.parameter %input_parameters, "blk.{}.nextn.hnorm.weight"[%shape_mtp_layer] : view<[%shape_hidden_size]xf32>
@@ -166,17 +166,17 @@ command.def public @qwen38_mtp_warm() launch(%embedding_parameters: buffer, %inp
 }
 
 command.def @qwen38_mtp_draft() launch(%embedding_parameters: buffer, %input_parameters: buffer, %layer_parameters: buffer, %head_parameters: buffer, %output_parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %cache: buffer, %hidden: buffer, %input_tokens: buffer, %output_tokens: buffer) {
-  %shape_embedding_weight_bytes = config.get @qwen.model.embedding_weight_bytes : index
+  %shape_embedding_weight_bytes = config.get @loomify.model.embedding_weight_bytes : index
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_mtp_layer = config.get @qwen.model.mtp_layer : index
   %shape_mtp_projection_weight_bytes = config.get @qwen.model.mtp_projection_weight_bytes : index
   %shape_projection_capacity_bytes = config.get @qwen.model.projection_capacity_bytes : index
   %shape_qkv_capacity_bytes = config.get @qwen.model.qkv_capacity_bytes : index
-  %tokens = config.get @runner.qwen38.prefill_token_count : index
+  %tokens = config.get @loomify.serving.token_capacity : index
   %spans = config.get @runner.qwen38.span_capacity : index
   %capacity = index.constant 512 : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %concat_size = config.get @qwen.model.mtp_concat_size : index
   %layer = config.get @qwen.model.mtp_layer : index
   %zero = index.constant 0 : index
@@ -185,7 +185,7 @@ command.def @qwen38_mtp_draft() launch(%embedding_parameters: buffer, %input_par
   %padded_spans = index.add %spans, %three : index
   %groups = index.div %padded_spans, %four : index
   %outputs = index.mul %groups, %four : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %embedding_weight = command.parameter %embedding_parameters, "token_embd.weight" : view<[%shape_embedding_weight_bytes]xi8>
   %embedding_norm = command.parameter %input_parameters, "blk.{}.nextn.enorm.weight"[%shape_mtp_layer] : view<[%shape_hidden_size]xf32>
   %hidden_norm = command.parameter %input_parameters, "blk.{}.nextn.hnorm.weight"[%shape_mtp_layer] : view<[%shape_hidden_size]xf32>

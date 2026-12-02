@@ -4,25 +4,25 @@ func.decl @loomify.tokens.terminal_marker() -> (buffer)
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Curated from the ordinary Qwen0.8B source; independently maintained by Loomify.
-config.decl @qwen.model.gdn_slot_origin : index
+config.decl @loomify.serving.recurrent_origin : offset
 
-config.decl @qwen.model.gdn_state_bytes : index
+config.decl @loomify.serving.recurrent_bytes : index
 
 config.decl @qwen.model.hidden_capacity_bytes : index
 
 config.decl @qwen.model.kv_plane_token_bytes : index
 
-config.decl @qwen.model.map_origin : index
+config.decl @loomify.attention.map_origin : offset
 
-config.decl @qwen.model.private_row_stride : index
+config.decl @loomify.attention.cache_base : offset
 
 config.decl @qwen.model.target_kv_planes : index
 
 config.decl @qwen.model.target_kv_token_bytes : index
 
-config.decl @qwen38.attention.cache_capacity : index
+config.decl @loomify.attention.cache_capacity : index
 
-config.decl @runner.qwen38.prefill_token_count : index
+config.decl @loomify.serving.token_capacity : index
 
 config.decl @runner.qwen38.specialized_decode : index
 
@@ -32,7 +32,7 @@ func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
 
 func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
 
-global.rodata.def @pool_key = bytes("7177656e33382e617474656e74696f6e2e706f6f6c5f6361706163697479")
+global.rodata.def @pool_key = bytes("6c6f6f6d6966792e617474656e74696f6e2e706f6f6c5f6361706163697479")
 
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
@@ -103,8 +103,8 @@ func.def @storage(%context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1
   %word_bytes = scalar.constant 4 : i64
   %sixty_three = scalar.constant 63 : i64
   %block_tokens = scalar.constant 64 : i64
-  %map_origin_index = config.get @qwen.model.map_origin : index
-  %map_origin = index.cast %map_origin_index : index to i64
+  %map_origin_index = config.get @loomify.attention.map_origin : offset
+  %map_origin = index.cast %map_origin_index : offset to i64
   %origin_bytes = scalar.constant 512 : i64
   %target_token_bytes_index = config.get @qwen.model.target_kv_token_bytes : index
   %target_token_bytes = index.cast %target_token_bytes_index : index to i64
@@ -112,10 +112,10 @@ func.def @storage(%context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1
   %residual_bytes_index = config.get @qwen.model.hidden_capacity_bytes : index
   %residual_bytes = index.cast %residual_bytes_index : index to i64
   %control_bytes = scalar.constant 12 : i64
-  %gdn_bytes_index = config.get @qwen.model.gdn_state_bytes : index
+  %gdn_bytes_index = config.get @loomify.serving.recurrent_bytes : index
   %gdn_bytes = index.cast %gdn_bytes_index : index to i64
-  %gdn_offset_index = config.get @qwen.model.gdn_slot_origin : index
-  %gdn_offset = index.cast %gdn_offset_index : index to i64
+  %gdn_offset_index = config.get @loomify.serving.recurrent_origin : offset
+  %gdn_offset = index.cast %gdn_offset_index : offset to i64
   %attention_offset = scalar.addi %gdn_offset, %gdn_bytes : i64
   %token_bytes = scalar.constant 2048 : i64
   %cohort_token_bytes = scalar.constant 4096 : i64
@@ -128,8 +128,8 @@ func.def @storage(%context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1
   %attention_bytes = scf.select %pooled, %zero64, %dense_attention_bytes : i64
   %tokens_offset = scalar.addi %attention_offset, %attention_bytes : i64
   %progress_offset = scalar.addi %tokens_offset, %token_bytes : i64
-  %row_stride_index = config.get @qwen.model.private_row_stride : index
-  %row_stride = index.cast %row_stride_index : index to i64
+  %row_stride_index = config.get @loomify.attention.cache_base : offset
+  %row_stride = index.cast %row_stride_index : offset to i64
   %pinned = scalar.cmpi ne, %pins, %zero64 : i64
   %owners = scalar.addi %rows, %pins : i64
   %fork_slots = scalar.addi %owners, %rows : i64
@@ -248,7 +248,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %one32 = scalar.constant 1 : i32
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
-  %capacity_index = config.get @runner.qwen38.prefill_token_count : index
+  %capacity_index = config.get @loomify.serving.token_capacity : index
   %capacity = index.cast %capacity_index : index to i64
   %fields, %options_type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
   %object_type = scalar.constant 2 : i32
@@ -260,7 +260,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %supported32 = scalar.extui %supported : i1 to i32
   %diagnostic = global.load @unsupported_options : buffer
   func.call @require(%supported32, %diagnostic) : (i32, buffer)
-  %expected_context_index = config.get @qwen38.attention.cache_capacity : index
+  %expected_context_index = config.get @loomify.attention.cache_capacity : index
   %expected_context = index.cast %expected_context_index : index to i64
   %page_size = scalar.constant 64 : i64
   %page_bias = scalar.constant 63 : i64

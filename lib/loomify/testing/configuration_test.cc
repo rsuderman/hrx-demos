@@ -187,15 +187,9 @@ TEST(ConfigurationFactsTest, SharedGeometryAtHistoryAndPoolBoundaries) {
           EXPECT_EQ(s.at(key).second, type);
           return std::stoull(s.at(key).first);
         };
-        EXPECT_EQ(value(llama ? "loomify.attention.pool_capacity"
-                              : "qwen38.attention.pool_capacity"),
-                  (c + 63) / 64 * 64);
-        EXPECT_EQ(value(llama ? "loomify.attention.cache_capacity"
-                              : "qwen38.attention.cache_capacity"),
-                  c);
-        EXPECT_EQ(value(llama ? "loomify.serving.token_capacity"
-                              : "runner.qwen38.prefill_token_count"),
-                  t);
+        EXPECT_EQ(value("loomify.attention.pool_capacity"), (c + 63) / 64 * 64);
+        EXPECT_EQ(value("loomify.attention.cache_capacity"), c);
+        EXPECT_EQ(value("loomify.serving.token_capacity"), t);
         if (llama) {
           EXPECT_EQ(value("loomify.model.history_capacity"),
                     std::max<uint64_t>(t, 129));
@@ -206,10 +200,10 @@ TEST(ConfigurationFactsTest, SharedGeometryAtHistoryAndPoolBoundaries) {
           EXPECT_EQ(value("qwen.model.hidden_capacity_bytes"), 2097152u);
           EXPECT_EQ(value("qwen.model.gdn_history_bytes"), 73728u);
           EXPECT_EQ(value("qwen.model.gdn_recurrent_bytes"), 1048576u);
-          EXPECT_EQ(value("qwen.model.gdn_state_bytes"), 20201472u);
-          EXPECT_EQ(value("qwen.model.gdn_slot_origin"), 256u);
-          EXPECT_EQ(value("qwen.model.private_row_stride"), 20204032u);
-          EXPECT_EQ(value("qwen.model.map_origin"), 2048u);
+          EXPECT_EQ(value("loomify.serving.recurrent_bytes"), 20201472u);
+          EXPECT_EQ(value("loomify.serving.recurrent_origin", "offset"), 256u);
+          EXPECT_EQ(value("loomify.attention.cache_base", "offset"), 20204032u);
+          EXPECT_EQ(value("loomify.attention.map_origin", "offset"), 2048u);
           EXPECT_EQ(value("qwen.model.target_kv_planes"), 12u);
           EXPECT_EQ(value("qwen.model.kv_plane_token_bytes"), 1024u);
           EXPECT_EQ(value("qwen.model.target_kv_token_bytes"), 12288u);
@@ -261,7 +255,11 @@ TEST(ConfigurationFactsTest, OrdinaryPreparationUsesSharedTypedFacts) {
   ASSERT_TRUE(DeriveConfiguration(testing::QwenModelFacts(), "fixture", {},
                                   &hybrid, &error))
       << error;
-  EXPECT_EQ(hybrid.source.find("@loomify.serving."), std::string::npos);
+  const auto recurrent = Scalars(hybrid.source);
+  EXPECT_EQ(recurrent.at("loomify.serving.recurrent_origin").second, "offset");
+  EXPECT_EQ(recurrent.at("loomify.serving.recurrent_origin").first, "256");
+  EXPECT_EQ(recurrent.at("loomify.serving.recurrent_bytes").first, "20201472");
+  EXPECT_EQ(recurrent.at("loomify.serving.cache_base").first, "20204032");
 }
 TEST(ConfigurationFactsTest,
      SharedNamesStillRejectMalformedConstructedBindings) {
@@ -407,12 +405,12 @@ TEST(ConfigurationFactsTest, Qwen27UsesActualFormatsBindingsAnd64LayerLookups) {
   ASSERT_TRUE(DeriveConfiguration(model, "asset", {512, 513}, &facts, &error))
       << error;
   const auto scalars = Scalars(facts.source);
-  EXPECT_EQ(scalars.at("qwen.model.base_layers").first, "64");
+  EXPECT_EQ(scalars.at("loomify.model.layer_count").first, "64");
   EXPECT_EQ(scalars.at("qwen.model.target_kv_planes").first, "32");
-  EXPECT_EQ(scalars.at("qwen.model.gdn_state_bytes").first, "156893184");
+  EXPECT_EQ(scalars.at("loomify.serving.recurrent_bytes").first, "156893184");
   EXPECT_EQ(scalars.at("ggml.quantize_q8_1_x4.group_capacity").first, "69632");
-  EXPECT_EQ(scalars.at("qwen.model.embedding_storage_type").first, "12");
-  EXPECT_EQ(scalars.at("qwen.model.tie_word_embeddings").first, "0");
+  EXPECT_EQ(scalars.at("loomify.model.embedding_tag").first, "12");
+  EXPECT_EQ(scalars.at("loomify.model.tie_word_embeddings").first, "0");
   EXPECT_EQ(facts.parameters.size(), 851u);
   EXPECT_NE(facts.source.find("@loomify.config.attention_projections"),
             std::string::npos);
@@ -454,7 +452,7 @@ TEST(ConfigurationFactsTest,
   ASSERT_TRUE(DeriveConfiguration(model, "same-asset", {}, &raw, &error))
       << error;
   const auto scalars = Scalars(raw.source);
-  EXPECT_EQ(scalars.at("qwen.model.base_layers").first, "64");
+  EXPECT_EQ(scalars.at("loomify.model.layer_count").first, "64");
   EXPECT_EQ(scalars.at("qwen.model.checkpoint_layers").first, "65");
   ASSERT_EQ(raw.parameters.size(), ordinary.parameters.size());
   for (size_t i = 0; i < raw.parameters.size(); ++i) {
@@ -492,12 +490,12 @@ TEST(ConfigurationFactsTest, IndependentGgufLayerMapControlsRoutesAndStorage) {
   const auto scalars = Scalars(facts.source);
   for (const auto &expected :
        std::vector<std::pair<const char *, const char *>>{
-           {"qwen.model.base_layers", "8"},
+           {"loomify.model.layer_count", "8"},
            {"qwen.model.gdn_layers", "4"},
-           {"qwen.model.group_count", "4"},
+           {"loomify.model.attention_layer_count", "4"},
            {"qwen.model.target_kv_planes", "8"},
-           {"qwen.model.gdn_state_bytes", "4489216"},
-           {"qwen.model.private_row_stride", "4491776"},
+           {"loomify.serving.recurrent_bytes", "4489216"},
+           {"loomify.attention.cache_base", "4491776"},
            {"qwen.model.target_kv_token_bytes", "8192"}})
     EXPECT_EQ(scalars.at(expected.first).first, expected.second)
         << expected.first;
@@ -537,7 +535,7 @@ TEST(ConfigurationFactsTest,
     EXPECT_EQ(scalars.at("qwen.model.ffn_size").first, "4096");
     EXPECT_EQ(scalars.at("qwen.model.ffn_row_bytes").first, "16384");
     EXPECT_EQ(scalars.at("qwen.model.ffn_capacity_bytes").first, "8388608");
-    EXPECT_EQ(scalars.at("qwen.model.tie_word_embeddings").first,
+    EXPECT_EQ(scalars.at("loomify.model.tie_word_embeddings").first,
               tied ? "1" : "0");
     EXPECT_EQ(scalars.at("ggml.linear_q4k_q8_1_x4.output_capacity").first,
               "4096");
@@ -591,7 +589,7 @@ TEST(ConfigurationFactsTest, ScalarDataMustSurviveF32Representation) {
     ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {}, &facts, &error))
         << error;
     const auto key =
-        llama ? "loomify.model.rms_epsilon" : "qwen.model.rms_epsilon";
+        llama ? "loomify.model.rms_epsilon" : "loomify.model.rms_epsilon";
     EXPECT_FLOAT_EQ(std::stof(Scalars(facts.source).at(key).first), 2e-5f);
     for (double value : {1e-100, std::numeric_limits<double>::max()}) {
       descriptor.rms_epsilon = value;
@@ -1046,7 +1044,7 @@ TEST_F(ConfigurationNativeTest, GeneratedNumericalScalarsReachLinkedConsumers) {
                                               {"loomify.model.attention_scale",
                                                0.08838834764831845f}}
               : std::vector<std::pair<std::string, float>>{
-                    {"qwen.model.rms_epsilon", 1e-6f}};
+                    {"loomify.model.rms_epsilon", 1e-6f}};
     std::string text = facts.source;
     for (size_t i = 0; i < values.size(); ++i)
       text += "func.def public @scalar_probe_" + std::to_string(i) +

@@ -12,9 +12,9 @@ kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%row
 
 kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.ffn_size : index
 
@@ -28,12 +28,12 @@ kernel.decl @loomify.qwen35moe.combine(%rows: index) launch(%count: buffer, %log
 
 // One post-mixer RMS; both branches and scalar gate consume the same F32 rows.
 command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
-  %hidden = config.get @qwen.model.hidden_size : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %ffn = config.get @qwen.model.ffn_size : index
   %experts = index.constant 256 : index
   %top = index.constant 8 : index
   %one = index.constant 1 : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
   %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index)
   %gamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>

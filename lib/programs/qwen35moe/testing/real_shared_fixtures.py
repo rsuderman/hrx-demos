@@ -96,7 +96,7 @@ merge_bounds = [
 ]
 merge_bound = max(merge_bounds)
 out = h.Emit()
-out.add(f"config.def @qwen.model.hidden_size = {D} : index")
+out.add(f"config.def @loomify.model.hidden_size = {D} : index")
 for source, needle in (
     ("lib/programs/ffn/rms_routed.loom", "kernel.decl @llm.decoder.rmsnorm_active("),
     ("lib/programs/ffn/rms_routed.loom", "kernel.decl @llm.decoder.residual("),

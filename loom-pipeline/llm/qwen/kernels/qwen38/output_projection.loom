@@ -16,7 +16,7 @@ config.decl @qwen.model.hidden_q8_row_bytes : index
 
 config.decl @qwen.model.logits_row_bytes : index
 
-config.decl @qwen.model.vocabulary_size : index
+config.decl @loomify.model.vocabulary_size : index
 
 func.decl @ggml_q6k_q8_1_x4_block_lane(%weight: buffer, %weight_row_byte_base: offset, %q8_input: buffer, %q8_row_byte_base: offset, %q6_block: index, %lane: index) -> (f32)
 
@@ -76,7 +76,7 @@ func.def inline @qwen38_output_projection_q6k_rows(%rows: index, %input: buffer,
   %weight_row_bytes = config.get @qwen.model.output_weight_row_bytes : index
   %input_row_bytes = config.get @qwen.model.hidden_q8_row_bytes : index
   %output_row_bytes = config.get @qwen.model.logits_row_bytes : index
-  %vocabulary_size = config.get @qwen.model.vocabulary_size : index
+  %vocabulary_size = config.get @loomify.model.vocabulary_size : index
   %iterations = config.get @qwen.model.output_projection_iterations : index
   %channel0 = kernel.workgroup.id<x> : index
   %channel = index.assume %channel0 [range(%channel0, 0, 248319)] : index

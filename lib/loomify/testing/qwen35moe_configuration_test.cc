@@ -184,14 +184,16 @@ TEST(Qwen35Moe, WiderRoutedGeometryUsesExistingConfigurationFacts) {
       << error;
   EXPECT_EQ(m.layers.size(), 48u);
   EXPECT_EQ(f.parameters.size(), 879u);
-  EXPECT_NE(f.source.find("@qwen.model.hidden_size = 3072"), std::string::npos);
+  EXPECT_NE(f.source.find("@loomify.model.hidden_size = 3072"),
+            std::string::npos);
   EXPECT_NE(f.source.find("@qwen.model.ffn_size = 1024"), std::string::npos);
   EXPECT_NE(f.source.find("@qwen.model.gdn_value_heads = 64"),
             std::string::npos);
-  EXPECT_NE(f.source.find("@qwen.model.attention_heads = 32"),
+  EXPECT_NE(f.source.find("@loomify.model.query_heads = 32"),
             std::string::npos);
   EXPECT_NE(f.source.find("@qwen.model.gdn_layers = 36"), std::string::npos);
-  EXPECT_NE(f.source.find("@qwen.model.group_count = 12"), std::string::npos);
+  EXPECT_NE(f.source.find("@loomify.model.attention_layer_count = 12"),
+            std::string::npos);
   m.layers.pop_back();
   EXPECT_TRUE(DeriveConfiguration(m, "fixture", {17, 128}, &f, &error));
   m.layers.back().index++;
@@ -608,7 +610,7 @@ TEST(Qwen35Moe, NonCheckpointShapesMaterializeCompleteSourceAndBytecodeRoots) {
         ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
         ConfigurationSettings settings{rows, 128};
         if (late_pool)
-          settings.runtime_pool_keys = {"qwen38.attention.pool_capacity"};
+          settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
         ASSERT_TRUE(DeriveConfiguration(m, "synthetic-compile-only", settings,
                                         &facts, &error))
             << error;
@@ -634,7 +636,7 @@ TEST(Qwen35Moe, NonCheckpointShapesMaterializeCompleteSourceAndBytecodeRoots) {
             for (const auto *capacity : {"4096", "74880"})
               ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
                   context.get(), workspace.get(), raw_module,
-                  {{"qwen38.attention.pool_capacity", capacity}}, &error))
+                  {{"loomify.attention.pool_capacity", capacity}}, &error))
                   << error;
           loomc_module_release(raw_module);
         }

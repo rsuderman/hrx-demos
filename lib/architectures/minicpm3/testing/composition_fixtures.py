@@ -63,17 +63,17 @@ def helpers(paths):
 def configuration(prep):
     s = prep.fixture_config(tokens=C, outputs=5120, groups=C * 20)
     for key, value, kind in [
-        ("runner.minicpm3.prefill_token_count", C, "index"),
-        ("minicpm3.model.hidden_size", D, "index"),
-        ("minicpm3.model.layer_count", L, "index"),
-        ("minicpm3.model.rms_epsilon", EPS, "f32"),
-        ("minicpm3.model.rope_log_step", F(-2 * math.log(10000) / 32), "f32"),
-        ("minicpm3.model.attention_scale", F(1 / math.sqrt(96)), "f32"),
+        ("loomify.serving.token_capacity", C, "index"),
+        ("loomify.model.hidden_size", D, "index"),
+        ("loomify.model.layer_count", L, "index"),
+        ("loomify.model.rms_epsilon", EPS, "f32"),
+        ("loomify.model.rope_log_step", F(-2 * math.log(10000) / 32), "f32"),
+        ("loomify.model.attention_scale", F(1 / math.sqrt(96)), "f32"),
         ("minicpm3.model.residual_scale", F(F(1.4) / F(math.sqrt(62))), "f32"),
-        ("minicpm3.attention.cache_capacity", CAP, "index"),
-        ("minicpm3.attention.pool_capacity", CAP, "index"),
-        ("minicpm3.attention.cache_base", BASE, "offset"),
-        ("minicpm3.attention.map_origin", MAP, "offset"),
+        ("loomify.attention.cache_capacity", CAP, "index"),
+        ("loomify.attention.pool_capacity", CAP, "index"),
+        ("loomify.attention.cache_base", BASE, "offset"),
+        ("loomify.attention.map_origin", MAP, "offset"),
     ]:
         s += f"config.def @{key} = {value} : {kind}\n"
     s += (

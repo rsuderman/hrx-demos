@@ -25,23 +25,23 @@ config.decl @qwen.model.kv_plane_token_bytes : index
 
 config.decl @qwen.model.attention_partial_split_bytes : index
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @qwen.model.ffn_capacity_bytes : index
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
 config.decl @qwen.model.hidden_capacity_bytes : index
 
 config.decl @qwen.model.hidden_q8_capacity_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.key_weight_bytes : index
 
 config.decl @qwen.model.kv_capacity_bytes : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
 config.decl @qwen.model.projection_capacity_bytes : index
 
@@ -55,13 +55,13 @@ config.decl @qwen.model.query_gate_size : index
 
 config.decl @qwen.model.query_weight_bytes : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 config.decl @qwen.model.value_weight_bytes : index
 
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
-config.decl @qwen38.attention.pool_capacity : %value: index where [range(%value, 0, 4194304)]
+config.decl @loomify.attention.pool_capacity : %value: index where [range(%value, 0, 4194304)]
 
 config.decl @qwen38.attention.decode_split_count : %value: index where [range(%value, 1, 64)]
 
@@ -133,10 +133,10 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   %shape_kv_plane_token_bytes = config.get @qwen.model.kv_plane_token_bytes : index
   %shape_attention_partial_split_bytes = config.get @qwen.model.attention_partial_split_bytes : index
   %shape_ffn_capacity_bytes = config.get @qwen.model.ffn_capacity_bytes : index
-  %shape_head_size = config.get @qwen.model.head_size : index
+  %shape_head_size = config.get @loomify.model.head_size : index
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
   %shape_hidden_q8_capacity_bytes = config.get @qwen.model.hidden_q8_capacity_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_key_weight_bytes = scf.if %use_generic_quantized_projections -> (index) {
     %key_q5_bytes = config.get @qwen.model.key_q5_weight_bytes : index
     %key_q6_bytes = config.get @qwen.model.key_q6_weight_bytes : index
@@ -162,10 +162,10 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   }
   %shape_value_weight_bytes = config.get @qwen.model.value_weight_bytes : index
   %token_capacity = index.constant 512 : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %query_gate_size = config.get @qwen.model.query_gate_size : index
-  %key_value_size = config.get @qwen.model.kv_size : index
-  %attention_size = config.get @qwen.model.attention_width : index
+  %key_value_size = config.get @loomify.model.kv_size : index
+  %attention_size = config.get @loomify.model.query_size : index
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -173,7 +173,7 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   %c32 = index.constant 32 : index
   %c4 = index.constant 4 : index
   %c65 = index.constant 65 : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %verifying = index.cmp eq, %verification_depth, %c4 : index
   %isolated = index.cmp eq, %span_capacity, %c0 : index
   %uses_m4 = scalar.andi %verifying, %isolated : i1
@@ -208,8 +208,8 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   %output_weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%shape_projection_weight_bytes]xi8>
   %post_attention_norm_weight = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%shape_hidden_size]xf32>
 
-  %logical_capacity = config.get @qwen38.attention.cache_capacity : index
-  %pool_capacity = config.get @qwen38.attention.pool_capacity : index
+  %logical_capacity = config.get @loomify.attention.cache_capacity : index
+  %pool_capacity = config.get @loomify.attention.pool_capacity : index
   %has_pool = index.cmp ne, %pool_capacity, %c0 : index
   %paged = scalar.andi %uses_spans, %has_pool : i1
   %cache_capacity = scf.select %paged, %pool_capacity, %logical_capacity : index

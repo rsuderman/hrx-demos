@@ -5,5 +5,18 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "last_greedy.loom",
     "configured_norm.loom",
+    "scaled_norm.loom",
     "publication.loom",
+    "guarded_publication.loom",
 ])
+
+# Only guarded raw publishers depend on the fixed-epoch chunk predicate.
+filegroup(
+    name = "guarded_publication_sources",
+    srcs = [
+        "guarded_publication.loom",
+        "//lib/kernels/epoch:chunk.loom",
+        "//lib/kernels/publication:epoch_two_stops.loom",
+        "//lib/kernels/publication:two_stops.loom",
+    ],
+)

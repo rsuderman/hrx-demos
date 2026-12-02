@@ -5,7 +5,7 @@ template.decl @ggml.q5k.gate_up.f16_wmma.c64t128.wave32.owned_output_f16.body(%t
 // Model geometry is supplied by the selected architecture catalog.
 config.decl @qwen.model.hidden_qk_blocks : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.ffn_size : index
 
@@ -773,7 +773,7 @@ check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_differential_case {
 
 check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_baseline_128_case {
   %shape_hidden_qk_blocks = config.get @qwen.model.hidden_qk_blocks : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(5120) : index
@@ -793,7 +793,7 @@ check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_baseline_128_case {
 
 check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_candidate_128_case {
   %shape_hidden_qk_blocks = config.get @qwen.model.hidden_qk_blocks : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(5120) : index
@@ -809,7 +809,7 @@ check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_candidate_128_case {
 
 check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_baseline_512_case {
   %shape_hidden_qk_blocks = config.get @qwen.model.hidden_qk_blocks : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(5120) : index
@@ -829,7 +829,7 @@ check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_baseline_512_case {
 
 check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_candidate_512_case {
   %shape_hidden_qk_blocks = config.get @qwen.model.hidden_qk_blocks : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(5120) : index
@@ -845,7 +845,7 @@ check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_candidate_512_case {
 
 check.case public @qwen38_ffn_gate_up_q5k_f16_wmma_wave32_owned_512_case {
   %shape_hidden_qk_blocks = config.get @qwen.model.hidden_qk_blocks : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(5120) : index

@@ -153,8 +153,19 @@ if len(sys.argv) > 5:
         "query_gate_row_bytes": width * 8,
         "kv_plane_token_bytes": kv_heads * 512,
     }.items():
+        canonical = {
+            "attention_heads": "query_heads",
+            "kv_heads": "kv_heads",
+            "attention_width": "query_size",
+            "kv_size": "kv_size",
+        }
+        symbol = (
+            "loomify.model." + canonical[name]
+            if name in canonical
+            else "qwen.model." + name
+        )
         config, count = re.subn(
-            r"(@qwen.model." + name + r" = )\d+", lambda m: m[1] + str(value), config
+            r"(@" + re.escape(symbol) + r" = )\d+", lambda m: m[1] + str(value), config
         )
         assert count == 1, name
     pathlib.Path(sys.argv[6]).write_text(config)

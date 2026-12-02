@@ -16,9 +16,9 @@ kernel.decl @gemma4_geglu(%C: index, %F: index) launch(%C0: index, %F0: index, %
 
 config.decl @gemma4.model.ffn_kind : index
 
-config.decl @gemma4.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @gemma4.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
@@ -35,8 +35,8 @@ kernel.decl @llm.routing.weighted_topk(%C: index, %E: index, %T: index) launch(%
 template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%C, 1, 512)] {
-  %E = config.get @gemma4.model.hidden_size : index
-  %epsilon = config.get @gemma4.model.rms_epsilon : f32
+  %E = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %F, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
   %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
   %word = index.constant 4 : offset

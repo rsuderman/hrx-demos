@@ -13,17 +13,17 @@ kernel.decl @llm.decoder.rmsnorm_active(%rows$29: index, %width$30: index) launc
 
 kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
 
-config.decl @minicpm3.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @minicpm3.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 config.decl @minicpm3.model.residual_scale : f32
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
 command.def @loomify.minicpm3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @minicpm3.model.hidden_size : index
-  %epsilon = config.get @minicpm3.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
   %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>

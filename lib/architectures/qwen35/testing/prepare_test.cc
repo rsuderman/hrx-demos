@@ -248,7 +248,7 @@ protected:
     ASSERT_EQ(out.configurations.size(), out.stages.size());
     for (size_t i = 0; i < out.stages.size(); ++i) {
       EXPECT_EQ(out.configurations[i].stage, out.stages[i].id);
-      EXPECT_EQ(out.configurations[i].key, "qwen38.attention.pool_capacity");
+      EXPECT_EQ(out.configurations[i].key, "loomify.attention.pool_capacity");
       EXPECT_EQ(out.configurations[i].value, request.pool);
     }
     ASSERT_EQ(out.parameters.size(), out.stages.size());

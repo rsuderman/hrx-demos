@@ -13,19 +13,19 @@ func.def public pure inline @loomify.config.attention_projections(%ordinal: inde
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Maintained test call wiring; numerical bodies are linked from owned kernels.
-config.def @qwen.model.hidden_size = 1024 : index
+config.def @loomify.model.hidden_size = 1024 : index
 
 config.def @qwen.model.ffn_size = 3584 : index
 
-config.def @qwen.model.attention_heads = 8 : index
+config.def @loomify.model.query_heads = 8 : index
 
-config.def @qwen.model.kv_heads = 2 : index
+config.def @loomify.model.kv_heads = 2 : index
 
-config.def @qwen.model.head_size = 256 : index
+config.def @loomify.model.head_size = 256 : index
 
-config.def @qwen.model.attention_width = 2048 : index
+config.def @loomify.model.query_size = 2048 : index
 
-config.def @qwen.model.kv_size = 512 : index
+config.def @loomify.model.kv_size = 512 : index
 
 config.def @qwen.model.query_gate_size = 4096 : index
 
@@ -33,11 +33,11 @@ config.def @qwen.model.rope_size = 64 : index
 
 config.def @qwen.model.rope_half = 32 : index
 
-config.def @qwen.model.rope_log_step = -0.50369048120000004 : f32
+config.def @loomify.model.rope_log_step = -0.50369048120000004 : f32
 
-config.def @qwen.model.rms_epsilon = 9.999999975e-07 : f32
+config.def @loomify.model.rms_epsilon = 9.999999975e-07 : f32
 
-config.def @qwen.model.attention_scale = 0.0625 : f32
+config.def @loomify.model.attention_scale = 0.0625 : f32
 
 config.def @qwen.model.head_divisor = 256.0 : f32
 
@@ -95,9 +95,9 @@ config.def @qwen.model.query_gate_capacity_bytes = 8388608 : index
 
 config.def @qwen.model.head_scratch_bytes = 1024 : index
 
-config.def @qwen38.attention.cache_capacity = 96 : %45: index where [range(%45, 1, 262144), range(%45, 1, 262144), range(%45, 1, 262144)]
+config.def @loomify.attention.cache_capacity = 96 : %45: index where [range(%45, 1, 262144), range(%45, 1, 262144), range(%45, 1, 262144)]
 
-config.def @qwen38.attention.pool_capacity = 128 : %46: index where [range(%46, 0, 4194304)]
+config.def @loomify.attention.pool_capacity = 128 : %46: index where [range(%46, 0, 4194304)]
 
 config.def @ggml.linear_q4k_q8_1_x4.output_capacity = 3584 : %47: index where [range(%47, 1, 262144)]
 

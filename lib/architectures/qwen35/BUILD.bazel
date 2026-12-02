@@ -17,6 +17,7 @@ exports_files([
 # filegroup; complete layers retain their internal FFNs and numerical policy.
 _NUMERICAL_SOURCES = [
     "//lib/kernels/decoder:rows.loom",
+    "//lib/serving:model_config.loom",
     "//lib/kernels/elementwise:decoder_residual.loom",
     "//lib/kernels/qwen:configured_provider_sources",
     "//lib/programs/qwen35:backbone_sources",

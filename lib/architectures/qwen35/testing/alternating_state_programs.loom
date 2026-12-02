@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: MIT
 // Generated GGUF route data selects actual stateful recurrence and attention
 // publication children. This is an ordinal/state witness, not an FFN/model oracle.
-config.decl @qwen.model.base_layers : index
+config.decl @loomify.model.layer_count : index
 
 config.decl @qwen.model.gdn_layer_bytes : index
 
-config.decl @qwen.model.gdn_state_bytes : index
+config.decl @loomify.serving.recurrent_bytes : index
 
 config.decl @qwen.model.kv_plane_token_bytes : index
 
-config.decl @qwen38.attention.pool_capacity : index
+config.decl @loomify.attention.pool_capacity : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 func.decl pure @loomify.config.layer_route(%slot: index) -> (index, index, index)
 
@@ -121,16 +121,16 @@ command.def @route_step(%position: index) launch(%epoch: buffer, %rows: buffer, 
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %three = index.constant 3 : index
-  %layers = config.get @qwen.model.base_layers : index
+  %layers = config.get @loomify.model.layer_count : index
   %gdn_stride = config.get @qwen.model.gdn_layer_bytes : index
-  %pool = config.get @qwen38.attention.pool_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
   %plane = config.get @qwen.model.kv_plane_token_bytes : index
   %two = index.constant 2 : index
   %plane_bytes = index.mul %pool, %plane : index
   %cache_stride = index.mul %plane_bytes, %two : index
   %gdn_bytes = index.cast %gdn_stride : index to offset
   %cache_bytes = index.cast %cache_stride : index to offset
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   kernel.launch @route_epoch_kernel(%position, %epoch, %rows) : (index, buffer, buffer)
   scf.for %slot = [%zero to %layers step %one] unroll {
     %kind, %original, %ordinal = func.call pure @loomify.config.layer_route(%slot) : (index) -> (index, index, index)
@@ -422,16 +422,16 @@ command.def @span_layout.step() launch(%epoch: buffer, %rows: buffer, %qkv: buff
   %one = index.constant 1 : index
   %eight = index.constant 8 : index
   %span_capacity = index.constant 4 : index
-  %layers = config.get @qwen.model.base_layers : index
+  %layers = config.get @loomify.model.layer_count : index
   %gdn_stride = config.get @qwen.model.gdn_layer_bytes : index
   %gdn_bytes = index.cast %gdn_stride : index to offset
-  %pool = config.get @qwen38.attention.pool_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
   %plane = config.get @qwen.model.kv_plane_token_bytes : index
   %two = index.constant 2 : index
   %plane_bytes = index.mul %pool, %plane : index
   %cache_stride = index.mul %plane_bytes, %two : index
   %cache_bytes = index.cast %cache_stride : index to offset
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   scf.for %slot = [%zero to %layers step %one] unroll {
     %kind, %original, %ordinal = func.call pure @loomify.config.layer_route(%slot) : (index) -> (index, index, index)
     %attention = index.cmp eq, %kind, %zero : index

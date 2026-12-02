@@ -92,3 +92,7 @@ config.decl @loomify.model.attention_layer_count : index
 config.decl @loomify.shortconv.taps : index
 
 config.decl @loomify.shortconv.history_base : offset
+
+config.decl @loomify.model.key_head_size : index
+
+config.decl @loomify.model.value_head_size : index

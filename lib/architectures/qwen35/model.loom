@@ -1,14 +1,14 @@
 // Bounds belong to this implemented complete numerical recipe, independently
 // of checkpoint identity. Projection and FFN operations own their own formats.
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
-config.decl @qwen.model.attention_heads : index
+config.decl @loomify.model.query_heads : index
 
-config.decl @qwen.model.kv_heads : index
+config.decl @loomify.model.kv_heads : index
 
-config.decl @qwen.model.vocabulary_size : index
+config.decl @loomify.model.vocabulary_size : index
 
 config.decl @qwen.model.gdn_head_size : index
 
@@ -18,7 +18,7 @@ config.decl @qwen.model.gdn_value_heads : index
 
 config.decl @qwen.model.gdn_convolution_taps : index
 
-config.decl @qwen.model.output_storage_type : index
+config.decl @loomify.model.output_tag : index
 
 template.decl @loomify.qwen.model_layout(%hidden: index, %head: index, %query_heads: index, %kv_heads: index, %vocabulary: index, %state_width: index, %key_heads: index, %value_heads: index, %taps: index)
 
@@ -60,11 +60,11 @@ template.def<@loomify.qwen.output_encoding> @loomify_qwen_output_q8(%tag: index)
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Complete text-model sequence. Configuration owns admitted GGUF facts only.
-config.decl @qwen.model.base_layers : index
+config.decl @loomify.model.layer_count : index
 
-config.decl @qwen.model.embedding_storage_type : index
+config.decl @loomify.model.embedding_tag : index
 
-config.decl @qwen.model.embedding_weight_bytes : index
+config.decl @loomify.model.embedding_weight_bytes : index
 
 config.decl @qwen.model.projection_capacity_bytes : index
 
@@ -85,21 +85,21 @@ command.decl @loomify.qwen.head(%tokens: index, %outputs: index) launch(%paramet
 command.def @loomify.qwen.model(%tokens: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %resident_arena: buffer, %input: buffer, %selected_ids: buffer) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %hidden = config.get @qwen.model.hidden_size : index
-  %head = config.get @qwen.model.head_size : index
-  %qh = config.get @qwen.model.attention_heads : index
-  %kh = config.get @qwen.model.kv_heads : index
-  %vocabulary = config.get @qwen.model.vocabulary_size : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %head = config.get @loomify.model.head_size : index
+  %qh = config.get @loomify.model.query_heads : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %vocabulary = config.get @loomify.model.vocabulary_size : index
   %state_width = config.get @qwen.model.gdn_head_size : index
   %key_heads = config.get @qwen.model.gdn_key_heads : index
   %value_heads = config.get @qwen.model.gdn_value_heads : index
   %taps = config.get @qwen.model.gdn_convolution_taps : index
   template.apply<@loomify.qwen.model_layout>(%hidden, %head, %qh, %kh, %vocabulary, %state_width, %key_heads, %value_heads, %taps) : (index, index, index, index, index, index, index, index, index)
-  %output_tag = config.get @qwen.model.output_storage_type : index
+  %output_tag = config.get @loomify.model.output_tag : index
   template.apply<@loomify.qwen.output_encoding>(%output_tag) : (index)
-  %embedding_bytes = config.get @qwen.model.embedding_weight_bytes : index
+  %embedding_bytes = config.get @loomify.model.embedding_weight_bytes : index
   %embedding = command.parameter %parameters, "token_embd.weight" : view<[%embedding_bytes]xi8>
-  %embedding_tag = config.get @qwen.model.embedding_storage_type : index
+  %embedding_tag = config.get @loomify.model.embedding_tag : index
   template.apply<@loomify.qwen.embedding_encoding>(%embedding_tag) : (index)
   %q4 = index.constant 12 : index
   %embedding_q4 = index.cmp eq, %embedding_tag, %q4 : index
@@ -122,7 +122,7 @@ command.def @loomify.qwen.model(%tokens: index) launch(%parameters: buffer, %res
   %projection_capacity = config.get @qwen.model.projection_capacity_bytes : index
   %attended_bytes = index.cast %projection_capacity : index to offset
   %attended = buffer.alloca<global> align(256) %attended_bytes : buffer
-  %layers = config.get @qwen.model.base_layers : index
+  %layers = config.get @loomify.model.layer_count : index
   scf.for %slot = [%zero to %layers step %one] unroll {
     %kind, %original, %ordinal = func.call pure @loomify.config.layer_route(%slot) : (index) -> (index, index, index)
     %attention = index.cmp eq, %kind, %zero : index

@@ -597,7 +597,10 @@ def live_qwen(matrix=False, q5_pair=False):
         ("hidden_q8_capacity_bytes", 512 * hidden // 128 * 144),
         ("hidden_q8_depth4_bytes", 4 * hidden // 128 * 144),
     ):
-        h.emit(f"config.def @qwen.model.{key} = {value} : index\n")
+        name = (
+            "loomify.model.hidden_size" if key == "hidden_size" else "qwen.model." + key
+        )
+        h.emit(f"config.def @{name} = {value} : index\n")
     h.emit(
         "command.decl @qwen38_ffn_gate_up_prefill(%T:index,%S:index,%layer:index,%depth:index,%spans:index) launch(%root:buffer,%input:buffer,%count:buffer,%output:buffer)\n"
     )

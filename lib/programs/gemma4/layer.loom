@@ -6,11 +6,11 @@ kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %coun
 
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
-config.decl @gemma4.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @gemma4.model.cache_capacity : index
+config.decl @loomify.attention.cache_capacity : index
 
-config.decl @gemma4.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @loomify.gemma4.validate_chunk(%C: index, %capacity: index) launch(%C0: index, %capacity0: index, %origin: offset, %count: buffer, %control: buffer, %checked_count: buffer, %checked_control: buffer)
 
@@ -25,9 +25,9 @@ config.decl @gemma4.model.layer_input_width : index
 command.decl @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer)
 
 command.def @loomify.gemma4.layer_with_inputs(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer) where [range(%C, 1, 512)] {
-  %E = config.get @gemma4.model.hidden_size : index
-  %capacity = config.get @gemma4.model.cache_capacity : index
-  %epsilon = config.get @gemma4.model.rms_epsilon : f32
+  %E = config.get @loomify.model.hidden_size : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %packet = index.constant 20 : offset
   %control_bytes = index.add %origin, %packet : offset

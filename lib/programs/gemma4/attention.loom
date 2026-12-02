@@ -10,11 +10,11 @@ template.decl @llm.attention.padded(%C: index, %H: index, %QH: index, %KH: index
 
 template.decl @llm.attention.padded_read(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
 
-config.decl @gemma4.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @gemma4.model.cache_capacity : index
+config.decl @loomify.attention.cache_capacity : index
 
-config.decl @gemma4.model.pool_capacity : index
+config.decl @loomify.attention.pool_capacity : index
 
 config.decl @gemma4.model.padded_kv_width : index
 
@@ -22,9 +22,9 @@ func.decl pure @loomify.config.layer_cache_geometry(%layer: index) -> (index, in
 
 config.decl @gemma4.model.map_count : index
 
-config.decl @gemma4.model.map_origin : offset
+config.decl @loomify.attention.map_origin : offset
 
-config.decl @gemma4.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 config.decl @gemma4.model.local_rope_step : f32
 
@@ -37,12 +37,12 @@ func.decl pure @loomify.config.layer_geometry(%layer: index) -> (index, index, i
 func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
 
 command.def @loomify.gemma4.attention(%layer: index, %C: index, %control_origin: offset) launch(%parameters: buffer, %normal: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer, %output: buffer) where [range(%C, 1, 512)] {
-  %E = config.get @gemma4.model.hidden_size : index
-  %capacity = config.get @gemma4.model.cache_capacity : index
+  %E = config.get @loomify.model.hidden_size : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %M = config.get @gemma4.model.padded_kv_width : index
   %maps = config.get @gemma4.model.map_count : index
-  %map_origin = config.get @gemma4.model.map_origin : offset
-  %epsilon = config.get @gemma4.model.rms_epsilon : f32
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %H, %QH, %KH, %Q, %KV, %window, %pairs, %fixed_ko, %fixed_vo = func.call pure @loomify.config.layer_geometry(%layer) : (index) -> (index, index, index, index, index, index, index, index, index)
   %cache_bytes, %ko, %vo, %pool = func.call pure @loomify.config.layer_cache_geometry(%layer) : (index) -> (index, index, index, index)
   %owner, %publish, %has_value = func.call pure @loomify.config.layer_cache_role(%layer) : (index) -> (index, index, index)

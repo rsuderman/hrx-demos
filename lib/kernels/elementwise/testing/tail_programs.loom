@@ -215,7 +215,7 @@ command.def public retain @qwen_tail_2560_3_rhs() launch(%lhs: buffer, %rhs: buf
   command.return
 }
 
-config.def @qwen.model.hidden_size = 2560 : index
+config.def @loomify.model.hidden_size = 2560 : index
 
 config.def @qwen.model.hidden_divisor = 2560.0 : f32
 

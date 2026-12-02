@@ -16,11 +16,11 @@ kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %coun
 
 kernel.decl @gemma4_geglu(%C: index, %F: index) launch(%C0: index, %F0: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
 
-config.decl @gemma4.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @gemma4.model.vocabulary_size : index
+config.decl @loomify.model.vocabulary_size : index
 
-config.decl @gemma4.model.layer_count : index
+config.decl @loomify.model.layer_count : index
 
 config.decl @gemma4.model.layer_input_width : index
 
@@ -38,7 +38,7 @@ config.decl @gemma4.model.layer_input_embedding_scale : f32
 
 config.decl @gemma4.model.layer_input_combine_scale : f32
 
-config.decl @gemma4.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 func.decl pure @loomify.config.layer_ple(%layer: index) -> (index, index, index, index)
 
@@ -49,16 +49,16 @@ kernel.decl @gemma4_ple_slice(%C: index, %L: index) launch(%C0: index, %L0: inde
 command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %count: buffer, %ids: buffer, %ple: buffer) {
   // PLE retains raw F32 activation arithmetic and logical-row publication.
   %arithmetic = index.constant 0 : index
-  %E = config.get @gemma4.model.hidden_size : index
-  %V = config.get @gemma4.model.vocabulary_size : index
-  %L = config.get @gemma4.model.layer_count : index
+  %E = config.get @loomify.model.hidden_size : index
+  %V = config.get @loomify.model.vocabulary_size : index
+  %L = config.get @loomify.model.layer_count : index
   %P = config.get @gemma4.model.layer_input_width : index
   %D = index.mul %L, %P : index
   %pt = config.get @gemma4.model.layer_input_projection_tag : index
   %pb = config.get @gemma4.model.layer_input_projection_bytes : index
   %et = config.get @gemma4.model.layer_input_embedding_tag : index
   %eb = config.get @gemma4.model.layer_input_embedding_bytes : index
-  %eps = config.get @gemma4.model.rms_epsilon : f32
+  %eps = config.get @loomify.model.rms_epsilon : f32
   %ps = config.get @gemma4.model.layer_input_model_scale : f32
   %es = config.get @gemma4.model.layer_input_embedding_scale : f32
   %cs = config.get @gemma4.model.layer_input_combine_scale : f32
@@ -84,10 +84,10 @@ command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%para
 command.def @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer) {
   // PLE retains raw F32 activation arithmetic and logical-row publication.
   %arithmetic = index.constant 0 : index
-  %E = config.get @gemma4.model.hidden_size : index
-  %L = config.get @gemma4.model.layer_count : index
+  %E = config.get @loomify.model.hidden_size : index
+  %L = config.get @loomify.model.layer_count : index
   %P = config.get @gemma4.model.layer_input_width : index
-  %eps = config.get @gemma4.model.rms_epsilon : f32
+  %eps = config.get @loomify.model.rms_epsilon : f32
   %gt, %pt, %gb, %pb = func.call pure @loomify.config.layer_ple(%layer) : (index) -> (index, index, index, index)
   %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
   %word = index.constant 4 : offset

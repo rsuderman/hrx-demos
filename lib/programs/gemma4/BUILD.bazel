@@ -10,7 +10,6 @@ _SOURCES = [
     "packet.loom",
     "ple.loom",
     "output.loom",
-    "publication.loom",
 ]
 
 exports_files(_SOURCES)

@@ -7,9 +7,7 @@ _SOURCES = [
     "attention.loom",
     "layer.loom",
     "ffn.loom",
-    "output.loom",
     "packet.loom",
-    "publication.loom",
 ]
 
 exports_files(_SOURCES)

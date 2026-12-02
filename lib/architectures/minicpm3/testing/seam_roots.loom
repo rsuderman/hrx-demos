@@ -5,25 +5,25 @@
 // become explicit test outputs. Independent host equations supply expectations.
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @minicpm3.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @minicpm3.model.layer_count : index
+config.decl @loomify.model.layer_count : index
 
-config.decl @minicpm3.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
-config.decl @minicpm3.model.rope_log_step : f32
+config.decl @loomify.model.rope_log_step : f32
 
-config.decl @minicpm3.model.attention_scale : f32
+config.decl @loomify.model.attention_scale : f32
 
 config.decl @minicpm3.model.residual_scale : f32
 
-config.decl @minicpm3.attention.cache_capacity : index
+config.decl @loomify.attention.cache_capacity : index
 
-config.decl @minicpm3.attention.pool_capacity : index
+config.decl @loomify.attention.pool_capacity : index
 
-config.decl @minicpm3.attention.cache_base : offset
+config.decl @loomify.attention.cache_base : offset
 
-config.decl @minicpm3.attention.map_origin : offset
+config.decl @loomify.attention.map_origin : offset
 
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
 
@@ -53,36 +53,36 @@ kernel.decl @minicpm3.prepare_key(%rows: index) launch(%capacity: index, %step: 
 
 func.decl pure @loomify.config.minicpm3_attention(%layer: index) -> (index, index, index, index, index, index, index, index, index, index)
 
-config.decl @runner.minicpm3.prefill_token_count : index
+config.decl @loomify.serving.token_capacity : index
 
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 command.def public @validated.minicpm3.seams0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %qa: buffer, %qn: buffer, %qb: buffer, %ka: buffer, %latent: buffer, %kn: buffer, %kb: buffer, %query: buffer, %key: buffer, %value: buffer, %attended: buffer, %compact: buffer, %projected: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.minicpm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %control_origin = index.constant 12 : offset
   %count_bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %count_bytes : buffer
   kernel.launch @llm.epoch.snapshot_count(%phase, %control_origin, %epoch, %count) : (index, offset, buffer, buffer)
-  %pre_hidden = config.get @minicpm3.model.hidden_size : index
-  %pre_epsilon = config.get @minicpm3.model.rms_epsilon : f32
+  %pre_hidden = config.get @loomify.model.hidden_size : index
+  %pre_epsilon = config.get @loomify.model.rms_epsilon : f32
   %pre_gamma = command.parameter %parameters, "blk.0.attn_norm.weight" : view<[%pre_hidden]xf32>
   %pre_word = index.constant 4 : offset
   %pre_elements = index.mul %rows, %pre_hidden : index
   %pre_bytes = index.scale %pre_elements, %pre_word : index, offset -> offset
   %normalized = buffer.alloca<global> align(256) %pre_bytes : buffer
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %pre_hidden](%rows, %pre_hidden, %pre_epsilon, %count, %residual, %pre_gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%pre_hidden]xf32>, buffer)
-  %hidden = config.get @minicpm3.model.hidden_size : index
-  %layers = config.get @minicpm3.model.layer_count : index
-  %epsilon = config.get @minicpm3.model.rms_epsilon : f32
-  %step = config.get @minicpm3.model.rope_log_step : f32
-  %scale = config.get @minicpm3.model.attention_scale : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %layers = config.get @loomify.model.layer_count : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %step = config.get @loomify.model.rope_log_step : f32
+  %scale = config.get @loomify.model.attention_scale : f32
   %res_scale = config.get @minicpm3.model.residual_scale : f32
-  %capacity = config.get @minicpm3.attention.cache_capacity : index
-  %pool = config.get @minicpm3.attention.pool_capacity : index
-  %cache_base = config.get @minicpm3.attention.cache_base : offset
-  %map_origin = config.get @minicpm3.attention.map_origin : offset
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
   %heads = index.constant 40 : index
   %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
   %word = index.constant 4 : offset

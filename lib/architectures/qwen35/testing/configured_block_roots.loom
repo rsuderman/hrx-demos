@@ -104,9 +104,9 @@ command.def public @validated.qwen.attention19_t3() launch(%parameters: buffer, 
 // Bounded actual-weight public FFN consumer. Numerical normalization, paired
 // gate/up, down and residual remain the maintained Qwen commands. Prefix copy
 // resets the mutable result for repeated complete-operation checks.
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
@@ -124,8 +124,8 @@ command.def public @validated.qwen.ffn0_t128() launch(%parameters: buffer, %inpu
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %word = index.constant 4 : offset
-  %hidden = config.get @qwen.model.hidden_size : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%zero) : (index) -> (index, index, index, index, index, index, index)
   %he = index.mul %bank_rows, %hidden : index
   %fe = index.mul %bank_rows, %ffn : index

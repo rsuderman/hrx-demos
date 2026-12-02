@@ -40,13 +40,13 @@ config.decl @qwen.model.hidden_capacity_bytes : index
 
 config.decl @qwen.model.hidden_q8_capacity_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.projection_capacity_bytes : index
 
 config.decl @qwen.model.qkv_capacity_bytes : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @qwen38_rmsnorm_f32_prefill(%token_count$33: index) launch(%token_count$34: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -70,7 +70,7 @@ command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_toke
   %zero = index.constant 0 : index
   %origin = index.constant 0 : offset
   %fixed_count = scalar.constant -1 : i32
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_gdn_value_heads = config.get @qwen.model.gdn_value_heads : index
   %shape_gdn_head_size = config.get @qwen.model.gdn_head_size : index
   %shape_gdn_conv_elements = config.get @qwen.model.gdn_conv_elements : index
@@ -82,11 +82,11 @@ command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_toke
   %shape_projection_capacity_bytes = config.get @qwen.model.projection_capacity_bytes : index
   %shape_gdn_gate_capacity_bytes = config.get @qwen.model.gdn_gate_capacity_bytes : index
   %token_capacity = index.constant 512 : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %qkv_size = config.get @qwen.model.gdn_qkv_size : index
   %gdn_size = config.get @qwen.model.gdn_width : index
   %gate_size = config.get @qwen.model.gdn_value_heads : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %attention_gate_weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<[%shape_gdn_gate_weight_bytes]xi8>
   %attention_norm_weight = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%shape_hidden_size]xf32>
   %qkv_weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<[%shape_gdn_qkv_weight_bytes]xi8>

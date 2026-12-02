@@ -61,9 +61,9 @@ config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index
 
 config.def @loomify.ffn.profile = 1 : index
 
-config.def @qwen.model.hidden_size = 2048 : index
+config.def @loomify.model.hidden_size = 2048 : index
 
-config.def @qwen.model.rms_epsilon = 9.9999999999999995e-07 : f32
+config.def @loomify.model.rms_epsilon = 9.9999999999999995e-07 : f32
 
 config.def @qwen.model.hidden_divisor = 2048.0 : f32
 

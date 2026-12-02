@@ -1,32 +1,32 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.minicpm3.prefill_token_count : index
+config.decl @loomify.serving.token_capacity : index
 
-config.decl @minicpm3.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @minicpm3.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
-config.decl @minicpm3.model.vocabulary_size : index
+config.decl @loomify.model.vocabulary_size : index
 
-config.decl @minicpm3.model.output_weight_bytes : index
+config.decl @loomify.model.output_weight_bytes : index
 
-config.decl @minicpm3.model.embedding_tag : index
+config.decl @loomify.model.embedding_tag : index
 
-config.decl @minicpm3.model.embedding_weight_bytes : index
+config.decl @loomify.model.embedding_weight_bytes : index
 
 kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
 
 template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocab: index, %tag: index, %bytes: index, %origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 
 command.def public @validated.minicpm3.embedding() launch(%parameters: buffer, %epoch: buffer, %ids: buffer, %raw: buffer, %output: buffer) {
-  %rows = config.get @runner.minicpm3.prefill_token_count : index
-  %hidden = config.get @minicpm3.model.hidden_size : index
-  %vocab = config.get @minicpm3.model.vocabulary_size : index
-  %tag = config.get @minicpm3.model.embedding_tag : index
-  %bytes = config.get @minicpm3.model.embedding_weight_bytes : index
-  %epsilon = config.get @minicpm3.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %vocab = config.get @loomify.model.vocabulary_size : index
+  %tag = config.get @loomify.model.embedding_tag : index
+  %bytes = config.get @loomify.model.embedding_weight_bytes : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %origin = index.constant 12 : offset
   %zero = index.constant 0 : offset
   %phase = index.constant 0 : index
@@ -50,11 +50,11 @@ template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %ca
 template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %count: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)
 
 command.def public @validated.minicpm3.head() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %normalized: buffer, %logits: buffer) {
-  %capacity = config.get @runner.minicpm3.prefill_token_count : index
-  %hidden = config.get @minicpm3.model.hidden_size : index
-  %vocab = config.get @minicpm3.model.vocabulary_size : index
+  %capacity = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %vocab = config.get @loomify.model.vocabulary_size : index
   %tag = index.constant 14 : index
-  %bytes = config.get @minicpm3.model.output_weight_bytes : index
+  %bytes = config.get @loomify.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
   %weight = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
   %zero = index.constant 0 : index

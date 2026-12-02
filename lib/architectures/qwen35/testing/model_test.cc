@@ -1086,11 +1086,11 @@ TEST_F(QwenModelTest, AlteredScalarDataReachesAllGdnConsumers) {
   // U1 does not widen model admission. Change the linked leaf data only, so a
   // stale literal in any complete-layer consumer is nevertheless observable.
   const auto start =
-      configuration.source.find("config.def @qwen.model.rms_epsilon = ");
+      configuration.source.find("config.def @loomify.model.rms_epsilon = ");
   ASSERT_NE(start, std::string::npos);
   configuration.source.replace(
       start, configuration.source.find('\n', start) - start,
-      "config.def @qwen.model.rms_epsilon = 0.00002 : f32");
+      "config.def @loomify.model.rms_epsilon = 0.00002 : f32");
   facts.rms_epsilon = 2e-5;
   for (const char *name :
        {"implementation_text.loom", "implementation.loombc"}) {
@@ -1339,8 +1339,8 @@ TEST_F(QwenModelTest, MissingLiveConfigurationAndProvidersFailStrictLink) {
   auto implementation =
       Load(root + "/lib/architectures/qwen35/implementation.loombc");
   ASSERT_TRUE(implementation);
-  auto line = configuration.source.find(
-      "config.def @runner.qwen38.prefill_token_count");
+  auto line =
+      configuration.source.find("config.def @loomify.serving.token_capacity");
   ASSERT_NE(line, std::string::npos);
   configuration.source.erase(line,
                              configuration.source.find('\n', line) - line + 1);

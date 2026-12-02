@@ -14,17 +14,17 @@
 // concrete wrappers resolve the model's cache-capacity configuration.
 
 // Model geometry is supplied by the selected architecture catalog.
-config.decl @qwen.model.kv_heads : index
+config.decl @loomify.model.kv_heads : index
 
-config.decl @qwen.model.attention_heads : index
+config.decl @loomify.model.query_heads : index
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
-config.decl @qwen.model.attention_scale : f32
+config.decl @loomify.model.attention_scale : f32
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @llm.platform.attention.h256.query_tile_rows : %rows: index where [range(%rows, 1, 512)]
 
@@ -32,7 +32,7 @@ config.decl @llm.platform.attention.h256.workgroup_size : %threads: index where 
 
 target.decl @llm.platform.attention.h256_prefill.wave64
 
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
 func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
 
@@ -44,12 +44,12 @@ template.decl @qwen38.attention.wmma(%logical_capacity: index, %query_tile: inde
 template.decl @llm.attention.prefill_wmma_h256(%shape_kv_size: index, %shape_attention_width: index, %query_heads: index, %key_heads: index, %c256: index, %attention_scale: f32, %logical_capacity: index, %query_tile: index, %query_head: index, %workitem: index, %subgroup: index, %lane: index, %control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %control_origin: offset, %token_begin: index, %key_cache_origin: offset, %value_cache_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index)
 
 template.def<@qwen38.attention.wmma> device @qwen38_attention_wmma(%logical_capacity: index, %query_tile: index, %query_head: index, %workitem: index, %subgroup: index, %lane: index, %control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %control_origin: offset, %token_begin: index, %key_cache_origin: offset, %value_cache_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index) {
-  %shape_kv_size = config.get @qwen.model.kv_size : index
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %query_heads = config.get @qwen.model.attention_heads : index
-  %key_heads = config.get @qwen.model.kv_heads : index
-  %c256 = config.get @qwen.model.head_size : index
-  %attention_scale = config.get @qwen.model.attention_scale : f32
+  %shape_kv_size = config.get @loomify.model.kv_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %key_heads = config.get @loomify.model.kv_heads : index
+  %c256 = config.get @loomify.model.head_size : index
+  %attention_scale = config.get @loomify.model.attention_scale : f32
   template.apply<@llm.attention.prefill_wmma_h256>(%shape_kv_size, %shape_attention_width, %query_heads, %key_heads, %c256, %attention_scale, %logical_capacity, %query_tile, %query_head, %workitem, %subgroup, %lane, %control, %query, %gate, %key_cache, %value_cache, %output, %control_origin, %token_begin, %key_cache_origin, %value_cache_origin, %map, %map_origin, %pool_capacity) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset, buffer, offset, index)
   template.return
 }
@@ -59,7 +59,7 @@ kernel.def target(@llm.platform.attention.h256_prefill.wave64) export("qwen38_at
   %c1 = index.constant 1 : index
   %c16 = config.get @llm.platform.attention.h256.query_tile_rows : index
   %c15 = index.sub %c16, %c1 : index
-  %c24 = config.get @qwen.model.attention_heads : index
+  %c24 = config.get @loomify.model.query_heads : index
   %threads = config.get @llm.platform.attention.h256.workgroup_size : index
   %padded_token_count = index.add %token_count, %c15 : index
   %query_tile_count = index.div %padded_token_count, %c16 : index
@@ -75,7 +75,7 @@ kernel.def target(@llm.platform.attention.h256_prefill.wave64) export("qwen38_at
   %origin = index.constant 0 : offset
   %token_begin = index.constant 0 : index
   %query_noalias, %gate_noalias, %key_noalias, %value_noalias, %output_noalias = buffer.assume.noalias %query, %gate, %key_cache, %value_cache, %output : buffer, buffer, buffer, buffer, buffer
-  %logical_capacity = config.get @qwen38.attention.cache_capacity : index
+  %logical_capacity = config.get @loomify.attention.cache_capacity : index
   template.apply<@qwen38.attention.wmma>(%logical_capacity, %query_tile, %query_head, %workitem, %subgroup, %lane, %control, %query_noalias, %gate_noalias, %key_noalias, %value_noalias, %output_noalias, %origin, %token_begin, %origin, %origin, %control, %origin, %token_begin) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset, buffer, offset, index)
   kernel.return
 }

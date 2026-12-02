@@ -17,7 +17,7 @@ spec.loader.exec_module(h)
 c = int(capacity)
 assert c in (1, 17, 512)
 out = h.Emit()
-out.add(f"config.def @qwen.model.hidden_size = {D} : index")
+out.add(f"config.def @loomify.model.hidden_size = {D} : index")
 out.add(
     "kernel.decl @loomify.qwen35moe.combine(%C:index) launch(%count:buffer,%logits:buffer,%shared:buffer,%routed:buffer)"
 )

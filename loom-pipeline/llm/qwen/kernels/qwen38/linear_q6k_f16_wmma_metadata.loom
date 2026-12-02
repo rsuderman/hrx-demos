@@ -1,13 +1,13 @@
 template.decl @ggml.q6k.f16_wmma.metadata.direct_c64t128_o5120.body(%token_count_data: buffer, %input_size0: index, %output_size0: index, %input: buffer, %weight: buffer, %output: buffer)
 
 // Model geometry is supplied by the selected architecture catalog.
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @qwen.model.ffn_qk_blocks : index
 
 config.decl @qwen.model.ffn_size : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 template.decl @qwen38.dense_q6k_f16_wmma.metadata.body(%weight_format: index, %weight_macro_block_byte_count: index, %input_is_f16: i1, %adds_residual: i1, %token_count: index, %input_size0: index, %output_size0: index, %channel_tile: index, %token_tile: index, %channel_tile_width: index, %token_tile_width: index, %channel_group_count: index, %workgroup_size: index, %subgroup_count: index, %workitem: index, %subgroup: index, %lane: index, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -1082,7 +1082,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_differential_case {
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_differential_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(129) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1112,7 +1112,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_differential_cas
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_128_baseline_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1129,7 +1129,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_128_base
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_128_candidate_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1145,7 +1145,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_128_cand
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_128_input_f16_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1160,7 +1160,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_128_inpu
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_512_baseline_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1177,7 +1177,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_512_base
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_512_candidate_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1193,7 +1193,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_512_cand
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_512_input_f16_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1206,8 +1206,8 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_prefill_512_inpu
 }
 
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_128_baseline_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(6144) : index
   %output_size = check.literal value(5120) : index
@@ -1222,8 +1222,8 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_128_ba
 }
 
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_128_candidate_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(6144) : index
   %output_size = check.literal value(5120) : index
@@ -1237,8 +1237,8 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_128_ca
 }
 
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_512_baseline_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(6144) : index
   %output_size = check.literal value(5120) : index
@@ -1253,8 +1253,8 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_512_ba
 }
 
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_512_candidate_case {
-  %shape_attention_width = config.get @qwen.model.attention_width : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_attention_width = config.get @loomify.model.query_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(6144) : index
   %output_size = check.literal value(5120) : index
@@ -1268,7 +1268,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_residual_attention_512_ca
 }
 
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_direct_differential_case {
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(256) : index
   %output_size = check.literal value(5120) : index
@@ -1286,7 +1286,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_direct_differential_case 
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_prefill_128_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1301,7 +1301,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_prefill_128_case {
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_prefill_512_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1316,7 +1316,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_prefill_512_case {
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_direct_prefill_128_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(128) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index
@@ -1331,7 +1331,7 @@ check.case public @qwen38_linear_q6k_f16_wmma_metadata_direct_prefill_128_case {
 check.case public @qwen38_linear_q6k_f16_wmma_metadata_direct_prefill_512_case {
   %shape_ffn_qk_blocks = config.get @qwen.model.ffn_qk_blocks : index
   %shape_ffn_size = config.get @qwen.model.ffn_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_count = check.literal value(512) : index
   %input_size = check.literal value(17408) : index
   %output_size = check.literal value(5120) : index

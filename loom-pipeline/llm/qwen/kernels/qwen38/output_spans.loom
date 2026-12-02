@@ -6,7 +6,7 @@
 // Model geometry is supplied by the selected architecture catalog.
 config.decl @qwen.model.hidden_row_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 template.decl @qwen38.rmsnorm_f32.row(%input_row_count: index, %input_row: index, %output_origin: offset, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -23,7 +23,7 @@ kernel.def target(@qwen38_output_spans_gfx11_wave32) export("qwen38_output_norma
   kernel.launch.config workgroups(%outputs, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer) {
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %ordinal_value = kernel.workgroup.id<x> : index
   %ordinal = index.assume %ordinal_value [range(%ordinal_value, 0, 63)] : index
   %zero_origin = index.constant 0 : offset
@@ -45,7 +45,7 @@ kernel.def target(@qwen38_output_spans_gfx11_wave32) export("qwen38_output_norma
   } else {
     %lane = kernel.workitem.id<x> : index
     %threads = index.constant 256 : index
-    %hidden = config.get @qwen.model.hidden_size : index
+    %hidden = config.get @loomify.model.hidden_size : index
     %zero = scalar.constant 0.0 : f32
     %row = buffer.view %output[%output_origin] : buffer -> view<[%shape_hidden_size]xf32>
     scf.for %element = [%lane to %hidden step %threads] {

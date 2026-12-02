@@ -17,7 +17,7 @@ config.decl @qwen.model.hidden_divisor : f32
 
 config.decl @qwen.model.hidden_row_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 func.decl @qwen38_span_active(%epoch: buffer, %span: index) -> (i1)
 
@@ -33,7 +33,7 @@ kernel.def export("qwen38_mtp_shift_spans") @qwen38_mtp_shift_spans(%span_capaci
   kernel.launch.config workgroups(%tiles, %spans, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%epoch: buffer, %normalized: buffer, %carry: buffer, %shifted: buffer) {
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %span = kernel.workgroup.id<y> : index
   %active = func.call @qwen38_span_active(%epoch, %span) : (buffer, index) -> (i1)
   scf.if %active {
@@ -95,7 +95,7 @@ kernel.def export("qwen38_mtp_save_carry") @qwen38_mtp_save_carry(%span_capacity
   kernel.launch.config workgroups(%tiles, %spans, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%epoch: buffer, %normalized: buffer, %carry: buffer) {
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %span = kernel.workgroup.id<y> : index
   %active = func.call @qwen38_span_active(%epoch, %span) : (buffer, index) -> (i1)
   scf.if %active {
@@ -141,7 +141,7 @@ kernel.def export("qwen38_mtp_gather_carry") @qwen38_mtp_gather_carry(%span_capa
   kernel.launch.config workgroups(%tiles, %spans, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%epoch: buffer, %carry: buffer, %hidden: buffer) {
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %span = kernel.workgroup.id<y> : index
   %active = func.call @qwen38_span_active(%epoch, %span) : (buffer, index) -> (i1)
   scf.if %active {
@@ -171,7 +171,7 @@ template.decl @qwen38.mtp_rmsnorm_concat_f32_prefill.body(%token_capacity0: inde
 
 template.def<@qwen38.mtp_rmsnorm_concat_f32_prefill.body> device @qwen38_mtp_rmsnorm_concat_f32_prefill_body(%token_capacity0: index, %column_offset: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer) {
   %shape_mtp_concat_size = config.get @qwen.model.mtp_concat_size : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %token_capacity = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
   %token0 = kernel.workgroup.id<y> : index
   %token = index.assume %token0 [lt(%token0, %token_capacity)] : index
@@ -179,7 +179,7 @@ template.def<@qwen38.mtp_rmsnorm_concat_f32_prefill.body> device @qwen38_mtp_rms
   %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
   %c0_offset = index.constant 0 : offset
   %workgroup_size = index.constant 256 : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %c0_f32 = scalar.constant 0.0 : f32
   %input_noalias, %weight_noalias, %output_noalias = buffer.assume.noalias %input, %weight, %output : buffer, buffer, buffer
   %input_view = buffer.view %input_noalias[%c0_offset] : buffer -> view<[%token_capacity]x[%shape_hidden_size]xf32>
@@ -225,7 +225,7 @@ kernel.def export("qwen38_mtp_rmsnorm_concat_hidden_f32_prefill") @qwen38_mtp_rm
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%c1, %token_count, %c1) workgroup_size(%workgroup_size, %c1, %c1) : index
 } launch(%token_capacity: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer) {
-  %column_offset = config.get @qwen.model.hidden_size : index
+  %column_offset = config.get @loomify.model.hidden_size : index
   template.apply<@qwen38.mtp_rmsnorm_concat_f32_prefill.body>(%token_capacity, %column_offset, %epsilon, %input, %weight, %output) : (index, index, f32, buffer, buffer, buffer)
   kernel.return
 }

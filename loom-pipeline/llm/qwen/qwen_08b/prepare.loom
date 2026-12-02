@@ -20,15 +20,15 @@ func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, 
 // Fixed geometry comes from the selected variant config, as in the command programs.
 config.decl @qwen.model.ffn_size : index
 
-config.decl @qwen.model.gdn_state_bytes : index
+config.decl @loomify.serving.recurrent_bytes : index
 
 config.decl @qwen.model.hidden_capacity_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.kv_plane_token_bytes : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
 config.decl @qwen.model.target_kv_planes : index
 
@@ -52,8 +52,8 @@ global.rodata.def @terminal = bytes("3c7c696d5f656e647c3e")
 // Empty path component.
 global.rodata.def @empty = bytes("")
 
-// runner.qwen38.prefill_token_count
-global.rodata.def @prefill_key = bytes("72756e6e65722e7177656e33382e70726566696c6c5f746f6b656e5f636f756e74")
+// loomify.serving.token_capacity
+global.rodata.def @prefill_key = bytes("6c6f6f6d6966792e73657276696e672e746f6b656e5f6361706163697479")
 
 // runner.qwen38.span_capacity
 global.rodata.def @span_key = bytes("72756e6e65722e7177656e33382e7370616e5f6361706163697479")
@@ -76,18 +76,18 @@ global.rodata.def @outputs_key = bytes("67676d6c2e6c696e6561725f71385f305f71385f
 // ggml.quantize_q8_1_x4.group_capacity
 global.rodata.def @groups_key = bytes("67676d6c2e7175616e74697a655f71385f315f78342e67726f75705f6361706163697479")
 
-// qwen38.attention.cache_capacity
-global.rodata.def @context_key = bytes("7177656e33382e617474656e74696f6e2e63616368655f6361706163697479")
+// loomify.attention.cache_capacity
+global.rodata.def @context_key = bytes("6c6f6f6d6966792e617474656e74696f6e2e63616368655f6361706163697479")
 
-// qwen38.attention.pool_capacity
-global.rodata.def @pool_key = bytes("7177656e33382e617474656e74696f6e2e706f6f6c5f6361706163697479")
+// loomify.attention.pool_capacity
+global.rodata.def @pool_key = bytes("6c6f6f6d6966792e617474656e74696f6e2e706f6f6c5f6361706163697479")
 
 func.def @declare_stage(%root: buffer, %tokens: i64, %spans: i64, %capacity: i64, %q8_capacity: i64, %context: i64, %pool: i64, %roots: i32, %weights: buffer) -> (i32) {
   %stage = func.call @stage(%root, %tokens) : (buffer, i64) -> (i32)
   %one64 = scalar.constant 1 : i64
   %narrow = scalar.cmpi eq, %q8_capacity, %one64 : i64
-  %kv_size = config.get @qwen.model.kv_size : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %kv_size = config.get @loomify.model.kv_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %small_outputs = index.cast %kv_size : index to i64
   %large_outputs = index.cast %hidden_size : index to i64
   %outputs = scf.select %narrow, %small_outputs, %large_outputs : i64
@@ -182,7 +182,7 @@ func.def @storage(%context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1
   %residual_bytes_index = config.get @qwen.model.hidden_capacity_bytes : index
   %residual_bytes = index.cast %residual_bytes_index : index to i64
   %control_bytes = scalar.constant 12 : i64
-  %gdn_bytes_index = config.get @qwen.model.gdn_state_bytes : index
+  %gdn_bytes_index = config.get @loomify.serving.recurrent_bytes : index
   %gdn_bytes = index.cast %gdn_bytes_index : index to i64
   %gdn_offset = scalar.constant 256 : i64
   %attention_offset = scalar.addi %gdn_offset, %gdn_bytes : i64

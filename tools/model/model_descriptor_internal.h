@@ -130,9 +130,8 @@ enum class DecoderCausality { kCausal, kNoncausal };
 void ReadDecoderDimensions(const Loader &, ModelDescriptor &,
                            bool allow_zero_kv = false,
                            bool allow_auxiliary_tail = false,
-                           DecoderCausality = DecoderCausality::kCausal);
-const char *Qwen35TensorSuffix(std::string_view role, bool is_layer);
-void LoadQwen35Backbone(const Loader &, ModelDescriptor &, bool routed);
+                           DecoderCausality = DecoderCausality::kCausal,
+                           bool allow_unequal_head_widths = false);
 void ReadDecoderGeometry(const Loader &, ModelDescriptor &,
                          bool allow_zero_kv = false,
                          bool allow_auxiliary_tail = false,
@@ -148,7 +147,7 @@ void BindRoutedExpertWeights(const Loader &, const ModelDescriptor &,
                              const RoutedExpertsDescriptor &,
                              LayerDescriptor &);
 void BindAttention(const Loader &, const ModelDescriptor &, LayerDescriptor &,
-                   uint64_t query_width);
+                   uint64_t query_width, bool alias_value = false);
 void BindHeadNorms(const Loader &, const ModelDescriptor &, LayerDescriptor &);
 void RejectHeadNorms(const Loader &, std::string_view architecture);
 const char *HeadNormTensorSuffix(std::string_view role);
@@ -165,5 +164,14 @@ void ReadArchitecture(const Loader &, ModelDescriptor &,
 
 void ReadVisionLanguageTextFacts(const Loader &, ModelDescriptor &,
                                  bool interleaved);
+const char *PaddedTensorSuffix(std::string_view, bool);
+const char *GatedDeltaTensorSuffix(std::string_view, bool);
+void ReadPaddedDecoderFacts(const Loader &, ModelDescriptor &);
+void BindPaddedDecoderGlobals(const Loader &, ModelDescriptor &);
+void BindPaddedDecoderLayer(const Loader &, const ModelDescriptor &,
+                            LayerDescriptor &);
+void ReadGatedDeltaFacts(const Loader &, ModelDescriptor &);
+void BindGatedDeltaLayer(const Loader &, const ModelDescriptor &,
+                         LayerDescriptor &);
 } // namespace hrx::model::internal
 #endif

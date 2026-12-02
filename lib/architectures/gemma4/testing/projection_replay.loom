@@ -4,7 +4,7 @@
 // No replacement expectations, arithmetic changes or alternative precision.
 target.decl @llm.platform.projection.scaled_f16.wave32
 
-config.decl @runner.gemma4.prefill_token_count : index
+config.decl @loomify.serving.token_capacity : index
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
@@ -41,7 +41,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @gemma4.replay.sta
 
 command.def public @validated.gemma4.projection_replay3() launch(%parameters: buffer, %input: buffer, %count: buffer, %gate: buffer, %up: buffer, %prepared: buffer, %scales: buffer, %wg: buffer, %wu: buffer) {
   %layer = index.constant 3 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %P = index.constant 64 : index
   %E = index.constant 2816 : index
   %N, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)

@@ -3,21 +3,21 @@
 // Architecture order lives here; generated configuration contains facts only.
 func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
 
-config.decl @runner.minicpm3.prefill_token_count : index
+config.decl @loomify.serving.token_capacity : index
 
-config.decl @minicpm3.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @minicpm3.model.vocabulary_size : index
+config.decl @loomify.model.vocabulary_size : index
 
-config.decl @minicpm3.model.layer_count : index
+config.decl @loomify.model.layer_count : index
 
-config.decl @minicpm3.model.embedding_weight_bytes : index
+config.decl @loomify.model.embedding_weight_bytes : index
 
-config.decl @minicpm3.model.embedding_tag : index
+config.decl @loomify.model.embedding_tag : index
 
-config.decl @minicpm3.model.output_weight_bytes : index
+config.decl @loomify.model.output_weight_bytes : index
 
-config.decl @minicpm3.attention.cache_capacity : index
+config.decl @loomify.attention.cache_capacity : index
 
 kernel.decl @loomify.minicpm3.validate_chunk(%rows$12: index, %capacity$13: index) launch(%rows$14: index, %capacity$15: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer)
 
@@ -40,28 +40,28 @@ command.def @loomify.minicpm3.execute(%rows: index) launch(%parameters: buffer, 
   %count_bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %count_bytes : buffer
   kernel.launch @llm.epoch.snapshot_count(%phase, %descriptor_origin, %epoch, %count) : (index, offset, buffer, buffer)
-  %capacity = config.get @minicpm3.attention.cache_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %packet_bytes = index.constant 20 : offset
   %epoch_bytes = index.add %descriptor_origin, %packet_bytes : offset
   %checked_count = buffer.alloca<global> align(256) %count_bytes : buffer
   %checked_epoch = buffer.alloca<global> align(256) %epoch_bytes : buffer
   kernel.launch @loomify.minicpm3.validate_chunk[%rows, %capacity](%rows, %capacity, %descriptor_origin, %count, %epoch, %checked_count, %checked_epoch) : [index, index](index, index, offset, buffer, buffer, buffer, buffer)
-  %embedding_bytes = config.get @minicpm3.model.embedding_weight_bytes : index
+  %embedding_bytes = config.get @loomify.model.embedding_weight_bytes : index
   %embedding = command.parameter %parameters, "token_embd.weight" : view<[%embedding_bytes]xi8>
-  %embedding_width = config.get @minicpm3.model.hidden_size : index
-  %embedding_vocab = config.get @minicpm3.model.vocabulary_size : index
-  %embedding_tag = config.get @minicpm3.model.embedding_tag : index
+  %embedding_width = config.get @loomify.model.hidden_size : index
+  %embedding_vocab = config.get @loomify.model.vocabulary_size : index
+  %embedding_tag = config.get @loomify.model.embedding_tag : index
   %embedding_output = buffer.view %residual[%zero_offset] : buffer -> view<[%rows]x[%embedding_width]xf32>
   template.apply<@llm.embedding.ordinary_f32>(%rows, %embedding_width, %embedding_vocab, %embedding_tag, %embedding_bytes, %descriptor_origin, %checked_epoch, %checked_count, %input_ids, %embedding, %embedding_output) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%embedding_bytes]xi8>, view<[%rows]x[%embedding_width]xf32>)
   %embedding_scale = scalar.constant 12.0 : f32
   kernel.launch @minicpm3.scale[%rows](%embedding_width, %rows, %embedding_scale, %checked_count, %residual, %residual) : [index](index, index, f32, buffer, buffer, buffer)
-  %layers = config.get @minicpm3.model.layer_count : index
+  %layers = config.get @loomify.model.layer_count : index
   scf.for %layer = [%zero to %layers step %one] unroll {
     command.launch @loomify.minicpm3.layer[%layer, %phase, %rows, %descriptor_origin](%parameters, %residual, %checked_epoch, %map, %cache, %checked_count) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
   }
-  %hidden = config.get @minicpm3.model.hidden_size : index
-  %vocab = config.get @minicpm3.model.vocabulary_size : index
-  %output_bytes = config.get @minicpm3.model.output_weight_bytes : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %vocab = config.get @loomify.model.vocabulary_size : index
+  %output_bytes = config.get @loomify.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
   %weight = command.parameter %parameters, "token_embd.weight" : view<[%output_bytes]xi8>
   %head_tag = index.constant 14 : index
@@ -71,7 +71,7 @@ command.def @loomify.minicpm3.execute(%rows: index) launch(%parameters: buffer, 
 }
 
 command.def @loomify.minicpm3.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer) {
-  %rows = config.get @runner.minicpm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   command.launch @loomify.minicpm3.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

@@ -51,11 +51,11 @@ config.decl @qwen.model.hidden_q8_row_bytes : index
 
 config.decl @qwen.model.hidden_row_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.projection_weight_bytes : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @ggml_quantize_q8_1_x4_f32(%token_count$25: index, %input_size$26: index) launch(%token_count$27: index, %input_size$28: index, %input: buffer, %output: buffer)
 
@@ -105,14 +105,14 @@ command.def public @qwen38_gdn_layer_decode(%layer: index, %gdn_ordinal: index) 
   %shape_gdn_value_heads = config.get @qwen.model.gdn_value_heads : index
   %shape_hidden_q8_row_bytes = config.get @qwen.model.hidden_q8_row_bytes : index
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_projection_weight_bytes = config.get @qwen.model.projection_weight_bytes : index
   %token_count = index.constant 1 : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %qkv_size = config.get @qwen.model.gdn_qkv_size : index
   %gdn_size = config.get @qwen.model.gdn_width : index
   %gate_size = config.get @qwen.model.gdn_value_heads : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
 
   // Native GGUF parameter views. The byte-shaped quantized views preserve the
   // exact physical payload without repacking.

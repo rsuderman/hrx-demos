@@ -8,7 +8,7 @@
 // Model geometry is supplied by the selected architecture catalog.
 config.decl @qwen.model.projection_row_bytes : index
 
-config.decl @qwen.model.group_count : index
+config.decl @loomify.model.attention_layer_count : index
 
 config.decl @qwen.model.hidden_row_bytes : index
 
@@ -28,7 +28,7 @@ command.decl @qwen38_embedding_decode() launch(%parameters: buffer, %token_ids: 
 command.def public @qwen38_text_decode_body() launch(%parameters: buffer, %residual: buffer, %control: buffer, %gdn_state: buffer, %attention_cache: buffer) {
   %shape_projection_row_bytes = config.get @qwen.model.projection_row_bytes : index
   %group_begin = index.constant 0 : index
-  %group_end = config.get @qwen.model.group_count : index
+  %group_end = config.get @loomify.model.attention_layer_count : index
   %group_step = index.constant 1 : index
   %layers_per_group = index.constant 4 : index
   %gdn_layers_per_group = index.constant 3 : index

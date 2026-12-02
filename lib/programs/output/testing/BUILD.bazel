@@ -68,3 +68,33 @@ loom_provider_checks(
     "qwen2_q6",
     "mellum_q8",
 ]]
+
+[genrule(
+    name = "publication_" + profile + "_fixtures",
+    testonly = True,
+    srcs = ["publication_fixtures.py"],
+    outs = [
+        "publication_" + profile + "_provider.loom",
+        "publication_" + profile + "_checks.loom",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location publication_fixtures.py) " + profile + " $(location publication_" + profile + "_provider.loom) $(location publication_" + profile + "_checks.loom) && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location publication_" + profile + "_checks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for profile in [
+    "one",
+    "two",
+]]
+
+[loom_provider_checks(
+    name = "publication_" + profile,
+    checks = [":publication_" + profile + "_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "publication_" + profile + "_selected",
+    provider_srcs = [
+        ":publication_" + profile + "_provider.loom",
+        "//lib/programs/output:guarded_publication_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+) for profile in [
+    "one",
+    "two",
+]]

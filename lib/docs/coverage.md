@@ -583,8 +583,9 @@ configured RMS epsilon as the other normalization stages. Count guards zero
 inactive rows; the [SOURCE/bytecode adapter fixtures](../architectures/gemma4/testing/BUILD.bazel)
 cover those guards, strides, output canaries and alternate epsilon values.
 
-The [GGUF reader](../../tools/model/architectures/gemma4.cc) owns logical metadata;
-the [source-facts adapter](../loomify/architectures/gemma4.cc) reads rotary payload
+The [shared spec/reader](../../tools/model/architecture_spec.cc) owns common logical facts;
+[padded/PLE hooks](../../tools/model/semantic_hooks.cc) retain mixed geometry and tensor roles.
+The [source-facts adapter](../loomify/architectures/semantic_hooks.cc) reads rotary payload
 facts from the borrowed input file without taking ownership. This payload path
 currently requires a single-member GGUF. Existing families retain their split
 input support. The [configuration tests](../loomify/testing/gemma4_configuration_test.cc)
@@ -911,11 +912,13 @@ ordinary SOURCE/bytecode Serve remain unqualified. No shorter prompt, substitute
 tokenizer, media, DFlash, performance or alternate-backend claim follows from
 this numerical checkpoint.
 
-MiniCPM3 uses its [low-rank reader](../../tools/model/architectures/minicpm3.cc),
-[mapper](../loomify/architectures/minicpm3.cc) and authored
+MiniCPM3 uses its [declarative spec/shared reader](../../tools/model/architecture_spec.cc),
+[shared numerical emitter](../loomify/architectures/ordinary_decoder.cc) and authored
 [family sequence](../architectures/minicpm3/model.loom). Its bounded profile is
 E2560/F6400/L62,40 query/KV heads, Q rank768 and KV rank256, vocabulary73448
-and tied Q6_K embedding/head. Q_a RMS768 precedes Q_b; KV_a288 splits into
+and tied Q6_K embedding/head. Selected shared FFN operations also admit widths
+256..32768 in multiples of256 with Q4_K gate/up and Q4_K/Q6_K down; these
+size/encoding variations need no family reader/emitter edits. Q_a RMS768 precedes Q_b; KV_a288 splits into
 latent256 and shared positional32 before latent RMS256/KV_b. Each logical key
 has64 unrotated channels and a final32-channel factored NEOX suffix, while values
 have64 channels. Original short/long factor records remain intact; admitted
@@ -950,10 +953,11 @@ sequence; independent host equations supply the device comparisons.
 Qualification is bounded numerical composition/state. The selected GGUF has
 sole declared EOS `<|im_end|>` and no `<|endoftext|>`; existing one-stop
 publication resolves its actual vocabulary identity without an invented second
-stop. Exact external tokenizer provenance remains unresolved, so original
-full-ID controls and ordinary SOURCE/bytecode Serve remain unqualified. No
-substituted tokenizer, shortened prompt, compressed-cache, full fidelity,
-performance or alternate-backend claim follows from this checkpoint.
+stop. Separate checkpoint qualification subsequently established the exact
+tokenizer, original-template/full-ID controls and bounded SOURCE/bytecode Serve;
+those results retain their recorded source/runtime/asset limits. This common
+configuration migration adds no broader full-model fidelity, compressed-cache,
+performance or alternate-backend qualification.
 
 ## Qualification boundaries
 

@@ -1,4 +1,4 @@
-config.decl @gemma4.model.layer_count : index
+config.decl @loomify.model.layer_count : index
 
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
@@ -8,11 +8,11 @@ kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %coun
 
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
-config.decl @gemma4.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
-config.decl @gemma4.model.cache_capacity : index
+config.decl @loomify.attention.cache_capacity : index
 
-config.decl @gemma4.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @loomify.gemma4.validate_chunk(%C: index, %capacity: index) launch(%C0: index, %capacity0: index, %origin: offset, %count: buffer, %control: buffer, %checked_count: buffer, %checked_control: buffer)
 
@@ -22,7 +22,7 @@ command.decl @loomify.gemma4.attention(%layer: index, %C: index, %origin: offset
 
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.gemma4.prefill_token_count : index
+config.decl @loomify.serving.token_capacity : index
 
 command.decl @loomify.gemma4.layer(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
 
@@ -32,7 +32,7 @@ kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %e
 
 command.def public @validated.gemma4.layer0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -44,7 +44,7 @@ command.def public @validated.gemma4.layer0() launch(%parameters: buffer, %resid
 
 command.def public @validated.gemma4.ffn0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -56,7 +56,7 @@ command.def public @validated.gemma4.ffn0() launch(%parameters: buffer, %residua
 
 command.def public @validated.gemma4.layer3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 3 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -68,7 +68,7 @@ command.def public @validated.gemma4.layer3() launch(%parameters: buffer, %resid
 
 command.def public @validated.gemma4.ffn3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 3 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -80,7 +80,7 @@ command.def public @validated.gemma4.ffn3() launch(%parameters: buffer, %residua
 
 command.def public @validated.gemma4.layer5() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 5 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -92,7 +92,7 @@ command.def public @validated.gemma4.layer5() launch(%parameters: buffer, %resid
 
 command.def public @validated.gemma4.ffn5() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 5 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -104,7 +104,7 @@ command.def public @validated.gemma4.ffn5() launch(%parameters: buffer, %residua
 
 command.def public @validated.gemma4.layer7() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 7 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -116,7 +116,7 @@ command.def public @validated.gemma4.layer7() launch(%parameters: buffer, %resid
 
 command.def public @validated.gemma4.ffn7() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 7 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -128,7 +128,7 @@ command.def public @validated.gemma4.ffn7() launch(%parameters: buffer, %residua
 
 command.def public @validated.gemma4.layer29() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 29 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -140,7 +140,7 @@ command.def public @validated.gemma4.layer29() launch(%parameters: buffer, %resi
 
 command.def public @validated.gemma4.ffn29() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 29 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -151,9 +151,9 @@ command.def public @validated.gemma4.ffn29() launch(%parameters: buffer, %residu
 }
 
 command.def @gemma4.fixture.attention(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%C, 1, 512)] {
-  %E = config.get @gemma4.model.hidden_size : index
-  %capacity = config.get @gemma4.model.cache_capacity : index
-  %epsilon = config.get @gemma4.model.rms_epsilon : f32
+  %E = config.get @loomify.model.hidden_size : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %packet = index.constant 20 : offset
   %control_bytes = index.add %origin, %packet : offset
@@ -180,7 +180,7 @@ command.def @gemma4.fixture.attention(%layer: index, %C: index, %origin: offset)
 
 command.def public @validated.gemma4.attention0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -192,7 +192,7 @@ command.def public @validated.gemma4.attention0() launch(%parameters: buffer, %r
 
 command.def public @validated.gemma4.attention3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 3 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -204,7 +204,7 @@ command.def public @validated.gemma4.attention3() launch(%parameters: buffer, %r
 
 command.def public @validated.gemma4.attention5() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 5 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -216,7 +216,7 @@ command.def public @validated.gemma4.attention5() launch(%parameters: buffer, %r
 
 command.def public @validated.gemma4.attention7() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 7 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -228,7 +228,7 @@ command.def public @validated.gemma4.attention7() launch(%parameters: buffer, %r
 
 command.def public @validated.gemma4.attention29() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 29 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -240,7 +240,7 @@ command.def public @validated.gemma4.attention29() launch(%parameters: buffer, %
 
 command.def public @validated.gemma4.layer6() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 6 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -252,7 +252,7 @@ command.def public @validated.gemma4.layer6() launch(%parameters: buffer, %resid
 
 command.def public @validated.gemma4.ffn6() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 6 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -264,7 +264,7 @@ command.def public @validated.gemma4.ffn6() launch(%parameters: buffer, %residua
 
 command.def public @validated.gemma4.attention6() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 6 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -276,7 +276,7 @@ command.def public @validated.gemma4.attention6() launch(%parameters: buffer, %r
 
 command.def public @validated.gemma4.layer8() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 8 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -288,7 +288,7 @@ command.def public @validated.gemma4.layer8() launch(%parameters: buffer, %resid
 
 command.def public @validated.gemma4.ffn8() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 8 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -300,7 +300,7 @@ command.def public @validated.gemma4.ffn8() launch(%parameters: buffer, %residua
 
 command.def public @validated.gemma4.attention8() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 8 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -317,7 +317,7 @@ command.decl @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%par
 command.decl @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer)
 
 command.def public @validated.gemma4.ple_prepare() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ids: buffer, %ple: buffer) {
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %cb = index.constant 12 : offset
@@ -328,8 +328,8 @@ command.def public @validated.gemma4.ple_prepare() launch(%parameters: buffer, %
 }
 
 command.def public @validated.gemma4.ple_inject0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ple: buffer) {
-  %C = config.get @runner.gemma4.prefill_token_count : index
-  %E = config.get @gemma4.model.hidden_size : index
+  %C = config.get @loomify.serving.token_capacity : index
+  %E = config.get @loomify.model.hidden_size : index
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
@@ -343,8 +343,8 @@ command.def public @validated.gemma4.ple_inject0() launch(%parameters: buffer, %
 }
 
 command.def public @validated.gemma4.ple_inject41() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ple: buffer) {
-  %C = config.get @runner.gemma4.prefill_token_count : index
-  %E = config.get @gemma4.model.hidden_size : index
+  %C = config.get @loomify.serving.token_capacity : index
+  %E = config.get @loomify.model.hidden_size : index
   %layer = index.constant 41 : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
@@ -358,7 +358,7 @@ command.def public @validated.gemma4.ple_inject41() launch(%parameters: buffer, 
 }
 
 command.def public @validated.gemma4.consumer24() launch(%parameters: buffer, %normal: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer) {
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %layer = index.constant 24 : index
   %origin = index.constant 12 : offset
   command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %count, %epoch, %map, %cache, %output) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
@@ -366,7 +366,7 @@ command.def public @validated.gemma4.consumer24() launch(%parameters: buffer, %n
 }
 
 command.def public @validated.gemma4.consumer29() launch(%parameters: buffer, %normal: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer) {
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %layer = index.constant 29 : index
   %origin = index.constant 12 : offset
   command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %count, %epoch, %map, %cache, %output) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
@@ -374,9 +374,9 @@ command.def public @validated.gemma4.consumer29() launch(%parameters: buffer, %n
 }
 
 command.def public @validated.gemma4.ple_last() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %ple: buffer) {
-  %C = config.get @runner.gemma4.prefill_token_count : index
-  %E = config.get @gemma4.model.hidden_size : index
-  %L = config.get @gemma4.model.layer_count : index
+  %C = config.get @loomify.serving.token_capacity : index
+  %E = config.get @loomify.model.hidden_size : index
+  %L = config.get @loomify.model.layer_count : index
   %one = index.constant 1 : index
   %layer = index.sub %L, %one : index
   %phase = index.constant 0 : index
@@ -394,7 +394,7 @@ command.decl @loomify.gemma4.layer_with_inputs(%layer: index, %C: index, %origin
 
 command.def public @validated.gemma4.layer_inputs0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %ple: buffer) {
   %layer = index.constant 0 : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset
@@ -405,10 +405,10 @@ command.def public @validated.gemma4.layer_inputs0() launch(%parameters: buffer,
 }
 
 command.def public @validated.gemma4.layer_inputs_last() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %ple: buffer) {
-  %L = config.get @gemma4.model.layer_count : index
+  %L = config.get @loomify.model.layer_count : index
   %one = index.constant 1 : index
   %layer = index.sub %L, %one : index
-  %C = config.get @runner.gemma4.prefill_token_count : index
+  %C = config.get @loomify.serving.token_capacity : index
   %phase = index.constant 0 : index
   %origin = index.constant 12 : offset
   %countbytes = index.constant 12 : offset

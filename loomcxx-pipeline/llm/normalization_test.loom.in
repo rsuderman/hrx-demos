@@ -4,8 +4,8 @@
 config.decl @pilot.rows : index
 config.decl @pilot.selection : index
 config.decl @qwen.model.hidden_divisor : f32
-config.decl @qwen.model.hidden_size : index
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.hidden_size : index
+config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @qwen38_rmsnorm_f32_decode() launch(%epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 kernel.decl @qwen38_rmsnorm_f32_prefill(%tokens: index) launch(%tokens: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
@@ -13,8 +13,8 @@ kernel.decl @qwen38_rmsnorm_f16_prefill(%tokens: index) launch(%tokens: index, %
 command.program.decl @llama32_output_norm(%rows: index) launch(%parameters: buffer, %input: buffer, %output: buffer)
 
 func.def @pilot.oracle(%rows: index, %half: i1, %divisor: f32, %replace: i1, %selected_value: f32, %weight: buffer, %input: buffer, %output: buffer) {
-  %width = config.get @qwen.model.hidden_size : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %width = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %base = index.constant 0 : offset
@@ -54,7 +54,7 @@ func.def @pilot.oracle(%rows: index, %half: i1, %divisor: f32, %replace: i1, %se
 
 command.program.def public @pilot.decode() launch(%weight: buffer, %input: buffer, %output: buffer) {
   %rows = index.constant 1 : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   kernel.launch @qwen38_rmsnorm_f32_decode(%epsilon, %input, %weight, %output) : (f32, buffer, buffer, buffer)
   command.return
 }
@@ -97,7 +97,7 @@ check.scenario @pilot.decode_values {
 
 command.program.def public @pilot.f32() launch(%weight: buffer, %input: buffer, %output: buffer) {
   %rows = config.get @pilot.rows : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   kernel.launch @qwen38_rmsnorm_f32_prefill[%rows](%rows, %epsilon, %input, %weight, %output) : [index](index, f32, buffer, buffer, buffer)
   command.return
 }
@@ -136,7 +136,7 @@ check.scenario @pilot.f32_values {
 
 command.program.def public @pilot.f16() launch(%weight: buffer, %input: buffer, %output: buffer) {
   %rows = config.get @pilot.rows : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   kernel.launch @qwen38_rmsnorm_f16_prefill[%rows](%rows, %epsilon, %input, %weight, %output) : [index](index, f32, buffer, buffer, buffer)
   command.return
 }
@@ -175,7 +175,7 @@ check.scenario @pilot.f16_values {
 
 command.program.def public @pilot.existing() launch(%weight: buffer, %input: buffer, %output: buffer) {
   %rows = config.get @pilot.rows : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   command.program.launch @llama32_output_norm[%rows](%weight, %input, %output) : [index](buffer, buffer, buffer)
   command.return
 }
@@ -183,7 +183,7 @@ command.program.def public @pilot.existing() launch(%weight: buffer, %input: buf
 func.def @pilot.expected_existing(%weight: buffer, %input: buffer, %output: buffer) {
   %rows = config.get @pilot.rows : index
   %half = scalar.constant false : i1
-  %width = config.get @qwen.model.hidden_size : index
+  %width = config.get @loomify.model.hidden_size : index
   %width32 = index.cast %width : index to i32
   %divisor = scalar.uitofp %width32 : i32 to f32
   %mode = config.get @pilot.selection : index

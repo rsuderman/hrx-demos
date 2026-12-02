@@ -31,7 +31,7 @@ config.decl @qwen.model.ffn_size : index
 
 config.decl @qwen.model.hidden_row_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.ffn_capacity_bytes : index
 
@@ -82,7 +82,7 @@ command.def public @qwen38_ffn_gate_up_decode(%layer: index) launch(%parameters:
     scf.yield %ffn_gate_prepared_bytes : index
   }
   %shape_ffn_row_bytes = config.get @qwen.model.ffn_row_bytes : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %ffn_size = config.get @qwen.model.ffn_size : index
   %ffn_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%shape_ffn_gate_weight_bytes]xi8>
   %ffn_up_weight = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%shape_ffn_gate_weight_bytes]xi8>
@@ -119,7 +119,7 @@ command.def public @qwen38_ffn_down_decode(%layer: index) launch(%parameters: bu
   }
   %shape_ffn_row_bytes = config.get @qwen.model.ffn_row_bytes : index
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %ffn_size = config.get @qwen.model.ffn_size : index
   %ffn_down_weight = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%shape_ffn_down_weight_bytes]xi8>
   %ffn_down_is_q4 = scalar.constant false : i1
@@ -162,7 +162,7 @@ command.def public @qwen38_ffn_gate_up_prefill(%token_count: index, %schedule_to
   }
   %shape_hidden_q8_capacity_bytes = config.get @qwen.model.hidden_q8_capacity_bytes : index
   %shape_hidden_q8_depth4_bytes = config.get @qwen.model.hidden_q8_depth4_bytes : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %ffn_size = config.get @qwen.model.ffn_size : index
   %c0 = index.constant 0 : index
   %c4 = index.constant 4 : index
@@ -207,7 +207,7 @@ command.def public @qwen38_ffn_down_prefill(%token_count: index, %schedule_token
     scf.yield %ffn_down_prepared_bytes : index
   }
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %ffn_size = config.get @qwen.model.ffn_size : index
   %c0 = index.constant 0 : index
   %c4 = index.constant 4 : index

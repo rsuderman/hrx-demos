@@ -46,6 +46,8 @@ bool EmitSlotConfiguration(PublicationLayout layout, std::string_view prefix,
 } // namespace
 PublicationLayout SpecPublicationLayout(std::string_view family) {
   const auto *spec = model::FindArchitectureSpec(family);
+  if (spec && spec->publication == model::SourcePublication::kHostManaged)
+    return PublicationLayout::kHostManaged;
   if (spec && spec->publication == model::SourcePublication::kEosAndTurn)
     return PublicationLayout::kEosAndTurn;
   if (spec && spec->publication == model::SourcePublication::kThreeStops)
@@ -104,6 +106,21 @@ bool DeriveSourcePublication(FILE *file, PublicationLayout layout,
       (!has_canonical_pool &&
        !EmitSlotConfiguration(layout, config_prefix, &facts, error)))
     return false;
+  const auto *spec = model::FindArchitectureSpec(config_prefix);
+  if (spec && spec->raw_publication) {
+    if (facts.raw_stops.empty() || facts.raw_stops.size() > 2)
+      return Fail(error,
+                  "guarded source publication requires one or two raw stops");
+    facts.configuration_source =
+        "config.def @loomify.publication.raw_count = " +
+        std::to_string(facts.raw_stops.size()) + " : index\n" +
+        "config.def @loomify.publication.raw_first = " +
+        std::to_string(facts.raw_stops[0].id) + " : i32\n" +
+        "config.def @loomify.publication.raw_second = " +
+        std::to_string(facts.raw_stops.size() == 2 ? facts.raw_stops[1].id
+                                                   : 0) +
+        " : i32\n";
+  }
   facts.effective_source = EmitTokenConventionSource(
       facts.effective_stops, facts.canonical_terminal->id);
   *out = std::move(facts);

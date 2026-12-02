@@ -29,21 +29,21 @@ config.decl @qwen.model.projection_row_bytes : index
 
 config.decl @qwen.model.attention_partial_split_bytes : index
 
-config.decl @qwen.model.attention_width : index
+config.decl @loomify.model.query_size : index
 
 config.decl @qwen.model.ffn_row_bytes : index
 
-config.decl @qwen.model.head_size : index
+config.decl @loomify.model.head_size : index
 
 config.decl @qwen.model.hidden_q8_row_bytes : index
 
 config.decl @qwen.model.hidden_row_bytes : index
 
-config.decl @qwen.model.hidden_size : index
+config.decl @loomify.model.hidden_size : index
 
 config.decl @qwen.model.key_weight_bytes : index
 
-config.decl @qwen.model.kv_size : index
+config.decl @loomify.model.kv_size : index
 
 config.decl @qwen.model.projection_q8_row_bytes : index
 
@@ -55,11 +55,11 @@ config.decl @qwen.model.query_gate_size : index
 
 config.decl @qwen.model.query_weight_bytes : index
 
-config.decl @qwen.model.rms_epsilon : f32
+config.decl @loomify.model.rms_epsilon : f32
 
 config.decl @qwen.model.value_weight_bytes : index
 
-config.decl @qwen38.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
+config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
 config.decl @qwen38.attention.decode_split_count : %value: index where [range(%value, 1, 64)]
 
@@ -112,10 +112,10 @@ command.def public @qwen38_attention_layer_decode(%layer: index, %attention_ordi
   %shape_projection_row_bytes = config.get @qwen.model.projection_row_bytes : index
   %shape_attention_partial_split_bytes = config.get @qwen.model.attention_partial_split_bytes : index
   %shape_ffn_row_bytes = config.get @qwen.model.ffn_row_bytes : index
-  %shape_head_size = config.get @qwen.model.head_size : index
+  %shape_head_size = config.get @loomify.model.head_size : index
   %shape_hidden_q8_row_bytes = config.get @qwen.model.hidden_q8_row_bytes : index
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
-  %shape_hidden_size = config.get @qwen.model.hidden_size : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_key_weight_bytes = scf.if %use_generic_quantized_projections -> (index) {
     %key_q5_bytes = config.get @qwen.model.key_q5_weight_bytes : index
     %key_q6_bytes = config.get @qwen.model.key_q6_weight_bytes : index
@@ -141,11 +141,11 @@ command.def public @qwen38_attention_layer_decode(%layer: index, %attention_ordi
   %token_count = index.constant 1 : index
   %token_ordinal = index.constant 0 : index
   %control_position_index = index.constant 0 : index
-  %hidden_size = config.get @qwen.model.hidden_size : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
   %query_gate_size = config.get @qwen.model.query_gate_size : index
-  %key_value_size = config.get @qwen.model.kv_size : index
-  %attention_size = config.get @qwen.model.attention_width : index
-  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %key_value_size = config.get @loomify.model.kv_size : index
+  %attention_size = config.get @loomify.model.query_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
 
   // Parameter views name final residency. The 27B FFN gate/up use eight-channel
   // Q5 block order; canonical catalogs retain every weight in encoded file order.
@@ -161,7 +161,7 @@ command.def public @qwen38_attention_layer_decode(%layer: index, %attention_ordi
   // All full-attention layers share one persistent root. Each layer keeps its
   // key and value arrays together while token-major storage makes the current
   // grouped-query traversal contiguous within each head.
-  %cache_capacity = config.get @qwen38.attention.cache_capacity : index
+  %cache_capacity = config.get @loomify.attention.cache_capacity : index
   %cache_token_bytes = index.cast %shape_kv_plane_token_bytes : index to offset
   %cache_bytes = index.scale %cache_capacity, %cache_token_bytes : index, offset -> offset
   %attention_layer_cache_bytes, %key_cache_offset, %value_cache_offset = buffer.pack [align(256) %cache_bytes, align(256) %cache_bytes] : offset
