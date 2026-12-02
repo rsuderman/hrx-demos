@@ -1072,6 +1072,22 @@ cc_test(
     data = [
         ":block32_down_text_test_module",
         ":block32_down_bc_test_module",
+        ":paired_codec_tiles_text_test_module",
+        ":paired_codec_tiles_bc_test_module",
+        ":paired_local_tiles_text_test_module",
+        ":paired_local_tiles_bc_test_module",
+        "//benchmarks/projection:paired_qwen3_q4_k_control_full_ffn_candidate_text",
+        "//benchmarks/projection:paired_qwen3_q4_k_control_full_ffn_candidate_bc",
+        "//benchmarks/projection:paired_qwen35_08b_q5_k_xl_full_ffn_candidate_text",
+        "//benchmarks/projection:paired_qwen35_08b_q5_k_xl_full_ffn_candidate_bc",
+        "//benchmarks/projection:local_tiles_llama_q6_down_r128_text",
+        "//benchmarks/projection:local_tiles_llama_q6_down_r128_bc",
+        "//benchmarks/projection:local_tiles_llama_q6_down_r256_text",
+        "//benchmarks/projection:local_tiles_llama_q6_down_r256_bc",
+        "//benchmarks/projection:local_tiles_qwen3_gate_up_r128_text",
+        "//benchmarks/projection:local_tiles_qwen3_gate_up_r128_bc",
+        "//benchmarks/projection:local_tiles_qwen3_gate_up_r256_text",
+        "//benchmarks/projection:local_tiles_qwen3_gate_up_r256_bc",
     ],
     linkstatic = True,
     deps = [
@@ -1228,6 +1244,88 @@ genrule(
     name = "paired_codec_tiles_" + form + "_test",
     size = "medium",
     srcs = [":paired_codec_tiles_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+# New local M256/N64 legality is isolated from the retained four-tile inventory.
+genrule(
+    name = "paired_local_tile_fixtures",
+    testonly = True,
+    outs = ["paired_local_tile_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location paired_codec_tile_fixtures.py) $@ --local-256",
+    tools = [
+        "paired_codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+)
+
+[loom_merge(
+    name = "paired_local_tiles_" + form,
+    testonly = True,
+    srcs = [
+        ":paired_local_tile_fixtures",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/kernels/projection:raw_f16_staging.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "paired_local_tiles_" + form + "_test",
+    size = "medium",
+    srcs = [":paired_local_tiles_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+# Logical193/physical256 includes invalid counts that still fit storage.
+genrule(
+    name = "paired_local_tail_fixtures",
+    testonly = True,
+    outs = ["paired_local_tail_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location paired_codec_tile_fixtures.py) $@ --ordinary-local-256 193",
+    tools = [
+        "paired_codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+)
+
+[loom_merge(
+    name = "paired_local_tail_" + form,
+    testonly = True,
+    srcs = [
+        ":paired_local_tail_fixtures",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/kernels/projection:raw_f16_staging.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "paired_local_tail_" + form + "_test",
+    size = "medium",
+    srcs = [":paired_local_tail_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 ) for form in [

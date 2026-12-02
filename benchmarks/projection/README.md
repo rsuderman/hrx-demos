@@ -68,3 +68,59 @@ explicit prefill precision choice, not a claim of equivalence to Q8 rounding.
 composed FFN witnesses, existing classic FFN checks and scaled-Q6 matrix controls.
 Use this affected hot-region suite for shared changes; full-model throughput is
 not part of this routine isolated gate.
+
+## Local multi-tile comparisons
+
+`local_tiles_<llama_q6_down|qwen3_gate_up>_r<128|256>` retains complete
+preparation plus projection or gate/up+SwiGLU. The Llama region uses the retained
+Llama-3.2-3B-Instruct Q6_K down shape K8192/N3072 and the original independent
+32-pattern signed wire/input recipe. Qwen3-0.6B supplies K1024/N3072 gate/up
+geometry with authored independent Q4_K/Q4_K weights, distinct rotated up rows
+and ordinary staged-F16 SwiGLU (public arithmetic1; internal MMA accumulation0). This is component/configuration evidence, not
+checkpoint-weight or full-model throughput.
+
+The public operation is `baseline` (also exposed through an identical
+`baseline_control` benchmark alias). Llama R128 calls the retained architecture
+`down_rows` route; R256 calls the public `matrix` provider, since architecture
+`down_rows` retains its legacy policy at that capacity. Platform tile evidence
+does not adopt that architecture caller. The explicit `m128` alternative uses the
+existing regular128x128/depth1/factor4 or paired128x64/depth1/factor4 tile;
+`m256`, present only at P256, uses regular256x128/depth2/factor1 or
+paired256x64/depth1/factor4. These are local schedules, not donor next-K64 global
+prefetch ports. The R128 Q6 baseline already retains its adopted128x128 schedule;
+its purpose is preservation/control. All alternatives include their required
+preparation, input/weight/guard checks and independent logical products.
+
+Use the maintained native interleaved comparison and A/A controls. Stream with
+at least64MiB of actually touched inputs: four Llama weight sets contain
+82,575,360bytes, and24Qwen paired weight sets contain84,934,656bytes. Inspect
+effective binding/command rings, rather than inferring cache state from requested
+flags. Compare ring1 diagnostics at the same per-profile batch size. Only measured
+useful tiles may enter production selection; no count129-to192 padding change,
+residual/gathered expansion, nonordinary arithmetic or universal gain is implied.
+
+The qualified local selection is deliberately bounded to ordinary paired
+Q4_K/Q4_K C=P128/K1024/N3072, which selects128x64. Its full-active and A65
+bucket-edge streaming/hot controls qualify this rule. Regular C256 retains64x64:
+its full-active M128 gain did not qualify static adoption after the A129
+bucket-edge control showed a hot loss and inconclusive streaming result.
+Other geometries retain their existing routes, including paired C256 and every
+M256 candidate. Selection belongs to the
+platform provider; the architecture `down_rows` rule is unchanged. Static C=P
+does not mean the device count is full: selected public routes include zero,
+partial, negative and oversized-count correctness checks, while partial-active
+performance beyond the two checked active counts remains unqualified. Inactive inputs are poisoned and inactive
+outputs and allocation guards are checked exactly.
+
+`baseline` always follows the current public operation, so it selects these
+qualified tiles after adoption. Historical comparisons against64x64 belong to
+their frozen pre-adoption source and modules; do not relabel them as measurements
+of a later baseline. The maintained complete FFN witnesses cover the selected
+Qwen3 Q4_K region and the distinct Qwen3.5 Q5_K fallback in SOURCE and true BC.
+
+The two `local_edges_<profile>_r<C>_a<A>` fixtures cover exactly regular
+C256/A129 and paired C128/A65. `old64` uses the unchanged public fallback's
+preparation, typed weight extents and launch ABI; `selected` calls the current
+public operation. They retain independent oracles and exact inactive zeros and
+guards. As with `baseline`, `selected` follows later production dispositions, so
+historical candidate observations must remain bound to their frozen modules.

@@ -226,7 +226,7 @@ template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
 template.decl @llm.platform.projection.scaled_f16.output_contract(%rows: index, %columns: index)
 
-kernel.decl @llm.platform.paired_projection(%gt$404: index, %ut$405: index, %C$406: index, %P$407: index, %K$408: index, %N$409: index) launch(%gt$410: index, %ut$411: index, %C$412: index, %P$413: index, %K$414: index, %N$415: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer)
+template.decl @llm.platform.paired_projection_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
 template.decl @llm.projection.regular_pair_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
@@ -244,7 +244,7 @@ template.def<@llm.projection.regular_pair_store> @llm_projection_regular_pair_st
   %width_limit = index.constant 32768 : index
   template.apply<@llm.projection.contract>(%GB, %gb, %P, %rows_limit, %N, %width_limit) : (index, index, index, index, index, index)
   template.apply<@llm.projection.contract>(%UB, %ub, %P, %rows_limit, %N, %width_limit) : (index, index, index, index, index, index)
-  kernel.launch @llm.platform.paired_projection[%gt, %ut, %C, %P, %K, %N](%gt, %ut, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  template.apply<@llm.platform.paired_projection_store>(%C, %P, %K, %N, %gt, %ut, %GB, %UB, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
   template.return
 }
 

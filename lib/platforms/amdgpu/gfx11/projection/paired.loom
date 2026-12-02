@@ -171,3 +171,90 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
   template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %tile, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
+
+// Parameterized local tiles retain the ordinary codec-provider binding. The
+// shared panel owns admission, staging, barriers and scaled SwiGLU publication.
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection_tile(%gt: index, %ut: index, %M: index, %TN: index, %C: index, %P: index, %K: index, %N: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %rt = index.div %P, %M : index
+  %nt = index.div %N, %TN : index
+  kernel.launch.config workgroups(%nt, %rt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%gt: index, %ut: index, %M: index, %TN: index, %C: index, %P: index, %K: index, %N: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %binding = index.constant 1 : index
+  %epilogue = index.constant 0 : index
+  %reject = index.constant 1 : index
+  %products = index.constant 2 : index
+  %depth = index.constant 1 : index
+  %factor = index.constant 4 : index
+  %ordinary = index.constant 0 : index
+  %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
+  %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %M, %TN, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// Select only the qualified ordinary Q4_K region. C256 streaming did not
+// qualify, and neither local M256 alternative is adopted.
+func.def pure inline @llm.platform.paired_local_m128(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) -> (i1) {
+  %tag = index.constant 12 : index
+  %rows = index.constant 128 : index
+  %width = index.constant 1024 : index
+  %columns = index.constant 3072 : index
+  %g = index.cmp eq, %gt, %tag : index
+  %u = index.cmp eq, %ut, %tag : index
+  %c = index.cmp eq, %C, %rows : index
+  %p = index.cmp eq, %P, %rows : index
+  %k = index.cmp eq, %K, %width : index
+  %n = index.cmp eq, %N, %columns : index
+  %gu = scalar.andi %g, %u : i1
+  %cp = scalar.andi %c, %p : i1
+  %kn = scalar.andi %k, %n : i1
+  %shape = scalar.andi %cp, %kn : i1
+  %selected = scalar.andi %gu, %shape : i1
+  func.return %selected : i1
+}
+
+template.decl @llm.platform.paired_projection_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+template.def<@llm.platform.paired_projection_store> @llm_platform_paired_projection_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) {
+  %local = func.call pure @llm.platform.paired_local_m128(%gt, %ut, %C, %P, %K, %N) : (index, index, index, index, index, index) -> (i1)
+  scf.if %local {
+    %m = index.constant 128 : index
+    %tn = index.constant 64 : index
+    kernel.launch @llm.platform.paired_projection.local_m128[%gt, %ut, %m, %tn, %C, %P, %K, %N](%gt, %ut, %m, %tn, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index, index, index](index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  } else {
+    kernel.launch @llm.platform.paired_projection[%gt, %ut, %C, %P, %K, %N](%gt, %ut, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  }
+  template.return
+}
+
+// Literal selected-region binding keeps early materialization independent of
+// unresolved experimental tile parameters, with the same scored launch ABI.
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection.local_m128(%gt: index, %ut: index, %M: index, %TN: index, %C: index, %P: index, %K: index, %N: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %rt = index.div %P, %M : index
+  %nt = index.div %N, %TN : index
+  kernel.launch.config workgroups(%nt, %rt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%gt_arg: index, %ut_arg: index, %M_arg: index, %TN_arg: index, %C_arg: index, %P_arg: index, %K_arg: index, %N_arg: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %gt = index.constant 12 : index
+  %ut = index.constant 12 : index
+  %M = index.constant 128 : index
+  %TN = index.constant 64 : index
+  %C = index.constant 128 : index
+  %P = index.constant 128 : index
+  %K = index.constant 1024 : index
+  %N = index.constant 3072 : index
+  %binding = index.constant 1 : index
+  %epilogue = index.constant 0 : index
+  %reject = index.constant 1 : index
+  %products = index.constant 2 : index
+  %depth = index.constant 1 : index
+  %factor = index.constant 4 : index
+  %ordinary = index.constant 0 : index
+  %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
+  %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %M, %TN, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

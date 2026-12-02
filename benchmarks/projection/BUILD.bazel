@@ -182,3 +182,117 @@ _PAIRED_BENCH_CASES = [
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "paired_provider",
 ) for case, boundary in _PAIRED_BENCH_CASES]
+
+# The paired public operation and existing down_rows share the same backend.
+[loom_merge(
+    name = "local_tiles_provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/programs/projection/testing/matrix:matrix_provider_sources",
+        "//lib/programs/ffn:down_rows.loom",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/programs/ffn:matrix_gate_up_sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+# The accepted local tile alternatives; these are not donor prefetch schedules.
+[genrule(
+    name = "local_tiles_" + profile + "_r" + str(rows) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "multi_tile_fixtures.py",
+        "fixtures.py",
+        "cases.json",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing/matrix:codec_tile_fixtures.py",
+        "//lib/programs/projection/testing/matrix:codec_fixture_helpers",
+        "//lib/programs/projection/testing/matrix:benchmark_fixture_helpers",
+    ],
+    outs = ["local_tiles_" + profile + "_r" + str(rows) + ".loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location multi_tile_fixtures.py) $(location //lib/programs/projection/testing/matrix:canonical_fixtures.py) $(location //lib/programs/projection/testing/matrix:codec_tile_fixtures.py) $(location fixtures.py) " + profile + " " + str(rows) + " $@",
+) for profile in [
+    "llama_q6_down",
+    "qwen3_gate_up",
+] for rows in [
+    128,
+    256,
+]]
+
+[loom_checks(
+    name = "local_tiles_" + profile + "_r" + str(rows),
+    checks = [":local_tiles_" + profile + "_r" + str(rows) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "local_tiles_provider",
+) for profile in [
+    "llama_q6_down",
+    "qwen3_gate_up",
+] for rows in [
+    128,
+    256,
+]]
+
+# Publicly named modules also feed CPU command-construction/selection checks.
+[loom_merge(
+    name = "local_tiles_" + profile + "_r" + str(rows) + "_" + form,
+    testonly = True,
+    srcs = [
+        ":local_tiles_provider_" + form,
+        ":local_tiles_" + profile + "_r" + str(rows) + "_fixtures",
+    ],
+    output_format = form,
+) for profile in [
+    "llama_q6_down",
+    "qwen3_gate_up",
+] for rows in [
+    128,
+    256,
+] for form in [
+    "text",
+    "bc",
+]]
+
+# Two authorized partial-active bucket edges; no capacity or count sweep.
+_LOCAL_EDGES = [
+    ("llama_q6_down", 256, 129),
+    ("qwen3_gate_up", 128, 65),
+]
+
+[genrule(
+    name = "local_edges_" + profile + "_r" + str(rows) + "_a" + str(active) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "multi_tile_fixtures.py",
+        "fixtures.py",
+        "cases.json",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing/matrix:codec_tile_fixtures.py",
+        "//lib/programs/projection/testing/matrix:codec_fixture_helpers",
+        "//lib/programs/projection/testing/matrix:benchmark_fixture_helpers",
+    ],
+    outs = ["local_edges_" + profile + "_r" + str(rows) + "_a" + str(active) + ".loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location multi_tile_fixtures.py) $(location //lib/programs/projection/testing/matrix:canonical_fixtures.py) $(location //lib/programs/projection/testing/matrix:codec_tile_fixtures.py) $(location fixtures.py) --active=" + str(active) + " " + profile + " " + str(rows) + " $@",
+) for profile, rows, active in _LOCAL_EDGES]
+
+[loom_checks(
+    name = "local_edges_" + profile + "_r" + str(rows) + "_a" + str(active),
+    checks = [":local_edges_" + profile + "_r" + str(rows) + "_a" + str(active) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "local_tiles_provider",
+) for profile, rows, active in _LOCAL_EDGES]
+
+[loom_merge(
+    name = "local_edges_" + profile + "_r" + str(rows) + "_a" + str(active) + "_" + form,
+    testonly = True,
+    srcs = [
+        ":local_tiles_provider_" + form,
+        ":local_edges_" + profile + "_r" + str(rows) + "_a" + str(active) + "_fixtures",
+    ],
+    output_format = form,
+) for profile, rows, active in _LOCAL_EDGES for form in [
+    "text",
+    "bc",
+]]

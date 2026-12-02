@@ -14,8 +14,19 @@ h = c.h
 TILES = ((64, 64), (64, 128), (128, 64), (128, 128))
 
 
-def emit(destination, capacity=0, public_route=False, entrypoint="prepared"):
+def emit(
+    destination,
+    capacity=0,
+    public_route=False,
+    entrypoint="prepared",
+    local_256=False,
+    ordinary_tile=False,
+):
     assert entrypoint in ("prepared", "matrix", "dense")
+    assert not ordinary_tile or (
+        local_256 and not public_route and entrypoint == "prepared"
+    )
+    tiles = ((256, 64),) if local_256 else TILES
     K, N = 256, 128
     pairs = list(
         dict.fromkeys(
@@ -35,6 +46,10 @@ def emit(destination, capacity=0, public_route=False, entrypoint="prepared"):
         "kernel.decl @llm.projection.prepare_scaled_f16(%C:index,%P:index,%K:index) launch(%C:index,%P:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n",
         "kernel.decl @llm.platform.paired_matmul(%gt:index,%ut:index,%M:index,%TN:index,%logical_capacity: index,%rows:index,%K:index,%N:index,%depth:index,%factor:index) launch(%gt:index,%ut:index,%M:index,%TN:index,%logical_capacity: index,%rows:index,%K:index,%N:index,%depth:index,%factor:index,%count:buffer,%input:buffer,%scales:buffer,%gate:buffer,%up:buffer,%output:buffer)\n",
     ]
+    if ordinary_tile:
+        out.append(
+            "kernel.decl @llm.platform.paired_projection_tile(%gt:index,%ut:index,%M:index,%TN:index,%C:index,%P:index,%K:index,%N:index) launch(%gt:index,%ut:index,%M:index,%TN:index,%C:index,%P:index,%K:index,%N:index,%count:buffer,%input:buffer,%scales:buffer,%gate:buffer,%up:buffer,%output:buffer)\n"
+        )
     if public_route:
         out.append(
             "template.decl @llm.projection.regular_pair_store(%C:index,%P:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%scales:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
@@ -58,7 +73,11 @@ def emit(destination, capacity=0, public_route=False, entrypoint="prepared"):
             h.bank(f"paircodec{tag}.gate", wire),
             h.bank(f"paircodec{tag}.up", up_wire),
         ]
-    for rows in ((capacity + 63) // 64 * 64,) if capacity else (128, 256):
+    for rows in (
+        ((capacity + 63) // 64 * 64,)
+        if capacity
+        else tuple(dict.fromkeys(2 * m for m, _ in tiles))
+    ):
         input_rows = capacity if public_route else rows
         inputs = [c.x(r, k) for r in range(input_rows) for k in range(K)]
         out.append(
@@ -78,13 +97,15 @@ def emit(destination, capacity=0, public_route=False, entrypoint="prepared"):
         out.append(
             h.bank(prefix + ".golden", b"".join(struct.pack("<f", v) for v in golden))
         )
-        for M, TN in (((64, 64),) if capacity else TILES):
+        for M, TN in (tiles if local_256 or not capacity else ((64, 64),)):
             rows = (capacity + 63) // 64 * 64 if capacity else 2 * M
             name = f"{prefix}_m{M}_n{TN}"
             args = "%input:buffer,%gate:buffer,%up:buffer,%count:buffer,%output:buffer"
             input_rows = capacity if public_route else rows
             types = f"tensor<{input_rows*K}xf32>,tensor<{len(gw)}xi8>,tensor<{len(uw)}xi8>,tensor<3xi32>,tensor<{rows*N}xf32>"
             product = """  kernel.launch @llm.platform.paired_matmul[%gt,%ut,%M,%TN,%C,%rows,%K,%N,%one,%factor](%gt,%ut,%M,%TN,%C,%rows,%K,%N,%one,%factor,%count,%half,%scales,%gate,%up,%output):[index,index,index,index,index,index,index,index,index,index](index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)"""
+            if ordinary_tile:
+                product = "  kernel.launch @llm.platform.paired_projection_tile[%gt,%ut,%M,%TN,%C,%rows,%K,%N](%gt,%ut,%M,%TN,%C,%rows,%K,%N,%count,%half,%scales,%gate,%up,%output):[index,index,index,index,index,index,index,index](index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)"
             poison = ""
             if public_route:
                 product = f"""  %GB=index.constant {len(gw)}:index
@@ -199,7 +220,7 @@ func.def @{name}.expected({args}) {{
 }}
 """
             )
-            for active in (
+            actives = (
                 (0, 1, capacity - 1, capacity, capacity + 1, rows, rows + 1, -1)
                 if public_route
                 else (
@@ -207,7 +228,10 @@ func.def @{name}.expected({args}) {{
                     if capacity
                     else (0, 1, M - 1, M, M + 1, rows)
                 )
-            ):
+            )
+            if local_256 and (gt, ut) == (12, 12):
+                actives += (-1, rows + 1)
+            for active in actives:
                 scenario = f"{name}_a{active}"
                 out.append(f"""check.scenario @{scenario} {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
@@ -241,9 +265,17 @@ check.benchmark<@{scenario}> @bench_{scenario}
 
 
 if __name__ == "__main__":
-    emit(
-        sys.argv[1],
-        int(sys.argv[2]) if len(sys.argv) > 2 else 0,
-        len(sys.argv) > 3 and sys.argv[3] == "public",
-        sys.argv[4] if len(sys.argv) > 4 else "prepared",
-    )
+    if len(sys.argv) > 2 and sys.argv[2] in ("--local-256", "--ordinary-local-256"):
+        emit(
+            sys.argv[1],
+            int(sys.argv[3]) if len(sys.argv) > 3 else 0,
+            local_256=True,
+            ordinary_tile=sys.argv[2] == "--ordinary-local-256",
+        )
+    else:
+        emit(
+            sys.argv[1],
+            int(sys.argv[2]) if len(sys.argv) > 2 else 0,
+            len(sys.argv) > 3 and sys.argv[3] == "public",
+            sys.argv[4] if len(sys.argv) > 4 else "prepared",
+        )

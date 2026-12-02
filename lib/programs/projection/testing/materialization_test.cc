@@ -761,6 +761,17 @@ std::vector<Input> Inputs() {
     v.matrix_route = true;
     cases.push_back(v);
   }
+  for (int capacity : {129, 255, 256, 257, 512}) {
+    Input v;
+    v.name = "regular_codec14_local_c" + std::to_string(capacity);
+    v.tag = 14;
+    v.rows = v.capacity = capacity;
+    v.width = 8192;
+    v.columns = 3072;
+    v.bytes = 20643840;
+    v.matrix_route = true;
+    cases.push_back(v);
+  }
   for (int rows : {1, 16}) {
     Input v;
     v.name = "raw_f16_small_admission";
@@ -814,6 +825,17 @@ std::vector<Input> Inputs() {
         cases.push_back(bad);
       }
     }
+  }
+  for (int capacity : {64, 127, 128, 129, 256, 512}) {
+    Input v;
+    v.name = "regular_codec_pair_local_c" + std::to_string(capacity);
+    v.tag = v.up_tag = 12;
+    v.rows = v.capacity = capacity;
+    v.width = 1024;
+    v.columns = 3072;
+    v.bytes = v.up_bytes = 1769472;
+    v.matrix_route = v.gated_dense_route = v.regular_pair = true;
+    cases.push_back(v);
   }
   for (const auto &[gt, ut] : {std::pair{99, 12}, std::pair{12, 99}}) {
     Input v;
@@ -937,7 +959,8 @@ TEST_P(ProjectionMaterializationTest,
     source
         << "  %ut = index.constant " << input.up_tag << " : index\n"
         << "  %ub = index.constant " << input.up_bytes << " : index\n"
-        << "  %P = index.constant 64 : index\n"
+        << "  %P = index.constant " << ((input.rows + 63) / 64) * 64
+        << " : index\n"
         << "  %up = buffer.view %up_weights[%origin] : buffer -> view<[%ub]xi8>\n"
         << "  template.apply<@llm.projection.regular_pair_store>(%rows,%P,%width,%cols,%tag,%ut,%bytes,%ub,%count,%raw,%packed,%weight,%up,%output) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%bytes]xi8>,view<[%ub]xi8>,buffer)\n";
   } else if (input.paired) {
@@ -1233,7 +1256,9 @@ TEST_P(ProjectionMaterializationTest,
               input.regular_pair ? 0u : 1u)
         << text;
     EXPECT_EQ(
-        count(input.regular_pair
+        count(input.name == "regular_codec_pair_local_c128"
+                  ? "kernel.launch @llm.platform.paired_projection.local_m128["
+              : input.regular_pair
                   ? "kernel.launch @llm.platform.paired_projection["
                   : "kernel.launch @llm.platform.regular_projection.codec" +
                         std::to_string(input.tag) +

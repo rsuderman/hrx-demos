@@ -229,3 +229,9 @@ template.def<@llm.platform.matrix.f16.input_contract> @llm_matrix_direct_input(%
 template.def<@llm.platform.matrix.f16.input_contract> @llm_matrix_gathered_input(%mode: index, %m: index) where [eq(%mode, 1), eq(%m, 64)] {
   template.return
 }
+
+// The paired local M256/N64 tile uses 55296 bytes of staging LDS.
+// M256/N128 is intentionally absent: its three stages exceed 64 KiB.
+template.def<@llm.platform.matrix.f16.panel_tile_contract> @llm_paired_panel_tile_256_64(%products: index, %m: index, %n: index, %rows: index, %columns: index) where [eq(%products, 2), eq(%m, 256), eq(%n, 64), multiple_of(%rows, 256), multiple_of(%columns, 64)] {
+  template.return
+}
