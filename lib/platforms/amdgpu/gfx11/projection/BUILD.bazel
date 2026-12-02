@@ -36,6 +36,7 @@ filegroup(
         ":block32_sources",
         "matrix.loom",
         "regular.loom",
+        "paired.loom",
         "config.loom",
         "q4k.loom",
         "q5k.loom",

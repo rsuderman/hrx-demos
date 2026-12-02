@@ -29,15 +29,18 @@ int main(int argc, char **argv) {
       argc == 5 && std::string(argv[4]) == "--four-billion";
   const bool attention_partial =
       argc == 5 && std::string(argv[4]) == "--attention-partial";
+  const bool ffn_validation =
+      argc == 5 && std::string(argv[4]) == "--ffn-validation";
   const bool decode_comparison =
       argc == 5 && std::string(argv[4]) == "--decode-comparison";
   const bool partial =
       attention_partial ||
       (argc == 5 && std::string(argv[4]) == "--partial-active");
-  if (argc != 4 && !partial && !four_billion && !decode_comparison) {
+  if (argc != 4 && !partial && !four_billion && !decode_comparison &&
+      !ffn_validation) {
     std::fprintf(
         stderr,
-        "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY [--partial-active | --attention-partial | --four-billion | --decode-comparison]\n");
+        "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY [--partial-active | --attention-partial | --four-billion | --decode-comparison | --ffn-validation]\n");
     return 1;
   }
   std::filesystem::create_directories(argv[3]);
@@ -61,10 +64,10 @@ int main(int argc, char **argv) {
   }
   ConfigurationFacts config;
   if (!DeriveConfiguration(descriptor, argv[2],
-                           {decode_comparison           ? 128u
-                            : (partial || four_billion) ? 3u
-                                                        : 1u,
-                            decode_comparison ? 512u : 64u},
+                           {(decode_comparison || ffn_validation) ? 128u
+                            : (partial || four_billion)           ? 3u
+                                                                  : 1u,
+                            (decode_comparison || ffn_validation) ? 512u : 64u},
                            &config, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
@@ -103,6 +106,8 @@ int main(int argc, char **argv) {
              "validated.qwen.gdn4",        "validated.qwen.gdn4_t3",
              "validated.qwen.attention3",  "validated.qwen.attention3_t3",
              "validated.qwen.attention19", "validated.qwen.attention19_t3"};
+  if (ffn_validation)
+    roots = {"validated.qwen.ffn0_t128"};
   auto product = (std::filesystem::path(argv[1]) /
                   "lib/architectures/qwen35/block_fixture.loombc")
                      .string();
@@ -153,7 +158,7 @@ int main(int argc, char **argv) {
          << ",\"gdn_recurrent_bytes\":" << recurrent
          << ",\"gdn_state_bytes\":" << history + recurrent
          << ",\"plane_token_bytes\":" << plane
-         << ",\"pool\":" << (decode_comparison ? 512 : 64)
+         << ",\"pool\":" << ((decode_comparison || ffn_validation) ? 512 : 64)
          << ",\"map_origin\":2048,\"state_origin\":256,\"capture_bytes\":"
          << 512 *
                 (attention_partial ? attention_width
@@ -161,6 +166,8 @@ int main(int argc, char **argv) {
                 4;
   if (attention_partial)
     layout << ",\"attention_width\":" << attention_width;
+  if (ffn_validation)
+    layout << ",\"ffn_rows\":128,\"ffn_layer\":0";
   layout << ",\"bindings\":{";
   for (uint32_t layer : (four_billion ? std::vector<uint32_t>{0u, 3u, 4u, 19u}
                                       : std::vector<uint32_t>{0u, 3u})) {

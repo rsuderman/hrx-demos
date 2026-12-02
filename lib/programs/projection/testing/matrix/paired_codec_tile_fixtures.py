@@ -14,21 +14,36 @@ h = c.h
 TILES = ((64, 64), (64, 128), (128, 64), (128, 128))
 
 
-def emit(destination, capacity=0):
+def emit(destination, capacity=0, public_route=False, entrypoint="prepared"):
+    assert entrypoint in ("prepared", "matrix", "dense")
     K, N = 256, 128
     pairs = list(
         dict.fromkeys(
-            [(t, 12) for t in c.TAGS] + [(12, t) for t in c.TAGS] + [(14, 14)]
+            [(t, 12) for t in c.TAGS]
+            + [(12, t) for t in c.TAGS]
+            + [(14, 14)]
+            + ([(13, 8), (8, 13)] if public_route else [])
         )
     )
-    if capacity:
+    if capacity and (not public_route or capacity != 17):
         pairs = [(8, 12), (12, 8)]
+    if entrypoint == "dense":
+        pairs = [(12, 14), (14, 12), (14, 14), (13, 13), (8, 8), (13, 8), (8, 13)]
     out = [
         "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
         h.fixture_config(tokens=512),
         "kernel.decl @llm.projection.prepare_scaled_f16(%C:index,%P:index,%K:index) launch(%C:index,%P:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n",
         "kernel.decl @llm.platform.paired_matmul(%gt:index,%ut:index,%M:index,%TN:index,%logical_capacity: index,%rows:index,%K:index,%N:index,%depth:index,%factor:index) launch(%gt:index,%ut:index,%M:index,%TN:index,%logical_capacity: index,%rows:index,%K:index,%N:index,%depth:index,%factor:index,%count:buffer,%input:buffer,%scales:buffer,%gate:buffer,%up:buffer,%output:buffer)\n",
     ]
+    if public_route:
+        out.append(
+            "template.decl @llm.projection.regular_pair_store(%C:index,%P:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%scales:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
+        )
+    if entrypoint != "prepared":
+        out.append(
+            "template.decl @llm.projection.gated_matrix(%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
+            "template.decl @llm.projection.gated_dense(%arithmetic:index,%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
+        )
     data = {}
     for tag in c.TAGS:
         wire, logical = c.weights(tag, K, N)
@@ -44,7 +59,8 @@ def emit(destination, capacity=0):
             h.bank(f"paircodec{tag}.up", up_wire),
         ]
     for rows in ((capacity + 63) // 64 * 64,) if capacity else (128, 256):
-        inputs = [c.x(r, k) for r in range(rows) for k in range(K)]
+        input_rows = capacity if public_route else rows
+        inputs = [c.x(r, k) for r in range(input_rows) for k in range(K)]
         out.append(
             h.bank(f"pairinputs{rows}", b"".join(struct.pack("<f", v) for v in inputs))
         )
@@ -66,7 +82,62 @@ def emit(destination, capacity=0):
             rows = (capacity + 63) // 64 * 64 if capacity else 2 * M
             name = f"{prefix}_m{M}_n{TN}"
             args = "%input:buffer,%gate:buffer,%up:buffer,%count:buffer,%output:buffer"
-            types = f"tensor<{rows*K}xf32>,tensor<{len(gw)}xi8>,tensor<{len(uw)}xi8>,tensor<3xi32>,tensor<{rows*N}xf32>"
+            input_rows = capacity if public_route else rows
+            types = f"tensor<{input_rows*K}xf32>,tensor<{len(gw)}xi8>,tensor<{len(uw)}xi8>,tensor<3xi32>,tensor<{rows*N}xf32>"
+            product = """  kernel.launch @llm.platform.paired_matmul[%gt,%ut,%M,%TN,%C,%rows,%K,%N,%one,%factor](%gt,%ut,%M,%TN,%C,%rows,%K,%N,%one,%factor,%count,%half,%scales,%gate,%up,%output):[index,index,index,index,index,index,index,index,index,index](index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)"""
+            poison = ""
+            if public_route:
+                product = f"""  %GB=index.constant {len(gw)}:index
+  %UB=index.constant {len(uw)}:index
+  %gw=buffer.view %gate[%origin]:buffer -> view<[%GB]xi8>
+  %uw=buffer.view %up[%origin]:buffer -> view<[%UB]xi8>
+  template.apply<@llm.projection.regular_pair_store>(%C,%rows,%K,%N,%gt,%ut,%GB,%UB,%count,%half,%scales,%gw,%uw,%output):(index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,buffer)"""
+                if entrypoint != "prepared":
+                    operation = (
+                        "gated_dense>(%one,"
+                        if entrypoint == "dense"
+                        else "gated_matrix>("
+                    )
+                    product = f"""  %GB=index.constant {len(gw)}:index
+  %UB=index.constant {len(uw)}:index
+  %gw=buffer.view %gate[%origin]:buffer -> view<[%GB]xi8>
+  %uw=buffer.view %up[%origin]:buffer -> view<[%UB]xi8>
+  template.apply<@llm.projection.{operation}%C,%K,%N,%gt,%ut,%GB,%UB,%count,%input,%gw,%uw,%output):({"index," if entrypoint == "dense" else ""}index,index,index,index,index,index,index,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,buffer)"""
+                poison = f"""  %origin=index.constant 0:offset
+  %zero=index.constant 0:index
+  %one=index.constant 1:index
+  %two=index.constant 2:index
+  %C=index.constant {capacity}:index
+  %K=index.constant {K}:index
+  %control=buffer.view %count[%origin]:buffer -> view<3xi32>
+  %active32=view.load %control[%zero]:view<3xi32> -> i32
+  %lo=scalar.constant 0:i32
+  %hi=scalar.constant {capacity}:i32
+  %a=scalar.cmpi sge,%active32,%lo:i32
+  %b=scalar.cmpi sle,%active32,%hi:i32
+  %valid=scalar.andi %a,%b:i1
+  %safe=scf.select %valid,%active32,%lo:i32
+  %active=index.cast %safe:i32 to index
+  %sentinel1=scalar.constant 713:i32
+  %sentinel2=scalar.constant -941:i32
+  view.store %sentinel1,%control[%one]:i32,view<3xi32>
+  view.store %sentinel2,%control[%two]:i32,view<3xi32>
+  %bits=scalar.constant 2143289344:i32
+  %poison=scalar.bitcast %bits:i32 to f32
+  %source=buffer.view %input[%origin]:buffer -> view<{capacity}x{K}xf32>
+  scf.for %r=[%active to %C step %one] {{
+    scf.for %k=[%zero to %K step %one] {{
+      view.store %poison,%source[%r,%k]:f32,view<{capacity}x{K}xf32>
+    }}
+  }}
+"""
+            preparation = (
+                """  %half=buffer.alloca<global> align(256) %hb:buffer
+  %scales=buffer.alloca<global> align(256) %sb:buffer
+  kernel.launch @llm.projection.prepare_scaled_f16[%C,%rows,%K](%C,%rows,%K,%origin,%count,%input,%scales,%half):[index,index,index](index,index,index,offset,buffer,buffer,buffer,buffer)"""
+                if entrypoint == "prepared"
+                else ""
+            )
             out.append(
                 f"""command.def @{name}.actual() launch({args}) {{
   %gt=index.constant {gt}:index
@@ -82,17 +153,16 @@ def emit(destination, capacity=0):
   %origin=index.constant 0:offset
   %hb=index.constant {rows*K*2}:offset
   %sb=index.constant {rows*8}:offset
-  %half=buffer.alloca<global> align(256) %hb:buffer
-  %scales=buffer.alloca<global> align(256) %sb:buffer
-  kernel.launch @llm.projection.prepare_scaled_f16[%C,%rows,%K](%C,%rows,%K,%origin,%count,%input,%scales,%half):[index,index,index](index,index,index,offset,buffer,buffer,buffer,buffer)
-  kernel.launch @llm.platform.paired_matmul[%gt,%ut,%M,%TN,%C,%rows,%K,%N,%one,%factor](%gt,%ut,%M,%TN,%C,%rows,%K,%N,%one,%factor,%count,%half,%scales,%gate,%up,%output):[index,index,index,index,index,index,index,index,index,index](index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)
+{preparation}
+{product}
   command.return
 }}
 func.def @{name}.initialize({args}) {{
 """
-                + h.copy_body(f"pairinputs{rows}", "input", rows * K, "f32")
+                + h.copy_body(f"pairinputs{rows}", "input", input_rows * K, "f32")
                 + h.copy_body(f"paircodec{gt}.gate", "gate", len(gw), "i8")
                 + h.copy_body(f"paircodec{ut}.up", "up", len(uw), "i8")
+                + poison
                 + f"""  func.return
 }}
 func.def @{name}.expected({args}) {{
@@ -130,14 +200,18 @@ func.def @{name}.expected({args}) {{
 """
             )
             for active in (
-                (0, capacity - 1, capacity, capacity + 1, rows, rows + 1, -1)
-                if capacity
-                else (0, 1, M - 1, M, M + 1, rows)
+                (0, 1, capacity - 1, capacity, capacity + 1, rows, rows + 1, -1)
+                if public_route
+                else (
+                    (0, capacity - 1, capacity, capacity + 1, rows, rows + 1, -1)
+                    if capacity
+                    else (0, 1, M - 1, M, M + 1, rows)
+                )
             ):
                 scenario = f"{name}_a{active}"
                 out.append(f"""check.scenario @{scenario} {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
-    %input=check.generate.fill value(-777.0):tensor<{rows*K}xf32>
+    %input=check.generate.fill value(-777.0):tensor<{input_rows*K}xf32>
     %gate=check.generate.fill value(0):tensor<{len(gw)}xi8>
     %up=check.generate.fill value(0):tensor<{len(uw)}xi8>
     %count=check.generate.fill value({active}):tensor<3xi32>
@@ -149,10 +223,11 @@ func.def @{name}.expected({args}) {{
     check.generate<@{name}.initialize>(%input,%gate,%up,%count,%output):({types}) -> ()
     check.compare<@{name}.actual,@{name}.expected>(%input,%gate,%up,%count,%output):({types}) -> () {{
       check.expect.approximate actual(%output) expected(%output) atol(0.0001) rtol(0.0005) nan(same):tensor<{rows*N}xf32>,tensor<{rows*N}xf32>
+{f'      check.expect.bitwise actual(%output) expected(%output):tensor<{rows*N}xf32>' if public_route and not 0 <= active <= capacity else ''}
       check.expect.bitwise actual(%head) expected(%head):tensor<4xf32>
       check.expect.bitwise actual(%tail) expected(%tail):tensor<4xf32>
 {f'      check.expect.bitwise actual(%inactive) expected(%inactive):tensor<{(rows-active)*N}xf32>' if 0 <= active < rows else ''}
-      check.expect.bitwise actual(%input) expected(%input):tensor<{rows*K}xf32>
+      check.expect.bitwise actual(%input) expected(%input):tensor<{input_rows*K}xf32>
       check.expect.bitwise actual(%gate) expected(%gate):tensor<{len(gw)}xi8>
       check.expect.bitwise actual(%up) expected(%up):tensor<{len(uw)}xi8>
       check.expect.bitwise actual(%count) expected(%count):tensor<3xi32>
@@ -166,4 +241,9 @@ check.benchmark<@{scenario}> @bench_{scenario}
 
 
 if __name__ == "__main__":
-    emit(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 0)
+    emit(
+        sys.argv[1],
+        int(sys.argv[2]) if len(sys.argv) > 2 else 0,
+        len(sys.argv) > 3 and sys.argv[3] == "public",
+        sys.argv[4] if len(sys.argv) > 4 else "prepared",
+    )

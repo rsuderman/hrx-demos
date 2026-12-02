@@ -1339,3 +1339,39 @@ loom_checks(
     17,
     129,
 ]]
+
+# Prepared bridge and complete public gate/up share the independent role oracle.
+_PUBLIC_PAIR_CASES = [
+    ("public_pair_c17", 17, "prepared"),
+    ("public_pair_c129", 129, "prepared"),
+    ("public_gate_up_c17", 17, "matrix"),
+    ("public_gate_up_c129", 129, "dense"),
+]
+
+[genrule(
+    name = name + "_fixtures",
+    testonly = True,
+    outs = [name + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location paired_codec_tile_fixtures.py) $@ " + str(capacity) + " public " + entrypoint,
+    tools = [
+        "paired_codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+) for name, capacity, entrypoint in _PUBLIC_PAIR_CASES]
+
+[loom_provider_checks(
+    name = name,
+    size = "medium",
+    checks = [":" + name + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = name + "_provider",
+    provider_srcs = [
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:packed_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/programs/ffn:matrix_gate_up_sources",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+    ],
+) for name, capacity, entrypoint in _PUBLIC_PAIR_CASES]

@@ -100,3 +100,43 @@ command.def public @validated.qwen.attention19_t3() launch(%parameters: buffer, 
   command.launch @qwen38_attention_layer_prefill[%t, %t, %layer, %ordinal, %zero, %one](%parameters, %residual, %state, %control, %capture, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
+
+// Bounded actual-weight public FFN consumer. Numerical normalization, paired
+// gate/up, down and residual remain the maintained Qwen commands. Prefix copy
+// resets the mutable result for repeated complete-operation checks.
+config.decl @qwen.model.hidden_size : index
+
+config.decl @qwen.model.rms_epsilon : f32
+
+func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+kernel.decl @qwen38_rmsnorm_f32_prefill(%rows$133: index) launch(%rows$134: index, %epsilon: f32, %input: buffer, %gamma: buffer, %normalized: buffer)
+
+kernel.decl @llm.projection.prepare_f32_prefix(%rows$139: index, %width$140: index) launch(%rows$141: index, %width$142: index, %count: buffer, %input: buffer, %output: buffer)
+
+command.decl @qwen38_ffn_gate_up_prefill(%rows: index, %schedule: index, %layer: index, %depth: index, %spans: index) launch(%parameters: buffer, %normalized: buffer, %count: buffer, %activated: buffer)
+
+command.decl @qwen38_ffn_down_prefill(%rows: index, %schedule: index, %layer: index, %depth: index, %spans: index) launch(%parameters: buffer, %count: buffer, %activated: buffer, %residual: buffer)
+
+command.def public @validated.qwen.ffn0_t128() launch(%parameters: buffer, %input: buffer, %count: buffer, %output: buffer) {
+  %C = index.constant 128 : index
+  %bank_rows = index.constant 512 : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %word = index.constant 4 : offset
+  %hidden = config.get @qwen.model.hidden_size : index
+  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%zero) : (index) -> (index, index, index, index, index, index, index)
+  %he = index.mul %bank_rows, %hidden : index
+  %fe = index.mul %bank_rows, %ffn : index
+  %hb = index.scale %he, %word : index, offset -> offset
+  %fb = index.scale %fe, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %hb : buffer
+  %activated = buffer.alloca<global> align(256) %fb : buffer
+  %gamma = command.parameter %parameters, "blk.0.post_attention_norm.weight" : view<[%hidden]xf32>
+  kernel.launch @llm.projection.prepare_f32_prefix[%C, %hidden](%C, %hidden, %count, %input, %output) : [index, index](index, index, buffer, buffer, buffer)
+  kernel.launch @qwen38_rmsnorm_f32_prefill[%C](%C, %epsilon, %input, %gamma, %normalized) : [index](index, f32, buffer, view<[%hidden]xf32>, buffer)
+  command.launch @qwen38_ffn_gate_up_prefill[%C, %C, %zero, %zero, %one](%parameters, %normalized, %count, %activated) : [index, index, index, index, index](buffer, buffer, buffer, buffer)
+  command.launch @qwen38_ffn_down_prefill[%C, %C, %zero, %zero, %one](%parameters, %count, %activated, %output) : [index, index, index, index, index](buffer, buffer, buffer, buffer)
+  command.return
+}

@@ -15,9 +15,11 @@ kernel.decl @llm.decoder.rmsnorm_active(%rows$29: index, %width$30: index) launc
 
 func.decl pure @llm.projection.matrix_is_small(%capacity: index) -> (i1)
 
-func.decl pure @llm.projection.gated_dense_eligible(%arithmetic: index, %capacity: index, %width: index, %columns: index, %gate_tag: index, %up_tag: index) -> (i1)
+func.decl pure @llm.projection.regular_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
 
-template.decl @llm.projection.scaled_f16_swiglu(%rows: index, %input_width: index, %output_width: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input_f16: buffer, %row_scale: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer)
+func.decl pure @llm.projection.rmsnorm_packet_eligible(%width: index) -> (i1)
+
+template.decl @llm.projection.regular_pair_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
 kernel.decl @llm.projection.rmsnorm_scaled_f16(%capacity$67: index, %padded$68: index, %width$69: index) launch(%capacity$70: index, %padded$71: index, %width$72: index, %origin: offset, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %scales: buffer, %output: buffer)
 
@@ -29,17 +31,9 @@ template.def<@llm.ffn.matrix_swiglu> @llm_ffn_matrix_swiglu(%rows: index, %hidde
   %gated_elements = index.mul %physical_rows, %ffn : index
   %gated_bytes = index.scale %gated_elements, %word : index, offset -> offset
   %gated = buffer.alloca<global> align(256) %gated_bytes : buffer
-  // Use the common arithmetic/format predicate: policy0 admits the existing
-  // Q4 pair only, so Q5 opt-ins and canonical/other-format paths stay untouched.
-  %policy = index.constant 0 : index
-  %pair = func.call pure @llm.projection.gated_dense_eligible(%policy, %rows, %hidden, %ffn, %gt, %ut) : (index, index, index, index, index, index) -> (i1)
-  %small = func.call pure @llm.projection.matrix_is_small(%rows) : (index) -> (i1)
-  %yes = scalar.constant true : i1
-  %bulk = scalar.xori %small, %yes : i1
-  %limit = index.constant 8192 : index
-  %fits = index.cmp ule, %hidden, %limit : index
-  %packet = scalar.andi %pair, %bulk : i1
-  %fused = scalar.andi %packet, %fits : i1
+  %pair = func.call pure @llm.projection.regular_pair_eligible(%rows, %hidden, %ffn, %gt, %ut) : (index, index, index, index, index) -> (i1)
+  %producer = func.call pure @llm.projection.rmsnorm_packet_eligible(%hidden) : (index) -> (i1)
+  %fused = scalar.andi %pair, %producer : i1
   scf.if %fused {
     %two = index.constant 2 : offset
     %eight = index.constant 8 : offset
@@ -50,7 +44,7 @@ template.def<@llm.ffn.matrix_swiglu> @llm_ffn_matrix_swiglu(%rows: index, %hidde
     %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
     %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
     kernel.launch @llm.projection.rmsnorm_scaled_f16[%rows, %physical_rows, %hidden](%rows, %physical_rows, %hidden, %origin, %epsilon, %count, %residual, %gamma, %scales, %prepared) : [index, index, index](index, index, index, offset, f32, buffer, buffer, view<[%hidden]xf32>, buffer, buffer)
-    template.apply<@llm.projection.scaled_f16_swiglu>(%physical_rows, %hidden, %ffn, %gb, %ub, %count, %prepared, %scales, %gate, %up, %gated) : (index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+    template.apply<@llm.projection.regular_pair_store>(%rows, %physical_rows, %hidden, %ffn, %gt, %ut, %gb, %ub, %count, %prepared, %scales, %gate, %up, %gated) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
   } else {
     %normalized_elements = index.mul %rows, %hidden : index
     %normalized_bytes = index.scale %normalized_elements, %word : index, offset -> offset

@@ -106,3 +106,79 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# Fixed model-shaped gate/up and complete FFN boundaries. Historical-expectation
+# fixtures are explicitly composed with a frozen pre-change production tree;
+# they do not preserve or copy a numerical implementation in this package.
+exports_files(["paired_cases.json"])
+
+_PAIRED_BENCH_CASES = [
+    (case, boundary)
+    for case in [
+        "qwen3_06b_q4_0",
+        "qwen35_08b_q5_k_xl",
+    ]
+    for boundary in [
+        "gate_up",
+        "full_ffn",
+    ]
+] + [("qwen3_q4_k_control", "full_ffn")]
+
+[genrule(
+    name = "paired_" + case + "_" + boundary + "_" + arm + "_fixtures",
+    testonly = True,
+    srcs = [
+        "paired_cases.json",
+        "//lib/programs/ffn/testing:independent_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+        "//lib/kernels/qwen/testing/common:fixture_helpers.py",
+    ],
+    outs = ["paired_" + case + "_" + boundary + "_" + arm + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location //lib/programs/ffn/testing:independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) paired_pilot $@ $(location paired_cases.json) " + case + " " + boundary + " " + arm,
+    tags = ["manual"] if arm == "baseline" else [],
+) for case, boundary in _PAIRED_BENCH_CASES for arm in [
+    "baseline",
+    "candidate",
+]]
+
+[loom_merge(
+    name = "paired_provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/programs/projection/testing/matrix:matrix_provider_sources",
+        "//lib/programs/ffn:matrix_gate_up_sources",
+        "//lib/programs/ffn:matrix_swiglu_sources",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+    inline_callables = True,
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_merge(
+    name = "paired_" + case + "_" + boundary + "_" + arm + "_" + form,
+    testonly = True,
+    srcs = [
+        ":paired_provider_" + form,
+        ":paired_" + case + "_" + boundary + "_" + arm + "_fixtures",
+    ],
+    output_format = form,
+    tags = ["manual"] if arm == "baseline" else [],
+) for case, boundary in _PAIRED_BENCH_CASES for arm in [
+    "baseline",
+    "candidate",
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = "paired_" + case + "_" + boundary,
+    size = "medium",
+    checks = [":paired_" + case + "_" + boundary + "_candidate_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "paired_provider",
+) for case, boundary in _PAIRED_BENCH_CASES]

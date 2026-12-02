@@ -188,11 +188,9 @@ def case(
     products = []
     for row in range(padded):
         if row >= active:
-            untouched = (policy == 0) or (
-                gated
-                and caller == "matrix"
-                and (policy == 1 or (tags != (12, 12) and row >= capacity))
-            )
+            # Promoted matrix publication owns P, including zero-filled C..P.
+            # The small public Q8 path keeps its original untouched tail.
+            untouched = (policy == 0) or (gated and caller == "matrix" and policy == 1)
             products.extend([-991.0 if untouched else 0.0] * columns)
             continue
         values, codes = input_row(row, width)

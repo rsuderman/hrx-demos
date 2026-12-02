@@ -45,9 +45,12 @@ struct Input {
   bool bad_down_bytes = false;
   bool expected = true;
   bool matrix_pair = false;
+  bool matrix_ffn = false;
 };
 // Fixture byte sizes, not a production admission table.
 int Bytes(int tag, int input, int output) {
+  if (tag == 1)
+    return input * output * 2;
   if (tag == 41)
     return input / 128 * output * 18;
   if (tag == 6)
@@ -87,6 +90,36 @@ std::vector<Input> Inputs() {
     v.rows = rows;
     v.phase = 0;
     v.down_tag = 14;
+    result.push_back(v);
+  }
+  // Actual shared full-FFN root: paired launch, exact producer admission,
+  // unchanged down projection and residual, SOURCE and BC products.
+  for (const auto &[gt, ut] :
+       {std::pair{12, 14}, std::pair{14, 12}, std::pair{14, 14},
+        std::pair{13, 13}, std::pair{8, 8}}) {
+    for (int rows : {1, 16, 17, 64, 128, 129, 256, 512}) {
+      Input v;
+      v.name = "matrix_ffn_g" + std::to_string(gt) + "_u" + std::to_string(ut) +
+               "_c" + std::to_string(rows);
+      v.matrix_ffn = true;
+      v.profile = 0;
+      v.hidden = v.ffn = 256;
+      v.rows = rows;
+      v.gate_tag = gt;
+      v.up_tag = ut;
+      v.down_tag = 12;
+      result.push_back(v);
+    }
+  }
+  for (int hidden : {128, 192, 256, 8192, 8256}) {
+    Input v;
+    v.name = "matrix_ffn_producer_k" + std::to_string(hidden);
+    v.matrix_ffn = true;
+    v.profile = 0;
+    v.hidden = hidden;
+    v.ffn = 256;
+    v.rows = 17;
+    v.gate_tag = v.up_tag = v.down_tag = 1;
     result.push_back(v);
   }
   for (int rows : {1, 3}) {
@@ -226,6 +259,9 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
     source
         << "template.decl @llm.projection.gated_matrix(%C: index, %K: index, %N: index, %gt: index, %ut: index, %gb: index, %ub: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)\n";
 
+  if (v.matrix_ffn)
+    source
+        << "template.decl @llm.ffn.matrix_swiglu(%C:index,%K:index,%N:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%K]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)\n";
   source << "config.def @" << family << ".model.hidden_size = " << v.hidden
          << " : index\n"
          << "config.def @" << family << ".model.rms_epsilon = 0.000001 : f32\n";
@@ -265,6 +301,9 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
         << ((v.rows + 63) / 64 * 64 * v.ffn * 4) << " : offset\n"
         << "  %output = buffer.alloca<global> align(256) %out_bytes : buffer\n"
         << "  template.apply<@llm.projection.gated_matrix>(%rows, %hidden, %ffn, %gate_tag, %up_tag, %gate_size, %up_size, %count, %residual, %gate, %up, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_size]xi8>, view<[%up_size]xi8>, buffer)\n";
+  } else if (v.matrix_ffn) {
+    source
+        << "  template.apply<@llm.ffn.matrix_swiglu>(%rows,%hidden,%ffn,%epsilon,%gate_tag,%up_tag,%down_tag,%gate_size,%up_size,%down_size,%residual,%count,%gamma,%gate,%up,%down) : (index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%hidden]xf32>,view<[%gate_size]xi8>,view<[%up_size]xi8>,view<[%down_size]xi8>)\n";
   } else {
     source
         << "  template.apply<@loomify.ffn>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_size, %up_size, %down_size, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_size]xi8>, view<[%up_size]xi8>, view<[%down_size]xi8>)\n";
@@ -284,6 +323,59 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
   EXPECT_EQ(ok, v.expected) << error;
+  if (ok && v.matrix_ffn) {
+    loomc_source_t *raw = nullptr;
+    status = loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw);
+    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+    Owner<loomc_source_t, loomc_source_release> printed(raw,
+                                                        loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    const auto count = [&](const std::string &needle) {
+      size_t n = 0;
+      for (size_t pos = 0; (pos = text.find(needle, pos)) != std::string::npos;
+           pos += needle.size())
+        ++n;
+      return n;
+    };
+    const bool paired = v.rows > 16;
+    const bool norm_packet =
+        paired && v.hidden >= 256 && v.hidden <= 8192 && v.hidden % 256 == 0;
+    EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection["),
+              paired ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.projection.rmsnorm_scaled_f16["),
+              norm_packet ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.decoder.rmsnorm_active["),
+              norm_packet ? 0u : 1u)
+        << text;
+    // The unchanged down operation already fuses Q4 residual publication for
+    // singleton and aligned bulk capacities; ragged/raw routes add separately.
+    const bool residual_fused =
+        v.down_tag == 12 && (v.rows == 1 || v.rows % 64 == 0);
+    EXPECT_EQ(count("kernel.launch @llm.decoder.residual["),
+              residual_fused ? 0u : 1u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.projection.q4k_add_residual["),
+              v.rows == 1 && residual_fused ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_add_residual["),
+              v.rows > 1 && residual_fused ? 1u : 0u)
+        << text;
+    if (paired) {
+      EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
+                norm_packet ? 1u : 2u)
+          << text;
+      EXPECT_EQ(count("kernel.launch @llm.platform.regular_projection.codec"),
+                residual_fused ? 0u : 1u)
+          << text;
+      EXPECT_EQ(count("kernel.launch @llm.projection.active_swiglu["), 0u)
+          << text;
+    }
+  }
   if (!v.expected) {
     EXPECT_EQ(raw_module, nullptr);
     EXPECT_NE(error.find("all_rejected"), std::string::npos) << error;

@@ -114,6 +114,12 @@ def main():
     golden = module("qwen3_independent_goldens", helper / "goldens.py")
     f32, f16 = fixture.f32, fixture.f16
     geometry = json.loads((args.emitted / "layout.json").read_text())
+    # Bind the FFN oracle to an actually materialized public paired launch,
+    # rather than treating a generic codec/tile capability as caller selection.
+    paired_ffn = (
+        "kernel.launch @llm.platform.paired_projection["
+        in (args.emitted / "configured_layer.loom").read_text()
+    )
     family = geometry.get("family", "qwen3")
     smol = family == "smollm3"
     layer = geometry.get("layer", 0)
@@ -166,7 +172,8 @@ def main():
     record = {
         "status": "running",
         "geometry": geometry,
-        "oracle": "independent raw GGUF decode; tag41 and Q4_0 gated-base gate/up retain canonical Q8 half-scale reconstruction, promoted Q4_0 attention/down and other tags use staged-F16; F64 dot/softmax and explicit F32/F16 boundaries. Existing layer engineering budgets unchanged, separate from Q1 contraction gamma128 bound.",
+        "oracle": "independent raw GGUF decode; selected public paired FFN uses scaled-F16 packet and staged role weights. Unselected tag41/Q4_0 gated-base retains canonical Q8 reconstruction. F64 dot/softmax and explicit F32/F16 boundaries; existing engineering budgets unchanged.",
+        "selected_public_paired_ffn": paired_ffn,
         "helpers": {
             str(p.relative_to(source)): digest(p.read_bytes())
             for p in (helper / "fixtures.py", helper / "goldens.py")
@@ -194,6 +201,7 @@ def main():
     def matrix(inputs, suffix):
         name = tensor_prefix + suffix + ".weight"
         fact = tensors[name]
+        staged_ffn = paired_ffn and suffix in ("ffn_gate", "ffn_up")
         if phi:
             if name not in decoded:
                 print("decode", name, flush=True)
@@ -223,6 +231,13 @@ def main():
                 decoded[name] = decode_block32(
                     weights[name], fact["tag"], fact["input"], fact["output"]
                 )
+            if staged_ffn:
+                packets = [golden.prepare(row) for row in inputs]
+                values = np.asarray([p[0] for p in packets], dtype=np.float64)
+                inverse = np.asarray([p[2] for p in packets], dtype=np.float32)
+                staged = decoded[name].astype(np.float16).astype(np.float64)
+                products = (values @ staged.T).astype(np.float32)
+                return (products * inverse[:, None]).astype(np.float32).tolist()
             packet = module("block32_canonical_packet", helper / "iq3_s_fixtures.py")
             prepared = np.asarray(
                 [packet.canonical(fixture, row) for row in inputs], dtype=np.float64
@@ -232,7 +247,9 @@ def main():
                 .astype(np.float32)
                 .tolist()
             )
-        canonical_q4 = fact["tag"] == 2 and suffix in ("ffn_gate", "ffn_up")
+        canonical_q4 = (
+            fact["tag"] == 2 and suffix in ("ffn_gate", "ffn_up") and not paired_ffn
+        )
         if fact["tag"] == 41 or canonical_q4:
             if canonical_q4 and name not in decoded:
                 # Gated-base arithmetic0 remains canonical Q8; unlike promoted
@@ -261,6 +278,18 @@ def main():
                         )
                     values.append(logical)
                 decoded[name] = values
+            if staged_ffn:
+                packets = [golden.prepare(row) for row in inputs]
+                return [
+                    [
+                        f32(
+                            f32(math.fsum(float(x) * w for x, w in zip(values, ws)))
+                            * inverse
+                        )
+                        for ws in decoded[name]
+                    ]
+                    for values, _, inverse in packets
+                ]
             prepared = []
             for row in inputs:
                 values = []

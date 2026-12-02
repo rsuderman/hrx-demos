@@ -170,6 +170,8 @@ _CAPABILITY_COMPATIBLE = [
     "//lib/kernels/llama:ffn/ffn.loom",
     "//lib/kernels/llama:norm/norm.loom",
     "//lib/programs/llama:ffn_adapter.loom",
+    "//lib/programs/ffn:matrix_gate_up_sources",
+    "//lib/programs/ffn:matrix_swiglu_sources",
 ]
 
 _CAPABILITY_CANONICAL = [
@@ -317,10 +319,12 @@ genrule(
 ) for mode in [
     "classic",
     "classic_q4",
+    "paired_ffn",
     "projection_pilot",
     "q1",
     "live_qwen",
     "qwen_matrix",
+    "qwen_pair",
     "gated_tiny",
     "gated_matrix",
 ]]
@@ -342,6 +346,7 @@ genrule(
     ] else _CAPABILITY_COMMON + (_CAPABILITY_COMPATIBLE if mode in [
         "classic",
         "classic_q4",
+        "paired_ffn",
         "projection_pilot",
         "q1",
     ] else _CAPABILITY_CANONICAL + [
@@ -354,10 +359,12 @@ genrule(
 ) for mode in [
     "classic",
     "classic_q4",
+    "paired_ffn",
     "projection_pilot",
     "q1",
     "live_qwen",
     "qwen_matrix",
+    "qwen_pair",
     "gated_tiny",
     "gated_matrix",
 ] for format in [
@@ -373,10 +380,12 @@ genrule(
 ) for mode in [
     "classic",
     "classic_q4",
+    "paired_ffn",
     "projection_pilot",
     "q1",
     "live_qwen",
     "qwen_matrix",
+    "qwen_pair",
     "gated_tiny",
     "gated_matrix",
 ] for format in [

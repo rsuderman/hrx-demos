@@ -1,0 +1,173 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// One role-local codec binding over existing decoders; no pair catalog or math copies.
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+func.def inline @ggml.qk.f16_fma16_paired(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) {
+  %t0 = index.constant 0 : index
+  %is0 = index.cmp eq, %tag, %t0 : index
+  %v0 = scf.if %is0 -> (vector<16xf16>) {
+    %value = template.apply<@ggml.qk.f16_fma16>(%t0, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+    scf.yield %value : vector<16xf16>
+  } else {
+    %t1 = index.constant 1 : index
+    %is1 = index.cmp eq, %tag, %t1 : index
+    %v1 = scf.if %is1 -> (vector<16xf16>) {
+      %value = template.apply<@ggml.qk.f16_fma16>(%t1, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+      scf.yield %value : vector<16xf16>
+    } else {
+      %t2 = index.constant 2 : index
+      %is2 = index.cmp eq, %tag, %t2 : index
+      %v2 = scf.if %is2 -> (vector<16xf16>) {
+        %value = template.apply<@ggml.qk.f16_fma16>(%t2, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+        scf.yield %value : vector<16xf16>
+      } else {
+        %t3 = index.constant 3 : index
+        %is3 = index.cmp eq, %tag, %t3 : index
+        %v3 = scf.if %is3 -> (vector<16xf16>) {
+          %value = template.apply<@ggml.qk.f16_fma16>(%t3, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+          scf.yield %value : vector<16xf16>
+        } else {
+          %t6 = index.constant 6 : index
+          %is6 = index.cmp eq, %tag, %t6 : index
+          %v6 = scf.if %is6 -> (vector<16xf16>) {
+            %value = template.apply<@ggml.qk.f16_fma16>(%t6, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+            scf.yield %value : vector<16xf16>
+          } else {
+            %t7 = index.constant 7 : index
+            %is7 = index.cmp eq, %tag, %t7 : index
+            %v7 = scf.if %is7 -> (vector<16xf16>) {
+              %value = template.apply<@ggml.qk.f16_fma16>(%t7, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+              scf.yield %value : vector<16xf16>
+            } else {
+              %t8 = index.constant 8 : index
+              %is8 = index.cmp eq, %tag, %t8 : index
+              %v8 = scf.if %is8 -> (vector<16xf16>) {
+                %value = template.apply<@ggml.qk.f16_fma16>(%t8, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                scf.yield %value : vector<16xf16>
+              } else {
+                %t11 = index.constant 11 : index
+                %is11 = index.cmp eq, %tag, %t11 : index
+                %v11 = scf.if %is11 -> (vector<16xf16>) {
+                  %value = template.apply<@ggml.qk.f16_fma16>(%t11, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                  scf.yield %value : vector<16xf16>
+                } else {
+                  %t12 = index.constant 12 : index
+                  %is12 = index.cmp eq, %tag, %t12 : index
+                  %v12 = scf.if %is12 -> (vector<16xf16>) {
+                    %value = template.apply<@ggml.qk.f16_fma16>(%t12, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                    scf.yield %value : vector<16xf16>
+                  } else {
+                    %t13 = index.constant 13 : index
+                    %is13 = index.cmp eq, %tag, %t13 : index
+                    %v13 = scf.if %is13 -> (vector<16xf16>) {
+                      %value = template.apply<@ggml.qk.f16_fma16>(%t13, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                      scf.yield %value : vector<16xf16>
+                    } else {
+                      %t14 = index.constant 14 : index
+                      %is14 = index.cmp eq, %tag, %t14 : index
+                      %v14 = scf.if %is14 -> (vector<16xf16>) {
+                        %value = template.apply<@ggml.qk.f16_fma16>(%t14, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                        scf.yield %value : vector<16xf16>
+                      } else {
+                        %t20 = index.constant 20 : index
+                        %is20 = index.cmp eq, %tag, %t20 : index
+                        %v20 = scf.if %is20 -> (vector<16xf16>) {
+                          %value = template.apply<@ggml.qk.f16_fma16>(%t20, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                          scf.yield %value : vector<16xf16>
+                        } else {
+                          %t21 = index.constant 21 : index
+                          %is21 = index.cmp eq, %tag, %t21 : index
+                          %v21 = scf.if %is21 -> (vector<16xf16>) {
+                            %value = template.apply<@ggml.qk.f16_fma16>(%t21, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                            scf.yield %value : vector<16xf16>
+                          } else {
+                            %t22 = index.constant 22 : index
+                            %is22 = index.cmp eq, %tag, %t22 : index
+                            %v22 = scf.if %is22 -> (vector<16xf16>) {
+                              %value = template.apply<@ggml.qk.f16_fma16>(%t22, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                              scf.yield %value : vector<16xf16>
+                            } else {
+                              %t23 = index.constant 23 : index
+                              %is23 = index.cmp eq, %tag, %t23 : index
+                              %v23 = scf.if %is23 -> (vector<16xf16>) {
+                                %value = template.apply<@ggml.qk.f16_fma16>(%t23, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                                scf.yield %value : vector<16xf16>
+                              } else {
+                                %t30 = index.constant 30 : index
+                                %is30 = index.cmp eq, %tag, %t30 : index
+                                %v30 = scf.if %is30 -> (vector<16xf16>) {
+                                  %value = template.apply<@ggml.qk.f16_fma16>(%t30, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                                  scf.yield %value : vector<16xf16>
+                                } else {
+                                  %last = index.assume %tag [eq(%tag, 41)] : index
+                                  %value = template.apply<@ggml.qk.f16_fma16>(%last, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+                                  scf.yield %value : vector<16xf16>
+                                }
+                                scf.yield %v30 : vector<16xf16>
+                              }
+                              scf.yield %v23 : vector<16xf16>
+                            }
+                            scf.yield %v22 : vector<16xf16>
+                          }
+                          scf.yield %v21 : vector<16xf16>
+                        }
+                        scf.yield %v20 : vector<16xf16>
+                      }
+                      scf.yield %v14 : vector<16xf16>
+                    }
+                    scf.yield %v13 : vector<16xf16>
+                  }
+                  scf.yield %v12 : vector<16xf16>
+                }
+                scf.yield %v11 : vector<16xf16>
+              }
+              scf.yield %v8 : vector<16xf16>
+            }
+            scf.yield %v7 : vector<16xf16>
+          }
+          scf.yield %v6 : vector<16xf16>
+        }
+        scf.yield %v3 : vector<16xf16>
+      }
+      scf.yield %v2 : vector<16xf16>
+    }
+    scf.yield %v1 : vector<16xf16>
+  }
+  func.return %v0 : vector<16xf16>
+}
+
+template.decl @llm.platform.matrix.f16.load_weight(%codec_binding: index, %tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@llm.platform.matrix.f16.load_weight> device @llm_f16_load_paired_weight(%codec_binding: index, %tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>) where [eq(%codec_binding, 1)] {
+  %value = func.call @ggml.qk.f16_fma16_paired(%tag, %weight, %row_origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+  template.return %value : vector<16xf16>
+}
+
+target.decl @llm.platform.projection.scaled_f16.wave32
+
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
+
+template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
+
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
+  %one = index.constant 1 : index
+  %tile = index.constant 64 : index
+  %threads = index.constant 256 : index
+  %rt = index.div %P, %tile : index
+  %nt = index.div %N, %tile : index
+  kernel.launch.config workgroups(%nt, %rt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %binding = index.constant 1 : index
+  %epilogue = index.constant 0 : index
+  %reject = index.constant 1 : index
+  %products = index.constant 2 : index
+  %depth = index.constant 1 : index
+  %factor = index.constant 4 : index
+  %ordinary = index.constant 0 : index
+  %tile = index.constant 64 : index
+  %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
+  %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %tile, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}

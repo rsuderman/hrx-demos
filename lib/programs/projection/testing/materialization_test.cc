@@ -85,9 +85,17 @@ struct Input {
   int dense_arithmetic = -1;
   bool legacy_half = false;
   bool gated_dense_route = false;
-  bool gated_legacy = false;
+  bool gated_matrix_route = false;
+  bool regular_pair = false;
+  bool distinct_gate_up = false;
 };
 std::vector<Input> Inputs() {
+  const auto codecs = std::vector<std::tuple<int, int, int>>{
+      {0, 1, 4},      {1, 1, 2},      {2, 32, 18},    {3, 32, 20},
+      {6, 32, 22},    {7, 32, 24},    {8, 32, 34},    {11, 256, 110},
+      {12, 256, 144}, {13, 256, 176}, {14, 256, 210}, {20, 32, 18},
+      {21, 256, 110}, {22, 256, 82},  {23, 256, 136}, {30, 1, 2},
+      {41, 128, 18}};
   std::vector<Input> cases = {
       {"canonical_q4"},
       {"canonical_q5_1_k640", 1, 7, 640, 1, 4, 23520},
@@ -642,7 +650,37 @@ std::vector<Input> Inputs() {
       cases.push_back(v);
       if (arithmetic == 0) {
         v.name += "_legacy";
-        v.gated_legacy = true;
+        v.gated_matrix_route = true;
+        cases.push_back(v);
+      }
+    }
+  }
+  // Public fusion boundaries, ordered codec roles and arithmetic permission.
+  for (const auto &[gt, ut] :
+       {std::pair{12, 14}, std::pair{14, 12}, std::pair{14, 14},
+        std::pair{13, 13}, std::pair{8, 8}}) {
+    for (int rows : {1, 16, 17, 64, 128, 129, 256, 512}) {
+      for (int route : {0, 1}) {
+        Input v;
+        v.name = "public_gated_" + std::to_string(route) + "_g" +
+                 std::to_string(gt) + "_u" + std::to_string(ut) + "_c" +
+                 std::to_string(rows);
+        v.tag = gt;
+        v.up_tag = ut;
+        v.width = 256;
+        v.columns = 128;
+        v.rows = v.capacity = rows;
+        auto bytes = [&](int tag) {
+          for (const auto &[t, block, wire] : codecs)
+            if (t == tag)
+              return v.columns * (v.width / block) * wire;
+          return 0;
+        };
+        v.bytes = bytes(gt);
+        v.up_bytes = bytes(ut);
+        v.matrix_route = v.gated_dense_route = v.distinct_gate_up = true;
+        v.gated_matrix_route = route == 0;
+        v.dense_arithmetic = 1;
         cases.push_back(v);
       }
     }
@@ -668,24 +706,7 @@ std::vector<Input> Inputs() {
     }
   }
   // Public selector proof is separate from direct codec/tile capability.
-  for (const auto &[tag, block, block_bytes] :
-       std::vector<std::tuple<int, int, int>>{{0, 1, 4},
-                                              {1, 1, 2},
-                                              {2, 32, 18},
-                                              {3, 32, 20},
-                                              {6, 32, 22},
-                                              {7, 32, 24},
-                                              {8, 32, 34},
-                                              {11, 256, 110},
-                                              {12, 256, 144},
-                                              {13, 256, 176},
-                                              {14, 256, 210},
-                                              {20, 32, 18},
-                                              {21, 256, 110},
-                                              {22, 256, 82},
-                                              {23, 256, 136},
-                                              {30, 1, 2},
-                                              {41, 128, 18}}) {
+  for (const auto &[tag, block, block_bytes] : codecs) {
     for (int capacity : {17, 64, 128, 129, 256, 512}) {
       Input v;
       v.name = "regular_codec" + std::to_string(tag) + "_c" +
@@ -760,6 +781,54 @@ std::vector<Input> Inputs() {
   unknown.matrix_route = true;
   unknown.expected = false;
   cases.push_back(unknown);
+  // Every ordered pair uses the actual configured-product/public store path.
+  // The expected bytes come from this independent GGUF wire table, not the
+  // production codec geometry function being checked.
+  for (const auto &[gt, gblock, gsize] : codecs) {
+    for (const auto &[ut, ublock, usize] : codecs) {
+      Input v;
+      v.name =
+          "regular_codec_pair" + std::to_string(gt) + "_" + std::to_string(ut);
+      v.tag = gt;
+      v.up_tag = ut;
+      v.rows = v.capacity = 17;
+      v.width = 256;
+      v.columns = 128;
+      v.bytes = v.width / gblock * gsize * v.columns;
+      v.up_bytes = v.width / ublock * usize * v.columns;
+      v.matrix_route = v.gated_dense_route = v.regular_pair = true;
+      cases.push_back(v);
+      // Each codec has an independent byte-extent check in both RHS roles.
+      if (ut == 12) {
+        auto bad = v;
+        --bad.bytes;
+        bad.name += "_short_gate";
+        bad.expected = false;
+        cases.push_back(bad);
+      }
+      if (gt == 12) {
+        auto bad = v;
+        --bad.up_bytes;
+        bad.name += "_short_up";
+        bad.expected = false;
+        cases.push_back(bad);
+      }
+    }
+  }
+  for (const auto &[gt, ut] : {std::pair{99, 12}, std::pair{12, 99}}) {
+    Input v;
+    v.name = "regular_codec_pair_unknown" + std::to_string(gt) + "_" +
+             std::to_string(ut);
+    v.tag = gt;
+    v.up_tag = ut;
+    v.rows = v.capacity = 17;
+    v.width = 256;
+    v.columns = 128;
+    v.bytes = v.up_bytes = 128 * 144;
+    v.matrix_route = v.gated_dense_route = v.regular_pair = true;
+    v.expected = false;
+    cases.push_back(v);
+  }
   return cases;
 }
 using Case = std::tuple<Input, bool>;
@@ -796,6 +865,9 @@ TEST_P(ProjectionMaterializationTest,
   ASSERT_TRUE(stream);
   std::ostringstream source;
   source << stream.rdbuf();
+  if (input.regular_pair)
+    source
+        << "template.decl @llm.projection.regular_pair_store(%C:index,%P:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%scales:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n";
   if (input.matrix_route)
     source
         << "template.decl @llm.projection."
@@ -843,7 +915,10 @@ TEST_P(ProjectionMaterializationTest,
       << "config.def @ggml.quantize_q8_1_x4.group_capacity = "
       << input.group_capacity << " : index\n"
       << "command.def public @probe.root() launch(%count: buffer, %raw: buffer, %packed: buffer, %weights: buffer,"
-      << (input.paired ? "%up_weights: buffer," : "") << "%output: buffer) {\n";
+      << (input.paired || input.regular_pair || input.distinct_gate_up
+              ? "%up_weights: buffer,"
+              : "")
+      << "%output: buffer) {\n";
   for (const auto &[key, value] :
        std::vector<std::pair<const char *, int>>{{"policy", input.policy},
                                                  {"tag", input.tag},
@@ -858,7 +933,14 @@ TEST_P(ProjectionMaterializationTest,
       << "  %origin = index.constant " << input.count_origin << " : offset\n"
       << "  %fixed = scalar.constant " << input.fixed_count << " : i32\n"
       << "  %weight = buffer.view %weights[%origin] : buffer -> view<[%bytes]xi8>\n";
-  if (input.paired) {
+  if (input.regular_pair) {
+    source
+        << "  %ut = index.constant " << input.up_tag << " : index\n"
+        << "  %ub = index.constant " << input.up_bytes << " : index\n"
+        << "  %P = index.constant 64 : index\n"
+        << "  %up = buffer.view %up_weights[%origin] : buffer -> view<[%ub]xi8>\n"
+        << "  template.apply<@llm.projection.regular_pair_store>(%rows,%P,%width,%cols,%tag,%ut,%bytes,%ub,%count,%raw,%packed,%weight,%up,%output) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%bytes]xi8>,view<[%ub]xi8>,buffer)\n";
+  } else if (input.paired) {
     source
         << "  %ut = index.constant " << input.up_tag << " : index\n"
         << "  %ub = index.constant " << input.up_bytes << " : index\n"
@@ -867,12 +949,23 @@ TEST_P(ProjectionMaterializationTest,
   } else if (input.gated_dense_route) {
     source << "  %arithmetic = index.constant " << input.dense_arithmetic
            << " : index\n";
-    if (input.gated_legacy)
+    const std::string ut = input.distinct_gate_up ? "%ut" : "%tag";
+    const std::string ub = input.distinct_gate_up ? "%ub" : "%bytes";
+    const std::string up = input.distinct_gate_up ? "%up" : "%weight";
+    if (input.distinct_gate_up)
       source
-          << "  template.apply<@llm.projection.gated_matrix>(%rows,%width,%cols,%tag,%tag,%bytes,%bytes,%count,%raw,%weight,%weight,%output) : (index,index,index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,view<[%bytes]xi8>,buffer)\n";
-    else
-      source
-          << "  template.apply<@llm.projection.gated_dense>(%arithmetic,%rows,%width,%cols,%tag,%tag,%bytes,%bytes,%count,%raw,%weight,%weight,%output) : (index,index,index,index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,view<[%bytes]xi8>,buffer)\n";
+          << "  %ut = index.constant " << input.up_tag << " : index\n"
+          << "  %ub = index.constant " << input.up_bytes << " : index\n"
+          << "  %up = buffer.view %up_weights[%origin] : buffer -> view<[%ub]xi8>\n";
+    source
+        << "  template.apply<@llm.projection."
+        << (input.gated_matrix_route ? "gated_matrix>("
+                                     : "gated_dense>(%arithmetic,")
+        << "%rows,%width,%cols,%tag," << ut << ",%bytes," << ub
+        << ",%count,%raw,%weight," << up << ",%output) : ("
+        << (input.gated_matrix_route ? "" : "index,")
+        << "index,index,index,index,index,index,index,buffer,buffer,view<[%bytes]xi8>,view<["
+        << ub << "]xi8>,buffer)\n";
   } else if (input.dense_arithmetic >= 0) {
     if (input.legacy_half) {
       source
@@ -935,7 +1028,7 @@ TEST_P(ProjectionMaterializationTest,
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
   EXPECT_EQ(succeeded, input.expected) << error;
-  if (succeeded && input.dense_arithmetic >= 0) {
+  if (succeeded && input.dense_arithmetic >= 0 && !input.gated_dense_route) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(
         module.get(), nullptr, loomc_allocator_system(), &raw_text);
@@ -947,13 +1040,45 @@ TEST_P(ProjectionMaterializationTest,
                            bytes.data_length);
     const bool half = input.dense_arithmetic == 1 && input.rows > 16 &&
                       input.width % 256 == 0 && input.columns >= 64 &&
-                      input.columns % 64 == 0 &&
-                      (!input.gated_dense_route || input.columns == 17408);
+                      input.columns % 64 == 0;
     EXPECT_EQ(text.find("kernel.launch @llm.platform." +
                         std::string("regular_projection.codec") +
                         std::to_string(input.tag) + "[") != std::string::npos,
               half)
         << text;
+  }
+  if (succeeded && input.gated_dense_route && !input.regular_pair) {
+    loomc_source_t *raw_text = nullptr;
+    status = loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text);
+    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+    Owner<loomc_source_t, loomc_source_release> printed(raw_text,
+                                                        loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    const auto count = [&](const std::string &needle) {
+      size_t n = 0;
+      for (size_t pos = 0; (pos = text.find(needle, pos)) != std::string::npos;
+           pos += needle.size())
+        ++n;
+      return n;
+    };
+    const bool fused = input.rows > 16 && (input.gated_matrix_route ||
+                                           input.dense_arithmetic == 1);
+    EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection["),
+              fused ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
+              fused ? 1u : 0u)
+        << text;
+    if (fused) {
+      EXPECT_EQ(count("kernel.launch @llm.projection.active_swiglu["), 0u)
+          << text;
+      EXPECT_EQ(count("kernel.launch @llm.platform.regular_projection.codec"),
+                0u)
+          << text;
+    }
   }
   if (succeeded && (input.name.find("q4_row_reuse_") == 0 ||
                     input.name.find("q6_row_reuse_") == 0 ||
@@ -1104,12 +1229,17 @@ TEST_P(ProjectionMaterializationTest,
         ++n;
       return n;
     };
-    EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["), 1u)
+    EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
+              input.regular_pair ? 0u : 1u)
         << text;
     EXPECT_EQ(
-        count("kernel.launch @llm.platform.regular_projection.codec" +
-              std::to_string(input.tag) +
-              (input.name == "regular_codec14_retained_m128" ? "_m128[" : "[")),
+        count(input.regular_pair
+                  ? "kernel.launch @llm.platform.paired_projection["
+                  : "kernel.launch @llm.platform.regular_projection.codec" +
+                        std::to_string(input.tag) +
+                        (input.name == "regular_codec14_retained_m128"
+                             ? "_m128["
+                             : "[")),
         1u)
         << text;
     EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["), 0u) << text;

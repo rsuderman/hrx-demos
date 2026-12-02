@@ -222,6 +222,23 @@ protected:
               selected.push_back({rows, width, columns});
             }
             const bool prep = name == "llm.projection.prepare_scaled_f16";
+            if (name == "llm.platform.paired_projection") {
+              const auto workloads = loom_kernel_launch_workloads(op);
+              const auto args = loom_kernel_launch_arguments(op);
+              ASSERT_EQ(workloads.count, 6u);
+              ASSERT_EQ(args.count, 12u);
+              EXPECT_EQ(constant(args.values[0]), 12);
+              EXPECT_EQ(constant(args.values[1]), 12);
+              EXPECT_EQ(constant(args.values[2]), 17);
+              const int64_t rows = constant(args.values[3]);
+              const int64_t width = constant(args.values[4]);
+              const int64_t columns = constant(args.values[5]);
+              for (size_t i = 0; i < workloads.count; ++i)
+                EXPECT_EQ(constant(workloads.values[i]),
+                          constant(args.values[i]));
+              EXPECT_EQ(allocation(args.values[11]), rows * columns * 4);
+              selected.push_back({rows, width, columns});
+            }
             const bool fused_prep = name == "llm.projection.rmsnorm_scaled_f16";
             const bool store = name == "llm.platform.q4k_scaled_f16_store" ||
                                name == "llm.platform.q6k_scaled_f16_store";
@@ -1496,6 +1513,8 @@ TEST_P(LinkedConfigTest, SharedMatrixRouteBoundaryPreservesPreparationReuse) {
           count("kernel.launch @llm.platform.regular_projection.codec12["),
           rows == 17 && !gated ? 3u : 0u);
       EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_swiglu["),
+                0u);
+      EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection["),
                 rows == 17 && gated ? 1u : 0u);
       Observe(module.get(),
               std::string(gated ? "gated-t" : "qkv-t") + std::to_string(rows),

@@ -192,21 +192,15 @@ template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input
 
 template.decl @llm.projection.gated_dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer)
 
+template.decl @llm.projection.regular_pair(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
 template.def<@llm.projection.gated_dense> @llm_projection_gated_dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%arithmetic, 0, 1), range(%capacity, 1, 512)] {
-  %q5 = index.constant 13 : index
-  %eligible = func.call pure @llm.projection.gated_dense_eligible(%arithmetic, %capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index, index) -> (i1)
-  %gate_q5 = index.cmp eq, %gate_tag, %q5 : index
-  %selected = scalar.andi %eligible, %gate_q5 : i1
+  %one = index.constant 1 : index
+  %eligible = func.call pure @llm.projection.regular_pair_eligible(%capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
+  %allowed = index.cmp eq, %arithmetic, %one : index
+  %selected = scalar.andi %eligible, %allowed : i1
   scf.if %selected {
-    %rows = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
-    %word = index.constant 4 : offset
-    %elements = index.mul %rows, %output_width : index
-    %bytes = index.scale %elements, %word : index, offset -> offset
-    %gate = buffer.alloca<global> align(256) %bytes : buffer
-    %up = buffer.alloca<global> align(256) %bytes : buffer
-    template.apply<@llm.projection.dense>(%arithmetic, %capacity, %input_width, %output_width, %gate_tag, %gate_bytes, %count, %input, %gate_weight, %gate) : (index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
-    template.apply<@llm.projection.dense>(%arithmetic, %capacity, %input_width, %output_width, %up_tag, %up_bytes, %count, %input, %up_weight, %up) : (index, index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
-    kernel.launch @llm.projection.active_swiglu[%capacity, %output_width](%capacity, %output_width, %count, %gate, %up, %output) : [index, index](index, index, buffer, buffer, buffer, buffer)
+    template.apply<@llm.projection.regular_pair>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   } else {
     template.apply<@llm.projection.gated_base>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   }
@@ -214,7 +208,58 @@ template.def<@llm.projection.gated_dense> @llm_projection_gated_dense(%arithmeti
 }
 
 template.def<@llm.projection.gated_matrix> @llm_projection_gated_matrix(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%capacity, 1, 512)] {
-  %arithmetic = index.constant 0 : index
+  %arithmetic = index.constant 1 : index
   template.apply<@llm.projection.gated_dense>(%arithmetic, %capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+// Typed prepared pair: preserve logical C separately from the physical tile grid.
+func.decl pure @llm.projection.regular_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+template.decl @llm.projection.regular_pair_admission(%eligible: i1)
+
+template.def<@llm.projection.regular_pair_admission> @llm_projection_regular_pair_admission(%eligible: i1) where [eq(%eligible, 1)] {
+  template.return
+}
+
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
+
+template.decl @llm.platform.projection.scaled_f16.output_contract(%rows: index, %columns: index)
+
+kernel.decl @llm.platform.paired_projection(%gt$404: index, %ut$405: index, %C$406: index, %P$407: index, %K$408: index, %N$409: index) launch(%gt$410: index, %ut$411: index, %C$412: index, %P$413: index, %K$414: index, %N$415: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+template.decl @llm.projection.regular_pair_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+template.def<@llm.projection.regular_pair_store> @llm_projection_regular_pair_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) where [range(%C, 17, 512), range(%P, 64, 512), le(%C, %P), multiple_of(%P, 64), range(%K, 64, 32768), multiple_of(%K, 64), range(%N, 64, 32768), multiple_of(%N, 64)] {
+  %eligible = func.call pure @llm.projection.regular_pair_eligible(%C, %K, %N, %gt, %ut) : (index, index, index, index, index) -> (i1)
+  template.apply<@llm.projection.regular_pair_admission>(%eligible) : (i1)
+  template.apply<@llm.platform.projection.scaled_f16.output_contract>(%P, %N) : (index, index)
+  %gr = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
+  %ur = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
+  %gs = index.cast %gr : offset to index
+  %us = index.cast %ur : offset to index
+  %gb = index.mul %N, %gs : index
+  %ub = index.mul %N, %us : index
+  %rows_limit = index.constant 512 : index
+  %width_limit = index.constant 32768 : index
+  template.apply<@llm.projection.contract>(%GB, %gb, %P, %rows_limit, %N, %width_limit) : (index, index, index, index, index, index)
+  template.apply<@llm.projection.contract>(%UB, %ub, %P, %rows_limit, %N, %width_limit) : (index, index, index, index, index, index)
+  kernel.launch @llm.platform.paired_projection[%gt, %ut, %C, %P, %K, %N](%gt, %ut, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  template.return
+}
+
+// Complete ordinary gate/up owns one shared packet and one paired product.
+template.def<@llm.projection.regular_pair> @llm_projection_regular_pair(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) where [range(%C, 17, 512)] {
+  %P = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+  %two = index.constant 2 : offset
+  %eight = index.constant 8 : offset
+  %origin = index.constant 0 : offset
+  %elements = index.mul %P, %K : index
+  %half_bytes = index.scale %elements, %two : index, offset -> offset
+  %scale_bytes = index.scale %P, %eight : index, offset -> offset
+  %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  kernel.launch @llm.projection.prepare_scaled_f16[%C, %P, %K](%C, %P, %K, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.regular_pair_store>(%C, %P, %K, %N, %gt, %ut, %GB, %UB, %count, %prepared, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
   template.return
 }

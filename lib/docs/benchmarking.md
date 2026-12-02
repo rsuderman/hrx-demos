@@ -591,3 +591,19 @@ It reconstructs source-equivalent pre-promotion current work; it is not an
 assertion of historical binary identity. Compare it against `current` to assess
 the new public bridge. A current-versus-donor gap alone does not attribute a
 regression to that bridge; retain the donor result separately.
+
+Paired gate/up and full FFN cases live in
+[`benchmarks/projection/paired_cases.json`](../../benchmarks/projection/paired_cases.json).
+They bind cached Qwen3 Q4_0 and Qwen3.5 Q5_K_XL first-layer geometry and formats to
+independent deterministic encodings; a retained Q4/Q4 full-FFN case controls the
+previously fused path. Generated subjects call production `gated_matrix` or
+`matrix_swiglu`, including one identical input reset copy in each full-FFN arm.
+The complete boundary includes normalization, both packet preparations, down
+projection and residual publication. These are operation cases, not model rates.
+
+`paired_<case>_<boundary>_candidate_{text,bc}` and their checks use current
+production. Manual `baseline` fixture targets use historical expected arithmetic
+and must be composed with the frozen pre-change production source. They contain
+no alternate numerical implementation. Bind both production and fixture identities
+when comparing separate native subjects; building the historical expectation
+against current production does not create a baseline implementation.

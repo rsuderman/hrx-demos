@@ -290,6 +290,64 @@ def matrix_final_values(row, hidden, ffn, tags, profile, active):
     return results
 
 
+def staged_coefficient(tag, role, channel):
+    """Scalar decoded coefficient for the independent constant-code encoder."""
+    factor = 4 - channel if role == "up" else channel + 1
+    if tag == 1:
+        return h.f16(factor * 3 / (8192 if role == "up" else 4096))
+    d = h.f16(h.f32(factor / (8187 if role == "up" else 4093)))
+    combined = h.f32(3 * d)
+    if tag == 14:
+        # Q6 code33, scale3 and bias-32: round both metadata operands
+        # first, then one half FMA; this is not half(logical coefficient).
+        return h.f16(33 * h.f16(combined) + h.f16(-32 * combined))
+    return h.f16(combined)
+
+
+def ordinary_gate_up(row, hidden, gt, ut, normalized=False):
+    initial = (-1 if row % 2 else 1) * (row + 1)
+    value = (
+        h.f32(initial / math.sqrt(initial * initial + 1e-6) * (127 / 32))
+        if normalized
+        else 0.9921875 * (row + 1)
+    )
+    x = h.f16(value)
+    result = []
+    for c in range(4):
+        gate = h.f32(x * hidden * staged_coefficient(gt, "gate", c))
+        up = h.f32(x * hidden * staged_coefficient(ut, "up", c))
+        result.append(h.f32(h.f32(silu(gate)) * up))
+    return result
+
+
+def paired_ffn_values(row, hidden, ffn, tags, ordinary=True):
+    """Independent ordinary half-packet/weight/SiLU/down/residual anchors."""
+    gt, ut, dt = tags
+    initial = (-1 if row % 2 else 1) * (row + 1)
+    gated = (
+        ordinary_gate_up(row, hidden, gt, ut, True)
+        if ordinary
+        else gate_up(row, hidden, gt, ut, 1, 128, True)
+    )
+    maximum = max(map(abs, gated), default=0.0)
+    exponent = math.frexp(maximum)[1] - 1 if maximum else 0
+    shift = min(max(exponent - 13, 0), 100)
+    scale, inverse = 2.0**-shift, 2.0**shift
+    prepared = [h.f16(h.f32(value * scale)) for value in gated]
+    return [
+        h.f32(
+            initial
+            + h.f32(
+                h.f32(
+                    math.fsum(prepared) * (ffn // 4) * staged_coefficient(dt, "down", c)
+                )
+                * inverse
+            )
+        )
+        for c in range(4)
+    ]
+
+
 def readonly_checks(buffers):
     return "".join(
         f"      check.expect.bitwise actual(%{name}_owner) expected(%{name}_owner) : tensor<{size+guards}x{kind}>\n"
@@ -343,6 +401,14 @@ def classic():
         tuples = [(0, (2, 2, 2)), (0, (2, 2, 3)), (1, (3, 2, 3))]
     if pilot_case:
         tuples = [(0, (12, 12, 14))]
+    if mode == "paired_ffn":
+        tuples = [
+            (0, tags)
+            for tags in ((2, 2, 3), (13, 13, 14), (14, 12, 14), (8, 8, 8), (1, 1, 1))
+        ]
+        h.emit(
+            "template.decl @llm.ffn.matrix_swiglu(%T:index,%E:index,%F:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%gb:index,%ub:index,%db:index,%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%down:view<[%db]xi8>)\n"
+        )
     for profile, tags in tuples:
         gt, ut, dt = tags
         cases = [(1, 1), (17, 0), (17, 1), (17, 17)]
@@ -353,10 +419,17 @@ def classic():
         if pilot_case:
             rows = pilot_case["rows"]
             cases = [(rows, 0), (rows, 1), (rows, rows)]
+        if mode == "paired_ffn":
+            cases = (
+                [(17, a) for a in (0, 1, 16, 17, 18, 64, 65, -1)]
+                + [(129, a) for a in (128, 129, 130)]
+                + [(64, 64)]
+            )
         phased_cases = [(rows, active, 1 if rows == 1 else 0) for rows, active in cases]
-        if 1 in tags:
+        if 1 in tags and mode != "paired_ffn":
             phased_cases.append((1, 1, 0))
         for rows, active, phase in phased_cases:
+            safe_active = active if 0 <= active <= rows else 0
             # The legacy decode route has an existing nonempty precondition.
             name = f"independent_p{profile}_{gt}_{ut}_{dt}_t{rows}_a{active}"
             if rows == 1 and phase == 0:
@@ -382,7 +455,7 @@ def classic():
             init += f"  %residual_v = buffer.view %residual[%origin] : buffer -> view<{rows}x{hidden}xf32>\n  %nanbits = scalar.constant 2143289344 : i32\n  %nan = scalar.bitcast %nanbits : i32 to f32\n"
             for row in range(rows):
                 value = (-1 if row % 2 else 1) * (row + 1)
-                init += f"  %r{row} = scalar.constant {float(value)} : f32\n  view.store {'%r'+str(row) if row<active else '%nan'},%residual_v[{row},%channel] : f32,view<{rows}x{hidden}xf32>\n"
+                init += f"  %r{row} = scalar.constant {float(value)} : f32\n  view.store {'%r'+str(row) if row<safe_active else '%nan'},%residual_v[{row},%channel] : f32,view<{rows}x{hidden}xf32>\n"
             init += "  }\n"
             h.kernel(
                 name + ".init",
@@ -403,7 +476,7 @@ def classic():
                     "%residual:buffer",
                     h.prefix()
                     + h.store_pattern(
-                        active,
+                        safe_active,
                         hidden,
                         "residual",
                         [
@@ -412,17 +485,23 @@ def classic():
                                     r, hidden, ffn, tags, profile, active
                                 )
                                 if pilot_case
-                                else final_values(r, hidden, ffn, tags, profile, active)
+                                else (
+                                    paired_ffn_values(r, hidden, ffn, tags)
+                                    if mode == "paired_ffn"
+                                    else final_values(
+                                        r, hidden, ffn, tags, profile, active
+                                    )
+                                )
                             )
-                            for r in range(active)
+                            for r in range(safe_active)
                         ],
                         "expected",
                     ),
                 )
-                if active
+                if safe_active
                 else None
             )
-            if active:
+            if safe_active:
                 h.reference(
                     name,
                     hidden,
@@ -434,6 +513,8 @@ def classic():
                     f"func.def @reference.{name}(%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer,%count:buffer) {{ func.return }}\n"
                 )
             ffn_call = "  template.apply<@loomify.ffn>(%E,%F,%T,%phase,%profile,%epsilon,%gt,%ut,%dt,%gb,%ub,%db,%residual,%count,%gamma_view,%g,%u,%d) : (index,index,index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<[%gb]xi8>,view<[%ub]xi8>,view<[%db]xi8>)"
+            if mode == "paired_ffn":
+                ffn_call = "  template.apply<@llm.ffn.matrix_swiglu>(%T,%E,%F,%epsilon,%gt,%ut,%dt,%gb,%ub,%db,%residual,%count,%gamma_view,%g,%u,%d) : (index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<[%gb]xi8>,view<[%ub]xi8>,view<[%db]xi8>)"
             h.emit(
                 f"""command.def @{name}.actual() launch(%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer,%count:buffer) {{
   %E = index.constant {hidden} : index
@@ -477,7 +558,7 @@ check.scenario @{name}.witness {{
             h.emit(
                 f"    %prefix = check.tensor.view %residual_owner offset(0) : tensor<{rows*hidden+8}xf32> -> tensor<4xf32>\n    %suffix = check.tensor.view %residual_owner offset({(rows*hidden+4)*4}) : tensor<{rows*hidden+8}xf32> -> tensor<4xf32>\n    %count = check.generate.fill value({active}) : tensor<3xi32>\n    check.generate<@reference.{name}.init>(%gate,%up,%down,%gamma,%residual) : (tensor<{gb}xi8>,tensor<{ub}xi8>,tensor<{db}xi8>,tensor<{hidden}xf32>,tensor<{rows*hidden}xf32>) -> ()\n"
             )
-            if active < rows:
+            if 0 <= active < rows:
                 h.emit(
                     f"    %inactive = check.tensor.view %residual offset({active*hidden*4}) : tensor<{rows*hidden}xf32> -> tensor<{(rows-active)*hidden}xf32>\n"
                 )
@@ -486,17 +567,25 @@ check.scenario @{name}.witness {{
                 f"    check.compare<@{name}.actual,@reference.{name}>(%gate,%up,%down,%gamma,%residual,%count) : ({types}) -> () {{\n      check.expect.approximate actual(%residual_owner) expected(%residual_owner) atol(0.0001) rtol(0.0001) nan(same) : tensor<{rows*hidden+8}xf32>,tensor<{rows*hidden+8}xf32>\n      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<4xf32>\n      check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<4xf32>\n      check.expect.bitwise actual(%count) expected(%count) : tensor<3xi32>\n"
                 + readonly_checks(readonly)
             )
-            if active < rows:
+            if mode == "paired_ffn" and not 0 <= active <= rows:
+                h.emit(
+                    f"      check.expect.bitwise actual(%residual_owner) expected(%residual_owner) : tensor<{rows*hidden+8}xf32>\n"
+                )
+            if 0 <= active < rows:
                 h.emit(
                     f"      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<{(rows-active)*hidden}xf32>\n"
                 )
             h.emit("    }\n  }\n  check.return\n}\n")
 
 
-def live_qwen(matrix=False):
+def live_qwen(matrix=False, q5_pair=False):
     hidden, ffn, bank = (1024, 3584, 16777216) if matrix else (1024, 256, 2097152)
     words, groups = bank // 4, bank // 4 // 256
-    pairs = ((12, 12),) if matrix else ((6, 6), (8, 8), (6, 13))
+    pairs = (
+        ((13, 13),)
+        if q5_pair
+        else (((12, 12),) if matrix else ((6, 6), (8, 8), (6, 13)))
+    )
     for key, value in (
         ("hidden_size", hidden),
         ("ffn_size", ffn),
@@ -516,8 +605,8 @@ def live_qwen(matrix=False):
     )
     fields = [
         (ffn, ffn, ffn),
-        (12, 12, 12) if matrix else (6, 8, 6),
-        (12, 12, 12) if matrix else (6, 8, 13),
+        (pairs[0][0],) * 3 if matrix else (6, 8, 6),
+        (pairs[0][1],) * 3 if matrix else (6, 8, 13),
         (14, 12, 13) if matrix else (14, 14, 14),
         tuple(extent(gt, hidden, ffn) for gt, _ in (pairs * 3 if matrix else pairs)),
         tuple(extent(ut, hidden, ffn) for _, ut in (pairs * 3 if matrix else pairs)),
@@ -605,6 +694,8 @@ def live_qwen(matrix=False):
 
                 def expected_gate(row):
                     if not matrix:
+                        # This fixture passes spans0, outside the public
+                        # contiguous-input route even when ordinary math fits.
                         return gate_up(row, hidden, gt, ut, 1, active)
                     x = 0.9921875 * (row + 1)
                     if rows > 16:
@@ -906,10 +997,12 @@ def mixed_matrix(tiny=False):
                 f"    func.call @{name}.init.body(%channel,%input,%gate,%up) : (index,buffer,buffer,buffer) -> ()",
             )
             anchors = []
-            for row in range(rows):
+            # Promoted typed publication defines every valid inactive row
+            # through physical P; short rows retain their original C extent.
+            for row in range(padded):
                 x = 0.9921875 * (row + 1)
-                gx = h.f16(x) if rows > 16 and gt in (12, 14) else x
-                ux = h.f16(x) if rows > 16 and ut in (12, 14) else x
+                gx = h.f16(x) if rows > 16 else x
+                ux = h.f16(x) if rows > 16 else x
                 anchors.append(
                     [
                         h.f32(
@@ -925,7 +1018,7 @@ def mixed_matrix(tiny=False):
                 "test.expected." + name,
                 ffn,
                 "%output:buffer",
-                h.prefix() + h.store_pattern(rows, ffn, "output", anchors, "answer"),
+                h.prefix() + h.store_pattern(padded, ffn, "output", anchors, "answer"),
             )
             h.reference(
                 name,
@@ -989,19 +1082,167 @@ check.scenario @{name}.witness {{
             h.emit("    }\n  }\n  check.return\n}\n")
 
 
+def paired_pilot():
+    """Maintained model-shaped subjects import complete production operations."""
+    descriptor, case_id, boundary, arm = case_paths
+    assert boundary in ("gate_up", "full_ffn") and arm in ("baseline", "candidate")
+    selected = [
+        c
+        for c in json.loads(Path(descriptor).read_text())["cases"]
+        if c["id"] == case_id
+    ]
+    assert len(selected) == 1
+    case = selected[0]
+    rows, hidden, ffn = (case[k] for k in ("rows", "hidden", "ffn"))
+    gt, ut, dt = (case[k] for k in ("gate_tag", "up_tag", "down_tag"))
+    whole = boundary == "full_ffn"
+    width = hidden if whole else ffn
+    gb, ub, db = (
+        extent(gt, hidden, ffn),
+        extent(ut, hidden, ffn),
+        extent(dt, ffn, hidden),
+    )
+    name = f"paired_{case_id}_{boundary}_{arm}"
+    readonly = [
+        ("input", rows * hidden, "f32", 8),
+        ("gate", gb, "i8", 512),
+        ("up", ub, "i8", 512),
+    ]
+    if whole:
+        readonly += [("gamma", hidden, "f32", 8), ("down", db, "i8", 512)]
+    buffers = readonly + [("count", 3, "i32", 0), ("output", rows * width, "f32", 8)]
+    names = [r[0] for r in buffers]
+    args = ",".join(f"%{n}:buffer" for n in names)
+    values = ",".join(f"%{n}" for n in names)
+    signatures = ",".join("buffer" for _ in names)
+    types = ",".join(f"tensor<{size}x{kind}>" for _, size, kind, _ in buffers)
+    h.emit(
+        "template.decl @llm.projection.gated_matrix(%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
+        "template.decl @llm.ffn.matrix_swiglu(%C:index,%K:index,%N:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%K]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)\n"
+        "kernel.decl @llm.projection.prepare_f32_prefix(%C:index,%K:index) launch(%C:index,%K:index,%count:buffer,%input:buffer,%output:buffer)\n"
+    )
+    init = (
+        h.prefix()
+        + f"  %F=index.constant {ffn}:index\n  %channel_gate=index.cmp ult,%channel,%F:index\n  scf.if %channel_gate {{\n"
+    )
+    init += (
+        weight_body(gt, hidden, "gate", "gate", "g")
+        + weight_body(ut, hidden, "up", "up", "u")
+        + "  }\n"
+    )
+    init += f"  %H=index.constant {hidden}:index\n  %channel_input=index.cmp ult,%channel,%H:index\n  scf.if %channel_input {{\n"
+    if whole:
+        init += weight_body(dt, ffn, "down", "down", "d")
+        init += f"  %gamma_v=buffer.view %gamma[%origin]:buffer -> view<{hidden}xf32>\n  %gamma_value=scalar.constant 3.96875:f32\n  view.store %gamma_value,%gamma_v[%channel]:f32,view<{hidden}xf32>\n"
+    init += (
+        f"  %input_v=buffer.view %input[%origin]:buffer -> view<{rows}x{hidden}xf32>\n"
+    )
+    for row in range(rows):
+        value = (-1 if row % 2 else 1) * (row + 1) if whole else 0.9921875 * (row + 1)
+        init += f"  %value{row}=scalar.constant {h.fp(value)}:f32\n  view.store %value{row},%input_v[{row},%channel]:f32,view<{rows}x{hidden}xf32>\n"
+    init += "  }\n"
+    h.kernel(name + ".init", max(hidden, ffn), args, init)
+    h.reference(
+        name + ".init",
+        max(hidden, ffn),
+        args,
+        f"    func.call @{name}.init.body(%channel,{values}):(index,{signatures}) -> ()",
+    )
+    # The retained Q4/Q4 path was already fused scaled-half before P2.
+    assert (gt, ut) in ((2, 2), (13, 13), (12, 12))
+    ordinary = arm == "candidate" or (gt, ut) == (12, 12)
+    answers = [
+        (
+            paired_ffn_values(r, hidden, ffn, (gt, ut, dt), ordinary)
+            if whole
+            else (
+                ordinary_gate_up(r, hidden, gt, ut)
+                if ordinary
+                else gate_up(r, hidden, gt, ut, 1, rows)
+            )
+        )
+        for r in range(rows)
+    ]
+    h.kernel(
+        "test.expected." + name,
+        width,
+        "%output:buffer",
+        h.prefix() + h.store_pattern(rows, width, "output", answers, "answer"),
+    )
+    h.reference(
+        name,
+        width,
+        args,
+        f"    func.call @test.expected.{name}.body(%channel,%output):(index,buffer) -> ()",
+    )
+    actual = f"""command.def @{name}.actual() launch({args}) {{
+  %C=index.constant {rows}:index
+  %H=index.constant {hidden}:index
+  %F=index.constant {ffn}:index
+  %gt=index.constant {gt}:index
+  %ut=index.constant {ut}:index
+  %dt=index.constant {dt}:index
+  %GB=index.constant {gb}:index
+  %UB=index.constant {ub}:index
+  %DB=index.constant {db}:index
+  %origin=index.constant 0:offset
+  %gate_v=buffer.view %gate[%origin]:buffer -> view<[%GB]xi8>
+  %up_v=buffer.view %up[%origin]:buffer -> view<[%UB]xi8>
+"""
+    if whole:
+        actual += """  %epsilon=scalar.constant 0.000001:f32
+  %gamma_v=buffer.view %gamma[%origin]:buffer -> view<[%H]xf32>
+  %down_v=buffer.view %down[%origin]:buffer -> view<[%DB]xi8>
+  kernel.launch @llm.projection.prepare_f32_prefix[%C,%H](%C,%H,%count,%input,%output):[index,index](index,index,buffer,buffer,buffer)
+  template.apply<@llm.ffn.matrix_swiglu>(%C,%H,%F,%epsilon,%gt,%ut,%dt,%GB,%UB,%DB,%output,%count,%gamma_v,%gate_v,%up_v,%down_v):(index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%H]xf32>,view<[%GB]xi8>,view<[%UB]xi8>,view<[%DB]xi8>)
+"""
+    else:
+        actual += "  template.apply<@llm.projection.gated_matrix>(%C,%H,%F,%gt,%ut,%GB,%UB,%count,%input,%gate_v,%up_v,%output):(index,index,index,index,index,index,index,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,buffer)\n"
+    h.emit(actual + "  command.return\n}\n")
+    h.emit(
+        f"check.scenario @{name}.witness {{\n  check.trial[1](%trial:index,%entropy:check.entropy) {{\n"
+    )
+    for n, size, kind, guards in buffers:
+        if guards:
+            offset = 256 if kind == "i8" else 16
+            fill = -23 if kind == "i8" else -99.0
+            h.emit(
+                f"    %{n}_owner=check.generate.fill value({fill}):tensor<{size+guards}x{kind}>\n    %{n}=check.tensor.view %{n}_owner offset({offset}):tensor<{size+guards}x{kind}> -> tensor<{size}x{kind}>\n"
+            )
+        else:
+            h.emit(
+                f"    %{n}=check.generate.fill value({rows}):tensor<{size}x{kind}>\n"
+            )
+    h.emit(
+        f"    %prefix=check.tensor.view %output_owner offset(0):tensor<{rows*width+8}xf32> -> tensor<4xf32>\n    %suffix=check.tensor.view %output_owner offset({(rows*width+4)*4}):tensor<{rows*width+8}xf32> -> tensor<4xf32>\n"
+        f"    check.generate<@reference.{name}.init>({values}):({types}) -> ()\n"
+        f"    check.compare<@{name}.actual,@reference.{name}>({values}):({types}) -> () {{\n"
+        f"      check.expect.approximate actual(%output_owner) expected(%output_owner) atol(0.0001) rtol(0.0001) nan(same):tensor<{rows*width+8}xf32>,tensor<{rows*width+8}xf32>\n"
+        "      check.expect.bitwise actual(%prefix) expected(%prefix):tensor<4xf32>\n"
+        "      check.expect.bitwise actual(%suffix) expected(%suffix):tensor<4xf32>\n"
+        "      check.expect.bitwise actual(%count) expected(%count):tensor<3xi32>\n"
+        + readonly_checks(readonly)
+        + "    }\n  }\n  check.return\n}\n"
+        + f"check.benchmark<@{name}.witness> @bench_{name}\n"
+    )
+
+
 if mode in (
     "classic",
     "classic_q4",
+    "paired_ffn",
     "q1",
     "projection_pilot",
 ):
     classic()
-elif mode in ("live_qwen", "qwen_matrix"):
-    live_qwen(mode == "qwen_matrix")
+elif mode in ("live_qwen", "qwen_matrix", "qwen_pair"):
+    live_qwen(mode != "live_qwen", mode == "qwen_pair")
     if mode == "qwen_matrix":
         live_qwen_down()
 elif mode in ("gated_tiny", "gated_matrix"):
     mixed_matrix(mode == "gated_tiny")
+elif mode == "paired_pilot":
+    paired_pilot()
 else:
     raise ValueError(mode)
 Path(destination).write_text("".join(h.out))

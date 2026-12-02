@@ -269,31 +269,37 @@ func.def public pure inline @llm.projection.scaled_half_eligible(%capacity: inde
   func.return %eligible : i1
 }
 
-// Permission1 enables the already-qualified finite Q5 gate/up contract.
+// Permission1 admits the shared ordinary pair; permission0 retains Q4 policy.
 func.def public pure inline @llm.projection.gated_dense_eligible(%arithmetic: index, %capacity: index, %width: index, %columns: index, %gate_tag: index, %up_tag: index) -> (i1) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %q4 = index.constant 12 : index
-  %q5 = index.constant 13 : index
   %block = index.constant 256 : index
-  %K = index.constant 5120 : index
-  %N = index.constant 17408 : index
   %g4 = index.cmp eq, %gate_tag, %q4 : index
   %u4 = index.cmp eq, %up_tag, %q4 : index
   %pair4 = scalar.andi %g4, %u4 : i1
   %remainder = index.rem %width, %block : index
   %aligned = index.cmp eq, %remainder, %zero : index
-  %q4_ok = scalar.andi %pair4, %aligned : i1
-  %g5 = index.cmp eq, %gate_tag, %q5 : index
-  %u5 = index.cmp eq, %up_tag, %q5 : index
-  %pair5 = scalar.andi %g5, %u5 : i1
-  %k = index.cmp eq, %width, %K : index
-  %n = index.cmp eq, %columns, %N : index
-  %shape = scalar.andi %k, %n : i1
+  %retained = scalar.andi %pair4, %aligned : i1
+  %ordinary = func.call pure @llm.projection.regular_pair_eligible(%capacity, %width, %columns, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
   %allowed = index.cmp eq, %arithmetic, %one : index
-  %q5_shape = scalar.andi %shape, %allowed : i1
-  %q5_ok = scalar.andi %pair5, %q5_shape : i1
-  %eligible = scalar.ori %q4_ok, %q5_ok : i1
+  %promoted = scalar.andi %ordinary, %allowed : i1
+  %eligible = scalar.ori %retained, %promoted : i1
+  func.return %eligible : i1
+}
+
+// Exactly the existing fused producer's width contract; other legal pairs use
+// standalone normalization followed by the same ordinary packet preparation.
+func.def public pure inline @llm.projection.rmsnorm_packet_eligible(%width: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %block = index.constant 256 : index
+  %limit = index.constant 8192 : index
+  %low = index.cmp uge, %width, %block : index
+  %high = index.cmp ule, %width, %limit : index
+  %remainder = index.rem %width, %block : index
+  %aligned = index.cmp eq, %remainder, %zero : index
+  %range = scalar.andi %low, %high : i1
+  %eligible = scalar.andi %range, %aligned : i1
   func.return %eligible : i1
 }
 
@@ -397,4 +403,12 @@ func.def public pure inline @llm.projection.regular_eligible(%capacity: index, %
   %bounded = scalar.andi %shape, %c : i1
   %result = scalar.andi %bounded, %format : i1
   func.return %result : i1
+}
+
+// Ordered-pair admission is the conjunction of independent physical codecs.
+func.def public pure inline @llm.projection.regular_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1) {
+  %gate = func.call pure @llm.projection.regular_eligible(%C, %K, %N, %gt) : (index, index, index, index) -> (i1)
+  %up = func.call pure @llm.projection.regular_eligible(%C, %K, %N, %ut) : (index, index, index, index) -> (i1)
+  %eligible = scalar.andi %gate, %up : i1
+  func.return %eligible : i1
 }

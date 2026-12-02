@@ -1,0 +1,44 @@
+{
+  "cases": [
+    {
+      "id": "qwen3_06b_q4_0",
+      "model": "Qwen3-0.6B-Q4_0.gguf",
+      "layer": 0,
+      "rows": 128,
+      "hidden": 1024,
+      "ffn": 3072,
+      "gate_tag": 2,
+      "up_tag": 2,
+      "down_tag": 3
+    },
+    {
+      "id": "qwen35_08b_q5_k_xl",
+      "model": "Qwen3.5-0.8B-UD-Q5_K_XL.gguf",
+      "layer": 0,
+      "rows": 128,
+      "hidden": 1024,
+      "ffn": 3584,
+      "gate_tag": 13,
+      "up_tag": 13,
+      "down_tag": 14
+    },
+    {
+      "id": "qwen3_q4_k_control",
+      "model": "Qwen3-0.6B-Q4_K_M.gguf",
+      "layer": 0,
+      "rows": 128,
+      "hidden": 1024,
+      "ffn": 3072,
+      "gate_tag": 12,
+      "up_tag": 12,
+      "down_tag": 14,
+      "control": true
+    }
+  ],
+  "provenance": "Cached GGUF layer-zero shapes and independent gate/up/down storage formats; deterministic independent encoded values, not checkpoint weights.",
+  "boundaries": {
+    "gate_up": "Complete production gate/up preparation, two products and SiLU publication.",
+    "full_ffn": "Production RMS normalization, packet preparation, gate/up+SiLU, down preparation/product and residual; identical input-to-output reset copy is included in both arms."
+  },
+  "limits": "Operation timings only. Qwen3.5 generic full-FFN composition is a model-shaped component case, not adoption of its fused-normalization caller. No fleet or full-model rate claim."
+}
