@@ -10,7 +10,7 @@ template.decl @llm.routing.softmax_bias_top4(%C: index, %D: index, %X: index, %T
 
 template.decl @llm.ffn.grouped_half.mxfp4_experts_selected(%C: index, %count: view<3xi32>, %ids: view<[%C]x4xi32>, %input: view<[%C]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %gate_bias: view<32x2880xf32>, %up_bias: view<32x2880xf32>, %down_bias: view<32x2880xf32>, %output: view<[%C]x4x2880xf32>)
 
-command.def @loomify.qwen3.ffn(%layer: index, %phase: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%C, 1, 512), range(%phase, 0, 1)] {
+command.def @loomify.decoder.ffn(%layer: index, %phase: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%C, 1, 512), range(%phase, 0, 1)] {
   %D = index.constant 2880 : index
   %X = index.constant 32 : index
   %T = index.constant 4 : index

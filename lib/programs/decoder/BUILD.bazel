@@ -5,6 +5,8 @@ load("//build_tools:loom_merge.bzl", "loom_merge")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "layer.loom",
+    "ffn.loom",
     "attention_workspace.loom",
     "attention.loom",
     "attention_gqa2.loom",

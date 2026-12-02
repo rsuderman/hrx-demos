@@ -33,7 +33,7 @@ func.decl pure @loomify.config.flint_experts(%layer: index) -> (index, index, in
 
 func.decl pure @loomify.config.flint_router(%layer: index) -> (index, index)
 
-command.def @loomify.qwen3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %leading = config.get @flint.model.leading_dense_layers : index

@@ -75,7 +75,7 @@ ASSEMBLIES = [
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",
             "//lib/architectures/gpt-oss:model.loom",
-            "//lib/programs/qwen3:layer.loom",
+            "//lib/programs/decoder:layer.loom",
             "//lib/programs/output:configured_norm.loom",
             "//lib/programs/gpt-oss:implementation_sources",
         ],
@@ -178,7 +178,7 @@ ASSEMBLIES = [
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",
             "//lib/architectures/flint:model.loom",
-            "//lib/programs/qwen3:layer.loom",
+            "//lib/programs/decoder:layer.loom",
             "//lib/programs/output:configured_norm.loom",
             "//lib/programs/flint:implementation_sources",
         ],

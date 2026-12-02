@@ -1010,6 +1010,23 @@ TEST_P(LinkedConfigTest, EveryOrdinaryBucketResolvesItsExecutionOwner) {
         definitions.emplace(std::string(name.data, name.size),
                             symbol.defining_op);
     }
+    // Each configured ordinary closure chooses one attention and FFN body.
+    // Aliases and routed/sink consumers must not pull in a second dense body.
+    const std::set<std::string> shared_decoder_families = {
+        "qwen2",   "qwen3",    "mistral3", "qwen2vl",
+        "qwen3vl", "qwen3moe", "flint",    "gpt-oss"};
+    if (shared_decoder_families.count(family.name)) {
+      for (const std::string role : {"layer", "attention", "ffn"}) {
+        const auto shared = "loomify.decoder." + role;
+        ASSERT_TRUE(definitions.count(shared)) << shared;
+        ASSERT_TRUE(loom_command_def_isa(definitions.at(shared))) << shared;
+        EXPECT_EQ(loom_command_def_specialization_count(definitions.at(shared)),
+                  role == "ffn" ? 3u : 4u)
+            << shared;
+        for (const std::string prefix : {"qwen2", "qwen3", "mistral3"})
+          EXPECT_EQ(definitions.count("loomify." + prefix + "." + role), 0u);
+      }
+    }
     const auto owner = std::string("loomify.") + family.owner + ".execute";
     ASSERT_TRUE(definitions.count(owner)) << owner;
     ASSERT_TRUE(loom_command_def_isa(definitions.at(owner)));

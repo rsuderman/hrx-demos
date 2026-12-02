@@ -253,7 +253,7 @@ kernel.def @model_fixture.fill_f32(%n:index) {
             shape = next(shape for key, _, shape, _ in roles if key == role)
             command += f"  kernel.launch @model_fixture.pattern_{role}[](%{role}):[](view<{shape}>)\n"
     command += f"  %bank_size=index.constant {bank}:index\n  %row_bytes=index.constant {64*width*4}:index\n  kernel.launch @model_fixture.copy[%bank_size](%bank_size,%root,%root_copy):[index](index,buffer,buffer)\n"
-    family = "qwen3" if gpt else "gemma4"
+    family = "decoder" if gpt else "gemma4"
     text.append(
         f"command.decl @loomify.{family}.ffn(%layer:index,"
         + ("%phase:index," if gpt else "")
@@ -296,7 +296,7 @@ kernel.def @model_fixture.fill_f32(%n:index) {
 """)
         command += f"  kernel.launch @model_fixture.reset{step}[](%residual,%count):[](buffer,buffer)\n"
         if gpt:
-            command += f"  %phase{step}=index.constant 0:index\n  command.launch @loomify.qwen3.ffn[%L,%phase{step},%C](%root,%residual,%count):[index,index,index](buffer,buffer,buffer)\n"
+            command += f"  %phase{step}=index.constant 0:index\n  command.launch @loomify.decoder.ffn[%L,%phase{step},%C](%root,%residual,%count):[index,index,index](buffer,buffer,buffer)\n"
         else:
             command += "  command.launch @loomify.gemma4.ffn[%L,%C](%root,%residual,%count):[index,index](buffer,buffer,buffer)\n"
         command += f"  kernel.launch @model_fixture.copy[%row_bytes](%row_bytes,%residual,%out{step}):[index](index,buffer,buffer)\n"
