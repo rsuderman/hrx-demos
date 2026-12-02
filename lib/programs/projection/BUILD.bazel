@@ -19,10 +19,14 @@ exports_files([
     "q5k_matrix.loom",
 ])
 
-# One shared definition owner, supplied by the existing packed closure.
+# One definition owner for selection and pure codec geometry. Physical products
+# import the fact; separately serialized providers must not embed another copy.
 filegroup(
     name = "selection_sources",
-    srcs = ["selection.loom"],
+    srcs = [
+        "selection.loom",
+        "//lib/kernels/projection:storage_geometry.loom",
+    ],
 )
 
 # Definition-owning fragments. Dependencies are supplied once by the final
@@ -85,6 +89,7 @@ filegroup(
     name = "matrix_sources",
     srcs = [
         "matrix.loom",
+        "//lib/kernels/projection:raw_f16_staging.loom",
         "dense.loom",
         ":block32_sources",
         "//lib/kernels/projection:q8_f16_staging.loom",

@@ -1778,3 +1778,44 @@ raw/rounded original-slot values and guards at64 with all32experts represented.
 Actual generated GPT-OSS FFN command checks add active/inactive/reset, parameter
 preservation and final residual evidence. Numerical policy and selected-route
 availability are distinct from per-workload performance and checkpoint fidelity.
+
+## Common regular projection prefill
+
+Ordinary `matrix` and arithmetic1 `dense` select the common gfx11 scaled-F16
+regular provider at logical capacity C17..512 when K/N tile bounds and the
+codec-owned wire-block constraint hold. `matrix_qkv` makes this decision per
+operand: it shares one scaled-F16 packet among eligible products and one canonical
+Q8 packet among quantized fallbacks. Raw fallbacks need no Q8 packet. Existing
+small-row, arithmetic0/2, block32 and gated-base arithmetic remain distinct.
+F16 small-row storage is admitted through the existing raw product.
+
+`storage_geometry.loom` owns pure codec wire metadata; `storage_f16.loom::row_bytes`
+checks physical byte strides,
+including raw/classic K64/128/192 and Q1 K128; K256 codecs remain K256-aligned.
+Regular/paired component kernels and publication carry logical C separately from
+physical P. Typed regular/paired kernel entries reject negative counts or counts greater
+than C before publication, leaving output untouched. Valid inactive physical
+rows retain plain-product zero semantics; physical fallback entries keep their
+existing invalid-count publication policy. Entrypoints select an internal static
+`reject_invalid` publication contract after provider specialization; this is not
+a model tuning option. Control and weights remain immutable.
+
+Configured-product materialization performs strict template selection before
+runtime kernel arguments are specialized. `projection/regular.loom` therefore
+provides finite codec-literal bindings over the same `product_store`, with one
+common `regular_projection` selector. These bindings contain launch glue, not
+codec decoders or matrix schedules. Public projection binds64x64 and retains the previously adopted Q6
+R128/K8192/N3072 128x128 schedule, both with depth1/factor4 ordinary accumulation; the tile-generic direct `regular_matmul`
+and `paired_matmul` interfaces remain available for component qualification.
+P2 must deliberately adapt its paired publication with C/P and preserve gated
+arithmetic permissions; it must not generate a Cartesian leaf-wrapper catalog.
+P4 must qualify any public tile-selection bridge through actual configured-product
+materialization rather than extrapolate direct generic tile tests.
+
+Maintained complete-operation subjects live in `benchmarks/projection`:
+Qwen3-shaped mixed Q4_K/Q5_K/Q8_0 QKV, Qwen2.5-shaped K896 Q8 output projection,
+an actual Qwen3-0.6B Q4_0 layer0-shaped all-Q4_0 QKV case, and a synthetic
+narrow-KV fallback control. The actual cached model uses Q4_1 down weights;
+bounded layer checks distinguish staged-half attention/down from unchanged
+canonical-Q8 gated-base arithmetic. Inputs are independently encoded
+synthetic fixtures, not checkpoint payloads or whole-model throughput claims.

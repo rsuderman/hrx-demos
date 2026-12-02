@@ -5,13 +5,14 @@
 // stage readers before inverse-scale publication reuses the input stage.
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
-template.decl @llm.platform.projection.scaled_f16.product_store(%tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid: index, %tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
 template.decl @llm.platform.projection.scaled_f16.tiled_body(%tag: index, %depth: index, %factor: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
 template.def<@llm.platform.projection.scaled_f16.tiled_body> device @llm_platform_projection_scaled_f16_tiled_body(%tag: index, %depth: index, %factor: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) where [range(%depth, 1, 4), range(%factor, 1, 4)] {
   %row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %k_arg) : (index, index) -> (offset)
   %accumulation = index.constant 0 : index
-  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %accumulation, %tile_rows_arg, %tile_cols_arg, %rows_arg, %k_arg, %n_arg, %row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
+  %reject_invalid_count = index.constant 0 : index
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%reject_invalid_count, %tag, %depth, %factor, %accumulation, %tile_rows_arg, %tile_cols_arg, %rows_arg, %rows_arg, %k_arg, %n_arg, %row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

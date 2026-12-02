@@ -667,6 +667,99 @@ std::vector<Input> Inputs() {
       cases.push_back(v);
     }
   }
+  // Public selector proof is separate from direct codec/tile capability.
+  for (const auto &[tag, block, block_bytes] :
+       std::vector<std::tuple<int, int, int>>{{0, 1, 4},
+                                              {1, 1, 2},
+                                              {2, 32, 18},
+                                              {3, 32, 20},
+                                              {6, 32, 22},
+                                              {7, 32, 24},
+                                              {8, 32, 34},
+                                              {11, 256, 110},
+                                              {12, 256, 144},
+                                              {13, 256, 176},
+                                              {14, 256, 210},
+                                              {20, 32, 18},
+                                              {21, 256, 110},
+                                              {22, 256, 82},
+                                              {23, 256, 136},
+                                              {30, 1, 2},
+                                              {41, 128, 18}}) {
+    for (int capacity : {17, 64, 128, 129, 256, 512}) {
+      Input v;
+      v.name = "regular_codec" + std::to_string(tag) + "_c" +
+               std::to_string(capacity);
+      v.tag = tag;
+      v.rows = v.capacity = capacity;
+      v.width = 256;
+      v.columns = 64;
+      v.bytes = v.width / block * block_bytes * v.columns;
+      v.matrix_route = true;
+      cases.push_back(v);
+    }
+    for (int width : {64, 128, 192}) {
+      if (width % block) {
+        Input v;
+        v.name = "regular_illegal_wire_codec" + std::to_string(tag) + "_k" +
+                 std::to_string(width);
+        v.tag = tag;
+        v.rows = v.capacity = 17;
+        v.width = width;
+        v.columns = 64;
+        v.bytes = block_bytes * 64;
+        v.matrix_route = true;
+        v.expected = false;
+        cases.push_back(v);
+        continue;
+      }
+      Input v;
+      v.name =
+          "regular_codec" + std::to_string(tag) + "_k" + std::to_string(width);
+      v.tag = tag;
+      v.rows = v.capacity = 17;
+      v.width = width;
+      v.columns = 64;
+      v.bytes = width / block * block_bytes * v.columns;
+      v.matrix_route = true;
+      cases.push_back(v);
+      --v.bytes;
+      v.name += "_short";
+      v.expected = false;
+      cases.push_back(v);
+    }
+  }
+  {
+    Input v;
+    v.name = "regular_codec14_retained_m128";
+    v.tag = 14;
+    v.rows = v.capacity = 128;
+    v.width = 8192;
+    v.columns = 3072;
+    v.bytes = 20643840;
+    v.matrix_route = true;
+    cases.push_back(v);
+  }
+  for (int rows : {1, 16}) {
+    Input v;
+    v.name = "raw_f16_small_admission";
+    v.tag = 1;
+    v.rows = v.capacity = rows;
+    v.width = v.columns = 64;
+    v.bytes = 64 * 64 * 2;
+    v.matrix_route = true;
+    cases.push_back(v);
+  }
+  Input unknown;
+  unknown.name = "unknown_regular_codec";
+  unknown.tag = 99;
+  unknown.rows = unknown.capacity = 17;
+  unknown.width = 256;
+  unknown.columns = 64;
+  unknown.bytes = 65536;
+  unknown.matrix_route = true;
+  unknown.expected = false;
+  cases.push_back(unknown);
   return cases;
 }
 using Case = std::tuple<Input, bool>;
@@ -853,11 +946,12 @@ TEST_P(ProjectionMaterializationTest,
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
     const bool half = input.dense_arithmetic == 1 && input.rows > 16 &&
-                      (input.gated_dense_route ? input.columns == 17408
-                                               : input.columns == 64);
+                      input.width % 256 == 0 && input.columns >= 64 &&
+                      input.columns % 64 == 0 &&
+                      (!input.gated_dense_route || input.columns == 17408);
     EXPECT_EQ(text.find("kernel.launch @llm.platform." +
-                        std::string(input.tag == 13 ? "q5k" : "q8") +
-                        "_scaled_f16_store[") != std::string::npos,
+                        std::string("regular_projection.codec") +
+                        std::to_string(input.tag) + "[") != std::string::npos,
               half)
         << text;
   }
@@ -933,9 +1027,10 @@ TEST_P(ProjectionMaterializationTest,
                           "_q8_quad[") != std::string::npos,
                 quad)
           << text;
-      EXPECT_EQ(text.find("kernel.launch @llm.platform." + format +
-                          "_scaled_f16_store[") != std::string::npos,
-                scaled)
+      EXPECT_EQ(
+          text.find("kernel.launch @llm.platform.regular_projection.codec" +
+                    std::to_string(input.tag) + "[") != std::string::npos,
+          scaled)
           << text;
       EXPECT_EQ(text.find("kernel.launch @ggml_linear_" + format +
                           "_q8_1_x4[") != std::string::npos,
@@ -943,7 +1038,7 @@ TEST_P(ProjectionMaterializationTest,
           << text;
     }
   }
-  if (succeeded && input.tag == 30) {
+  if (succeeded && input.tag == 30 && input.name.find("regular_codec") != 0) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(
         module.get(), nullptr, loomc_allocator_system(), &raw_text);
@@ -960,8 +1055,9 @@ TEST_P(ProjectionMaterializationTest,
     EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_scaled_f16["),
               std::string::npos);
   }
-  if (succeeded && (input.tag == 20 || input.tag == 21 || input.tag == 11 ||
-                    input.tag == 41)) {
+  if (succeeded && input.name.find("regular_codec") != 0 &&
+      (input.tag == 20 || input.tag == 21 || input.tag == 11 ||
+       input.tag == 41)) {
     loomc_source_t *raw_text = nullptr;
     status = loomc_module_serialize_text_to_source(
         module.get(), nullptr, loomc_allocator_system(), &raw_text);
@@ -990,6 +1086,33 @@ TEST_P(ProjectionMaterializationTest,
       EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_scaled_f16["),
                 std::string::npos);
     }
+  }
+  if (succeeded && input.name.find("regular_codec") == 0) {
+    loomc_source_t *raw_text = nullptr;
+    status = loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text);
+    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+    Owner<loomc_source_t, loomc_source_release> printed(raw_text,
+                                                        loomc_source_release);
+    const auto bytes = loomc_source_contents(printed.get());
+    const std::string text(reinterpret_cast<const char *>(bytes.data),
+                           bytes.data_length);
+    const auto count = [&](const std::string &needle) {
+      size_t n = 0;
+      for (size_t pos = 0; (pos = text.find(needle, pos)) != std::string::npos;
+           pos += needle.size())
+        ++n;
+      return n;
+    };
+    EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["), 1u)
+        << text;
+    EXPECT_EQ(
+        count("kernel.launch @llm.platform.regular_projection.codec" +
+              std::to_string(input.tag) +
+              (input.name == "regular_codec14_retained_m128" ? "_m128[" : "[")),
+        1u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["), 0u) << text;
   }
   if (!input.expected) {
     EXPECT_NE(error.find("all_rejected"), std::string::npos) << error;
@@ -1085,6 +1208,8 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
           Probe{"qkv_iq_profile1_t17", true, false, false, 14, 7},
           Probe{"matrix_qkv_iq_t16", true, false, false, 14, 8},
           Probe{"matrix_qkv_iq_t17", true, false, false, 14, 9},
+          Probe{"matrix_qkv_mixed", true, false, false, 14, 10},
+          Probe{"matrix_qkv_narrow", true, false, false, 14, 11},
           Probe{"matrix", true, false, false, 14, 0, 1},
           Probe{"matrix_gate_up", true, true, false, 14, 0, 2}}) {
       SCOPED_TRACE(probe.name);
@@ -1149,6 +1274,21 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
           source
               << "  template.apply<@llm.projection.matrix>(%rows, %K, %N, %mt, %MB, %count, %input, %mw, %output) : (index, index, index, index, index, buffer, buffer, view<[%MB]xi8>, buffer)\n";
         }
+      } else if (probe.qkv >= 10) {
+        const int kv = probe.qkv == 11 ? 32 : 256;
+        source
+            << "  %R = index.constant 17 : index\n"
+            << "  %KV = index.constant " << kv << " : index\n"
+            << "  %qt = index.constant 12 : index\n"
+            << "  %kt = index.constant 13 : index\n"
+            << "  %vt = index.constant 8 : index\n"
+            << "  %QB = index.constant 36864 : index\n"
+            << "  %KB = index.constant " << kv * 176 << " : index\n"
+            << "  %VB = index.constant " << kv * 272 << " : index\n"
+            << "  %qw = buffer.view %weights[%origin] : buffer -> view<[%QB]xi8>\n"
+            << "  %kw = buffer.view %up[%origin] : buffer -> view<[%KB]xi8>\n"
+            << "  %vw = buffer.view %vweights[%origin] : buffer -> view<[%VB]xi8>\n"
+            << "  template.apply<@llm.projection.matrix_qkv>(%R,%K,%N,%KV,%qt,%kt,%vt,%QB,%KB,%VB,%count,%input,%qw,%kw,%vw,%output,%koutput,%voutput) : (index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%QB]xi8>,view<[%KB]xi8>,view<[%VB]xi8>,buffer,buffer,buffer)\n";
       } else if (probe.qkv) {
         const bool iq = probe.qkv >= 4;
         const bool canonical =
@@ -1213,7 +1353,7 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
       Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                          loomc_module_release);
       EXPECT_EQ(succeeded, !probe.omit_dependency) << error;
-      if (succeeded && (probe.qkv || probe.tail)) {
+      if (succeeded && ((probe.qkv && probe.qkv < 10) || probe.tail)) {
         loomc_source_t *raw_printed = nullptr;
         status = loomc_module_serialize_text_to_source(
             module.get(), nullptr, loomc_allocator_system(), &raw_printed);
@@ -1237,14 +1377,14 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
                   canonical || probe.qkv >= 8 ? 0u : 1u)
             << text;
         EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["),
-                  probe.qkv == 8   ? 3u
-                  : probe.qkv == 1 ? 0u
-                                   : 1u)
+                  probe.qkv == 8                       ? 3u
+                  : (probe.qkv == 1 || probe.qkv == 9) ? 0u
+                                                       : 1u)
             << text;
         EXPECT_EQ(count("kernel.launch @llm.projection.prepare_f32_prefix["),
-                  probe.qkv == 8   ? 3u
-                  : probe.qkv == 1 ? 0u
-                                   : 1u)
+                  probe.qkv == 8                       ? 3u
+                  : (probe.qkv == 1 || probe.qkv == 9) ? 0u
+                                                       : 1u)
             << text;
         if (probe.tail) {
           EXPECT_EQ(count("kernel.launch @llm.projection.pad_f32_rows["), 1u)
@@ -1254,20 +1394,50 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
           EXPECT_EQ(count("kernel.launch @ggml_linear_q8_0_q8_1_x4["), 1u)
               << text;
         }
-        if (probe.qkv >= 4)
+        if (probe.qkv >= 4 && probe.qkv != 9)
           EXPECT_EQ(count("kernel.launch @ggml_linear_iq4_xs_q8_1_x4["), 1u)
               << text;
         if (probe.qkv >= 8) {
           EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
-                    probe.qkv == 9 ? 2u : 0u)
-              << text;
-          EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_store["),
                     probe.qkv == 9 ? 1u : 0u)
               << text;
-          EXPECT_EQ(count("kernel.launch @llm.platform.q6k_scaled_f16_store["),
-                    probe.qkv == 9 ? 1u : 0u)
+          EXPECT_EQ(
+              count("kernel.launch @llm.platform.regular_projection.codec12["),
+              probe.qkv == 9 ? 1u : 0u)
+              << text;
+          EXPECT_EQ(
+              count("kernel.launch @llm.platform.regular_projection.codec14["),
+              probe.qkv == 9 ? 1u : 0u)
               << text;
         }
+      }
+      if (succeeded && probe.qkv >= 10) {
+        loomc_source_t *raw_text = nullptr;
+        status = loomc_module_serialize_text_to_source(
+            module.get(), nullptr, loomc_allocator_system(), &raw_text);
+        ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
+        Owner<loomc_source_t, loomc_source_release> printed(
+            raw_text, loomc_source_release);
+        const auto bytes = loomc_source_contents(printed.get());
+        const std::string text(reinterpret_cast<const char *>(bytes.data),
+                               bytes.data_length);
+        const auto count = [&](const std::string &needle) {
+          size_t n = 0;
+          for (size_t pos = 0;
+               (pos = text.find(needle, pos)) != std::string::npos;
+               pos += needle.size())
+            ++n;
+          return n;
+        };
+        EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
+                  1u)
+            << text;
+        EXPECT_EQ(count("kernel.launch @llm.platform.regular_projection.codec"),
+                  probe.qkv == 10 ? 3u : 1u)
+            << text;
+        EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["),
+                  probe.qkv == 10 ? 0u : 1u)
+            << text;
       }
       if (probe.omit_dependency) {
         EXPECT_EQ(raw_module, nullptr);

@@ -1140,6 +1140,7 @@ genrule(
 
 [loom_test(
     name = "codec_tiles_" + form + "_test",
+    size = "medium",
     srcs = [":codec_tiles_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
@@ -1177,6 +1178,8 @@ loom_provider_checks(
 filegroup(
     name = "codec_fixture_helpers",
     srcs = [
+        "goldens.py",
+        "fixtures.py",
         "codec_tile_fixtures.py",
         "canonical_fixtures.py",
         "classic_fixtures.py",
@@ -1188,6 +1191,7 @@ filegroup(
         "iq4_xs_fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
     ],
+    visibility = ["//benchmarks/projection:__pkg__"],
 )
 
 genrule(
@@ -1239,3 +1243,99 @@ filegroup(
     ],
     visibility = ["//benchmarks/projection:__pkg__"],
 )
+
+# Sub-K256 rows use exact codec-owned wire strides. K-block codecs remain
+# excluded; Q1_0 is legal only at K128 and the classic/raw codecs at K64.
+[genrule(
+    name = "codec_k" + str(width) + "_fixtures",
+    outs = ["codec_k" + str(width) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location codec_tile_fixtures.py) $@ " + str(width),
+    tools = [
+        "codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+) for width in [
+    64,
+    128,
+    192,
+]]
+
+[loom_checks(
+    name = "codec_k" + str(width),
+    size = "medium",
+    checks = [":codec_k" + str(width) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+) for width in [
+    64,
+    128,
+    192,
+]]
+
+[genrule(
+    name = "logical_c" + str(capacity) + "_fixtures",
+    outs = ["logical_c" + str(capacity) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location codec_tile_fixtures.py) $@ 256 " + str(capacity),
+    tools = [
+        "codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+) for capacity in [
+    17,
+    129,
+]]
+
+[loom_checks(
+    name = "logical_c" + str(capacity),
+    checks = [":logical_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+) for capacity in [
+    17,
+    129,
+]]
+
+exports_files(
+    ["codec_tile_fixtures.py"],
+    visibility = ["//benchmarks/projection:__pkg__"],
+)
+
+genrule(
+    name = "public_codec_fixtures",
+    outs = ["public_codec_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location codec_tile_fixtures.py) $@ 256 0 public",
+    tools = [
+        "codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+)
+
+loom_checks(
+    name = "public_codecs",
+    checks = [":public_codec_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+)
+
+[genrule(
+    name = "paired_logical_c" + str(capacity) + "_fixtures",
+    outs = ["paired_logical_c" + str(capacity) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location paired_codec_tile_fixtures.py) $@ " + str(capacity),
+    tools = [
+        "paired_codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+) for capacity in [
+    17,
+    129,
+]]
+
+[loom_checks(
+    name = "paired_logical_c" + str(capacity),
+    checks = [":paired_logical_c" + str(capacity) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+) for capacity in [
+    17,
+    129,
+]]

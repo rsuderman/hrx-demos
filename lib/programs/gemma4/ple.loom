@@ -6,7 +6,7 @@ func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> 
 
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
-template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 
@@ -47,6 +47,8 @@ kernel.decl @gemma4_ple_combine(%C: index, %L: index) launch(%C0: index, %L0: in
 kernel.decl @gemma4_ple_slice(%C: index, %L: index) launch(%C0: index, %L0: index, %layer: index, %count: buffer, %ple: buffer, %output: buffer)
 
 command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %count: buffer, %ids: buffer, %ple: buffer) {
+  // PLE retains raw F32 activation arithmetic and logical-row publication.
+  %arithmetic = index.constant 0 : index
   %E = config.get @gemma4.model.hidden_size : index
   %V = config.get @gemma4.model.vocabulary_size : index
   %L = config.get @gemma4.model.layer_count : index
@@ -72,7 +74,7 @@ command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%para
   %pw = command.parameter %parameters, "per_layer_model_proj.weight" : view<[%pb]xi8>
   %ew = command.parameter %parameters, "per_layer_token_embd.weight" : view<[%eb]xi8>
   %gamma = command.parameter %parameters, "per_layer_proj_norm.weight" : view<[%P]xf32>
-  template.apply<@llm.projection.matrix>(%C, %E, %D, %pt, %pb, %count, %residual, %pw, %projected) : (index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%arithmetic, %C, %E, %D, %pt, %pb, %count, %residual, %pw, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
   %ev = buffer.view %embedded[%zero] : buffer -> view<[%C]x[%D]xf32>
   template.apply<@llm.embedding.ordinary_f32>(%C, %D, %V, %et, %eb, %origin, %epoch, %count, %ids, %ew, %ev) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%eb]xi8>, view<[%C]x[%D]xf32>)
   kernel.launch @gemma4_ple_combine[%C, %L](%C, %L, %eps, %ps, %es, %cs, %count, %projected, %embedded, %gamma, %ple) : [index, index](index, index, f32, f32, f32, f32, buffer, buffer, buffer, view<[%P]xf32>, buffer)
@@ -80,6 +82,8 @@ command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%para
 }
 
 command.def @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer) {
+  // PLE retains raw F32 activation arithmetic and logical-row publication.
+  %arithmetic = index.constant 0 : index
   %E = config.get @gemma4.model.hidden_size : index
   %L = config.get @gemma4.model.layer_count : index
   %P = config.get @gemma4.model.layer_input_width : index
@@ -103,10 +107,10 @@ command.def @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%paramet
   %gw = command.parameter %parameters, "blk.{}.inp_gate.weight"[%layer] : view<[%gb]xi8>
   %pw = command.parameter %parameters, "blk.{}.proj.weight"[%layer] : view<[%pb]xi8>
   %gamma = command.parameter %parameters, "blk.{}.post_norm.weight"[%layer] : view<[%E]xf32>
-  template.apply<@llm.projection.matrix>(%C, %E, %P, %gt, %gb, %count, %residual, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%arithmetic, %C, %E, %P, %gt, %gb, %count, %residual, %gw, %gate) : (index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
   kernel.launch @gemma4_ple_slice[%C, %L](%C, %L, %layer, %count, %ple, %slice) : [index, index](index, index, index, buffer, buffer, buffer)
   kernel.launch @gemma4_geglu[%C, %P](%C, %P, %count, %gate, %slice, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
-  template.apply<@llm.projection.matrix>(%C, %P, %E, %pt, %pb, %count, %active, %pw, %projected) : (index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%arithmetic, %C, %P, %E, %pt, %pb, %count, %active, %pw, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
   kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %eps, %count, %projected, %gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
   kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
   command.return

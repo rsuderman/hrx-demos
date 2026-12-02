@@ -67,16 +67,17 @@ template.def<@llm.platform.projection.scaled_f16.body> device @llm_platform_proj
 
 // Internal callers derive/check the physical row stride before entering the
 // single numerical body; K64 traversal need not imply a K256 wire layout.
-template.decl @llm.platform.projection.scaled_f16.product_store(%tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid: index, %tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
 template.def<@llm.platform.projection.scaled_f16.strided_body> device @llm_platform_projection_scaled_f16_strided_body(%tag: index, %depth: index, %factor: index, %accumulation: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) where [range(%depth, 1, 4), range(%factor, 1, 4)] {
   %tile = index.constant 64 : index
-  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %accumulation, %tile, %tile, %rows_arg, %k_arg, %n_arg, %row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
+  %reject_invalid_count = index.constant 0 : index
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%reject_invalid_count, %tag, %depth, %factor, %accumulation, %tile, %tile, %rows_arg, %rows_arg, %k_arg, %n_arg, %row_bytes, %count, %x, %scales, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   template.return
 }
 
 // Residual output policy is restricted to the canonical64x64 single product.
-template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store(%epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store(%reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
 
 template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
@@ -86,6 +87,7 @@ template.def<@llm.platform.projection.scaled_f16.epilogue_body> device @llm_plat
   %single = index.constant 1 : index
   %tile = index.constant 64 : index
   %accumulation = index.constant 0 : index
-  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store>(%epilogue, %single, %tag, %tag, %depth, %factor, %accumulation, %tile, %tile, %rows_arg, %k, %n_arg, %row_bytes, %row_bytes, %count, %x, %scales, %w, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %reject_invalid_count = index.constant 0 : index
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store>(%reject_invalid_count, %epilogue, %single, %tag, %tag, %depth, %factor, %accumulation, %tile, %tile, %rows_arg, %rows_arg, %k, %n_arg, %row_bytes, %row_bytes, %count, %x, %scales, %w, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

@@ -74,11 +74,12 @@ def emit(case):
     output = struct.pack("<" + "f" * len(golden), *golden)
     header = logical.fixture_config(tokens=rows)
     header += """
+template.decl @llm.projection.matrix_fallback(%rows:index,%width:index,%columns:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 template.decl @llm.ffn.down_rows(%profile:index,%phase:index,%rows:index,%width:index,%columns:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 kernel.decl @g_row_scale_f16_live_lv(%rows:index) launch(%rows:index,%info:buffer,%width:index,%input:buffer,%scales:buffer,%half:buffer)
 kernel.decl @g_gemm_q6_k_store_m128(%rows:index,%columns:index) launch(%rows:index,%width:index,%columns:index,%half:buffer,%scales:buffer,%weight:buffer,%output:buffer)
 """
-    for arm in ("current", "reference"):
+    for arm in ("current", "reference", "pre_p1_current"):
         command = f"""  %R = index.constant {rows} : index
   %K = index.constant {width} : index
   %N = index.constant {columns} : index
@@ -90,6 +91,12 @@ kernel.decl @g_gemm_q6_k_store_m128(%rows:index,%columns:index) launch(%rows:ind
         if arm == "current":
             command += """  %w = buffer.view %weight[%zero] : buffer -> view<[%B]xi8>
   template.apply<@llm.ffn.down_rows>(%profile,%profile,%R,%K,%N,%tag,%B,%count,%input,%w,%product) : (index,index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)
+"""
+        elif arm == "pre_p1_current":
+            # Retained pre-promotion matrix route: identical prepared packet,
+            # Q6 m128 schedule and legacy publication at this exact shape.
+            command += """  %w = buffer.view %weight[%zero] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.matrix_fallback>(%R,%K,%N,%tag,%B,%count,%input,%w,%product) : (index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)
 """
         else:
             command += f"""  %HB = index.constant {rows*width*2} : offset
@@ -115,6 +122,7 @@ kernel.decl @g_gemm_q6_k_store_m128(%rows:index,%columns:index) launch(%rows:ind
             approximate=("product",),
             tolerances={"product": (case["atol"], case["rtol"])},
         )
+    header += f"check.benchmark<@{case['id']}_pre_p1_current> @bench_{case['id']}_pre_p1_current_control\n"
     return header
 
 

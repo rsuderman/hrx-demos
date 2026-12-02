@@ -207,7 +207,7 @@ func.def public pure inline @llm.projection.method(%matrix: index, %policy: inde
   %direct = scf.select %direct_raw, %zero, %direct_quantized : index
   %f32 = index.cmp eq, %tag, %zero : index
   %bf16 = index.cmp eq, %tag, %bf16_tag : index
-  %matrix_raw = scalar.ori %f32, %bf16 : i1
+  %matrix_raw = func.call pure @llm.projection.raw_tag(%tag) : (index) -> (i1)
   %other = scf.select %packed, %one, %three : index
   %raw_or_packed = scf.select %matrix_raw, %zero, %other : index
   %small = func.call pure @llm.projection.matrix_is_small(%capacity) : (index) -> (i1)
@@ -359,4 +359,42 @@ func.def pure inline @llm.projection.q6_m128_shape(%rows: index, %width: index, 
   %rk = scalar.andi %r, %k : i1
   %eligible = scalar.andi %rk, %n : i1
   func.return %eligible : i1
+}
+
+// Storage block facts belong to the codec owner; public matrix policy adds
+// bounded tile geometry. Unknown formats never reach row_bytes division.
+func.decl pure @ggml.qk.storage_geometry(%tag: index) -> (index, index)
+
+func.def public pure inline @llm.projection.regular_eligible(%capacity: index, %width: index, %columns: index, %tag: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %sixteen = index.constant 16 : index
+  %tile = index.constant 64 : index
+  %max_rows = index.constant 512 : index
+  %limit = index.constant 32768 : index
+  %block, %bytes = func.call pure @ggml.qk.storage_geometry(%tag) : (index) -> (index, index)
+  %known = index.cmp ugt, %block, %zero : index
+  %safe_block = scf.select %known, %block, %one : index
+  %wire_remainder = index.rem %width, %safe_block : index
+  %wire = index.cmp eq, %wire_remainder, %zero : index
+  %kr = index.rem %width, %tile : index
+  %nr = index.rem %columns, %tile : index
+  %ka = index.cmp eq, %kr, %zero : index
+  %na = index.cmp eq, %nr, %zero : index
+  %kl = index.cmp uge, %width, %tile : index
+  %ku = index.cmp ule, %width, %limit : index
+  %nl = index.cmp uge, %columns, %tile : index
+  %nu = index.cmp ule, %columns, %limit : index
+  %cl = index.cmp ugt, %capacity, %sixteen : index
+  %cu = index.cmp ule, %capacity, %max_rows : index
+  %k0 = scalar.andi %ka, %kl : i1
+  %k1 = scalar.andi %k0, %ku : i1
+  %n0 = scalar.andi %na, %nl : i1
+  %n1 = scalar.andi %n0, %nu : i1
+  %c = scalar.andi %cl, %cu : i1
+  %format = scalar.andi %known, %wire : i1
+  %shape = scalar.andi %k1, %n1 : i1
+  %bounded = scalar.andi %shape, %c : i1
+  %result = scalar.andi %bounded, %format : i1
+  func.return %result : i1
 }

@@ -166,7 +166,7 @@ def main():
     record = {
         "status": "running",
         "geometry": geometry,
-        "oracle": "independent raw GGUF decode; tag41 canonical Q8 half-scale reconstruction, other tags staged-F16; F64 dot/softmax and explicit F32/F16 boundaries. Existing layer engineering budgets unchanged, separate from Q1 contraction gamma128 bound.",
+        "oracle": "independent raw GGUF decode; tag41 and Q4_0 gated-base gate/up retain canonical Q8 half-scale reconstruction, promoted Q4_0 attention/down and other tags use staged-F16; F64 dot/softmax and explicit F32/F16 boundaries. Existing layer engineering budgets unchanged, separate from Q1 contraction gamma128 bound.",
         "helpers": {
             str(p.relative_to(source)): digest(p.read_bytes())
             for p in (helper / "fixtures.py", helper / "goldens.py")
@@ -232,7 +232,14 @@ def main():
                 .astype(np.float32)
                 .tolist()
             )
-        if fact["tag"] == 41:
+        canonical_q4 = fact["tag"] == 2 and suffix in ("ffn_gate", "ffn_up")
+        if fact["tag"] == 41 or canonical_q4:
+            if canonical_q4 and name not in decoded:
+                # Gated-base arithmetic0 remains canonical Q8; unlike promoted
+                # attention/down rows, its Q4_0 weights retain F32 dequantization.
+                decoded[name] = golden.decode_q4_0(
+                    weights[name], fact["input"], fact["output"], staged=False
+                )
             if name not in decoded:
                 wire = weights[name]
                 assert fact["input"] % 128 == 0
@@ -727,6 +734,8 @@ check.scenario @independent_layer {{
    check.expect.bitwise actual(%p) expected(%p) : tensor<{length}xi8>
    check.expect.bitwise actual(%c) expected(%c) : tensor<{len(epoch)}xi8>
    check.expect.bitwise actual(%m) expected(%m) : tensor<{len(map_data)}xi8>
+   check.file.write.npy value(%r) path("product0_call0_after_arg1.npy") mode(always) : tensor<{len(residual)}xi8>
+   check.file.write.npy value(%k) path("product0_call0_after_arg4.npy") mode(always) : tensor<{len(before)}xi8>
   }}
  }}
  check.return
@@ -741,9 +750,7 @@ check.scenario @independent_layer {{
                 "--library=" + str(path),
                 "--case=@independent_layer",
                 "--device=amdgpu",
-                "--capture-output-root=" + str(capture.resolve()),
-                "--capture-argument=1",
-                "--capture-argument=4",
+                "--file-output-root=" + str(capture.resolve()),
             ]
             start = time.monotonic()
             with (
@@ -770,8 +777,14 @@ check.scenario @independent_layer {{
             )
             publish()
             assert result.returncode == 0, (case, kind, work / "execution.log")
-            actual = load(capture / "product0_call0_after_arg1.npy")
-            actual_cache = load(capture / "product0_call0_after_arg4.npy")
+            # check.file.write namespaces compare observations by subject.
+            # This scenario has exactly one configuration and trial; consume
+            # only the target's actual state, never the noop expected snapshot.
+            observed = (
+                capture / "scenario-independent_layer/configuration-0/trial-0-0/actual"
+            )
+            actual = load(observed / "product0_call0_after_arg1.npy")
+            actual_cache = load(observed / "product0_call0_after_arg4.npy")
             assert actual[n * e * 4 :] == residual[n * e * 4 :], (
                 case,
                 kind,
@@ -873,7 +886,7 @@ check.scenario @independent_layer {{
                 work / "actual-written-cache.npy",
                 b"".join(actual_cache[begin:end] for begin, end in intervals),
             )
-            for captured in capture.glob("*.npy"):
+            for captured in capture.rglob("*.npy"):
                 captured.unlink()
             for name in ("residual", "epoch", "map", "cache"):
                 (work / (name + ".npy")).unlink()

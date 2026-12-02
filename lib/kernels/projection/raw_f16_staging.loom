@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 // Raw storage adapters for F16 MMA operands.
 // F16 storage is an identity codec: no scale, bias or additional half rounding.
-// The shared provider measures row strides in complete K256 blocks.
+// Legacy block-byte adapters use K256 units; regular matrices use exact
+// element-based row_bytes from storage_f16.loom, including K64/128/192.
 template.decl @ggml.qk.f16_block_bytes(%tag: index) -> (offset)
 
 template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)

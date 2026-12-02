@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "qwen3_qkv_r128_k1024_mixed",
+      "operation": "matrix_qkv",
+      "rows": 128,
+      "input_width": 1024,
+      "operands": {
+        "query": {
+          "tag": 12,
+          "output_width": 2048
+        },
+        "key": {
+          "tag": 13,
+          "output_width": 1024
+        },
+        "value": {
+          "tag": 8,
+          "output_width": 1024
+        }
+      },
+      "provenance": {
+        "architecture": "qwen3",
+        "configuration": "Qwen3-0.6B",
+        "role": "attention Q/K/V",
+        "shape_source": "hidden1024, query16x128, KV8x128",
+        "codec_policy": "authored mixed Q4_K/Q5_K/Q8_0 regime, not a checkpoint claim"
+      },
+      "boundary": "Shared F32 input through all required activation preparation and three independent Q/K/V products.",
+      "input_policy": "Synthetic independent wire encoders and dense dyadic exact-Q8-grid activations; immutable logical inputs and weight buffers."
+    },
+    {
+      "id": "qwen25_output_r128_k896_q8",
+      "operation": "matrix",
+      "rows": 128,
+      "input_width": 896,
+      "operands": {
+        "single": {
+          "tag": 8,
+          "output_width": 896
+        }
+      },
+      "provenance": {
+        "architecture": "qwen2",
+        "configuration": "Qwen2.5-0.5B",
+        "role": "attention output",
+        "shape_source": "hidden896, query14x64",
+        "codec_policy": "authored Q8_0 operation regime, not checkpoint payload"
+      },
+      "boundary": "F32 attention result through complete activation preparation and projection; includes K64-compatible non-K256 row stride.",
+      "input_policy": "Synthetic independent wire encoders and dense dyadic exact-Q8-grid activations; immutable logical inputs and weight buffers."
+    },
+    {
+      "id": "qwen3_qkv_r128_k1024_actual_q4_0",
+      "operation": "matrix_qkv",
+      "rows": 128,
+      "input_width": 1024,
+      "operands": {
+        "query": {
+          "tag": 2,
+          "output_width": 2048
+        },
+        "key": {
+          "tag": 2,
+          "output_width": 1024
+        },
+        "value": {
+          "tag": 2,
+          "output_width": 1024
+        }
+      },
+      "provenance": {
+        "architecture": "qwen3",
+        "configuration": "Qwen3-0.6B",
+        "role": "attention Q/K/V",
+        "shape_source": "hidden1024, query16x128, KV8x128",
+        "codec_policy": "All three layer0 attention operands are actual Q4_0 tag2 in cached Qwen3-0.6B-Q4_0.gguf; independently encoded synthetic payload at the same shapes, no checkpoint payload committed.",
+        "gguf_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb"
+      },
+      "boundary": "Shared F32 input through all required activation preparation and three independent Q/K/V products.",
+      "input_policy": "Synthetic independent wire encoders and dense dyadic exact-Q8-grid activations; immutable logical inputs and weight buffers."
+    },
+    {
+      "id": "qkv_narrow_fallback_control",
+      "operation": "matrix_qkv",
+      "rows": 128,
+      "input_width": 256,
+      "operands": {
+        "query": {
+          "tag": 12,
+          "output_width": 128
+        },
+        "key": {
+          "tag": 13,
+          "output_width": 32
+        },
+        "value": {
+          "tag": 8,
+          "output_width": 32
+        }
+      },
+      "provenance": {
+        "architecture": "synthetic contract control",
+        "configuration": "mixed per-operand geometry",
+        "role": "Q/K/V",
+        "shape_source": "K256 Q128 KV32 narrow-output boundary; no checkpoint/model claim"
+      },
+      "boundary": "One scaled-F16 Q preparation/product plus one shared canonical-Q8 preparation and two narrow fallback products.",
+      "input_policy": "Independent wire encoding and dense exact-Q8-grid dyadic activations.",
+      "performance_case": false
+    }
+  ]
+}

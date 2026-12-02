@@ -21,6 +21,7 @@ import iq2_s_fixtures
 import iq3_s_fixtures
 import iq4_nl_fixtures
 import iq4_xs_fixtures
+import goldens
 
 TAGS = (0, 1, 2, 3, 6, 7, 8, 11, 12, 13, 14, 20, 21, 22, 23, 30, 41)
 TILES = ((64, 64), (128, 128), (256, 128))
@@ -138,19 +139,39 @@ check.scenario @{name} {{
     )
 
 
-def emit(destination):
+def emit(destination, width=256, logical_capacity=0, public_route=False):
     out = [
         "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
         h.fixture_config(tokens=512),
         "target.decl @llm.platform.projection.scaled_f16.wave32\n",
         "template.decl @ggml.qk.f16_fma16(%tag:index,%weight:buffer,%row:offset,%column:index) -> (vector<16xf16>)\n",
         "kernel.decl @llm.projection.prepare_scaled_f16(%C:index,%P:index,%K:index) launch(%C:index,%P:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n",
-        "kernel.decl @llm.platform.regular_matmul(%tag:index,%M:index,%N:index,%rows:index,%K:index,%columns:index,%depth:index,%factor:index,%arithmetic:index) launch(%tag:index,%M:index,%N:index,%rows:index,%K:index,%columns:index,%depth:index,%factor:index,%arithmetic:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)\n",
+        "kernel.decl @llm.platform.regular_matmul(%tag:index,%M:index,%N:index,%logical_capacity: index,%rows:index,%K:index,%columns:index,%depth:index,%factor:index,%arithmetic:index) launch(%tag:index,%M:index,%N:index,%logical_capacity: index,%rows:index,%K:index,%columns:index,%depth:index,%factor:index,%arithmetic:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)\n",
     ]
-    K, N = 256, 128
-    for tag in TAGS:
+    out.append(
+        "template.decl @llm.projection.matrix(%C:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n"
+    )
+    K, N = width, 128
+    for tag in ((8, 12) if logical_capacity else TAGS):
+        block = 256 if tag in (11, 12, 13, 14, 21, 22, 23) else 128 if tag == 41 else 32
+        if K % block:
+            continue
         encoded, logical = weights(tag, K, N)
         rounded = [[h.f16(v) for v in row] for row in logical]
+        if tag in (2, 3):
+            # Validate the independent actual-GGUF scalar oracle against this
+            # existing logical encoder, including non-K256 row strides.
+            decoded = goldens.decode_staged(encoded, tag, K, N)
+            assert b"".join(
+                struct.pack("<e", v) for row in decoded for v in row
+            ) == b"".join(struct.pack("<e", v) for row in rounded for v in row)
+            # Non-dyadic-half metadata keeps raw and staged policies distinct.
+            anchor = b"\x66\x2e" + b"\xff" * 16
+            assert (
+                goldens.decode_q4_0(anchor, 32, 1, staged=False)[0]
+                == [0.6998291015625] * 32
+            )
+            assert goldens.decode_q4_0(anchor, 32, 1)[0] == [0.69970703125] * 32
         out.append(h.bank(f"codec{tag}.weights", encoded))
         out.append(codec_check(tag, encoded, rounded, K, N))
         # Sixteen row locations and three signed dyadic amplitudes exercise both
@@ -168,14 +189,29 @@ def emit(destination):
                 b"".join(struct.pack("<f", v) for row in reference for v in row),
             )
         )
-        for M, TN in TILES:
+        for M, TN in (
+            ((64 if logical_capacity == 17 else 192, 64),)
+            if logical_capacity
+            else ((64, 64),) if public_route else TILES
+        ):
             name = f"codec{tag}_m{M}_n{TN}"
             wb = len(encoded)
             args = "%input:buffer,%weight:buffer,%count:buffer,%output:buffer"
+            if public_route:
+                launch = f"""  %B=index.constant {wb}:index
+  %w=buffer.view %weight[%origin]:buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%C,%K,%N,%tag,%B,%count,%input,%w,%output):(index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)
+"""
+            else:
+                launch = """  kernel.launch @llm.projection.prepare_scaled_f16[%C,%M,%K](%C,%M,%K,%origin,%count,%input,%scales,%half):[index,index,index](index,index,index,offset,buffer,buffer,buffer,buffer)
+  kernel.launch @llm.platform.regular_matmul[%tag,%tile,%TN,%C,%M,%K,%N,%one,%factor,%mode](%tag,%tile,%TN,%C,%M,%K,%N,%one,%factor,%mode,%count,%half,%scales,%weight,%output):[index,index,index,index,index,index,index,index,index,index](index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer)
+"""
             out.append(
                 f"""command.def @{name}.actual() launch({args}) {{
   %tag=index.constant {tag}:index
   %M=index.constant {M}:index
+  %C=index.constant {logical_capacity or M}:index
+  %tile=index.constant {64 if logical_capacity else M}:index
   %TN=index.constant {TN}:index
   %K=index.constant {K}:index
   %N=index.constant {N}:index
@@ -187,9 +223,7 @@ def emit(destination):
   %sb=index.constant {M*8}:offset
   %half=buffer.alloca<global> align(256) %hb:buffer
   %scales=buffer.alloca<global> align(256) %sb:buffer
-  kernel.launch @llm.projection.prepare_scaled_f16[%M,%M,%K](%M,%M,%K,%origin,%count,%input,%scales,%half):[index,index,index](index,index,index,offset,buffer,buffer,buffer,buffer)
-  kernel.launch @llm.platform.regular_matmul[%tag,%M,%TN,%M,%K,%N,%one,%factor,%mode](%tag,%M,%TN,%M,%K,%N,%one,%factor,%mode,%count,%half,%scales,%weight,%output):[index,index,index,index,index,index,index,index,index](index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer)
-  command.return
+{launch}  command.return
 }}
 func.def @{name}.initialize({args}) {{
   %zero=index.constant 0:index
@@ -238,10 +272,16 @@ func.def @{name}.expected({args}) {{
   %period=index.constant 96:index
   %control=buffer.view %count[%origin]:buffer->view<3xi32>
   %a32=view.load %control[%zero]:view<3xi32>->i32
+  %zero32=scalar.constant 0:i32
+  %limit32=scalar.constant {logical_capacity or M}:i32
+  %nonnegative=scalar.cmpi sge,%a32,%zero32:i32
+  %bounded=scalar.cmpi sle,%a32,%limit32:i32
+  %valid=scalar.andi %nonnegative,%bounded:i1
   %active=index.cast %a32:i32 to index
   %out=buffer.view %output[%origin]:buffer->view<{M}x{N}xf32>
   %bank=global.load @codec{tag}.golden:buffer
   %gold=buffer.view %bank[%origin]:buffer->view<96x{N}xf32>
+  scf.if %valid {{
   scf.for %r=[%zero to %M step %one] {{
     %rp=index.rem %r,%period:index
     %live=index.cmp ult,%r,%active:index
@@ -252,11 +292,24 @@ func.def @{name}.expected({args}) {{
       view.store %v,%out[%r,%c]:f32,view<{M}x{N}xf32>
     }}
   }}
+  }}
   func.return
 }}
 """
             )
-            for active in (0, 1, M - 1, M):
+            for active in (
+                (
+                    0,
+                    logical_capacity - 1,
+                    logical_capacity,
+                    logical_capacity + 1,
+                    M,
+                    M + 1,
+                    -1,
+                )
+                if logical_capacity
+                else (0, 1, M - 1, M)
+            ):
                 scenario = f"{name}_a{active}"
                 out.append(f"""check.scenario @{scenario} {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
@@ -267,13 +320,13 @@ func.def @{name}.expected({args}) {{
     %output=check.tensor.view %owner offset(16):tensor<{M*N+8}xf32>->tensor<{M*N}xf32>
     %head=check.tensor.view %owner offset(0):tensor<{M*N+8}xf32>->tensor<4xf32>
     %tail=check.tensor.view %owner offset({16+M*N*4}):tensor<{M*N+8}xf32>->tensor<4xf32>
-{f'    %inactive=check.tensor.view %output offset({active*N*4}):tensor<{M*N}xf32>->tensor<{(M-active)*N}xf32>' if active<M else ''}
+{f'    %inactive=check.tensor.view %output offset({active*N*4}):tensor<{M*N}xf32>->tensor<{(M-active)*N}xf32>' if 0<=active<M else ''}
     check.generate<@{name}.initialize>(%input,%weight,%count,%output):(tensor<{M*K}xf32>,tensor<{wb}xi8>,tensor<3xi32>,tensor<{M*N}xf32>)->()
     check.compare<@{name}.actual,@{name}.expected>(%input,%weight,%count,%output):(tensor<{M*K}xf32>,tensor<{wb}xi8>,tensor<3xi32>,tensor<{M*N}xf32>)->() {{
       check.expect.approximate actual(%output) expected(%output) atol(0.0001) rtol(0.0005) nan(same):tensor<{M*N}xf32>,tensor<{M*N}xf32>
       check.expect.bitwise actual(%head) expected(%head):tensor<4xf32>
       check.expect.bitwise actual(%tail) expected(%tail):tensor<4xf32>
-{f'      check.expect.bitwise actual(%inactive) expected(%inactive):tensor<{(M-active)*N}xf32>' if active<M else ''}
+{f'      check.expect.bitwise actual(%inactive) expected(%inactive):tensor<{(M-active)*N}xf32>' if 0<=active<M else ''}
       check.expect.bitwise actual(%input) expected(%input):tensor<{M*K}xf32>
       check.expect.bitwise actual(%weight) expected(%weight):tensor<{wb}xi8>
       check.expect.bitwise actual(%count) expected(%count):tensor<3xi32>
@@ -287,4 +340,9 @@ check.benchmark<@{scenario}> @bench_{scenario}
 
 
 if __name__ == "__main__":
-    emit(sys.argv[1])
+    emit(
+        sys.argv[1],
+        int(sys.argv[2]) if len(sys.argv) > 2 else 256,
+        int(sys.argv[3]) if len(sys.argv) > 3 else 0,
+        len(sys.argv) > 4 and sys.argv[4] == "public",
+    )

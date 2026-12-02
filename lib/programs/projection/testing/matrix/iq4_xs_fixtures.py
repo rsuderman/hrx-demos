@@ -114,7 +114,7 @@ def audit(h):
 
 
 def emit_mixed(h):
-    """Actual matrix_qkv: preserve Q4/Q6 T17 scaled providers beside IQ fallback."""
+    """Actual matrix_qkv: C16 canonical; C17 independently staged all-codec products."""
     out = [
         "template.decl @llm.projection.matrix_qkv(%T:index,%K:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%QB:index,%KB:index,%VB:index,%count:buffer,%input:buffer,%qw:view<[%QB]xi8>,%kw:view<[%KB]xi8>,%vw:view<[%VB]xi8>,%q:buffer,%k:buffer,%v:buffer)\n"
     ]
@@ -169,9 +169,14 @@ def emit_mixed(h):
                             anchors.append(
                                 h.f32(
                                     math.fsum(
-                                        x * w
+                                        (h.f16(x) * h.f16(w) if rows > 16 else x * w)
                                         for x, w in zip(
-                                            rounded[row], iq_logical[channel]
+                                            (
+                                                source[row]
+                                                if rows > 16
+                                                else rounded[row]
+                                            ),
+                                            iq_logical[channel],
                                         )
                                     )
                                 )
@@ -199,9 +204,8 @@ def emit_mixed(h):
                     views += f"    %{role}_inactive = check.tensor.view %{role} offset({active*columns*4}) : tensor<{padded*columns}xf32> -> tensor<{(rows-active)*columns}xf32>\n"
                     compare += f"      check.expect.bitwise actual(%{role}_inactive) expected(%{role}_inactive) : tensor<{(rows-active)*columns}xf32>\n"
                 if padded > rows:
-                    # Scaled Q4/Q6 write zero through padded rows, while the IQ
-                    # canonical fallback only owns logical rows.
-                    padding = 0.0 if tag != 23 else -991.0
+                    # Every admitted C17 product owns zero-defined physical padding.
+                    padding = 0.0
                     fill = f"  %pad_step_{role} = index.constant 1 : index\n  %pad_begin_{role} = index.constant {rows*columns} : index\n  %pad_end_{role} = index.constant {padded*columns} : index\n  %pad_{role} = scalar.constant {padding} : f32\n  %pad_origin_{role} = index.constant 0 : offset\n  %padview_{role} = buffer.view %{role}[%pad_origin_{role}] : buffer -> view<{padded*columns}xf32>\n  scf.for %pad_i_{role} = [%pad_begin_{role} to %pad_end_{role} step %pad_step_{role}] {{ view.store %pad_{role},%padview_{role}[%pad_i_{role}] : f32,view<{padded*columns}xf32> }}\n"
                     expected += fill
                     views += f"    %{role}_padding = check.tensor.view %{role} offset({rows*columns*4}) : tensor<{padded*columns}xf32> -> tensor<{(padded-rows)*columns}xf32>\n"

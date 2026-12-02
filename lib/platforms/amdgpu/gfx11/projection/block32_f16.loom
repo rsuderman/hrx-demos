@@ -6,7 +6,7 @@ target.decl @llm.platform.projection.scaled_f16.wave32
 
 template.decl @llm.platform.block32_scaled_f16_store(%tag: index, %rows: index, %row_tiles: index, %bytes: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 
-template.decl @llm.platform.projection.scaled_f16.product_store(%tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid: index, %tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %logical_capacity: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
 
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
@@ -29,7 +29,8 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.q5_0
   %factor = index.constant 4 : index
   %accumulation = index.constant 1 : index
   %matrix_tile = index.constant 64 : index
-  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %accumulation, %matrix_tile, %matrix_tile, %rows, %width, %columns, %row_bytes, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
+  %reject_invalid_count = index.constant 0 : index
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%reject_invalid_count, %tag, %depth, %factor, %accumulation, %matrix_tile, %matrix_tile, %rows, %rows, %width, %columns, %row_bytes, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -57,7 +58,8 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.q8_0
   %factor = index.constant 4 : index
   %accumulation = index.constant 1 : index
   %matrix_tile = index.constant 64 : index
-  template.apply<@llm.platform.projection.scaled_f16.product_store>(%tag, %depth, %factor, %accumulation, %matrix_tile, %matrix_tile, %rows, %width, %columns, %row_bytes, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
+  %reject_invalid_count = index.constant 0 : index
+  template.apply<@llm.platform.projection.scaled_f16.product_store>(%reject_invalid_count, %tag, %depth, %factor, %accumulation, %matrix_tile, %matrix_tile, %rows, %rows, %width, %columns, %row_bytes, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 

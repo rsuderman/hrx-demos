@@ -555,3 +555,39 @@ cache/guards. No state reset is required inside these subjects. Setup/oracles
 are outside native timing. The maintained baseline alias uses the extracted
 shared helpers; a before/after source study must separately retain and measure
 the original provider when it needs the original compiler schedule.
+
+
+## Common projection and mixed-QKV subjects
+
+`//benchmarks/projection:regular_complete_{text,bc}` maintains complete production
+matrix/QKV subjects and pre-promotion controls. `regular_cases.json` records exact
+shape/codec provenance: Qwen3-0.6B-shaped R128/K1024 mixed Q4_K/Q5_K/Q8_0 QKV and
+Qwen2.5-0.5B-shaped R128/K896 Q8 output projection. One additional all-Q4_0
+QKV subject matches the inspected Qwen3-0.6B-Q4_0 layer0 Q/K/V tensor shapes
+and tags; its provenance records the immutable GGUF identity. A synthetic Q128/KV32 case
+checks one eligible and two narrow fallback operands. These are independent
+synthetic wires and dense exact-Q8-grid activations, not checkpoint payloads;
+Q8/F16 agreement here is deliberately bounded to the authored input policy.
+The existing regression suite includes their SOURCE/BC correctness checks.
+
+Baseline subjects call the retained operation fallback, so their original packing
+and products stay inside the complete boundary. Candidate subjects call ordinary
+public matrix/QKV. Each baseline has an identical `baseline_control` benchmark
+alias for A/A. Use native checked dispatch_complete comparisons, deliberate hot
+ring1 and streaming input-ring-min-bytes>=67108864, inspecting effective reachable
+and retained bytes; these policies have different interpretation. Include native
+warmup, sufficiently large batches and interleaved repetitions as described above.
+The narrow fallback case is a correctness boundary, not a model-throughput case.
+
+The original Q6 R128/K8192/N3072 down-projection case remains a distinct regression
+control against its extracted reference. Common public projection retains that
+already adopted128x128 selection and forwards logical capacity separately from
+physical rows. Do not infer other model gains from this one retained control.
+
+The same Q6 fixture also exposes `pre_p1_current` and its A/A alias. This arm
+imports the retained `matrix_fallback` at the identical shape, preserving the
+original scaled-F16 preparation and Q6 m128 schedule with legacy publication.
+It reconstructs source-equivalent pre-promotion current work; it is not an
+assertion of historical binary identity. Compare it against `current` to assess
+the new public bridge. A current-versus-donor gap alone does not attribute a
+regression to that bridge; retain the donor result separately.

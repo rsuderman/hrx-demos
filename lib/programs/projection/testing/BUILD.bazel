@@ -44,7 +44,7 @@ genrule(
 
 cc_test(
     name = "materialization_test",
-    size = "small",
+    size = "medium",
     srcs = ["materialization_test.cc"],
     copts = ["-std=c++17"],
     data = [

@@ -1,0 +1,45 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Pure wire geometry shared by selection and physical codec providers.
+// selection_sources supplies its sole definition to operation compositions;
+// standalone final components without selection supply this pure file once.
+func.def public pure inline @ggml.qk.storage_geometry(%tag: index) -> (index, index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c18 = index.constant 18 : index
+  %c20 = index.constant 20 : index
+  %c22 = index.constant 22 : index
+  %c24 = index.constant 24 : index
+  %c32 = index.constant 32 : index
+  %c34 = index.constant 34 : index
+  %c82 = index.constant 82 : index
+  %c110 = index.constant 110 : index
+  %c128 = index.constant 128 : index
+  %c136 = index.constant 136 : index
+  %c144 = index.constant 144 : index
+  %c176 = index.constant 176 : index
+  %c210 = index.constant 210 : index
+  %c256 = index.constant 256 : index
+  %block, %size = scf.lookup %tag {
+    0 = (%c1, %c4),
+    1 = (%c1, %c2),
+    2 = (%c32, %c18),
+    3 = (%c32, %c20),
+    6 = (%c32, %c22),
+    7 = (%c32, %c24),
+    8 = (%c32, %c34),
+    11 = (%c256, %c110),
+    12 = (%c256, %c144),
+    13 = (%c256, %c176),
+    14 = (%c256, %c210),
+    20 = (%c32, %c18),
+    21 = (%c256, %c110),
+    22 = (%c256, %c82),
+    23 = (%c256, %c136),
+    30 = (%c1, %c2),
+    41 = (%c128, %c18)
+  } default(%c0, %c0) : index, index
+  func.return %block, %size : index, index
+}

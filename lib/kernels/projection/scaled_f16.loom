@@ -91,8 +91,8 @@ kernel.def @llm.projection.prepare_scaled_f16(%capacity: index, %padded_capacity
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%padded_capacity, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %padded_arg: index, %width_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer) {
-  // Preserve the existing public width admission; only the private body widens.
-  %width = index.assume %width_arg [range(%width_arg, 256, 32768), multiple_of(%width_arg, 256)] : index
+  // The packet stride is element-based; storage codec admission is caller-owned.
+  %width = index.assume %width_arg [range(%width_arg, 64, 32768), multiple_of(%width_arg, 64)] : index
   func.call @llm.projection.prepare_scaled_f16_body(%capacity_arg, %padded_arg, %width, %count_origin, %count, %input, %scales, %output) : (index, index, index, offset, buffer, buffer, buffer, buffer)
   kernel.return
 }

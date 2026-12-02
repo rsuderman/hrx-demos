@@ -20,7 +20,50 @@ def prepare(values):
     return [f16(f32(x * scale)) for x in values], scale, math.ldexp(1.0, exponent)
 
 
+def decode_q4_0(weight, input_width, output_width, staged=True):
+    """Scalar wire oracle: low/high nibble halves, signed zero and F16 boundary."""
+    assert input_width % 32 == 0
+    row_bytes = input_width // 32 * 18
+    assert len(weight) == row_bytes * output_width
+    decoded = []
+    for row in range(output_width):
+        values = []
+        for block in range(input_width // 32):
+            origin = row * row_bytes + block * 18
+            scale = struct.unpack_from("<e", weight, origin)[0]
+            for k in range(32):
+                byte = weight[origin + 2 + k % 16]
+                code = ((byte >> (4 * (k // 16))) & 15) - 8
+                value = f32(code * scale)
+                values.append(f16(value) if staged else value)
+        decoded.append(values)
+    return decoded
+
+
+def decode_q4_1(weight, input_width, output_width):
+    """Independent affine Q4_1 scalar wire oracle with staged-half rounding."""
+    assert input_width % 32 == 0
+    row_bytes = input_width // 32 * 20
+    assert len(weight) == row_bytes * output_width
+    decoded = []
+    for row in range(output_width):
+        values = []
+        for block in range(input_width // 32):
+            origin = row * row_bytes + block * 20
+            scale, minimum = struct.unpack_from("<ee", weight, origin)
+            for k in range(32):
+                byte = weight[origin + 4 + k % 16]
+                code = (byte >> (4 * (k // 16))) & 15
+                values.append(f16(f32(f32(code * scale) + minimum)))
+        decoded.append(values)
+    return decoded
+
+
 def decode_staged(weight, tag, input_width, output_width):
+    if tag == 2:
+        return decode_q4_0(weight, input_width, output_width)
+    if tag == 3:
+        return decode_q4_1(weight, input_width, output_width)
     block_bytes = {12: 144, 13: 176, 14: 210}[tag]
     row_bytes = input_width // 256 * block_bytes
     assert len(weight) == row_bytes * output_width

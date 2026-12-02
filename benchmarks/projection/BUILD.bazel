@@ -57,6 +57,8 @@ loom_checks(
 test_suite(
     name = "regression",
     tests = [
+        ":regular_complete_text_test",
+        ":regular_complete_bc_test",
         ":complete_text_test",
         ":complete_bc_test",
         "//lib/programs/ffn/testing:independent_projection_pilot_text_test",
@@ -67,3 +69,40 @@ test_suite(
         "//lib/programs/projection/testing/matrix:wide_q6_scaled_bc_test",
     ],
 )
+
+exports_files(["regular_cases.json"])
+
+genrule(
+    name = "regular_fixtures",
+    testonly = True,
+    srcs = [
+        "regular_fixtures.py",
+        "regular_cases.json",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing/matrix:codec_tile_fixtures.py",
+        "//lib/programs/projection/testing/matrix:codec_fixture_helpers",
+        "//lib/programs/projection/testing/matrix:benchmark_fixture_helpers",
+    ],
+    outs = ["regular_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location regular_fixtures.py) $(location //lib/programs/projection/testing/matrix:canonical_fixtures.py) $(location //lib/programs/projection/testing/matrix:codec_tile_fixtures.py) $(location regular_cases.json) $@",
+)
+
+loom_checks(
+    name = "regular_complete",
+    checks = [":regular_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)
+
+[loom_merge(
+    name = "regular_complete_" + form,
+    testonly = True,
+    srcs = [
+        ":provider_" + form,
+        ":regular_fixtures",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]

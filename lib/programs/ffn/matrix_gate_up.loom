@@ -22,7 +22,7 @@ template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index,
 
 template.decl @llm.projection.scaled_contract(%rows: index, %input_width: index, %output_width: index, %bytes: index, %expected: index)
 
-template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+template.decl @llm.projection.matrix_fallback(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.decl @llm.projection.prepare_canonical_prefix(%capacity: index, %input_width: index, %count: buffer, %input: buffer, %packed: buffer)
 
@@ -111,8 +111,8 @@ template.def<@llm.projection.gated_base> @llm_projection_gated_base(%capacity: i
     %bytes = index.scale %elements, %word : index, offset -> offset
     %gate = buffer.alloca<global> align(256) %bytes : buffer
     %up = buffer.alloca<global> align(256) %bytes : buffer
-    template.apply<@llm.projection.matrix>(%capacity, %input_width, %output_width, %gate_tag, %gate_bytes, %count, %input, %gate_weight, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
-    template.apply<@llm.projection.matrix>(%capacity, %input_width, %output_width, %up_tag, %up_bytes, %count, %input, %up_weight, %up) : (index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+    template.apply<@llm.projection.matrix_fallback>(%capacity, %input_width, %output_width, %gate_tag, %gate_bytes, %count, %input, %gate_weight, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+    template.apply<@llm.projection.matrix_fallback>(%capacity, %input_width, %output_width, %up_tag, %up_bytes, %count, %input, %up_weight, %up) : (index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
     kernel.launch @llm.projection.active_swiglu[%capacity, %output_width](%capacity, %output_width, %count, %gate, %up, %output) : [index, index](index, index, buffer, buffer, buffer, buffer)
     // New heterogeneous outputs define inactive logical rows. In-place prefix
     // preparation copies each active element to itself and zeros only inactive

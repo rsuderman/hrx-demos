@@ -204,6 +204,23 @@ protected:
                     .entries[loom_kernel_launch_callee(op).symbol_id]
                     .name_id);
             const std::string name(name_view.data, name_view.size);
+            const bool regular =
+                name == "llm.platform.regular_projection.codec12" ||
+                name == "llm.platform.regular_projection.codec14";
+            if (regular) {
+              const auto workloads = loom_kernel_launch_workloads(op);
+              const auto args = loom_kernel_launch_arguments(op);
+              ASSERT_EQ(workloads.count, 2u) << name;
+              ASSERT_EQ(args.count, 9u) << name;
+              EXPECT_EQ(constant(args.values[0]), 17);
+              const int64_t rows = constant(args.values[1]);
+              const int64_t width = constant(args.values[2]);
+              const int64_t columns = constant(args.values[3]);
+              EXPECT_EQ(constant(workloads.values[0]), rows);
+              EXPECT_EQ(constant(workloads.values[1]), columns);
+              EXPECT_EQ(allocation(args.values[8]), rows * columns * 4);
+              selected.push_back({rows, width, columns});
+            }
             const bool prep = name == "llm.projection.prepare_scaled_f16";
             const bool fused_prep = name == "llm.projection.rmsnorm_scaled_f16";
             const bool store = name == "llm.platform.q4k_scaled_f16_store" ||
@@ -1460,8 +1477,9 @@ TEST_P(LinkedConfigTest, SharedMatrixRouteBoundaryPreservesPreparationReuse) {
                 rows == 16 ? 1u : 0u);
       EXPECT_EQ(count("kernel.launch @llm.projection.prepare_f32_prefix["),
                 rows == 16 ? 1u : 0u);
-      EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_store["),
-                rows == 17 && !gated ? 3u : 0u);
+      EXPECT_EQ(
+          count("kernel.launch @llm.platform.regular_projection.codec12["),
+          rows == 17 && !gated ? 3u : 0u);
       EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_swiglu["),
                 rows == 17 && gated ? 1u : 0u);
       Observe(module.get(),

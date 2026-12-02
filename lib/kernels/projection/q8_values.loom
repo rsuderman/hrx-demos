@@ -7,7 +7,11 @@ func.def public inline @ggml.q8_0.codes16(%weight: buffer, %row_origin: offset, 
   %two = index.constant 2 : offset
   %stride = index.constant 34 : offset
   %block = index.div %column, %thirty_two : index
-  %within = index.rem %column, %thirty_two : index
+  %within0 = index.rem %column, %thirty_two : index
+  // codes16 requests a complete sixteen-code span from this physical block.
+  // State that existing load-footprint contract explicitly: non-power-of-two
+  // row widths otherwise hide the caller's K16 alignment through remainder.
+  %within = index.assume %within0 [range(%within0, 0, 16)] : index
   %relative = index.scale %block, %stride : index, offset -> offset
   %origin = index.add %row_origin, %relative : offset
   %header = buffer.view %weight[%origin] : buffer -> view<1xf16>

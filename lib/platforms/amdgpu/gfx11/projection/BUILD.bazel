@@ -28,11 +28,14 @@ exports_files([
     "paired_scaled_f16.loom",
 ])
 
+# Wire geometry is defined once by the operation selection closure. These
+# reusable physical products import it rather than serializing another copy.
 filegroup(
     name = "sources",
     srcs = [
         ":block32_sources",
         "matrix.loom",
+        "regular.loom",
         "config.loom",
         "q4k.loom",
         "q5k.loom",
@@ -60,6 +63,7 @@ loom_merge(
     name = "implementation_text",
     testonly = True,
     srcs = [":sources"],
+    inline_callables = True,
     output_format = "text",
 )
 
