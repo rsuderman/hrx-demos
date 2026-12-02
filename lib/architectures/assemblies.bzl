@@ -471,6 +471,8 @@ ASSEMBLIES = [
         implementation_srcs = [
             "//lib/kernels/llama:configured_provider_sources",
             "//lib/programs/projection:matrix_sources",
+            "//lib/programs/ffn:matrix_swiglu_sources",
+            "//lib/programs/ffn:matrix_gate_up_sources",
             "//lib/kernels/publication:two_stops.loom",
             "//lib/kernels/publication:epoch_two_stops.loom",
         ],

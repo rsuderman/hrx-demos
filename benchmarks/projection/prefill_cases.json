@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "llama32_3b_c128",
+      "model": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+      "gguf_sha256": "6c99cc00ae910f6a532a80022cb4bc1939094527a089c29294b841c0bd87f74d",
+      "layer": 0,
+      "rows": 128,
+      "hidden": 3072,
+      "query": 3072,
+      "kv": 1024,
+      "ffn": 8192,
+      "qkv_tags": [
+        12,
+        12,
+        14
+      ],
+      "gate_tag": 12,
+      "up_tag": 12,
+      "down_tag": 14,
+      "epsilon": 1e-05,
+      "baseline_policy": "llama_profile0",
+      "baseline_down_policy": "scaled_f16"
+    },
+    {
+      "id": "llama32_3b_c512",
+      "model": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+      "gguf_sha256": "6c99cc00ae910f6a532a80022cb4bc1939094527a089c29294b841c0bd87f74d",
+      "layer": 0,
+      "rows": 512,
+      "hidden": 3072,
+      "query": 3072,
+      "kv": 1024,
+      "ffn": 8192,
+      "qkv_tags": [
+        12,
+        12,
+        14
+      ],
+      "gate_tag": 12,
+      "up_tag": 12,
+      "down_tag": 14,
+      "epsilon": 1e-05,
+      "baseline_policy": "llama_profile0",
+      "baseline_down_policy": "compatible_q8"
+    }
+  ],
+  "provenance": "Actual immutable Llama3.2-3B layer-zero geometry, independent role formats and epsilon; deterministic independent encoded payloads, not checkpoint weights.",
+  "boundaries": {
+    "norm_qkv": "Unchanged Llama F32 RMS normalization plus all QKV activation preparation and three projections.",
+    "full_ffn": "Input reset copy, RMS normalization, gate/up preparation and products, SiLU, down preparation/product and residual."
+  },
+  "limits": "Explicit old profile0 versus shared scaled-F16 numerical policy. Operation measurements only; actual-model token parity and SOURCE/BC reset are separate adoption requirements."
+}

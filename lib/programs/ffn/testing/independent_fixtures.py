@@ -6,6 +6,7 @@
 import importlib.util
 import json
 import math
+import struct
 from pathlib import Path
 import sys
 
@@ -199,14 +200,14 @@ def raw_dot(values, coefficient):
     return total
 
 
-def gate_up(row, hidden, gt, ut, profile, active, normalized=False):
+def gate_up(row, hidden, gt, ut, profile, active, normalized=False, epsilon=1e-6):
     # Each direction needs its own discriminating data: the subsequent Q8
     # pack can erase a gate difference for some otherwise valid up scales.
     up_divisor = 8191 if (gt, ut) == (12, 8) else 8187
     initial = (-1 if row % 2 else 1) * (row + 1)
     x = 0.9921875 * (row + 1)
     if normalized:
-        value = h.f32(initial / math.sqrt(initial * initial + 1e-6) * (127 / 32))
+        value = h.f32(initial / math.sqrt(initial * initial + epsilon) * (127 / 32))
         if gt == 1:
             xg = value
         else:
@@ -244,9 +245,9 @@ def gate_up(row, hidden, gt, ut, profile, active, normalized=False):
     return [h.f32(h.f32(silu(g)) * u) for g, u in zip(gates, ups)]
 
 
-def final_values(row, hidden, ffn, tags, profile, active):
+def final_values(row, hidden, ffn, tags, profile, active, epsilon=1e-6):
     gt, ut, dt = tags
-    activated = gate_up(row, hidden, gt, ut, profile, active, True)
+    activated = gate_up(row, hidden, gt, ut, profile, active, True, epsilon)
     if dt == 1:
         initial = (-1 if row % 2 else 1) * (row + 1)
         return [
@@ -268,10 +269,10 @@ def final_values(row, hidden, ffn, tags, profile, active):
     ]
 
 
-def matrix_final_values(row, hidden, ffn, tags, profile, active):
+def matrix_final_values(row, hidden, ffn, tags, profile, active, epsilon=1e-6):
     """Independent original typed-matrix math; not a classic-Q8 oracle."""
     assert tags == (12, 12, 14) and profile == 0
-    activated = gate_up(row, hidden, 12, 12, profile, active, True)
+    activated = gate_up(row, hidden, 12, 12, profile, active, True, epsilon)
     maximum = max(map(abs, activated), default=0.0)
     exponent = math.frexp(maximum)[1] - 1 if maximum else 0
     shift = min(max(exponent - 13, 0), 100)
@@ -304,10 +305,10 @@ def staged_coefficient(tag, role, channel):
     return h.f16(combined)
 
 
-def ordinary_gate_up(row, hidden, gt, ut, normalized=False):
+def ordinary_gate_up(row, hidden, gt, ut, normalized=False, epsilon=1e-6):
     initial = (-1 if row % 2 else 1) * (row + 1)
     value = (
-        h.f32(initial / math.sqrt(initial * initial + 1e-6) * (127 / 32))
+        h.f32(initial / math.sqrt(initial * initial + epsilon) * (127 / 32))
         if normalized
         else 0.9921875 * (row + 1)
     )
@@ -320,14 +321,14 @@ def ordinary_gate_up(row, hidden, gt, ut, normalized=False):
     return result
 
 
-def paired_ffn_values(row, hidden, ffn, tags, ordinary=True):
+def paired_ffn_values(row, hidden, ffn, tags, ordinary=True, epsilon=1e-6):
     """Independent ordinary half-packet/weight/SiLU/down/residual anchors."""
     gt, ut, dt = tags
     initial = (-1 if row % 2 else 1) * (row + 1)
     gated = (
-        ordinary_gate_up(row, hidden, gt, ut, True)
+        ordinary_gate_up(row, hidden, gt, ut, True, epsilon)
         if ordinary
-        else gate_up(row, hidden, gt, ut, 1, 128, True)
+        else gate_up(row, hidden, gt, ut, 1, 128, True, epsilon)
     )
     maximum = max(map(abs, gated), default=0.0)
     exponent = math.frexp(maximum)[1] - 1 if maximum else 0
@@ -1082,6 +1083,49 @@ check.scenario @{name}.witness {{
             h.emit("    }\n  }\n  check.return\n}\n")
 
 
+def oracle_table(name, rows, width, buffer, answers):
+    """Same independent F32 anchors, bounded VM frame for long row lists."""
+    payload = b"".join(struct.pack("<f", value) for row in answers for value in row)
+    h.emit(f'global.rodata.def @{name}.anchors = bytes("{payload.hex()}")\n')
+    return f"""  %anchors = global.load @{name}.anchors : buffer
+  %source = buffer.view %anchors[%origin] : buffer -> view<{rows}x4xf32>
+  %destination = buffer.view %{buffer}[%origin] : buffer -> view<{rows}x{width}xf32>
+  %rows = index.constant {rows} : index
+  %width = index.constant {width} : index
+  %valid = index.cmp ult, %channel, %width : index
+  scf.if %valid {{
+    scf.for %row = [%zero to %rows step %one] {{
+      %value = view.load %source[%row, %mod] : view<{rows}x4xf32> -> f32
+      view.store %value, %destination[%row, %channel] : f32, view<{rows}x{width}xf32>
+    }}
+  }}
+"""
+
+
+def prefill_configuration(case):
+    """Complete the reused Llama adapter's strict-link configuration facts."""
+    hidden, ffn = case["hidden"], case["ffn"]
+    gt, ut, dt = (case[k] for k in ("gate_tag", "up_tag", "down_tag"))
+    h.emit(
+        f"config.def @loomify.model.hidden_size = {hidden}:index\n"
+        f"config.def @loomify.model.rms_epsilon = {case['epsilon']}:f32\n"
+        "func.def public pure inline @loomify.config.layer_ffn(%layer:index) -> (index,index,index,index,index,index,index) {\n"
+    )
+    for name, value in (
+        ("F", ffn),
+        ("gt", gt),
+        ("ut", ut),
+        ("dt", dt),
+        ("gb", extent(gt, hidden, ffn)),
+        ("ub", extent(ut, hidden, ffn)),
+        ("db", extent(dt, ffn, hidden)),
+    ):
+        h.emit(f"  %{name} = index.constant {value} : index\n")
+    h.emit(
+        "  func.return %F,%gt,%ut,%dt,%gb,%ub,%db : index,index,index,index,index,index,index\n}\n"
+    )
+
+
 def paired_pilot():
     """Maintained model-shaped subjects import complete production operations."""
     descriptor, case_id, boundary, arm = case_paths
@@ -1096,6 +1140,13 @@ def paired_pilot():
     rows, hidden, ffn = (case[k] for k in ("rows", "hidden", "ffn"))
     gt, ut, dt = (case[k] for k in ("gate_tag", "up_tag", "down_tag"))
     whole = boundary == "full_ffn"
+    legacy = arm == "baseline" and case.get("baseline_policy") == "llama_profile0"
+    epsilon = case.get("epsilon", 1e-6)
+    if case.get("baseline_policy") == "llama_profile0":
+        prefill_configuration(case)
+    assert not legacy or (whole and (gt, ut, dt) == (12, 12, 14))
+    if legacy:
+        assert case["baseline_down_policy"] in ("scaled_f16", "compatible_q8")
     width = hidden if whole else ffn
     gb, ub, db = (
         extent(gt, hidden, ffn),
@@ -1116,6 +1167,9 @@ def paired_pilot():
     values = ",".join(f"%{n}" for n in names)
     signatures = ",".join("buffer" for _ in names)
     types = ",".join(f"tensor<{size}x{kind}>" for _, size, kind, _ in buffers)
+    h.emit(
+        "template.decl @loomify.ffn(%H:index,%F:index,%C:index,%phase:index,%profile:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%H]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)\n"
+    )
     h.emit(
         "template.decl @llm.projection.gated_matrix(%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
         "template.decl @llm.ffn.matrix_swiglu(%C:index,%K:index,%N:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%K]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)\n"
@@ -1153,12 +1207,20 @@ def paired_pilot():
     ordinary = arm == "candidate" or (gt, ut) == (12, 12)
     answers = [
         (
-            paired_ffn_values(r, hidden, ffn, (gt, ut, dt), ordinary)
-            if whole
+            (
+                matrix_final_values(r, hidden, ffn, (gt, ut, dt), 0, rows, epsilon)
+                if case["baseline_down_policy"] == "scaled_f16"
+                else final_values(r, hidden, ffn, (gt, ut, dt), 0, rows, epsilon)
+            )
+            if legacy
             else (
-                ordinary_gate_up(r, hidden, gt, ut)
-                if ordinary
-                else gate_up(r, hidden, gt, ut, 1, rows)
+                paired_ffn_values(r, hidden, ffn, (gt, ut, dt), ordinary, epsilon)
+                if whole
+                else (
+                    ordinary_gate_up(r, hidden, gt, ut)
+                    if ordinary
+                    else gate_up(r, hidden, gt, ut, 1, rows)
+                )
             )
         )
         for r in range(rows)
@@ -1167,7 +1229,12 @@ def paired_pilot():
         "test.expected." + name,
         width,
         "%output:buffer",
-        h.prefix() + h.store_pattern(rows, width, "output", answers, "answer"),
+        h.prefix()
+        + (
+            oracle_table(name, rows, width, "output", answers)
+            if case.get("baseline_policy") == "llama_profile0"
+            else h.store_pattern(rows, width, "output", answers, "answer")
+        ),
     )
     h.reference(
         name,
@@ -1190,7 +1257,7 @@ def paired_pilot():
   %up_v=buffer.view %up[%origin]:buffer -> view<[%UB]xi8>
 """
     if whole:
-        actual += """  %epsilon=scalar.constant 0.000001:f32
+        actual += f"""  %epsilon=scalar.constant {epsilon}:f32
   %gamma_v=buffer.view %gamma[%origin]:buffer -> view<[%H]xf32>
   %down_v=buffer.view %down[%origin]:buffer -> view<[%DB]xi8>
   kernel.launch @llm.projection.prepare_f32_prefix[%C,%H](%C,%H,%count,%input,%output):[index,index](index,index,buffer,buffer,buffer)
@@ -1198,6 +1265,21 @@ def paired_pilot():
 """
     else:
         actual += "  template.apply<@llm.projection.gated_matrix>(%C,%H,%F,%gt,%ut,%GB,%UB,%count,%input,%gate_v,%up_v,%output):(index,index,index,index,index,index,index,buffer,buffer,view<[%GB]xi8>,view<[%UB]xi8>,buffer)\n"
+    if legacy:
+        actual = (
+            actual.replace(
+                "template.apply<@llm.ffn.matrix_swiglu>(%C,%H,%F,%epsilon",
+                "template.apply<@loomify.ffn>(%H,%F,%C,%zero,%zero,%epsilon",
+            )
+            .replace(
+                ":(index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%H]xf32>",
+                ":(index,index,index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%H]xf32>",
+            )
+            .replace(
+                "  %origin=index.constant 0:offset",
+                "  %zero=index.constant 0:index\n  %origin=index.constant 0:offset",
+            )
+        )
     h.emit(actual + "  command.return\n}\n")
     h.emit(
         f"check.scenario @{name}.witness {{\n  check.trial[1](%trial:index,%entropy:check.entropy) {{\n"
@@ -1227,6 +1309,137 @@ def paired_pilot():
     )
 
 
+def prefill_qkv():
+    """Complete model-shaped norm/QKV, with independent old and new policies."""
+    descriptor, case_id, arm = case_paths
+    case = next(
+        c
+        for c in json.loads(Path(descriptor).read_text())["cases"]
+        if c["id"] == case_id
+    )
+    assert arm in ("baseline", "candidate")
+    rows, hidden, query, kv = (case[k] for k in ("rows", "hidden", "query", "kv"))
+    tags = case["qkv_tags"]
+    epsilon = case["epsilon"]
+    assert rows in (128, 512) and tags == [12, 12, 14]
+    name = f"prefill_{case_id}_norm_qkv_{arm}"
+    prefill_configuration(case)
+    h.emit(
+        "kernel.decl @llama32_rmsnorm_active_f32(%C:index) launch(%C:index,%begin:index,%origin:offset,%count:buffer,%input:buffer,%gamma:buffer,%output:buffer)\n"
+    )
+    h.emit(
+        "template.decl @llm.projection.matrix_qkv(%C:index,%H:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%QB:index,%KB:index,%VB:index,%count:buffer,%input:buffer,%qw:view<[%QB]xi8>,%kw:view<[%KB]xi8>,%vw:view<[%VB]xi8>,%q:buffer,%k:buffer,%v:buffer)\n"
+    )
+    h.emit(
+        "template.decl @llm.projection.policy_qkv(%profile:index,%C:index,%H:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%QB:index,%KB:index,%VB:index,%count:buffer,%input:buffer,%qw:view<[%QB]xi8>,%kw:view<[%KB]xi8>,%vw:view<[%VB]xi8>,%q:buffer,%k:buffer,%v:buffer)\n"
+    )
+    roles = list(zip(("q", "k", "v"), tags, (query, kv, kv)))
+    readonly = [("input", rows * hidden, "f32", 8), ("gamma", hidden, "f32", 8)]
+    readonly += [
+        (role + "w", extent(tag, hidden, columns), "i8", 512)
+        for role, tag, columns in roles
+    ]
+    buffers = (
+        readonly
+        + [("count", 3, "i32", 0)]
+        + [(role, rows * columns, "f32", 8) for role, _, columns in roles]
+    )
+    args = ",".join(f"%{n}:buffer" for n, _, _, _ in buffers)
+    values = ",".join(f"%{n}" for n, _, _, _ in buffers)
+    signatures = ",".join("buffer" for _ in buffers)
+    types = ",".join(f"tensor<{size}x{kind}>" for _, size, kind, _ in buffers)
+    init = h.prefix()
+    for role, tag, columns in roles:
+        init += f"  %{role}N=index.constant {columns}:index\n  %{role}active=index.cmp ult,%channel,%{role}N:index\n  scf.if %{role}active {{\n"
+        init += weight_body(tag, hidden, "gate", role + "w", role) + "  }\n"
+    init += f"  %H=index.constant {hidden}:index\n  %active=index.cmp ult,%channel,%H:index\n  scf.if %active {{\n  %gamma_v=buffer.view %gamma[%origin]:buffer -> view<{hidden}xf32>\n  %gamma_value=scalar.constant 3.96875:f32\n  view.store %gamma_value,%gamma_v[%channel]:f32,view<{hidden}xf32>\n  %input_v=buffer.view %input[%origin]:buffer -> view<{rows}x{hidden}xf32>\n"
+    for row in range(rows):
+        initial = (-1 if row % 2 else 1) * (row + 1)
+        init += f"  %value{row}=scalar.constant {h.fp(initial)}:f32\n  view.store %value{row},%input_v[{row},%channel]:f32,view<{rows}x{hidden}xf32>\n"
+    init += "  }\n"
+    h.kernel(name + ".init", max(hidden, query), args, init)
+    h.reference(
+        name + ".init",
+        max(hidden, query),
+        args,
+        f"    func.call @{name}.init.body(%channel,{values}):(index,{signatures}) -> ()",
+    )
+    expected = h.prefix()
+    for role, tag, columns in roles:
+        answers = []
+        for row in range(rows):
+            initial = (-1 if row % 2 else 1) * (row + 1)
+            normalized = h.f32(
+                initial / math.sqrt(initial * initial + epsilon) * (127 / 32)
+            )
+            if arm == "candidate":
+                activation = h.f16(normalized)
+                weights = [staged_coefficient(tag, "gate", c) for c in range(4)]
+            else:
+                codes, scale = quantized([normalized] * 4, 0, rows)
+                activation = codes[0] * scale
+                weights = [coefficient(tag, "gate", c, 0, rows) for c in range(4)]
+            answers.append([h.f32(activation * hidden * w) for w in weights])
+        expected += (
+            f"  %{role}N=index.constant {columns}:index\n  %{role}active=index.cmp ult,%channel,%{role}N:index\n  scf.if %{role}active {{\n"
+            + h.store_pattern(rows, columns, role, answers, role)
+            + "  }\n"
+        )
+    h.kernel("test.expected." + name, query, args, expected)
+    h.reference(
+        name,
+        query,
+        args,
+        f"    func.call @test.expected.{name}.body(%channel,{values}):(index,{signatures}) -> ()",
+    )
+    actual = f"command.def @{name}.actual() launch({args}) {{\n  %C=index.constant {rows}:index\n  %H=index.constant {hidden}:index\n  %Q=index.constant {query}:index\n  %KV=index.constant {kv}:index\n  %zero=index.constant 0:index\n  %origin=index.constant 0:offset\n  %bytes=index.constant {rows*hidden*4}:offset\n  %normalized=buffer.alloca<global> align(256) %bytes:buffer\n"
+    for role, tag, columns in roles:
+        actual += f"  %{role}t=index.constant {tag}:index\n  %{role}B=index.constant {extent(tag,hidden,columns)}:index\n  %{role}weight=buffer.view %{role}w[%origin]:buffer -> view<[%{role}B]xi8>\n"
+    actual += f"  kernel.launch @llama32_rmsnorm_active_f32[%C](%C,%zero,%origin,%count,%input,%gamma,%normalized):[index](index,index,offset,buffer,buffer,buffer,buffer)\n"
+    target, prefix, prefix_types = (
+        ("policy_qkv", "%zero,", "index,")
+        if arm == "baseline"
+        else ("matrix_qkv", "", "")
+    )
+    actual += f"  template.apply<@llm.projection.{target}>({prefix}%C,%H,%Q,%KV,%qt,%kt,%vt,%qB,%kB,%vB,%count,%normalized,%qweight,%kweight,%vweight,%q,%k,%v):({prefix_types}index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%qB]xi8>,view<[%kB]xi8>,view<[%vB]xi8>,buffer,buffer,buffer)\n  command.return\n}}\n"
+    h.emit(actual)
+    h.emit(
+        f"check.scenario @{name}.witness {{\n  check.trial[1](%trial:index,%entropy:check.entropy) {{\n"
+    )
+    for n, size, kind, guards in buffers:
+        if guards:
+            offset = 256 if kind == "i8" else 16
+            fill = -23 if kind == "i8" else -99.0
+            h.emit(
+                f"    %{n}_owner=check.generate.fill value({fill}):tensor<{size+guards}x{kind}>\n    %{n}=check.tensor.view %{n}_owner offset({offset}):tensor<{size+guards}x{kind}> -> tensor<{size}x{kind}>\n"
+            )
+        else:
+            h.emit(
+                f"    %{n}=check.generate.fill value({rows}):tensor<{size}x{kind}>\n"
+            )
+    for role, _, columns in roles:
+        h.emit(
+            f"    %{role}_prefix=check.tensor.view %{role}_owner offset(0):tensor<{rows*columns+8}xf32> -> tensor<4xf32>\n    %{role}_suffix=check.tensor.view %{role}_owner offset({(rows*columns+4)*4}):tensor<{rows*columns+8}xf32> -> tensor<4xf32>\n"
+        )
+    h.emit(
+        f"    check.generate<@reference.{name}.init>({values}):({types}) -> ()\n    check.compare<@{name}.actual,@reference.{name}>({values}):({types}) -> () {{\n"
+    )
+    for role, _, columns in roles:
+        h.emit(
+            f"      check.expect.approximate actual(%{role}_owner) expected(%{role}_owner) atol(0.0001) rtol(0.0005) nan(same):tensor<{rows*columns+8}xf32>,tensor<{rows*columns+8}xf32>\n"
+        )
+    for role, _, _ in roles:
+        h.emit(
+            f"      check.expect.bitwise actual(%{role}_prefix) expected(%{role}_prefix):tensor<4xf32>\n      check.expect.bitwise actual(%{role}_suffix) expected(%{role}_suffix):tensor<4xf32>\n"
+        )
+    h.emit(
+        "      check.expect.bitwise actual(%count) expected(%count):tensor<3xi32>\n"
+        + readonly_checks(readonly)
+        + "    }\n  }\n  check.return\n}\n"
+        + f"check.benchmark<@{name}.witness> @bench_{name}\n"
+    )
+
+
 if mode in (
     "classic",
     "classic_q4",
@@ -1241,6 +1454,8 @@ elif mode in ("live_qwen", "qwen_matrix", "qwen_pair"):
         live_qwen_down()
 elif mode in ("gated_tiny", "gated_matrix"):
     mixed_matrix(mode == "gated_tiny")
+elif mode == "prefill_qkv":
+    prefill_qkv()
 elif mode == "paired_pilot":
     paired_pilot()
 else:

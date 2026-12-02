@@ -17,7 +17,16 @@ command.def public @loomify.llama.ffn(%layer: index, %phase: index, %rows: index
   %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gate_bytes]xi8>
   %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%up_bytes]xi8>
   %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%down_bytes]xi8>
-  template.apply<@loomify.ffn>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>)
+  %prefill = index.cmp eq, %phase, %profile : index
+  %small = func.call pure @llm.projection.matrix_is_small(%rows) : (index) -> (i1)
+  %no = scalar.constant false : i1
+  %large = scalar.cmpi eq, %small, %no : i1
+  %promoted = scalar.andi %prefill, %large : i1
+  scf.if %promoted {
+    template.apply<@llm.ffn.matrix_swiglu>(%rows, %hidden, %ffn, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>)
+  } else {
+    template.apply<@loomify.ffn>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>)
+  }
   command.return
 }
 
@@ -46,3 +55,7 @@ kernel.decl @llama32_rmsnorm_f32(%token_count$105: index) launch(%token_count$10
 kernel.decl @llama32_rmsnorm_active_f32(%token_count$110: index) launch(%token_count$111: index, %begin: index, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 kernel.decl @ggml_quantize_q8_1_x4_qk_compat_f32(%rows$118: index, %input_size$119: index) launch(%rows$120: index, %input_size$121: index, %begin: index, %fixed_count: i32, %origin: offset, %count: buffer, %input: buffer, %output: buffer)
+
+func.decl pure @llm.projection.matrix_is_small(%capacity: index) -> (i1)
+
+template.decl @llm.ffn.matrix_swiglu(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)

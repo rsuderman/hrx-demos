@@ -23,6 +23,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -463,10 +465,18 @@ protected:
     if (embedding_tag == 1) {
       EXPECT_EQ(pending_projections, 0u);
       std::ostringstream launches;
-      if (raw_projections != layers * 7 + 1)
+      const size_t expected_raw = rows > 16 ? 1 : layers * 7 + 1;
+      if (raw_projections != expected_raw)
         for (const auto &name : observed_launches)
           launches << name << '\n';
-      EXPECT_EQ(raw_projections, layers * 7 + 1) << launches.str();
+      EXPECT_EQ(raw_projections, expected_raw) << launches.str();
+      if (rows > 16) {
+        EXPECT_EQ(
+            observed_launches.count("llm.platform.regular_projection.codec1"),
+            layers * 5);
+        EXPECT_EQ(observed_launches.count("llm.platform.paired_projection"),
+                  layers);
+      }
       EXPECT_EQ(fixed_raw_heads, 1u);
       EXPECT_EQ(activation_packs, 0u);
     }
@@ -684,6 +694,183 @@ pass.pipeline<module> @prepare pipeline {
   loomc_workspace_t *workspace = nullptr;
   std::string root;
 };
+TEST_F(ConfiguredLlamaModelTest, PhaseAndCapacitySelectPublicMatrixRoutes) {
+  auto print = [&](loomc_module_t *module) {
+    loomc_source_t *raw = nullptr;
+    EXPECT_TRUE(Ok(loomc_module_serialize_text_to_source(
+        module, nullptr, loomc_allocator_system(), &raw)));
+    if (!raw)
+      return std::string{};
+    std::unique_ptr<loomc_source_t, decltype(&loomc_source_release)> text(
+        raw, loomc_source_release);
+    const auto bytes = loomc_source_contents(raw);
+    return std::string(reinterpret_cast<const char *>(bytes.data),
+                       bytes.data_length);
+  };
+  auto occurrences = [](const std::string &text, const std::string &needle) {
+    size_t count = 0, at = 0;
+    while ((at = text.find(needle, at)) != std::string::npos) {
+      ++count;
+      at += needle.size();
+    }
+    return count;
+  };
+  const auto descriptor = testing::LlamaModelFacts(3072, 128256, 8192, 1);
+  for (uint64_t rows : {1u, 16u, 17u, 128u, 512u})
+    for (int phase : {0, 1})
+      for (bool attention : {true, false})
+        for (bool text_product : {true, false}) {
+          const std::string label =
+              std::string(attention ? "attention" : "ffn") + "_c" +
+              std::to_string(rows) + "_p" + std::to_string(phase) +
+              (text_product ? "_source" : "_bc");
+          SCOPED_TRACE(label);
+          ConfigurationFacts facts;
+          std::string error;
+          ASSERT_TRUE(DeriveConfiguration(descriptor, "immutable-gguf",
+                                          {rows, 1024}, &facts, &error))
+              << error;
+          const std::string entry = "probe." + label;
+          std::ostringstream extra;
+          extra
+              << (attention
+                      ? "command.decl @loomify.llama.attention(%L:index,%phase:index,%C:index,%origin:offset) launch(%parameters:buffer,%normalized:buffer,%residual:buffer,%count:buffer,%control:buffer,%map:buffer,%cache:buffer)\n"
+                      : "command.decl @loomify.llama.ffn(%L:index,%phase:index,%C:index) launch(%parameters:buffer,%residual:buffer,%count:buffer)\n");
+          extra
+              << "command.def public @" << entry
+              << "() launch(%parameters:buffer,%normalized:buffer,%residual:buffer,%count:buffer,%control:buffer,%map:buffer,%cache:buffer) {\n"
+              << "  %L=index.constant 0:index\n  %phase=index.constant "
+              << phase << ":index\n  %C=index.constant " << rows
+              << ":index\n  %origin=index.constant 12:offset\n";
+          if (attention)
+            extra
+                << "  command.launch @loomify.llama.attention[%L,%phase,%C,%origin](%parameters,%normalized,%residual,%count,%control,%map,%cache):[index,index,index,offset](buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n";
+          else
+            extra
+                << "  command.launch @loomify.llama.ffn[%L,%phase,%C](%parameters,%residual,%count):[index,index,index](buffer,buffer,buffer)\n";
+          extra << "  command.return\n}\n";
+          Module linked(nullptr, loomc_module_release);
+          Link(facts,
+               text_product ? "implementation_text.loom"
+                            : "implementation.loombc",
+               &linked, true, extra.str(), entry.c_str());
+          ASSERT_TRUE(linked);
+          loomc_module_t *raw = nullptr;
+          const bool expanded =
+              LinkConfiguredProducts(context, workspace, print(linked.get()),
+                                     {}, {entry.c_str()}, true, &raw, &error);
+          Module materialized(raw, loomc_module_release);
+          const char *dump =
+              std::getenv("LOOMIFY_PLATFORM_MATERIALIZATION_DIR");
+          if (dump) {
+            std::filesystem::create_directories(dump);
+            std::ofstream(std::filesystem::path(dump) /
+                          (label + ".configuration.loom"))
+                << testing::StopFacts({128001, 128008, 128009}) << facts.source
+                << extra.str();
+          }
+          if (!attention && phase == 1 && rows != 1) {
+            EXPECT_FALSE(expanded);
+            EXPECT_NE(error.find("loomify.ffn.decode_rows"), std::string::npos)
+                << error;
+            if (dump)
+              std::ofstream(std::filesystem::path(dump) /
+                            (label + ".rejection.txt"))
+                  << error;
+            continue;
+          }
+          ASSERT_TRUE(expanded) << error;
+          ASSERT_TRUE(materialized);
+          const std::string ir = print(materialized.get());
+          const bool promoted = phase == 0 && rows > 16;
+          const size_t preparations = occurrences(
+              ir, "kernel.launch @llm.projection.prepare_scaled_f16[");
+          const size_t pairs =
+              occurrences(ir, "kernel.launch @llm.platform.paired_projection[");
+          if (promoted) {
+            EXPECT_EQ(preparations, attention ? 2u : 1u) << ir;
+            EXPECT_EQ(pairs, attention ? 0u : 1u) << ir;
+            if (attention)
+              EXPECT_EQ(
+                  occurrences(
+                      ir,
+                      "kernel.launch @llm.platform.regular_projection.codec"),
+                  4u)
+                  << ir;
+            else
+              EXPECT_EQ(
+                  occurrences(
+                      ir, "kernel.launch @llm.projection.rmsnorm_scaled_f16["),
+                  1u)
+                  << ir;
+          } else {
+            EXPECT_EQ(preparations, 0u) << ir;
+            EXPECT_EQ(pairs, 0u) << ir;
+            EXPECT_EQ(
+                occurrences(
+                    ir, "kernel.launch @llm.platform.regular_projection.codec"),
+                0u)
+                << ir;
+            EXPECT_EQ(
+                occurrences(
+                    ir, "kernel.launch @llm.projection.rmsnorm_scaled_f16["),
+                0u)
+                << ir;
+          }
+          loomc_module_interop_view_t view{};
+          loomc_result_t *result = nullptr;
+          ASSERT_TRUE(Ok(loomc_module_get_interop_view(
+              materialized.get(), loomc_allocator_system(), &view, &result)));
+          ASSERT_TRUE(result && loomc_result_succeeded(result))
+              << Diagnostics(result);
+          loomc_result_release(result);
+          const auto *root = Definition(view.module, entry.c_str());
+          ASSERT_TRUE(root && loom_command_def_isa(root));
+          const auto *block =
+              loom_region_const_entry_block(loom_command_def_body(root));
+          const int64_t physical = promoted ? ((rows + 63) / 64) * 64 : rows;
+          std::multiset<int64_t> allocations;
+          for (const auto *op = block->first_op; op; op = op->next_op) {
+            if (loom_buffer_alloca_isa(op))
+              allocations.insert(
+                  Constant(view.module, loom_buffer_alloca_byte_length(op)));
+            if (!loom_kernel_launch_isa(op))
+              continue;
+            const auto callee = loom_kernel_launch_callee(op);
+            const auto name =
+                Text(view.module,
+                     view.module->symbols.entries[callee.symbol_id].name_id);
+            const auto args = loom_kernel_launch_arguments(op);
+            if (name.rfind("llm.platform.regular_projection.codec", 0) == 0) {
+              ASSERT_GE(args.count, 2u);
+              EXPECT_EQ(Constant(view.module, args.values[0]), rows);
+              EXPECT_EQ(Constant(view.module, args.values[1]), physical);
+            }
+            if (name == "llm.platform.paired_projection") {
+              ASSERT_GE(args.count, 4u);
+              EXPECT_EQ(Constant(view.module, args.values[2]), rows);
+              EXPECT_EQ(Constant(view.module, args.values[3]), physical);
+            }
+          }
+          if (attention && promoted) {
+            EXPECT_GE(allocations.count(physical * 3072 * 4), 2u);
+            EXPECT_GE(allocations.count(physical * 1024 * 4), 2u);
+            EXPECT_GE(allocations.count(rows * 3072 * 4), 2u);
+          }
+          if (dump) {
+            const auto path = std::filesystem::path(dump) / (label + ".loombc");
+            loomc_module_serialize_options_t options{};
+            options.format = LOOMC_SOURCE_FORMAT_BYTECODE;
+            ASSERT_TRUE(Ok(loomc_module_serialize_to_path(
+                materialized.get(), &options,
+                loomc_make_cstring_view(path.c_str()),
+                loomc_allocator_system())));
+            std::ofstream(std::filesystem::path(dump) / (label + ".loom"))
+                << ir;
+          }
+        }
+}
+
 TEST_F(ConfiguredLlamaModelTest, MiniCpmIndependentAttentionGeometry) {
   auto descriptor =
       testing::LlamaModelFacts(1536, 130560, 4608, 24, 16, 12, false, false);

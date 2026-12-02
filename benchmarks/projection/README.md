@@ -124,3 +124,36 @@ preparation, typed weight extents and launch ABI; `selected` calls the current
 public operation. They retain independent oracles and exact inactive zeros and
 guards. As with `baseline`, `selected` follows later production dispositions, so
 historical candidate observations must remain bound to their frozen modules.
+
+## Llama prefill policy promotion
+
+`prefill_cases.json` records the actual Llama-3.2-3B layer-zero geometry and
+independent Q/K/V and gate/up/down formats at C128 and C512. The fixtures use
+independently encoded synthetic weights and fixed dense inputs; they do not copy
+checkpoint payloads. `prefill_<case>_<norm_qkv|full_ffn>_<baseline|candidate>`
+provides SOURCE/BC products and corresponding `_text_test`/`_bc_test` targets.
+Both policies have separate independent arithmetic references and exact input,
+count and allocation-guard checks.
+
+`norm_qkv` includes the unchanged Llama F32 RMS normalization, complete shared
+activation preparation and all three projections. `full_ffn` includes the same
+input-to-residual reset copy in both arms, normalization, gate/up preparation and
+products, SiLU, down preparation/product and residual addition. `baseline` calls
+Llama profile0; `candidate` calls the public `matrix_qkv` or `matrix_swiglu`
+operation. Common canonical `matrix_fallback` is a different numerical policy
+and must not replace this baseline. The expected FFN anchors use compact rodata
+and a row loop so the host oracle does not require a large VM invocation frame.
+
+Use native `loom-benchmark` with matched complete-operation A/A and A/B runs.
+Ring1 is the hot-reuse diagnostic. For a streaming comparison, seven QKV weight
+sets touch67,608,576bytes; two complete FFN weight sets touch97,910,784bytes.
+Inspect the effective native binding ring and keep identical work/batch settings
+in both arms. Fixture setup and independent oracle evaluation remain outside the
+score; required activation preparation and the FFN reset stay inside it.
+
+This is an explicit Q8-to-scaled-F16 precision-policy comparison. An isolated
+component speedup does not establish whole-model throughput or token fidelity.
+Actual Llama SOURCE/BC prefill, dependent decode, reset and same-prompt legacy
+policy token checks are separate adoption requirements. Existing Qwen3 QKV and
+complete FFN subjects provide compatible shared-operation controls without
+changing their callers or claiming another Llama model is qualified.
