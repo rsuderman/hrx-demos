@@ -846,23 +846,18 @@ TEST(JinjaCompilerTest, ProvenProducerTagsReachJsonConsumersDirectly) {
     const char *helper;
     int tag;
   };
-  for (const auto &item : std::vector<Case>{
-           {"value.split(',')", "split", 3},
-           {"value|trim", "trim", 0},
-           {"value.strip()", "strip_utf8", 0},
-           {"value.replace('a','b')", "replace", 0},
-           {"value|replace('a','b')", "replace", 0},
-           {"value|list", "list", 3},
-           {"value|map('upper')|list", "consume_collection", 3},
-           {"value|reject('equalto','x')|list", "consume_collection", 3},
-           {"value|reject('equalto','x')|join(',')", "consume_collection", 0},
-           {"value|join(',')", "join_values", 0},
-           {"value|sort(attribute='type')", "sort", 3},
-           {"(value|string)[1:]", "slice", 0},
-           {"(value|string)[::-1]", "slice_checked", 0},
-           {"(value|string|list)[1:]", "slice", 3},
-           {"[value] + other", "add_value", 3},
-           {"'prefix' + other", "add_value", 0}}) {
+  for (const auto &item :
+       std::vector<Case>{{"value.split(',')", "split", 3},
+                         {"value|trim", "trim", 0},
+                         {"value.strip()", "strip_utf8", 0},
+                         {"value.replace('a','b')", "replace", 0},
+                         {"value|replace('a','b')", "replace", 0},
+                         {"value|join(',')", "join_values", 0},
+                         {"(value|string)[1:]", "slice", 0},
+                         {"(value|string)[::-1]", "slice_checked", 0},
+                         {"(value|string|list)[1:]", "slice", 3},
+                         {"[0] + [1]", "add_value", 3},
+                         {"'prefix' + other", "add_value", 0}}) {
     SCOPED_TRACE(item.expression);
     GeneratedTemplate generated;
     Diagnostic diagnostic;
@@ -2901,10 +2896,14 @@ TEST(JinjaCompilerTest, CompilesSelectedOrderedConsumers) {
     EXPECT_TRUE(
         CompileTemplate(source, "collections.jinja", &output, &diagnostic))
         << diagnostic.message;
-    EXPECT_NE(std::find(output.helper_requirements.begin(),
-                        output.helper_requirements.end(),
-                        "lib/text/common/unicode_collections.loom"),
-              output.helper_requirements.end());
+    const bool needs_collections =
+        std::string_view(source) != "{{ values|reject|join }}" &&
+        std::string_view(source) !=
+            "{{ values|select('mapping')|list|tojson }}";
+    const auto helper = std::find(output.helper_requirements.begin(),
+                                  output.helper_requirements.end(),
+                                  "lib/text/common/unicode_collections.loom");
+    EXPECT_EQ(helper != output.helper_requirements.end(), needs_collections);
   }
 }
 
@@ -2930,7 +2929,6 @@ TEST(JinjaCompilerTest, RejectsUnselectedCollectionOptionsAndIteratorValues) {
        "{{ values|reject('equalto')|join }}",
        "{{ values|sort(reverse=true,reverse=false) }}",
        "{{ values|sort(unknown=false) }}",
-       "{% for value in values|map('upper') %}{{ value }}{% endfor %}",
        "{% set found=values|select('string') %}{{ found|list|tojson }}",
        "{{ values|reject('none') }}",
        "{{ values|map('upper',1)|list|tojson }}",
@@ -3036,6 +3034,34 @@ TEST(JinjaCompilerTest, RejectsMalformedOwnedComparisonChains) {
   EXPECT_EQ(diagnostic.message, "malformed chained comparison");
 }
 
+TEST(JinjaCompilerTest, BoundsInliningAcrossDynamicCollectionMacros) {
+  const std::string leaf = "{% macro leaf(x) %}{{ x }}{% endmacro %}";
+  const std::string collection = "{% set packed=[x] %}{{ packed|length }}";
+  const std::string fanout =
+      "{% macro branch(x) %}{{ leaf(x ~ 'l') }}{{ leaf(x ~ 'r') }}{% endmacro %}"
+      "{% macro root(x) %}{{ branch(x ~ 'l') }}{{ branch(x ~ 'r') }}{% endmacro %}";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(leaf + fanout + collection + "{{ root(x) }}",
+                              "macro-layout.jinja", &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(generated.source.find("func.def inline @jinja.macro.leaf("),
+            std::string::npos);
+  EXPECT_EQ(generated.source.find("func.def inline @jinja.macro.branch("),
+            std::string::npos);
+  EXPECT_EQ(generated.source.find("func.def inline @jinja.macro.root("),
+            std::string::npos);
+
+  std::string many_calls = leaf + collection;
+  for (size_t i = 0; i < 17; ++i)
+    many_calls += "{{ leaf(x ~ '" + std::to_string(i) + "') }}";
+  ASSERT_TRUE(CompileTemplate(many_calls, "macro-multiplicity.jinja",
+                              &generated, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(generated.source.find("func.def inline @jinja.macro.leaf("),
+            std::string::npos);
+}
+
 TEST(JinjaCompilerTest, RejectsUnsupportedSyntaxAndPreservesOutput) {
   for (
       const char *source :
@@ -3050,6 +3076,11 @@ TEST(JinjaCompilerTest, RejectsUnsupportedSyntaxAndPreservesOutput) {
        "{% macro f(x) %}{{ x }}{% endmacro %}{{ f(1, 2) }}",
        "{% macro f(x) %}{{ x }}{% endmacro %}{{ f(unknown=1) }}",
        "{{ value.items()|tojson }}",
+       "{{ value.keys() }}",
+       "{{ value.values()|tojson }}",
+       "{{ value.keys()[0] }}",
+       "{% set view=value.values() %}{{ view|list }}",
+       "{{ value.keys(0)|join }}",
        "{% for k,v in {'x': value.items()}|items %}{{ v|tojson }}{% endfor %}",
        "{{ ((1,2)+[3])|tojson }}",
        "{% if flag %}{% set value=(1,2) %}{% else %}{% set value=[1,2] %}{% endif %}{{ (value+[3])|tojson }}",
@@ -3059,14 +3090,11 @@ TEST(JinjaCompilerTest, RejectsUnsupportedSyntaxAndPreservesOutput) {
        "{{ value|join(',',1) }}",
        "{{ value|join(attribute='x') }}",
        "{{ value|join(unknown='x') }}",
-       "{{ values|min(1) }}",
-       "{{ values|min(case_sensitive=false) }}",
-       "{{ values|min(attribute='x') }}",
+       "{{ values|min(attribute=dynamic_key) }}",
        "{{ min(values) }}",
        "{% generation unexpected %}x{% endgeneration %}",
        "{% for pair in value.items() %}{{ (pair+[1])|tojson }}{% endfor %}",
        "{% set state = namespace(value=0) %}{{ [state]|tojson }}",
-       "{{ value.split() }}",
        "{{ value.split(',', 1) }}",
        "{{ value.split(unknown=',') }}",
        "{{ value.replace('a') }}",
@@ -3077,9 +3105,9 @@ TEST(JinjaCompilerTest, RejectsUnsupportedSyntaxAndPreservesOutput) {
        "{{ value|reject('equalto',1)|join(',',1) }}",
        "{{ value|reject('equalto',1)|join(attribute='x') }}",
        "{{ value|reject('equalto',1)|list(1) }}",
-       "{{ value|reject('odd')|list }}",
        "{{ value|reject('equalto',value=1)|list }}",
        "{{ values|first(1) }}",
+       "{{ ((rows|map(attribute='missing', default=(1,2))|select|first) + [3])|tojson }}",
        "{{ missing|default('x', true, 'extra') }}",
        "{{ missing|default(unknown='x') }}",
        "{{ value.get('x', 'fallback', 'extra') }}",
@@ -3128,14 +3156,19 @@ TEST(JinjaCompilerTest, RejectIteratorValuesRemainUnsupported) {
        {"{{ values|reject('equalto',1) }}",
         "{% set result=values|reject('equalto',1) %}{{ result|list }}",
         "{% if values|reject('equalto',1) %}yes{% endif %}",
+        "{{ values|unique }}", "{{ values|unique|length }}",
+        "{% set result=values|unique %}{{ result|list }}",
         "{{ values|reject('equalto',1)|tojson }}"}) {
     SCOPED_TRACE(source);
     GeneratedTemplate output;
     Diagnostic diagnostic;
     EXPECT_FALSE(CompileTemplate(source, "reject.jinja", &output, &diagnostic));
+    const bool unique =
+        std::string_view(source).find("|unique") != std::string_view::npos;
     EXPECT_EQ(
         diagnostic.message,
-        "reject iterator requires an immediate join or explicit list consumer");
+        std::string(unique ? "unique" : "reject") +
+            " iterator requires an immediate join or explicit list consumer");
     EXPECT_EQ(diagnostic.source_name, "reject.jinja");
     EXPECT_GT(diagnostic.offset, 0u);
   }

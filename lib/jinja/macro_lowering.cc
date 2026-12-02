@@ -35,11 +35,17 @@ bool Lowering::AnalyzeBindings(const Template &ast,
         Fail(node->offset,
              "macro parameters cannot shadow statically resolved macros");
     macro_calls_.try_emplace(name);
+    macro_call_sites_.try_emplace(name, 0);
   }
   if (failed_)
     return false;
-  for (const auto &site : source_macros->macro_calls)
-    macro_calls_.at(site.owner->text).insert(site.expression->args[0].text);
+  for (const auto *call : source_macros->root_calls)
+    ++macro_call_sites_.at(call->args[0].text);
+  for (const auto &site : source_macros->macro_calls) {
+    const auto &callee = site.expression->args[0].text;
+    macro_calls_.at(site.owner->text).insert(callee);
+    ++macro_call_sites_.at(callee);
+  }
   GatherNamespaceIds(ast.body);
   SummarizeMacroObservations();
   DiscoverClosedRegions(ast.body);
@@ -590,9 +596,14 @@ SymbolRef Lowering::MacroSymbol(const std::string &name) {
   return {SymbolPrefix() + "macro." + name};
 }
 
-bool Lowering::InlineEffectfulMacro(const std::string &name) const {
-  if (macro_captures_.at(name).effects.empty())
-    return false;
+bool Lowering::InlineMacro(const std::string &name) const {
+  if (macro_captures_.at(name).effects.empty()) {
+    // Keep dynamic layout facts in the caller for leaves. Retaining nested
+    // call boundaries and limiting authored copies bounds required inlining.
+    constexpr size_t kCollectionInlineCallLimit = 16;
+    return entrypoint_dynamic_collections_ && macro_calls_.at(name).empty() &&
+           macro_call_sites_.at(name) <= kCollectionInlineCallLimit;
+  }
   // Keep mutation-state facts in an acyclic caller instead of propagating
   // wide worker returns. Recursive workers must retain their call boundary.
   std::set<std::string> pending = macro_calls_.at(name), seen;
@@ -730,8 +741,7 @@ void Lowering::EmitMacro(const Node &macro) {
   function.macro = macro.text;
   ScopedValue frame(frame_, std::move(function));
   FunctionBuilder function_builder(MacroSymbol(macro.text),
-                                   InlineEffectfulMacro(macro.text) ? "inline"
-                                                                    : "");
+                                   InlineMacro(macro.text) ? "inline" : "");
   ScopedValue function_scope(function_, &function_builder);
   // A demanded environment parse may write the function prologue while the
   // macro body is lowered. Pure hoisted operands still precede that call.

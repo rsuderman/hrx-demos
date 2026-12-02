@@ -12,6 +12,16 @@ func.decl @jinja.check(%valid: i1)
 
 func.decl @jinja.case_override(%codepoint: i32, %upper: i1) -> (i32, i32, i32, i32)
 
+func.decl @jinja.case_title_override(%codepoint: i32) -> (i32, i32, i32, i32)
+
+func.decl @text.whitespace_width(%text: buffer, %position: offset, %end: offset) -> (offset)
+
+func.decl @jinja.buf_append(%output: buffer, %used: offset, %chunk: buffer) -> (buffer, offset)
+
+func.decl @jinja.buf_finish(%output: buffer, %used: offset) -> (buffer)
+
+func.decl @jinja.tojson(%value: buffer, %kind: i64, %indent: i64) -> (buffer)
+
 func.decl @jinja.case_cased(%codepoint: i32) -> (i1)
 
 func.decl @jinja.case_ignorable(%codepoint: i32) -> (i1)
@@ -209,13 +219,32 @@ func.def @jinja.case_emit(%output: buffer, %position: i64, %codepoint: i32, %wri
   func.return %end : i64
 }
 
+func.def inline @jinja.case_emit_mapping(%output: buffer, %begin: i64, %count: i32, %first: i32, %second: i32, %third: i32, %write: i1) -> (i64) {
+  %one32 = scalar.constant 1 : i32
+  %two32 = scalar.constant 2 : i32
+  %after_first = func.call @jinja.case_emit(%output, %begin, %first, %write) : (buffer, i64, i32, i1) -> (i64)
+  %has_second = scalar.cmpi ugt, %count, %one32 : i32
+  %after_second = scf.if %has_second -> (i64) {
+    %after = func.call @jinja.case_emit(%output, %after_first, %second, %write) : (buffer, i64, i32, i1) -> (i64)
+    scf.yield %after : i64
+  } else {
+    scf.yield %after_first : i64
+  }
+  %has_third = scalar.cmpi ugt, %count, %two32 : i32
+  %after_third = scf.if %has_third -> (i64) {
+    %after = func.call @jinja.case_emit(%output, %after_second, %third, %write) : (buffer, i64, i32, i1) -> (i64)
+    scf.yield %after : i64
+  } else {
+    scf.yield %after_second : i64
+  }
+  func.return %after_third : i64
+}
+
 // Size and write use identical mappings and original-context state transitions.
 func.def @jinja.case_pass(%text: buffer, %following: buffer, %upper: i1, %output: buffer, %write: i1) -> (i64) {
   %zero = index.constant 0 : offset
   %zero64 = scalar.constant 0 : i64
   %zero32 = scalar.constant 0 : i32
-  %one32 = scalar.constant 1 : i32
-  %two32 = scalar.constant 2 : i32
   %sigma = scalar.constant 931 : i32
   %false = scalar.constant false : i1
   %true = scalar.constant true : i1
@@ -233,31 +262,16 @@ func.def @jinja.case_pass(%text: buffer, %following: buffer, %upper: i1, %output
     %preceded = scalar.andi %lower_sigma, %previous : i1
     %final_sigma = scalar.andi %preceded, %no_following : i1
     %count, %first, %second, %third = func.call @jinja.case_map(%codepoint, %upper, %final_sigma) : (i32, i1, i1) -> (i32, i32, i32, i32)
-    %after_first = func.call @jinja.case_emit(%output, %size, %first, %write) : (buffer, i64, i32, i1) -> (i64)
-    %has_second = scalar.cmpi ugt, %count, %one32 : i32
-    %after_second = scf.if %has_second -> (i64) {
-      %after = func.call @jinja.case_emit(%output, %after_first, %second, %write) : (buffer, i64, i32, i1) -> (i64)
-      scf.yield %after : i64
-    } else {
-      scf.yield %after_first : i64
-    }
-    %has_third = scalar.cmpi ugt, %count, %two32 : i32
-    %after_third = scf.if %has_third -> (i64) {
-      %after = func.call @jinja.case_emit(%output, %after_second, %third, %write) : (buffer, i64, i32, i1) -> (i64)
-      scf.yield %after : i64
-    } else {
-      scf.yield %after_second : i64
-    }
+    %after = func.call @jinja.case_emit_mapping(%output, %size, %count, %first, %second, %third, %write) : (buffer, i64, i32, i32, i32, i32, i1) -> (i64)
     %ignorable = func.call @jinja.case_ignorable(%codepoint) : (i32) -> (i1)
     %cased = func.call @jinja.case_cased(%codepoint) : (i32) -> (i1)
     %next_previous = scf.select %ignorable, %previous, %cased : i1
-    scf.yield %next, %after_third, %next_previous : offset, i64, i1
+    scf.yield %next, %after, %next_previous : offset, i64, i1
   }
   func.return %size : i64
 }
 
-func.def @jinja.case(%value: buffer, %kind: i64, %upper: i1) -> (buffer) {
-  %text = func.call @jinja.string(%value, %kind) : (buffer, i64) -> (buffer)
+func.def @jinja.case_following(%text: buffer) -> (buffer) {
   %zero = index.constant 0 : offset
   %length = buffer.length %text
   // Validate before reverse traversal, including on the uppercase route.
@@ -284,6 +298,14 @@ func.def @jinja.case(%value: buffer, %kind: i64, %upper: i1) -> (buffer) {
     %next = scf.select %ignorable, %next_cased, %cased : i1
     scf.yield %begin, %next : offset, i1
   }
+  func.return %following : buffer
+}
+
+func.def @jinja.case(%value: buffer, %kind: i64, %upper: i1) -> (buffer) {
+  %text = func.call @jinja.string(%value, %kind) : (buffer, i64) -> (buffer)
+  %following = func.call @jinja.case_following(%text) : (buffer) -> (buffer)
+  %zero = index.constant 0 : offset
+  %false = scalar.constant false : i1
   %empty = buffer.alloca<private> align(1) %zero : buffer
   %size = func.call @jinja.case_pass(%text, %following, %upper, %empty, %false) : (buffer, buffer, i1, buffer, i1) -> (i64)
   %zero64 = scalar.constant 0 : i64
@@ -308,5 +330,265 @@ func.def public @jinja.lower(%value: buffer, %kind: i64) -> (buffer) {
 func.def public @jinja.upper(%value: buffer, %kind: i64) -> (buffer) {
   %upper = scalar.constant true : i1
   %result = func.call @jinja.case(%value, %kind, %upper) : (buffer, i64, i1) -> (buffer)
+  func.return %result : buffer
+}
+
+// Jinja's filter splits on [-\s({\[<]+. These separators are neither
+// Cased nor Case_Ignorable, so the shared backwards sigma scan stops at them.
+func.def @jinja.title_separator(%text: buffer, %position: offset, %length: offset, %codepoint: i32) -> (i1) {
+  %zero = index.constant 0 : offset
+  %space_width = func.call @text.whitespace_width(%text, %position, %length) : (buffer, offset, offset) -> (offset)
+  %space = index.cmp ne, %space_width, %zero : offset
+  %dash = scalar.constant 45 : i32
+  %paren = scalar.constant 40 : i32
+  %brace = scalar.constant 123 : i32
+  %bracket = scalar.constant 91 : i32
+  %angle = scalar.constant 60 : i32
+  %a = scalar.cmpi eq, %codepoint, %dash : i32
+  %b = scalar.cmpi eq, %codepoint, %paren : i32
+  %c = scalar.cmpi eq, %codepoint, %brace : i32
+  %d = scalar.cmpi eq, %codepoint, %bracket : i32
+  %e = scalar.cmpi eq, %codepoint, %angle : i32
+  %ab = scalar.ori %a, %b : i1
+  %cd = scalar.ori %c, %d : i1
+  %abcd = scalar.ori %ab, %cd : i1
+  %other = scalar.ori %abcd, %e : i1
+  %separator = scalar.ori %space, %other : i1
+  func.return %separator : i1
+}
+
+func.def @jinja.title_initial(%codepoint: i32, %filter: i1) -> (i32, i32, i32, i32) {
+  %zero = scalar.constant 0 : i32
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %count, %first, %second, %third = scf.if %filter -> (i32, i32, i32, i32) {
+    %count, %first, %second, %third = func.call @jinja.case_map(%codepoint, %true, %false) : (i32, i1, i1) -> (i32, i32, i32, i32)
+    scf.yield %count, %first, %second, %third : i32, i32, i32, i32
+  } else {
+    %overrides, %a, %b, %c = func.call @jinja.case_title_override(%codepoint) : (i32) -> (i32, i32, i32, i32)
+    %overridden = scalar.cmpi ne, %overrides, %zero : i32
+    %count, %first, %second, %third = scf.if %overridden -> (i32, i32, i32, i32) {
+      scf.yield %overrides, %a, %b, %c : i32, i32, i32, i32
+    } else {
+      %count, %first, %second, %third = func.call @jinja.case_map(%codepoint, %true, %false) : (i32, i1, i1) -> (i32, i32, i32, i32)
+      scf.yield %count, %first, %second, %third : i32, i32, i32, i32
+    }
+    scf.yield %count, %first, %second, %third : i32, i32, i32, i32
+  }
+  func.return %count, %first, %second, %third : i32, i32, i32, i32
+}
+
+func.def @jinja.title_pass(%text: buffer, %following: buffer, %filter: i1, %output: buffer, %write: i1) -> (i64) {
+  %zero = index.constant 0 : offset
+  %zero64 = scalar.constant 0 : i64
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %sigma = scalar.constant 931 : i32
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %length = buffer.length %text
+  %position, %size, %start, %previous = scf.while(%position = %zero : offset, %size = %zero64 : i64, %start = %true : i1, %previous = %false : i1) -> (offset, i64, i1, i1) {
+    %more = index.cmp ult, %position, %length : offset
+    scf.condition %more, %position, %size, %start, %previous : i1, offset, i64, i1, i1
+  } do(%position: offset, %size: i64, %start: i1, %previous: i1) {
+    %codepoint, %next = func.call @jinja.case_next(%text, %position) : (buffer, offset) -> (i32, offset)
+    %separator = scf.if %filter -> (i1) {
+      %split = func.call @jinja.title_separator(%text, %position, %length, %codepoint) : (buffer, offset, offset, i32) -> (i1)
+      scf.yield %split : i1
+    } else {
+      scf.yield %false : i1
+    }
+    %count, %first, %second, %third = scf.if %separator -> (i32, i32, i32, i32) {
+      scf.yield %one32, %codepoint, %zero32, %zero32 : i32, i32, i32, i32
+    } else {
+      %count, %first, %second, %third = scf.if %start -> (i32, i32, i32, i32) {
+        %count, %first, %second, %third = func.call @jinja.title_initial(%codepoint, %filter) : (i32, i1) -> (i32, i32, i32, i32)
+        scf.yield %count, %first, %second, %third : i32, i32, i32, i32
+      } else {
+        %following_value = buffer.load.i8.u %following[%position]
+        %no_following = scalar.cmpi eq, %following_value, %zero32 : i32
+        %capital_sigma = scalar.cmpi eq, %codepoint, %sigma : i32
+        %preceded = scalar.andi %capital_sigma, %previous : i1
+        %final_sigma = scalar.andi %preceded, %no_following : i1
+        %count, %first, %second, %third = func.call @jinja.case_map(%codepoint, %false, %final_sigma) : (i32, i1, i1) -> (i32, i32, i32, i32)
+        scf.yield %count, %first, %second, %third : i32, i32, i32, i32
+      }
+      scf.yield %count, %first, %second, %third : i32, i32, i32, i32
+    }
+    %after = func.call @jinja.case_emit_mapping(%output, %size, %count, %first, %second, %third, %write) : (buffer, i64, i32, i32, i32, i32, i1) -> (i64)
+    %ignorable = func.call @jinja.case_ignorable(%codepoint) : (i32) -> (i1)
+    %cased = func.call @jinja.case_cased(%codepoint) : (i32) -> (i1)
+    %uncased = scalar.xori %cased, %true : i1
+    %next_start = scf.select %filter, %separator, %uncased : i1
+    %context = scf.select %ignorable, %previous, %cased : i1
+    // The filter lowercases only the tail, so the first character in a word
+    // does not count as preceding context for that tail's sigma rule.
+    %boundary = scalar.ori %start, %separator : i1
+    %reset_context = scalar.andi %filter, %boundary : i1
+    %next_previous = scf.select %reset_context, %false, %context : i1
+    scf.yield %next, %after, %next_start, %next_previous : offset, i64, i1, i1
+  }
+  func.return %size : i64
+}
+
+func.def @jinja.title_text(%text: buffer, %filter: i1) -> (buffer) {
+  %following = func.call @jinja.case_following(%text) : (buffer) -> (buffer)
+  %zero = index.constant 0 : offset
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %empty = buffer.alloca<private> align(1) %zero : buffer
+  %size = func.call @jinja.title_pass(%text, %following, %filter, %empty, %false) : (buffer, buffer, i1, buffer, i1) -> (i64)
+  %zero64 = scalar.constant 0 : i64
+  %nonnegative = scalar.cmpi sge, %size, %zero64 : i64
+  func.call @jinja.check(%nonnegative) : (i1)
+  %bounded = scalar.assume %size [range(%size, 0, 9223372036854775807)] : i64
+  %bytes = index.cast %bounded : i64 to offset
+  %output = buffer.alloca<private> align(1) %bytes : buffer
+  %written = func.call @jinja.title_pass(%text, %following, %filter, %output, %true) : (buffer, buffer, i1, buffer, i1) -> (i64)
+  %exact = scalar.cmpi eq, %size, %written : i64
+  func.call @jinja.check(%exact) : (i1)
+  func.return %output : buffer
+}
+
+func.def public @jinja.title(%value: buffer, %kind: i64) -> (buffer) {
+  %text = func.call @jinja.string(%value, %kind) : (buffer, i64) -> (buffer)
+  %filter = scalar.constant true : i1
+  %result = func.call @jinja.title_text(%text, %filter) : (buffer, i1) -> (buffer)
+  func.return %result : buffer
+}
+
+func.def public @jinja.string_title(%text: buffer) -> (buffer) {
+  %filter = scalar.constant false : i1
+  %result = func.call @jinja.title_text(%text, %filter) : (buffer, i1) -> (buffer)
+  func.return %result : buffer
+}
+
+func.def public @jinja.string_reverse(%text: buffer) -> (buffer) {
+  %zero = index.constant 0 : offset
+  %length = buffer.length %text
+  %output = buffer.alloca<private> align(1) %length : buffer
+  %end = scf.while(%position = %zero : offset) -> (offset) {
+    %more = index.cmp ult, %position, %length : offset
+    scf.condition %more, %position : i1, offset
+  } do(%position: offset) {
+    %codepoint, %next = func.call @jinja.case_next(%text, %position) : (buffer, offset) -> (i32, offset)
+    %width = index.sub %next, %position : offset
+    %destination = index.sub %length, %next : offset
+    buffer.copy %text[%position], %output[%destination], %width
+    scf.yield %next : offset
+  }
+  func.return %output : buffer
+}
+
+// Python splits CRLF as one boundary, and recognizes these additional Unicode
+// and legacy control-code boundaries independently of the whitespace table.
+func.def @jinja.splitline_end(%text: buffer, %codepoint: i32, %next: offset, %length: offset) -> (i1, offset) {
+  %lf = scalar.constant 10 : i32
+  %cr = scalar.constant 13 : i32
+  %file_separator = scalar.constant 28 : i32
+  %record_separator = scalar.constant 30 : i32
+  %next_line = scalar.constant 133 : i32
+  %line_separator = scalar.constant 8232 : i32
+  %paragraph_separator = scalar.constant 8233 : i32
+  %line_lo = scalar.cmpi uge, %codepoint, %lf : i32
+  %line_hi = scalar.cmpi ule, %codepoint, %cr : i32
+  %line = scalar.andi %line_lo, %line_hi : i1
+  %sep_lo = scalar.cmpi uge, %codepoint, %file_separator : i32
+  %sep_hi = scalar.cmpi ule, %codepoint, %record_separator : i32
+  %separator = scalar.andi %sep_lo, %sep_hi : i1
+  %nel = scalar.cmpi eq, %codepoint, %next_line : i32
+  %ls = scalar.cmpi eq, %codepoint, %line_separator : i32
+  %ps = scalar.cmpi eq, %codepoint, %paragraph_separator : i32
+  %basic = scalar.ori %line, %separator : i1
+  %unicode_sep = scalar.ori %ls, %ps : i1
+  %unicode = scalar.ori %nel, %unicode_sep : i1
+  %boundary = scalar.ori %basic, %unicode : i1
+  %carriage_return = scalar.cmpi eq, %codepoint, %cr : i32
+  %more = index.cmp ult, %next, %length : offset
+  %peek = scalar.andi %carriage_return, %more : i1
+  %end = scf.if %peek -> (offset) {
+    %byte = buffer.load.i8.u %text[%next]
+    %line_feed = scalar.cmpi eq, %byte, %lf : i32
+    %one = index.constant 1 : offset
+    %after_lf = index.add %next, %one : offset
+    %end = scf.select %line_feed, %after_lf, %next : offset
+    scf.yield %end : offset
+  } else {
+    scf.yield %next : offset
+  }
+  func.return %boundary, %end : i1, offset
+}
+
+func.def @jinja.split_append(%text: buffer, %begin: offset, %end: offset, %output: buffer, %used: offset) -> (buffer, offset) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : offset
+  %empty = buffer.constant utf8("") : buffer
+  %comma = buffer.constant utf8(",") : buffer
+  %first = index.cmp eq, %used, %one : offset
+  %separator = scf.select %first, %empty, %comma : buffer
+  %prefix, %prefix_end = func.call @jinja.buf_append(%output, %used, %separator) : (buffer, offset, buffer) -> (buffer, offset)
+  %width = index.sub %end, %begin : offset
+  %part = buffer.alloca<private> align(1) %width : buffer
+  buffer.copy %text[%begin], %part[%zero], %width
+  %string = scalar.constant 0 : i64
+  %compact = scalar.constant -2 : i64
+  %encoded = func.call @jinja.tojson(%part, %string, %compact) : (buffer, i64, i64) -> (buffer)
+  %result, %result_end = func.call @jinja.buf_append(%prefix, %prefix_end, %encoded) : (buffer, offset, buffer) -> (buffer, offset)
+  func.return %result, %result_end : buffer, offset
+}
+
+func.def @jinja.string_split(%text: buffer, %lines: i1) -> (buffer) {
+  %zero = index.constant 0 : offset
+  %length = buffer.length %text
+  %empty = buffer.constant utf8("") : buffer
+  %open = buffer.constant utf8("[") : buffer
+  %close = buffer.constant utf8("]") : buffer
+  %seed, %seed_end = func.call @jinja.buf_append(%empty, %zero, %open) : (buffer, offset, buffer) -> (buffer, offset)
+  %end, %begin, %body, %used = scf.while(%position = %zero : offset, %begin = %zero : offset, %prior = %seed : buffer, %used = %seed_end : offset) -> (offset, offset, buffer, offset) {
+    %more = index.cmp ult, %position, %length : offset
+    scf.condition %more, %position, %begin, %prior, %used : i1, offset, offset, buffer, offset
+  } do(%position: offset, %begin: offset, %prior: buffer, %used: offset) {
+    %codepoint, %next = func.call @jinja.case_next(%text, %position) : (buffer, offset) -> (i32, offset)
+    %boundary, %after = scf.if %lines -> (i1, offset) {
+      %boundary, %after = func.call @jinja.splitline_end(%text, %codepoint, %next, %length) : (buffer, i32, offset, offset) -> (i1, offset)
+      scf.yield %boundary, %after : i1, offset
+    } else {
+      %width = func.call @text.whitespace_width(%text, %position, %length) : (buffer, offset, offset) -> (offset)
+      %space = index.cmp ne, %width, %zero : offset
+      scf.yield %space, %next : i1, offset
+    }
+    %nonempty = index.cmp ugt, %position, %begin : offset
+    %keep_empty_or_nonempty = scalar.ori %lines, %nonempty : i1
+    %emit = scalar.andi %boundary, %keep_empty_or_nonempty : i1
+    %result, %result_end = scf.if %emit -> (buffer, offset) {
+      %output, %end = func.call @jinja.split_append(%text, %begin, %position, %prior, %used) : (buffer, offset, offset, buffer, offset) -> (buffer, offset)
+      scf.yield %output, %end : buffer, offset
+    } else {
+      scf.yield %prior, %used : buffer, offset
+    }
+    %next_begin = scf.select %boundary, %after, %begin : offset
+    scf.yield %after, %next_begin, %result, %result_end : offset, offset, buffer, offset
+  }
+  %has_tail = index.cmp ult, %begin, %length : offset
+  %prior, %prior_end = scf.if %has_tail -> (buffer, offset) {
+    %output, %end = func.call @jinja.split_append(%text, %begin, %length, %body, %used) : (buffer, offset, offset, buffer, offset) -> (buffer, offset)
+    scf.yield %output, %end : buffer, offset
+  } else {
+    scf.yield %body, %used : buffer, offset
+  }
+  %closed, %closed_end = func.call @jinja.buf_append(%prior, %prior_end, %close) : (buffer, offset, buffer) -> (buffer, offset)
+  %result = func.call @jinja.buf_finish(%closed, %closed_end) : (buffer, offset) -> (buffer)
+  func.return %result : buffer
+}
+
+func.def public @jinja.string_split_whitespace(%text: buffer) -> (buffer) {
+  %lines = scalar.constant false : i1
+  %result = func.call @jinja.string_split(%text, %lines) : (buffer, i1) -> (buffer)
+  func.return %result : buffer
+}
+
+func.def public @jinja.string_splitlines(%text: buffer) -> (buffer) {
+  %lines = scalar.constant true : i1
+  %result = func.call @jinja.string_split(%text, %lines) : (buffer, i1) -> (buffer)
   func.return %result : buffer
 }

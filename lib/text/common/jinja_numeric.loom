@@ -23,6 +23,8 @@ func.decl @jinja.remainder(%a: i64, %b: i64) -> (i64)
 
 func.decl @jinja.join(%a: buffer, %b: buffer) -> (buffer)
 
+func.decl @jinja.concat_packed_lists(%a: buffer, %ak: i64, %b: buffer, %bk: i64) -> (buffer)
+
 func.decl @jinja.concat_arrays(%a: buffer, %b: buffer) -> (buffer)
 
 func.def @jinja.checked_subtract(%a: i64, %b: i64) -> (i64) {
@@ -361,58 +363,68 @@ func.def inline @jinja.sum_float(%a: buffer, %ak: i64, %af: i1, %b: buffer, %bk:
 // Keep the core add provider linkable without the optional numeric files.
 // Generated dynamic addition uses one provider for every runtime value kind.
 func.def public @jinja.add_value(%a: buffer, %ak: i64, %b: buffer, %bk: i64) -> (buffer, i64) {
-  %zero = scalar.constant 0 : i64
-  %one = scalar.constant 1 : i64
-  %three = scalar.constant 3 : i64
-  %four = scalar.constant 4 : i64
-  %five = scalar.constant 5 : i64
-  %a_string = scalar.cmpi eq, %ak, %zero : i64
-  %b_string = scalar.cmpi eq, %bk, %zero : i64
-  %strings = scalar.andi %a_string, %b_string : i1
-  %result, %kind = scf.if %strings -> (buffer, i64) {
-    %joined = func.call @jinja.join(%a, %b) : (buffer, buffer) -> (buffer)
-    scf.yield %joined, %zero : buffer, i64
+  %packed_kind = scalar.constant 9 : i64
+  %a_packed = scalar.cmpi eq, %ak, %packed_kind : i64
+  %b_packed = scalar.cmpi eq, %bk, %packed_kind : i64
+  %packed = scalar.ori %a_packed, %b_packed : i1
+  %result, %kind = scf.if %packed -> (buffer, i64) {
+    %joined = func.call @jinja.concat_packed_lists(%a, %ak, %b, %bk) : (buffer, i64, buffer, i64) -> (buffer)
+    scf.yield %joined, %packed_kind : buffer, i64
   } else {
-    %a_array = scalar.cmpi eq, %ak, %three : i64
-    %b_array = scalar.cmpi eq, %bk, %three : i64
-    %arrays = scalar.andi %a_array, %b_array : i1
-    %result, %result_kind = scf.if %arrays -> (buffer, i64) {
-      %joined = func.call @jinja.concat_arrays(%a, %b) : (buffer, buffer) -> (buffer)
-      scf.yield %joined, %three : buffer, i64
+    %zero = scalar.constant 0 : i64
+    %one = scalar.constant 1 : i64
+    %three = scalar.constant 3 : i64
+    %four = scalar.constant 4 : i64
+    %five = scalar.constant 5 : i64
+    %a_string = scalar.cmpi eq, %ak, %zero : i64
+    %b_string = scalar.cmpi eq, %bk, %zero : i64
+    %strings = scalar.andi %a_string, %b_string : i1
+    %result, %kind = scf.if %strings -> (buffer, i64) {
+      %joined = func.call @jinja.join(%a, %b) : (buffer, buffer) -> (buffer)
+      scf.yield %joined, %zero : buffer, i64
     } else {
-      %a_number = scalar.cmpi eq, %ak, %one : i64
-      %a_true = scalar.cmpi eq, %ak, %four : i64
-      %a_false = scalar.cmpi eq, %ak, %five : i64
-      %a_boolean = scalar.ori %a_true, %a_false : i1
-      %a_numeric = scalar.ori %a_number, %a_boolean : i1
-      %b_number = scalar.cmpi eq, %bk, %one : i64
-      %b_true = scalar.cmpi eq, %bk, %four : i64
-      %b_false = scalar.cmpi eq, %bk, %five : i64
-      %b_boolean = scalar.ori %b_true, %b_false : i1
-      %b_numeric = scalar.ori %b_number, %b_boolean : i1
-      %numeric = scalar.andi %a_numeric, %b_numeric : i1
-      func.call @jinja.check(%numeric) : (i1)
-      %a_text = func.call @jinja.numeric_text(%a, %ak) : (buffer, i64) -> (buffer)
-      %b_text = func.call @jinja.numeric_text(%b, %bk) : (buffer, i64) -> (buffer)
-      %a_integer = func.call @jinja.is_integer(%a_text) : (buffer) -> (i1)
-      %b_integer = func.call @jinja.is_integer(%b_text) : (buffer) -> (i1)
-      %integers = scalar.andi %a_integer, %b_integer : i1
-      %text = scf.if %integers -> (buffer) {
-        %a_value = func.call @jinja.tointeger(%a_text, %one) : (buffer, i64) -> (i64)
-        %b_value = func.call @jinja.tointeger(%b_text, %one) : (buffer, i64) -> (i64)
-        %sum = func.call @jinja.add_integer(%a_value, %b_value) : (i64, i64) -> (i64)
-        %text = func.call @jinja.integer(%sum) : (i64) -> (buffer)
-        scf.yield %text : buffer
+      %a_array = scalar.cmpi eq, %ak, %three : i64
+      %b_array = scalar.cmpi eq, %bk, %three : i64
+      %arrays = scalar.andi %a_array, %b_array : i1
+      %result, %result_kind = scf.if %arrays -> (buffer, i64) {
+        %joined = func.call @jinja.concat_arrays(%a, %b) : (buffer, buffer) -> (buffer)
+        scf.yield %joined, %three : buffer, i64
       } else {
-        %false = scalar.constant false : i1
-        %af = scalar.cmpi eq, %a_integer, %false : i1
-        %bf = scalar.cmpi eq, %b_integer, %false : i1
-        %sum = func.call @jinja.sum_float(%a, %ak, %af, %b, %bk, %bf) : (buffer, i64, i1, buffer, i64, i1) -> (buffer)
-        scf.yield %sum : buffer
+        %a_number = scalar.cmpi eq, %ak, %one : i64
+        %a_true = scalar.cmpi eq, %ak, %four : i64
+        %a_false = scalar.cmpi eq, %ak, %five : i64
+        %a_boolean = scalar.ori %a_true, %a_false : i1
+        %a_numeric = scalar.ori %a_number, %a_boolean : i1
+        %b_number = scalar.cmpi eq, %bk, %one : i64
+        %b_true = scalar.cmpi eq, %bk, %four : i64
+        %b_false = scalar.cmpi eq, %bk, %five : i64
+        %b_boolean = scalar.ori %b_true, %b_false : i1
+        %b_numeric = scalar.ori %b_number, %b_boolean : i1
+        %numeric = scalar.andi %a_numeric, %b_numeric : i1
+        func.call @jinja.check(%numeric) : (i1)
+        %a_text = func.call @jinja.numeric_text(%a, %ak) : (buffer, i64) -> (buffer)
+        %b_text = func.call @jinja.numeric_text(%b, %bk) : (buffer, i64) -> (buffer)
+        %a_integer = func.call @jinja.is_integer(%a_text) : (buffer) -> (i1)
+        %b_integer = func.call @jinja.is_integer(%b_text) : (buffer) -> (i1)
+        %integers = scalar.andi %a_integer, %b_integer : i1
+        %text = scf.if %integers -> (buffer) {
+          %a_value = func.call @jinja.tointeger(%a_text, %one) : (buffer, i64) -> (i64)
+          %b_value = func.call @jinja.tointeger(%b_text, %one) : (buffer, i64) -> (i64)
+          %sum = func.call @jinja.add_integer(%a_value, %b_value) : (i64, i64) -> (i64)
+          %text = func.call @jinja.integer(%sum) : (i64) -> (buffer)
+          scf.yield %text : buffer
+        } else {
+          %false = scalar.constant false : i1
+          %af = scalar.cmpi eq, %a_integer, %false : i1
+          %bf = scalar.cmpi eq, %b_integer, %false : i1
+          %sum = func.call @jinja.sum_float(%a, %ak, %af, %b, %bk, %bf) : (buffer, i64, i1, buffer, i64, i1) -> (buffer)
+          scf.yield %sum : buffer
+        }
+        scf.yield %text, %one : buffer, i64
       }
-      scf.yield %text, %one : buffer, i64
+      scf.yield %result, %result_kind : buffer, i64
     }
-    scf.yield %result, %result_kind : buffer, i64
+    scf.yield %result, %kind : buffer, i64
   }
   func.return %result, %kind : buffer, i64
 }

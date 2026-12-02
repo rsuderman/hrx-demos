@@ -1,0 +1,1184 @@
+[
+  {
+    "id": "k4b-title-filter-and-method-boundaries",
+    "source": "{{ text|title }}|{{ text.title() }}",
+    "environment": {
+      "text": "they're BILL's a-b:c/d e (alpha{beta[gamma<delta"
+    }
+  },
+  {
+    "id": "k4b-unicode-title-deltas-and-sigma",
+    "source": "{{ text|title }}|{{ text.title() }}|{{ text.lower() }}|{{ text.upper() }}",
+    "environment": {
+      "text": "ß ﬃ ǳ ΟΣ ΑΣ ΑΣΑ áBC 𐐨"
+    }
+  },
+  {
+    "id": "k4b-title-unicode-regex-whitespace",
+    "source": "{{ text|title }}|{{ text.title() }}",
+    "environment": {
+      "text": "a\u001cbc d e f g"
+    }
+  },
+  {
+    "id": "k4b-string-whitespace-split",
+    "source": "{{ text.split()|tojson }}|{{ empty.split()|tojson }}",
+    "environment": {
+      "text": "\u001c one two  three\t",
+      "empty": "  \t"
+    }
+  },
+  {
+    "id": "k4b-string-splitlines-unicode",
+    "source": "{{ text.splitlines()|tojson }}|{{ empty.splitlines()|tojson }}",
+    "environment": {
+      "text": "a\r\nb\nc\rd\u000be\ff\u001cg\u001dh\u001eij k \n",
+      "empty": ""
+    }
+  },
+  {
+    "id": "k4b-split-methods-render-their-list-results",
+    "source": "{{ 'a b'.split() }}|{{ text.splitlines() }}",
+    "environment": {"text": "é\r\nx"}
+  },
+  {
+    "id": "k4b-string-reverse-codepoint-and-length",
+    "source": "{{ text|reverse }}|{{ text|reverse|length }}",
+    "environment": {
+      "text": "aé😀"
+    }
+  },
+  {
+    "id": "k4b-first-pulls-once",
+    "source": "{{ values|select('odd')|map('string')|first }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    }
+  },
+  {
+    "id": "k4b-truthy-noniterable-errors-on-pull",
+    "source": "{{ value|map('string')|first }}",
+    "environment": {
+      "value": 2
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-missing-intermediate-default-none",
+    "source": "{{ rows|map(attribute='a.b',default=none)|first }}",
+    "environment": {
+      "rows": [
+        {}
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-default-object-continues-attribute-path",
+    "source": "{{ rows|map(attribute='a.b',default=fallback)|first }}",
+    "environment": {
+      "rows": [
+        {}
+      ],
+      "fallback": {
+        "b": "value"
+      }
+    }
+  },
+  {
+    "id": "k4b-first-undefined-tag",
+    "source": "{{ (rows|map(attribute='v')|first) is undefined }}|{{ (rows|map(attribute='v')|select('none')|first) is none }}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-first-falsy",
+    "source": "{{ (v|map('string')|first) is undefined }}|{{ (zero|select('odd')|first) is undefined }}",
+    "environment": {
+      "v": null,
+      "zero": 0
+    }
+  },
+  {
+    "id": "k4b-first-mixed-filter-stages",
+    "source": "{{ rows|rejectattr('active','equalto',false)|selectattr('name','defined')|map(attribute='name')|map('upper')|first }}",
+    "environment": {
+      "rows": [
+        {
+          "active": false,
+          "name": "bad"
+        },
+        {
+          "active": true,
+          "name": "good"
+        },
+        {
+          "active": true
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-first-finite-inputs",
+    "source": "{{ d|first }}|{{ s|first }}|{{ empty|first is undefined }}",
+    "environment": {
+      "d": {
+        "key": "value"
+      },
+      "s": "é😀",
+      "empty": []
+    }
+  },
+  {
+    "id": "k4b-first-map-scalar-clears-tuple-provenance",
+    "source": "{{ (['x',(1,2)]|map('string')|first) + 'x' }}",
+    "environment": {}
+  },
+  {
+    "id": "k4b-first-map-preserves-tuple-default",
+    "source": "{{ (rows|map(attribute='missing',default=(1,2))|select|first)|tojson }}",
+    "environment": {
+      "rows": [
+        {}
+      ]
+    }
+  },
+  {
+    "id": "k4b-for-body-before-later-producer-error",
+    "source": "{% for value in values|select('odd') %}{{ raise_exception('first body') }}{% endfor %}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error_contains": "first body"
+  },
+  {
+    "id": "k4b-last-peeks-one-accepted-row",
+    "source": "{% for value in values|select('odd') %}{{ loop.last }}{{ raise_exception('body after one peek') }}{% endfor %}",
+    "environment": {
+      "values": [
+        1,
+        3,
+        "bad"
+      ]
+    },
+    "error_contains": "body after one peek"
+  },
+  {
+    "id": "k4b-untaken-loop-length-does-not-drain",
+    "source": "{% for value in values|select('odd') %}{% if look %}{{ loop.length }}{% endif %}{{ raise_exception('body with no metadata') }}{% endfor %}",
+    "environment": {
+      "values": [
+        1,
+        3,
+        "bad"
+      ],
+      "look": false
+    },
+    "error_contains": "body with no metadata"
+  },
+  {
+    "id": "k4b-loop-peek-replay-undefined-and-rejected",
+    "source": "{% for value in rows|selectattr('keep')|map(attribute='v') %}{{ loop.nextitem is undefined }}:{{ loop.length }}:{{ loop.nextitem is undefined }}:{{ value is undefined }}|{% endfor %}",
+    "environment": {
+      "rows": [
+        {
+          "keep": true,
+          "v": "first"
+        },
+        {
+          "keep": false,
+          "v": "discard"
+        },
+        {
+          "keep": true
+        },
+        {
+          "keep": true,
+          "v": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-for-stream-index-prev-and-else",
+    "source": "{% for v in values|select('odd')|map('string') %}{{ loop.index0 }}:{{ loop.previtem|default('-') }}:{{ v }}|{% else %}empty{% endfor %}",
+    "environment": {
+      "values": [
+        2,
+        3,
+        4,
+        5
+      ]
+    }
+  },
+  {
+    "id": "k4b-for-empty-stream-else",
+    "source": "{% for v in values|select('odd') %}{{ v }}{% else %}empty{% endfor %}",
+    "environment": {
+      "values": [
+        2,
+        4
+      ]
+    }
+  },
+  {
+    "id": "k4b-for-stream-with-predicate-and-metadata",
+    "source": "{% for v in values|select('odd') if v > threshold %}{{ loop.length }}:{{ loop.index0 }}:{{ loop.previtem|default('-') }}:{{ loop.nextitem|default('-') }}:{{ v }}|{% endfor %}",
+    "environment": {
+      "values": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "threshold": 2
+    }
+  },
+  {
+    "id": "k4b-for-nextitem-before-unpack",
+    "source": "{% for a,b in values|select %}{{ loop.nextitem|length }}{{ raise_exception('before later unpack') }}{% endfor %}",
+    "environment": {
+      "values": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4,
+          5
+        ]
+      ]
+    },
+    "error_contains": "before later unpack"
+  },
+  {
+    "id": "k4b-argument-fails-before-lazy-pull",
+    "source": "{{ values|select('odd')|join(raise_exception('delimiter first')) }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error_contains": "delimiter first"
+  },
+  {
+    "id": "k4b-composable-join-keeps-empty-rows",
+    "source": "{{ rows|selectattr('keep')|rejectattr('skip')|map(attribute='value')|join(d=':') }}|{{ rows|rejectattr('keep')|map('string')|join(';') }}",
+    "environment": {
+      "rows": [
+        {
+          "keep": true,
+          "value": ""
+        },
+        {
+          "keep": true,
+          "value": "é"
+        },
+        {
+          "keep": true,
+          "skip": true,
+          "value": "no"
+        },
+        {
+          "keep": true,
+          "value": null
+        },
+        {
+          "keep": true
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-composable-join-unary-string-transforms",
+    "source": "{{ rows|map('trim')|reject('equalto','skip')|map('upper')|join('-') }}",
+    "environment": {
+      "rows": [
+        "  one",
+        "skip",
+        " three ",
+        "ß"
+      ]
+    }
+  },
+  {
+    "id": "k4b-join-eagerly-demands-later-row",
+    "source": "{{ rows|select('odd')|map('string')|join(',') }}",
+    "environment": {
+      "rows": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-missing-leaf-vs-explicit-none",
+    "source": "{{ (rows|map(attribute='v')|first) is undefined }}|{{ rows|map(attribute='v')|join('|') }}|{{ rows|map(attribute='v')|list }}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-list-reaches-bad-row",
+    "source": "{{ values|select('odd')|map('string')|list }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-list-is-a-barrier-before-first",
+    "source": "{{ values|select('odd')|list|first }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-falsy-map-sources",
+    "source": "{{ (value|map('string')|first) is undefined }}|{{ zero|select('odd')|list }}",
+    "environment": {
+      "value": null,
+      "zero": 0
+    }
+  },
+  {
+    "id": "k4b-list-undefined-ordinary-consumers",
+    "source": "{% macro inspect(xs) %}{{ xs[0] is undefined }}:{{ xs|last is none }}:{{ xs|length }}:{{ xs|join('!') }}{% endmacro %}{% set xs=rows|map(attribute='v')|list %}{{ inspect(xs if choose else other) }}|{% for x in xs %}{{ x is undefined }}:{{ x is none }};{% endfor %}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": null
+        }
+      ],
+      "choose": true,
+      "other": [
+        "safe"
+      ]
+    }
+  },
+  {
+    "id": "k4b-list-tojson-rejects-undefined",
+    "source": "{{ rows|map(attribute='v')|list|tojson }}",
+    "environment": {
+      "rows": [
+        {}
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-join-container-coercion",
+    "source": "{{ rows|select|map(attribute='v')|join('|') }}",
+    "environment": {
+      "rows": [
+        {
+          "v": [
+            1,
+            true,
+            null
+          ]
+        },
+        {
+          "v": {
+            "x": "it's",
+            "y": "\\a",
+            "z": "\t\f😀"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-list-undefined-macro-and-branch",
+    "source": "{% macro inspect(xs) %}{{ xs[0] is undefined }}:{{ xs[1] is none }}:{{ xs|length }}{% endmacro %}{% set xs=rows|map(attribute='v')|list %}{{ inspect(xs if choose else other) }}|{{ [xs] }}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": null
+        }
+      ],
+      "choose": true,
+      "other": [
+        "distinct"
+      ]
+    }
+  },
+  {
+    "id": "k4b-materialized-tuples-keep-row-types",
+    "source": "{{ [(1,2),[3,4]]|select|list }}|{{ [(1,2),[3,4]]|select|list|join('|') }}|{{ [(1,2)]|map('upper')|first }}|{{ ((),(one,))|list|tojson }}",
+    "environment": {
+      "one": 1
+    }
+  },
+  {
+    "id": "k4b-typed-lists-in-mappings",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{% set nested={'rows':xs,'replace':true,'replace':xs}|default({}) %}{{ nested }}|{{ nested.rows[0] is undefined }}|{{ nested['replace']|last is none }}|{{ 'rows' in nested }}|{{ nested|length }}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-typed-nested-serializable",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{{ {'rows':[xs]}|tojson }}",
+    "environment": {
+      "rows": [
+        {
+          "v": 1
+        },
+        {
+          "v": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-typed-nested-json-undefined",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{{ {'rows':[xs]}|tojson }}",
+    "environment": {
+      "rows": [
+        {}
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-packed-list-slices-containment-equality",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{{ xs[1:][0] is none }}|{{ xs[::-1]|first }}|{{ none in xs }}|{{ xs[1:] == [none,5] }}|{{ xs[:0] == [] }}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": null
+        },
+        {
+          "v": 5
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-packed-mapping-get-present-undefined",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{% set d={'row':xs|first} %}{{ d.get('row',42) is undefined }}|{{ d.get('missing',42) }}|{{ 'row' in d }}",
+    "environment": {
+      "rows": [
+        {}
+      ]
+    }
+  },
+  {
+    "id": "k4b-mixed-layout-statement-merge-false",
+    "source": "{% if choose %}{% set x=ordinary %}{% else %}{% set x=rows|select|list %}{% endif %}{{ x|list|tojson }}|{% for item in x %}{{ item }};{% endfor %}",
+    "environment": {
+      "choose": false,
+      "rows": [
+        "typed"
+      ],
+      "ordinary": [
+        "json"
+      ]
+    }
+  },
+  {
+    "id": "k4b-mixed-layout-statement-merge-true",
+    "source": "{% if choose %}{% set x=ordinary %}{% else %}{% set x=rows|select|list %}{% endif %}{{ x|list|tojson }}|{% for item in x %}{{ item }};{% endfor %}",
+    "environment": {
+      "choose": true,
+      "rows": [
+        "typed"
+      ],
+      "ordinary": [
+        "json"
+      ]
+    }
+  },
+  {
+    "id": "k4b-common-round-python-ties",
+    "source": "{{ x|round(2) }}|{{ y|round }}|{{ z|round }}|{{ x|round(precision=2,method='common') }}",
+    "environment": {
+      "x": 2.675,
+      "y": 2.5,
+      "z": 3.5
+    }
+  },
+  {
+    "id": "k4b-round-integer-bool-and-signed-zero",
+    "source": "{{ big|round(-1) }}|{{ small|round(-2) }}|{{ true|round }}|{{ x|round(1) }}|{{ x|round(none) }}",
+    "environment": {
+      "big": 9223372036854775807,
+      "small": -9223372036854775808,
+      "x": -0.015
+    }
+  },
+  {
+    "id": "k4b-round-directed-integer-and-dynamic-scale",
+    "source": "{{ x|round(method=m,precision=p) }}|{{ y|round(0,'ceil') }}|{{ wide|round(2,'floor') }}|{{ neg|round(1,'ceil') }}",
+    "environment": {
+      "x": 2.675,
+      "y": 2,
+      "wide": 9223372036854775807,
+      "neg": -0.001,
+      "m": "floor",
+      "p": 1.25
+    }
+  },
+  {
+    "id": "k4b-round-common-refuses-float-precision",
+    "source": "{{ x|round(precision) }}",
+    "environment": {
+      "x": 2.675,
+      "precision": 2.0
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-round-invalid-method",
+    "source": "{{ x|round(method=method) }}",
+    "environment": {
+      "x": 2.675,
+      "method": "rounder"
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-absolute-preserves-number-kind",
+    "source": "{{ low|abs }}|{{ negative_zero|abs }}|{{ fractional|abs }}|{{ true|abs }}|{{ numbers|map('abs')|select('odd')|list|tojson }}",
+    "environment": {
+      "low": -9223372036854775808,
+      "negative_zero": -0.0,
+      "fractional": -2.5,
+      "numbers": [
+        -3,
+        2,
+        -5
+      ]
+    }
+  },
+  {
+    "id": "k4b-absolute-rejects-string",
+    "source": "{{ numeric_string|abs }}",
+    "environment": {
+      "numeric_string": "-2.5"
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-directed-round-wide-finite-integer",
+    "source": "{{ x|round(0,'ceil') }}|{{ x|round(-12,'floor') }}|{{ y|round(0,'floor') }}",
+    "environment": {
+      "x": 10000000000000000000000000000000000000000000000000000000000000000000000,
+      "y": -9516908214257812658496662259489856289519635123653337575651591971865064461748006044036882326225119592609223607571610816871699332085744754294556434724426400106088970304742897010006561020949673853432566205859931304167299408146395240860262018721354889408070886208979474021149260027889975296
+    }
+  },
+  {
+    "id": "k4b-directed-round-wide-overflow",
+    "source": "{{ x|round(0,'ceil') }}",
+    "environment": {
+      "x": 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-sort-is-a-barrier-before-first",
+    "source": "{{ values|select('odd')|sort|first }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true,
+    "native_error_contains": "invalid template value or operation"
+  },
+  {
+    "id": "k4b-reverse-is-a-barrier-before-first",
+    "source": "{{ values|select('odd')|reverse|first }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error_contains": "argument must be iterable",
+    "native_error_contains": "invalid template value or operation"
+  },
+  {
+    "id": "k4b-sort-fails-before-outer-argument",
+    "source": "{{ values|select('odd')|sort|join(raise_exception('delimiter late')) }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true,
+    "native_error_contains": "invalid template value or operation"
+  },
+  {
+    "id": "k4b-reverse-iterable-first-join-and-loop",
+    "source": "{{ values|reverse|first }}|{{ values|reverse|join('-') }}|{{ text|reverse|list|tojson }}|{% for x in values|select('odd')|reverse %}{{ x }}:{{ loop.nextitem }}:{{ loop.last }};{% endfor %}",
+    "environment": {
+      "values": [
+        1,
+        2,
+        3
+      ],
+      "text": "á😀"
+    }
+  },
+  {
+    "id": "k4b-reverse-barrier-before-outer-argument",
+    "source": "{{ values|select('odd')|reverse|join(raise_exception('delimiter late')) }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true,
+    "native_error_contains": "invalid template value or operation"
+  },
+  {
+    "id": "k4b-sort-arguments-before-lazy-stream-pull",
+    "source": "{{ values|select('odd')|sort(case_sensitive=raise_exception('sort option first'))|first }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error_contains": "sort option first"
+  },
+  {
+    "id": "k4b-sort-preserves-case-insensitive-ties",
+    "source": "{{ rows|selectattr('keep')|map(attribute='name')|sort(reverse=true)|join('|') }}|{{ rows|selectattr('keep')|sort(attribute='name')|map(attribute='id')|join(',') }}",
+    "environment": {
+      "rows": [
+        {
+          "keep": true,
+          "name": "A",
+          "id": "first"
+        },
+        {
+          "keep": false,
+          "name": "Z",
+          "id": "dropped"
+        },
+        {
+          "keep": true,
+          "name": "a",
+          "id": "second"
+        },
+        {
+          "keep": true,
+          "name": "B",
+          "id": "third"
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-sort-packed-list-keys",
+    "source": "{{ [(x|select|list),[9],(y|select|list)]|sort|tojson }}",
+    "environment": {
+      "x": [
+        3
+      ],
+      "y": [
+        1
+      ]
+    }
+  },
+  {
+    "id": "k4b-extreme-case-insensitive-is-lower",
+    "source": "{{ words|min }}|{{ words|max }}|{{ words|max(case_sensitive=true) }}|{{ words|map('lower')|min }}|{{ []|max is undefined }}|{{ []|min is undefined }}",
+    "environment": {
+      "words": [
+        "ß",
+        "SS",
+        "ss",
+        "a"
+      ]
+    }
+  },
+  {
+    "id": "k4b-extreme-attributes-and-winner-stability",
+    "source": "{{ (rows|selectattr('active')|min(attribute='name')).id }}|{{ (rows|max(attribute='name')).id }}|{{ values|max }}|{{ values|min }}",
+    "environment": {
+      "rows": [
+        {
+          "name": "A",
+          "id": "first",
+          "active": true
+        },
+        {
+          "name": "a",
+          "id": "second",
+          "active": true
+        },
+        {
+          "name": "Z",
+          "id": "last",
+          "active": false
+        }
+      ],
+      "values": [
+        true,
+        1.0,
+        false
+      ]
+    }
+  },
+  {
+    "id": "k4b-extreme-remaining-lazy-stream-is-consumed",
+    "source": "{{ values|select('odd')|max }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-extreme-noniterable-is-error",
+    "source": "{{ value|min }}",
+    "environment": {
+      "value": 0
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-extreme-none-keys-throw-on-comparison",
+    "source": "{{ rows|min(attribute='x') }}",
+    "environment": {
+      "rows": [
+        {
+          "x": null
+        },
+        {
+          "x": null
+        }
+      ]
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-sort-invalid-attribute-precedes-pull",
+    "source": "{{ values|select('odd')|sort(attribute='²')|first }}",
+    "environment": {
+      "values": [
+        1,
+        "bad"
+      ]
+    },
+    "error": true,
+    "native_error_contains": "invalid collection attribute path"
+  },
+  {
+    "id": "k4b-empty-reverse-iterator-is-truthy",
+    "source": "{{ []|reverse|map(attribute='²')|first }}",
+    "environment": {},
+    "error": true,
+    "native_error_contains": "invalid collection attribute path"
+  },
+  {
+    "id": "k4b-reversing-an-iterator-produces-a-list",
+    "source": "{{ ([]|reverse|reverse|map(attribute='²')|first) is undefined }}|{{ ([]|select|reverse|map(attribute='²')|first) is undefined }}|{{ (''|reverse|map(attribute='²')|first) is undefined }}",
+    "environment": {}
+  },
+  {
+    "id": "k4b-reversing-a-materialized-generator-list-is-truthy",
+    "source": "{{ []|select|reverse|reverse|map(attribute='²')|first }}",
+    "environment": {},
+    "error": true,
+    "native_error_contains": "invalid collection attribute path"
+  },
+  {
+    "id": "k4b-unique-uses-lowercase-not-casefold",
+    "source": "{{ words|unique|join('|') }}|{{ words|unique(case_sensitive=true)|join('|') }}",
+    "environment": {
+      "words": [
+        "ß",
+        "SS",
+        "ss",
+        "a",
+        "A"
+      ]
+    }
+  },
+  {
+    "id": "k4b-unique-normalizes-equal-scalars",
+    "source": "{{ values|unique|list }}|{{ [(true,none),(1.0,none),(0,1),(false,1)]|unique|list }}",
+    "environment": {
+      "values": [
+        0,
+        -0.0,
+        false,
+        1,
+        true,
+        1.0,
+        "1",
+        null
+      ]
+    }
+  },
+  {
+    "id": "k4b-unique-stages-own-independent-state",
+    "source": "{{ values|unique(case_sensitive=true)|map('lower')|unique|sort|join(',') }}|{{ values|unique(attribute=none)|sort|join(',') }}",
+    "environment": {
+      "values": [
+        "A",
+        "B",
+        "a",
+        "b",
+        "a",
+        "C"
+      ]
+    }
+  },
+  {
+    "id": "k4b-unique-first-does-not-read-an-unhashable-later-row",
+    "source": "{{ values|unique|first }}",
+    "environment": {
+      "values": [
+        1,
+        []
+      ]
+    }
+  },
+  {
+    "id": "k4b-unique-body-gets-next-accepted-row-before-later-trap",
+    "source": "{% for x in values|unique %}{{ loop.nextitem }}{{ raise_exception('after unique peek') }}{% endfor %}",
+    "environment": {
+      "values": [
+        "A",
+        "a",
+        "B",
+        "b",
+        []
+      ]
+    },
+    "error_contains": "after unique peek"
+  },
+  {
+    "id": "k4b-unique-replays-undefined-and-length",
+    "source": "{% for x in rows|map(attribute='v')|unique %}{{ x is undefined }}:{{ loop.nextitem is undefined }}:{{ loop.length }}:{{ loop.nextitem is none }}:{{ loop.previtem is none }};{% endfor %}",
+    "environment": {
+      "rows": [
+        {
+          "v": "A"
+        },
+        {
+          "v": "a"
+        },
+        {},
+        {
+          "v": null
+        },
+        {
+          "v": "B"
+        },
+        {
+          "v": "b"
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-unique-attribute-selects-first-original-row",
+    "source": "{{ rows|unique(attribute='name')|map(attribute='id')|join(',') }}|{{ rows|unique(attribute='missing')|map(attribute='id')|join(',') }}",
+    "environment": {
+      "rows": [
+        {
+          "id": 1,
+          "name": "A"
+        },
+        {
+          "id": 2,
+          "name": "a"
+        },
+        {
+          "id": 3,
+          "name": "B"
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-unique-rejects-none-source",
+    "source": "{{ value|unique|first }}",
+    "environment": {
+      "value": null
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-unique-rejects-nested-unhashable-key",
+    "source": "{{ [(1,[])]|unique|first }}",
+    "environment": {},
+    "error": true
+  },
+  {
+    "id": "k4b-unique-undefined-source-iterates-empty",
+    "source": "{{ (absent|unique|first) is undefined }}",
+    "environment": {}
+  },
+  {
+    "id": "k4b-unique-wide-numeric-key-equivalence",
+    "source": "{{ xs|unique|list|tojson }}|{{ [(a,), (b,), (c,), (d,)]|unique|list|tojson }}",
+    "environment": {
+      "xs": [
+        1152921504606846976,
+        1.152921504606847e+18,
+        1152921504606846977,
+        9223372036854775808,
+        9.223372036854776e+18,
+        9223372036854775809
+      ],
+      "a": 9223372036854775808,
+      "b": 9.223372036854776e+18,
+      "c": 9223372036854775809,
+      "d": 9223372036854775808
+    }
+  },
+  {
+    "id": "k4b-int-base-default-and-float-fallback",
+    "source": "{{ decimal|int(-1,16) }}|{{ prefix|int(base=0) }}|{{ sci|int(base=2) }}|{{ invalid|int(default='missing') }}|{{ empty|int(default=none) is none }}|{{ int_value|int(base='ignored') }}",
+    "environment": {
+      "decimal": " +4_0.5_0 ",
+      "prefix": "+0X_ff",
+      "sci": "1e2",
+      "invalid": "not a number",
+      "empty": "",
+      "int_value": 9223372036854775808
+    }
+  },
+  {
+    "id": "k4b-int-same-string-different-base",
+    "source": "{{ word|int(base=36) }}|{{ word|int(base=10) }}|{{ unicode|int }}|{{ unicode_scientific|int(base=2) }}|{{ bad_space|int(default='bad') }}",
+    "environment": {
+      "word": "1e2",
+      "unicode": " ٤٢ ",
+      "unicode_scientific": "١.٢e٣",
+      "bad_space": "\u001c1"
+    }
+  },
+  {
+    "id": "k4b-int-finite-float-and-exact-wide-result",
+    "source": "{{ xs|map('int')|list|tojson }}|{{ limit|int(default='overflow') }}|{{ near_one|int }}",
+    "environment": {
+      "xs": [
+        true,
+        false,
+        -0.0,
+        -8.9,
+        1e+100,
+        "10_2.3",
+        "0x1f",
+        null
+      ],
+      "limit": "1.7976931348623159e308",
+      "near_one": "0.9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+    }
+  },
+  {
+    "id": "k4b-int-missing-is-an-error",
+    "source": "{{ missing|int(default=42) }}",
+    "environment": {},
+    "error": true
+  },
+  {
+    "id": "k4b-int-fallback-arguments-are-eager",
+    "source": "{{ numeric|int(default=raise_exception('int fallback first'),base=raise_exception('int base later')) }}",
+    "environment": {
+      "numeric": "3"
+    },
+    "error_contains": "int fallback first"
+  },
+  {
+    "id": "k4b-packed-repr-python-printability-and-quoting",
+    "source": "{{ values|select|list }}|{{ rows|map(attribute='value')|list }}",
+    "environment": {
+      "values": [
+        "it's",
+        "both '\" quotes",
+        "flag soft­line emoji 👩‍💻",
+        "",
+        "􏿿",
+        "\t\r\n\b"
+      ],
+      "rows": [
+        {
+          "value": {
+            "é": "   "
+          }
+        },
+        {},
+        {
+          "value": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-mapping-views-immediate-consumers",
+    "source": "{{ obj.keys()|length }}|{{ obj.keys()|list|tojson }}|{{ obj.values()|map('string')|join('+') }}|{{ 'b' in obj.keys() }}|{{ 9 not in obj.values() }}|{% for v in obj.values() %}{{ loop.index }}={{ v|tojson }};{% endfor %}",
+    "environment": {
+      "obj": {
+        "b": 2,
+        "a": false,
+        "é": null
+      }
+    }
+  },
+  {
+    "id": "k4b-mapping-values-and-key-order",
+    "source": "{{ obj.keys()|reverse|join(':') }}|{{ obj.values()|select('string')|map('upper')|unique|join(',') }}|{{ 'z' != 'a' in obj.keys() }}",
+    "environment": {
+      "obj": {
+        "z": "one",
+        "a": "ONE",
+        "m": "two",
+        "b": 4
+      }
+    }
+  },
+  {
+    "id": "k4b-packed-mapping-views-keep-undefined",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{% set obj={'a':xs|first,'b':none,'c':xs} %}{{ obj.keys()|join(',') }}|{{ obj.values()|length }}|{{ obj.values()|select('undefined')|list }}|{{ none in obj.values() }}|{{ xs in obj.values() }}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": null
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-mapping-view-rejects-undefined-receiver",
+    "source": "{{ missing.keys()|length }}",
+    "environment": {},
+    "error": true
+  },
+  {
+    "id": "k4b-mapping-view-rejects-other-receiver",
+    "source": "{% for item in value.values() %}{{ item }}{% endfor %}",
+    "environment": {
+      "value": []
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-packed-list-concat-and-mapping-equality",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{{ xs+[7] }}|{{ [0]+xs }}|{{ ({'value':xs} == {'value':xs|list}) }}|{{ ({'value':xs} == {'value':[none,5]}) }}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": 5
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-packed-items-and-neighbors",
+    "source": "{% set xs=rows|map(attribute='v')|list %}{% set obj={'a':xs,'b':xs|first} %}{% for key,value in obj.items() %}{{ key }}={{ value }}:{{ loop.nextitem }};{% endfor %}|{% for pair in obj.items() %}{{ pair }}:{{ loop.previtem }};{% endfor %}",
+    "environment": {
+      "rows": [
+        {},
+        {
+          "v": 5
+        }
+      ]
+    }
+  },
+  {
+    "id": "k4b-string-membership-across-collection-layouts",
+    "source": "{% set typed=rows|map(attribute='v')|list %}{{ 'x' in typed }}|{{ '' in typed }}|{{ 'x' in raw }}|{{ '' in raw }}|{{ 'x' in text }}|{{ 'x' in absent }}|{{ 'key' in obj }}",
+    "environment": {
+      "rows": [{}, {"v": null}, {"v": "x"}],
+      "raw": [true, null, "x"],
+      "text": "éx",
+      "obj": {"key": null}
+    }
+  },
+  {
+    "id": "k4b-keys-unhashable-list-even-when-empty",
+    "source": "{{ [] in obj.keys() }}",
+    "environment": {
+      "obj": {}
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-keys-unhashable-member-of-tuple",
+    "source": "{{ (1, {}) not in obj.keys() }}",
+    "environment": {
+      "obj": {
+        "a": 0
+      }
+    },
+    "error": true
+  },
+  {
+    "id": "k4b-keys-hashable-tuples-and-scalar-nonkeys",
+    "source": "{{ (1, ('a', none)) in obj.keys() }}|{{ 1.0 not in obj.keys() }}|{{ 'a' in obj.keys() }}",
+    "environment": {
+      "obj": {
+        "a": 0
+      }
+    }
+  },
+  {
+    "id": "k4b-values-exact-wide-mixed-numeric-membership",
+    "source": "{{ same in obj.values() }}|{{ next in obj.values() }}|{{ {'k':[same]} in obj.values() }}|{{ {'k':[next]} in obj.values() }}|{{ {'missing':none} in obj.values() }}",
+    "environment": {
+      "same": 1152921504606846976,
+      "next": 1152921504606846977,
+      "obj": {
+        "a": 1.152921504606847e+18,
+        "b": {
+          "k": [
+            1.152921504606847e+18
+          ]
+        }
+      }
+    }
+  }
+]

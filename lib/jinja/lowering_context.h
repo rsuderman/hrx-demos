@@ -22,7 +22,8 @@ inline constexpr std::string_view kMacroPrefix = "jinja.fragment.";
 void PublishModule(LoomModuleBuilder module, GeneratedTemplate &generated);
 
 // The serialized runtime value tags span native JSON values plus Jinja's
-// Undefined and Callable. KnownKind records a separate lowering-time fact.
+// Undefined, Callable and typed materialized lists. KnownKind records a
+// separate lowering-time fact.
 enum class ValueTag : int64_t {
   String = 0,
   Number = 1,
@@ -33,6 +34,9 @@ enum class ValueTag : int64_t {
   None = 6,
   Undefined = 7,
   Callable = 8,
+  PackedList = 9,
+  PackedMapping = 10,
+  PackedTuple = 11,
 };
 enum class KnownKind {
   Unknown,
@@ -43,6 +47,8 @@ enum class KnownKind {
   None,
   Undefined,
   List,
+  PackedList,
+  PackedMapping,
   Tuple,
   Mapping,
   Callable,
@@ -75,14 +81,31 @@ struct BufferBuilder {
   ValueId buffer, used;
 };
 
+struct SeenKeys {
+  ValueId table;
+  BufferBuilder keys;
+  ValueId count;
+
+  bool operator==(const SeenKeys &other) const {
+    return table == other.table && keys.buffer == other.keys.buffer &&
+           keys.used == other.keys.used && count == other.count;
+  }
+};
+
 struct LoopProgress {
   ValueId cursor;
   BufferBuilder pending;
   ValueId head;
+  // Only stream lookahead stores transformed rows. The pending queue retains
+  // its fixed-width entries and indexes this payload by byte offset.
+  BufferBuilder rows;
+  std::vector<SeenKeys> seen_keys;
 
   bool operator==(const LoopProgress &other) const {
     return cursor == other.cursor && pending.buffer == other.pending.buffer &&
-           pending.used == other.pending.used && head == other.head;
+           pending.used == other.pending.used && head == other.head &&
+           rows.buffer == other.rows.buffer && rows.used == other.rows.used &&
+           seen_keys == other.seen_keys;
   }
 };
 
@@ -117,6 +140,35 @@ struct State {
   ValueId pair_first, pair_second, pair_count;
 };
 
+struct StreamStage {
+  enum class Action { Map, Select, Reject, Unique };
+  Action action;
+  std::string operation;
+  std::optional<std::string> attribute;
+  std::optional<Value> argument;
+  size_t offset = 0;
+  size_t unique_stage = 0;
+};
+enum class MappingView { Keys, Values };
+
+struct Stream {
+  Value input;
+  std::optional<MappingView> mapping_view;
+  std::vector<StreamStage> stages;
+  std::optional<size_t> progress_id;
+  size_t unique_stages = 0;
+  bool reverse_rows = false;
+  ValueId reverse_iterator;
+  bool TupleData() const {
+    bool result = input.tuple_data;
+    for (const auto &stage : stages)
+      if (stage.action == StreamStage::Action::Map)
+        result = stage.attribute &&
+                 (result || (stage.argument && stage.argument->tuple_data));
+    return result;
+  }
+};
+
 struct FilterScope {
   const Node &node;
   const State &lexical;
@@ -124,6 +176,7 @@ struct FilterScope {
   size_t progress_id;
   bool items_rows;
   bool source_tuple;
+  const Stream *stream = nullptr;
 };
 
 struct Loop {
@@ -140,6 +193,12 @@ struct Loop {
   ValueId is_list;
   ValueId previous_raw;
   const FilterScope *filter_scope = nullptr;
+  Value previous_value;
+  bool may_have_packed_values = true;
+  bool reverse_rows = false;
+  std::optional<MappingView> mapping_view;
+  ValueId packed_mapping;
+  bool items_rows = false;
 };
 
 struct MemberTable {
@@ -382,7 +441,8 @@ private:
                                  const std::set<size_t> &ids,
                                  std::vector<ValueId> *values,
                                  std::vector<std::string> *types);
-  LoopProgressMap LoopProgressResults(const std::set<size_t> &ids,
+  LoopProgressMap LoopProgressResults(const LoopProgressMap &layout,
+                                      const std::set<size_t> &ids,
                                       std::vector<ValueId> *values,
                                       std::vector<std::string> *types);
   static void MergeLoopProgress(State &state, const LoopProgressMap &results);
@@ -404,7 +464,8 @@ private:
     auto types = value_types;
     auto merged =
         NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-    const auto progress = LoopProgressResults(advanced, &outputs, &types);
+    const auto progress =
+        LoopProgressResults(state.loop_progress, advanced, &outputs, &types);
     const auto yield = [&](LoomBlock &block, const State &branch,
                            std::vector<ValueId> values) {
       ScopedValue current(body_, &block);
@@ -487,10 +548,14 @@ private:
   ValueId CompareChainTail(const Expr &expr, size_t index, Value left,
                            State &state);
 
+  Loop PrepareIterable(Value input);
   Value LoopRow(const Loop &loop, ValueId ordinal);
   ValueId LoopHasPending(const LoopProgress &progress);
   ValueId PendingOrdinal(const LoopProgress &progress);
+  Value PendingLoopRow(const Loop &loop, const LoopProgress &progress,
+                       ValueId ordinal);
   void EnsureFilteredRows(const Loop &loop, State &state, bool all);
+  Value ItemsTuple(Value row);
   void BindLoopRow(const std::vector<std::string> &targets, bool items_rows,
                    Value row, State &state);
 
@@ -498,8 +563,32 @@ private:
 
   Value Test(const Expr &expr, State &state);
 
+  Value ApplyTest(std::string_view name, Value subject, const Value *argument,
+                  size_t offset, State &state);
+
+  static std::optional<MappingView> GetMappingView(const Expr &expr);
+  Value MappingViewSubject(const Expr &expr, State &state);
+  ValueId MappingViewContains(const Expr &expr, MappingView mode, Value item,
+                              State &state);
+  static bool IsStreamProducer(const Expr &expr);
+  bool PrepareStream(const Expr &expr, State &state, Stream *out);
+  Loop BeginStream(const Stream &stream, State &state);
+  std::set<size_t> InitializeSeenKeys(const Stream &stream,
+                                      LoopProgressMap &progress);
+  std::pair<Value, ValueId> ApplyStream(const Stream &stream, size_t index,
+                                        Value row, State &state);
+  Value First(const Expr &expr, State &state);
+  std::vector<ValueId>
+  DrainStream(const Stream &stream, State &state, std::vector<ValueId> initial,
+              const std::vector<std::string> &types,
+              const std::function<std::vector<ValueId>(
+                  Value, const std::vector<ValueId> &, State &)> &accept);
+  Value JoinStream(const Expr &expr, State &state);
+  Value ListStream(const Expr &expr, State &state);
+  Value Extreme(const Expr &expr, State &state, const Stream &stream);
+  Value MaterializeStream(const Stream &stream, State &state);
+
   Value Filter(const Expr &expr, State &state);
-  Value CollectionConsumer(const Expr &expr, State &state);
 
   Value Replace(const Value &subject, const std::vector<Value> &arguments,
                 bool method);
@@ -507,7 +596,7 @@ private:
   std::string MacroIdentity(const std::set<std::string> &reachable) const;
 
   SymbolRef MacroSymbol(const std::string &name);
-  bool InlineEffectfulMacro(const std::string &name) const;
+  bool InlineMacro(const std::string &name) const;
   Value MacroCall(const Expr &expr, State &state);
   void EmitMacro(const Node &macro);
   void EmitMacroFragment();
@@ -552,6 +641,7 @@ private:
   std::vector<std::pair<const Expr *, ValueId>> decision_facts_;
   bool failed_ = false;
   bool uses_casing_ = false;
+  bool entrypoint_dynamic_collections_ = false;
   bool uses_arithmetic_ = false;
   bool uses_collections_ = false;
   size_t next_filter_scope_ = 0;
@@ -571,6 +661,7 @@ private:
   std::map<const Node *, std::set<size_t>> namespace_field_writes_;
   std::map<std::string, const Node *> macros_;
   std::map<std::string, std::set<std::string>> macro_calls_;
+  std::map<std::string, size_t> macro_call_sites_;
   MacroRootObservations macro_observations_;
   struct MacroCaptures {
     std::set<std::string> values, closed_local_roots, workers;
@@ -593,6 +684,9 @@ private:
   std::map<std::string, std::set<std::string>> macro_external_bindings_,
       macro_protected_bindings_;
   std::map<ValueId, std::string> external_values_;
+  // Direct inputs carry native JSON tags. Binding-discovery provenance may
+  // survive a conditional that merged an input with a typed collection.
+  std::set<ValueId> json_input_values_;
   const Expr *items_expression_ = nullptr;
   std::map<std::tuple<ValueId, ValueId, ValueId>, Value> nested_lookups_;
   std::map<std::pair<ValueId, ValueId>, MemberTable> member_tables_;

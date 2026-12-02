@@ -112,7 +112,7 @@ def mapping(value):
 
 
 def case_maps(inputs, version):
-    lower, upper = {}, {}
+    lower, upper, title = {}, {}, {}
     for line in inputs[version, "UnicodeData.txt"].splitlines():
         fields = line.split(";")
         if len(fields) != 15:
@@ -124,6 +124,8 @@ def case_maps(inputs, version):
             upper[codepoint] = mapping(fields[12])
         if fields[13]:
             lower[codepoint] = mapping(fields[13])
+        if fields[14]:
+            title[codepoint] = mapping(fields[14])
     final_sigma = False
     for line in inputs[version, "SpecialCasing.txt"].splitlines():
         data = line.partition("#")[0].strip()
@@ -134,6 +136,7 @@ def case_maps(inputs, version):
         condition = fields[4]
         if not condition:
             lower[codepoint] = mapping(fields[1])
+            title[codepoint] = mapping(fields[2])
             upper[codepoint] = mapping(fields[3])
         elif condition == "Final_Sigma":
             if codepoint != 0x03A3 or mapping(fields[1]) != (0x03C2,):
@@ -143,11 +146,11 @@ def case_maps(inputs, version):
             raise ValueError(f"unhandled default casing condition: {condition}")
     if not final_sigma:
         raise ValueError("missing Final_Sigma contract")
-    for table, maximum in ((lower, 2), (upper, 3)):
+    for table, maximum in ((lower, 2), (upper, 3), (title, 3)):
         for codepoint, value in table.items():
             if not scalar(codepoint) or not 1 <= len(value) <= maximum:
                 raise ValueError("mapping exceeds the selected native case ABI")
-    return lower, upper
+    return lower, upper, title
 
 
 def property_ranges(inputs, name):
@@ -190,7 +193,7 @@ def rodata(name, rows):
 
 
 LOOKUPS = """
-// One lower-bound lookup serves both case directions. A zero count means
+// One lower-bound lookup serves the case mapping deltas. A zero count means
 // there is no override; an explicit identity override has count one.
 func.def @jinja.case_delta(%storage: buffer, %count: index, %codepoint: i32) -> (i32, i32, i32, i32) {
   %origin = index.constant 0 : offset
@@ -244,6 +247,13 @@ func.def public @jinja.case_override(%codepoint: i32, %upper: i1) -> (i32, i32, 
   func.return %length, %a, %b, %c : i32, i32, i32, i32
 }
 
+func.def public @jinja.case_title_override(%codepoint: i32) -> (i32, i32, i32, i32) {
+  %storage = global.load @jinja.case_title_rows : buffer
+  %count = global.load @jinja.case_title_count : index
+  %length, %a, %b, %c = func.call @jinja.case_delta(%storage, %count, %codepoint) : (buffer, index, i32) -> (i32, i32, i32, i32)
+  func.return %length, %a, %b, %c : i32, i32, i32, i32
+}
+
 // One range lookup serves both Unicode16 contextual-casing properties.
 func.def @jinja.case_in_ranges(%storage: buffer, %count: index, %codepoint: i32) -> (i1) {
   %origin = index.constant 0 : offset
@@ -280,7 +290,7 @@ func.def @jinja.case_in_ranges(%storage: buffer, %count: index, %codepoint: i32)
 """
 
 
-def generate(lower, upper, cased, ignorable):
+def generate(lower, upper, title, cased, ignorable):
     lines = [
         "// Copyright 2026 AMD ROCm Software",
         "// SPDX-License-Identifier: MIT AND Unicode-3.0",
@@ -300,6 +310,7 @@ def generate(lower, upper, cased, ignorable):
     for name, rows in (
         ("lower", lower),
         ("upper", upper),
+        ("title", title),
         ("cased", cased),
         ("ignorable", ignorable),
     ):
@@ -316,22 +327,89 @@ func.def public @jinja.case_{name}(%codepoint: i32) -> (i1) {{
     return "\n".join(lines) + "\n"
 
 
+def python_text_properties(inputs):
+    # CPython repr considers Unicode C* and Z* nonprintable, except U+0020.
+    # Decimal digit blocks use the Numeric_Type Decimal field (column six).
+    unicode_data = inputs["16.0.0", "UnicodeData.txt"]
+    printable = []
+    decimal = []
+    range_start = None
+    for line in unicode_data.splitlines():
+        fields = line.split(";")
+        codepoint = int(fields[0], 16)
+        name, category = fields[1:3]
+        if name.endswith(", First>"):
+            range_start = codepoint
+            continue
+        start = codepoint if range_start is None else range_start
+        range_start = None
+        if category[0] not in "CZ" or codepoint == 0x20:
+            if printable and printable[-1][1] + 1 == start:
+                printable[-1] = (printable[-1][0], codepoint)
+            else:
+                printable.append((start, codepoint))
+        if category == "Nd" and fields[6] == "0":
+            decimal.append((codepoint, codepoint + 9))
+    if range_start is not None:
+        raise ValueError("unterminated UnicodeData range")
+    return printable, decimal
+
+
+def update_python_text_properties(path, inputs):
+    begin = "// BEGIN generated Unicode 16 Python text properties"
+    end = "// END generated Unicode 16 Python text properties"
+    printable, decimal = python_text_properties(inputs)
+    entries = [
+        begin,
+        "// Generated by build_tools/generate_unicode_case_data.py.",
+        "// Regenerate with --python-text-runtime pointing to this file.",
+        "",
+    ]
+    source_hash = INPUTS["16.0.0", "UnicodeData.txt"]
+    entries.append(
+        f"// https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt sha256={source_hash}"
+    )
+    entries.extend(
+        "// " + line if line else "//" for line in UNICODE_LICENSE.splitlines()
+    )
+    entries.append("")
+    for name, rows in (("repr_printable", printable), ("numeric_decimal", decimal)):
+        definitions = rodata(name, rows).replace("@jinja.case_", "@jinja.")
+        entries.append(definitions)
+    entries.append(end)
+    source = path.read_text(encoding="utf-8")
+    before, separator, tail = source.partition(begin)
+    if not separator:
+        raise ValueError(
+            "Python text runtime is missing the generated data begin marker"
+        )
+    _, separator, after = tail.partition(end)
+    if not separator:
+        raise ValueError("Python text runtime is missing the generated data end marker")
+    path.write_text(before + "\n".join(entries) + after, encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ucd-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--base-proof-output", type=Path)
     parser.add_argument("--summary-output", type=Path)
+    parser.add_argument("--python-text-runtime", type=Path)
     args = parser.parse_args()
     inputs = read_inputs(args.ucd_dir)
-    base_lower, base_upper = case_maps(inputs, "15.1.0")
-    target_lower, target_upper = case_maps(inputs, "16.0.0")
+    base_lower, base_upper, _ = case_maps(inputs, "15.1.0")
+    target_lower, target_upper, target_title = case_maps(inputs, "16.0.0")
     lower = delta_rows(base_lower, target_lower)
     upper = delta_rows(base_upper, target_upper)
+    # Titlecase usually equals the already patched Unicode 16 uppercase.
+    title = delta_rows(target_upper, target_title)
     cased = property_ranges(inputs, "Cased")
     ignorable = property_ranges(inputs, "Case_Ignorable")
-    result = generate(lower, upper, cased, ignorable)
+    result = generate(lower, upper, title, cased, ignorable)
     args.output.write_text(result, encoding="utf-8")
+    if args.python_text_runtime:
+        update_python_text_properties(args.python_text_runtime, inputs)
     if args.base_proof_output:
         # Each row is [codepoint, count, first, second, third]. Unused results
         # are zero; native agreement compares only the declared result count.
@@ -353,9 +431,10 @@ def main():
             },
             "lower_delta_rows": len(lower),
             "upper_delta_rows": len(upper),
+            "title_delta_rows": len(title),
             "cased_ranges": len(cased),
             "case_ignorable_ranges": len(ignorable),
-            "packed_data_bytes": 20 * (len(lower) + len(upper))
+            "packed_data_bytes": 20 * (len(lower) + len(upper) + len(title))
             + 8 * (len(cased) + len(ignorable)),
             "output_sha256": hashlib.sha256(result.encode("utf-8")).hexdigest(),
         }

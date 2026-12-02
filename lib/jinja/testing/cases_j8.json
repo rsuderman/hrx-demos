@@ -200,10 +200,9 @@
     "environment": {"values": [{}, {"name": "a"}, {"name": null}, {}]}
   },
   {
-    "id": "j8-unresolved-undefined-list-is-checked",
+    "id": "j8-unresolved-undefined-list-is-preserved",
     "source": "{{ values|map(attribute='name')|list|length }}",
-    "environment": {"values": [{}, {"name": "a"}]},
-    "native_unsupported": "A materialized JSON array cannot encode an unresolved Undefined element"
+    "environment": {"values": [{}, {"name": "a"}]}
   },
   {
     "id": "j8-map-supported-filters",

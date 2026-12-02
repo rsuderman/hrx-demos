@@ -226,6 +226,8 @@ Value Lowering::External(const std::string &name, bool used, size_t offset) {
                    : Get(frame_.environment, Literal(name));
   external_values_[value.data.empty() ? value.native_integer : value.data] =
       name;
+  if (!value.data.empty())
+    json_input_values_.insert(value.data);
   if (used)
     RecordExternal(name);
   return value;
@@ -429,6 +431,7 @@ void Lowering::Fail(size_t offset, const std::string &message) {
 
 void Lowering::BeginFunctionOperands() {
   external_values_.clear();
+  json_input_values_.clear();
   nested_lookups_.clear();
   member_tables_.clear();
   integer_boxes_.clear();
@@ -656,8 +659,13 @@ void Lowering::SetKnownResultKind(Value &value, KnownKind known) {
     value.kind = Tag(ValueTag::Number);
     break;
   case KnownKind::List:
-  case KnownKind::Tuple:
     value.kind = Tag(ValueTag::List);
+    break;
+  case KnownKind::PackedList:
+    value.kind = Tag(ValueTag::PackedList);
+    break;
+  case KnownKind::Tuple:
+    value.kind = Tag(ValueTag::PackedTuple);
     break;
   default:
     break;
@@ -782,8 +790,13 @@ ValueId Lowering::ToString(Value value) {
     return Literal(*boolean ? "True" : "False");
   if (const auto integer = ConstantIntegral(value))
     return Literal(std::to_string(*integer));
-  return Call("jinja.string", {Data(value), value.kind}, {"buffer", "i64"},
-              "buffer");
+  // A selector can buffer template text while computing a native pair.
+  // Preserve the checked conversion of ordinary JSON in those buffers.
+  const bool strict = selector_ && (value.known == KnownKind::List ||
+                                    value.known == KnownKind::Mapping ||
+                                    json_input_values_.count(value.data));
+  return Call(strict ? "jinja.string" : "jinja.display",
+              {Data(value), value.kind}, {"buffer", "i64"}, "buffer");
 }
 
 ValueId Lowering::ToInteger(Value value) {
