@@ -46,7 +46,7 @@ kernel.decl @qwen38_gdn_conv_spans(%span_capacity: index) launch(%epoch: buffer,
 
 kernel.decl @qwen38_gdn_recurrent_spans(%span_capacity: index) launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer)
 
-kernel.decl @qwen38_gdn_norm_gate_prefill(%token_count$67: index) launch(%token_count$68: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer, %output: buffer)
+kernel.decl @qwen38_gdn_norm_gate_q8_prefill(%token_count$67: index) launch(%token_count$68: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer, %output: buffer)
 
 command.decl @loomify.qwen.ffn_continuation(%token_count: index, %schedule_token_count: index, %layer: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %control: buffer)
 
@@ -108,7 +108,6 @@ command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_toke
   %qkv_silu = buffer.alloca<global> align(256) %qkv_bytes : buffer
   %qk_inverse_norm = buffer.alloca<global> align(256) %qk_norm_bytes : buffer
   %raw_gdn = buffer.alloca<global> align(256) %gdn_bytes : buffer
-  %gated_gdn = buffer.alloca<global> align(256) %gdn_bytes : buffer
   %attention_output = buffer.alloca<global> align(256) %hidden_bytes : buffer
   kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%token_capacity, %epsilon, %residual, %attention_norm_weight, %normalized) : [index](index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
   template.apply<@llm.projection.pack_input>(%canonical, %token_count, %token_capacity, %hidden_size, %zero, %fixed_count, %origin, %token_count_data, %normalized, %normalized_q8) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
@@ -119,9 +118,8 @@ command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_toke
   kernel.launch @qwen38_gdn_conv_spans[%span_capacity](%token_count_data, %rows, %layer_conv_history_offset, %epsilon, %qkv, %conv_weight, %gdn_state, %qkv_silu, %qk_inverse_norm) : [index](buffer, buffer, offset, f32, buffer, view<[%shape_gdn_conv_elements]xf32>, buffer, buffer, buffer)
   kernel.launch @qwen08_gdn_clear_raw[%token_count](%token_count, %raw_gdn) : [index](index, buffer)
   kernel.launch @qwen38_gdn_recurrent_spans[%span_capacity](%token_count_data, %rows, %layer_recurrent_state_offset, %qkv_silu, %qk_inverse_norm, %alpha, %beta, %ssm_a, %dt_bias, %gdn_state, %raw_gdn) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, buffer, buffer)
-  kernel.launch @qwen38_gdn_norm_gate_prefill[%token_count](%token_capacity, %epsilon, %raw_gdn, %ssm_norm_weight, %z, %gated_gdn) : [index](index, f32, buffer, view<[%shape_gdn_head_size]xf32>, buffer, buffer)
   %generic_gdn_q8 = buffer.alloca<global> align(256) %gdn_bytes : buffer
-  template.apply<@llm.projection.pack_input>(%canonical, %token_count, %token_capacity, %gdn_size, %zero, %fixed_count, %origin, %token_count_data, %gated_gdn, %generic_gdn_q8) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  kernel.launch @qwen38_gdn_norm_gate_q8_prefill[%token_count](%token_capacity, %epsilon, %raw_gdn, %ssm_norm_weight, %z, %generic_gdn_q8) : [index](index, f32, buffer, view<[%shape_gdn_head_size]xf32>, buffer, buffer)
   template.apply<@llm.projection.project_packed>(%canonical, %output_tag, %token_count, %token_capacity, %gdn_size, %hidden_size, %shape_projection_weight_bytes, %zero, %fixed_count, %origin, %token_count_data, %generic_gdn_q8, %ssm_output_weight, %attention_output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%shape_projection_weight_bytes]xi8>, buffer)
   kernel.launch @qwen38_residual_add_f32_prefill[%token_count](%token_capacity, %residual, %attention_output, %residual) : [index](index, buffer, buffer, buffer)
   command.launch @loomify.qwen.ffn_continuation[%token_count, %schedule_token_count, %layer, %verification_depth, %span_capacity](%parameters, %residual, %token_count_data) : [index, index, index, index, index](buffer, buffer, buffer)

@@ -535,7 +535,7 @@ protected:
       } else if (name == "qwen38_gdn_conv_spans") {
         epsilon_arg = 3;
         ++l2_calls;
-      } else if (name == "qwen38_gdn_norm_gate_prefill") {
+      } else if (name == "qwen38_gdn_norm_gate_q8_prefill") {
         epsilon_arg = 1;
         ++gated_calls;
       } else
@@ -711,6 +711,10 @@ protected:
       } else if (kernel == "ggml_quantize_q8_1_x4_f32") {
         ASSERT_EQ(args.count, 4u);
         packed_inputs.emplace(args.values[3], args.values[2]);
+      } else if (kernel == "qwen38_gdn_norm_gate_q8_prefill") {
+        ASSERT_EQ(args.count, 6u);
+        // Fused preparation consumes the recurrent readout directly.
+        packed_inputs.emplace(args.values[5], args.values[2]);
       } else if (kernel == "qwen38_gdn_recurrent_spans") {
         recurrences.push_back(op);
       }
@@ -760,6 +764,9 @@ protected:
       const auto prefix = "blk." + std::to_string(layer.index) + ".";
       const auto qkv = projections.find(prefix + "attn_qkv.weight");
       ASSERT_NE(qkv, projections.end());
+      const auto output = projections.find(prefix + "ssm_out.weight");
+      ASSERT_NE(output, projections.end());
+      EXPECT_EQ(output->second.normalized, recurrent.values[10]);
       for (const char *role : {"alpha", "beta"}) {
         const auto binding = std::find_if(
             layer.tensors.begin(), layer.tensors.end(),

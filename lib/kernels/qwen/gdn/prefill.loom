@@ -447,7 +447,11 @@ kernel.def export("qwen38_gdn_recurrent_prefill_x4") @qwen38_gdn_recurrent_prefi
   kernel.return
 }
 
-template.def<@qwen38.gdn_norm_gate_prefill.body> device @qwen38_gdn_norm_gate_prefill_body(%output_is_f16: i1, %head0: index, %token0: index, %lane0: index, %token_count: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer, %output: buffer) {
+template.decl @qwen38.gdn_norm_gate_prefill.value(%head0: index, %token0: index, %lane0: index, %token_count: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer) -> (f32)
+
+template.decl @ggml.quantize_q8_1_x4.values_policy(%native_estimate: i1, %mmq_estimate: i1, %publish_output: i1, %participates: i1, %group_count0: index, %group0: index, %lane0: index, %input_values: vector<4xf32>, %output: buffer)
+
+template.def<@qwen38.gdn_norm_gate_prefill.value> device @qwen38_gdn_norm_gate_prefill_value(%head0: index, %token0: index, %lane0: index, %token_count: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer) -> (f32) {
   %shape_gdn_width = config.get @qwen.model.gdn_width : index
   %shape_gdn_head_size = config.get @qwen.model.gdn_head_size : index
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 512)] : index
@@ -460,8 +464,6 @@ template.def<@qwen38.gdn_norm_gate_prefill.body> device @qwen38_gdn_norm_gate_pr
   %raw_view = buffer.view %raw_output[%c0_offset] : buffer -> view<[%bounded_token_count]x[%shape_gdn_width]xf32>
   %weight_view = buffer.view %norm_weight[%c0_offset] : buffer -> view<[%shape_gdn_head_size]xf32>
   %z_view = buffer.view %z[%c0_offset] : buffer -> view<[%bounded_token_count]x[%shape_gdn_width]xf32>
-  %output_f32_view = buffer.view %output[%c0_offset] : buffer -> view<[%bounded_token_count]x[%shape_gdn_width]xf32>
-  %output_f16_view = buffer.view %output[%c0_offset] : buffer -> view<[%bounded_token_count]x[%shape_gdn_width]xf16>
   %head_base = index.mul %head, %c128 : index
   %channel = index.add %head_base, %lane : index
   %value = view.load %raw_view[%token, %channel] : view<[%bounded_token_count]x[%shape_gdn_width]xf32> -> f32
@@ -476,6 +478,20 @@ template.def<@qwen38.gdn_norm_gate_prefill.body> device @qwen38_gdn_norm_gate_pr
   %z_value = view.load %z_view[%token, %channel] : view<[%bounded_token_count]x[%shape_gdn_width]xf32> -> f32
   %gate = scalar.siluf<afn> %z_value : f32
   %result = scalar.mulf<nnan|ninf|nsz> %normalized, %gate : f32
+  template.return %result : f32
+}
+
+template.def<@qwen38.gdn_norm_gate_prefill.body> device @qwen38_gdn_norm_gate_prefill_body(%output_is_f16: i1, %head0: index, %token0: index, %lane0: index, %token_count: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer, %output: buffer) {
+  %shape_gdn_width = config.get @qwen.model.gdn_width : index
+  %head_size = config.get @qwen.model.gdn_head_size : index
+  %bounded_token_count = index.assume %token_count [range(%token_count, 1, 512)] : index
+  %token = index.assume %token0 [lt(%token0, %bounded_token_count)] : index
+  %head_base = index.mul %head0, %head_size : index
+  %channel = index.add %head_base, %lane0 : index
+  %origin = index.constant 0 : offset
+  %output_f32_view = buffer.view %output[%origin] : buffer -> view<[%bounded_token_count]x[%shape_gdn_width]xf32>
+  %output_f16_view = buffer.view %output[%origin] : buffer -> view<[%bounded_token_count]x[%shape_gdn_width]xf16>
+  %result = template.apply<@qwen38.gdn_norm_gate_prefill.value>(%head0, %token0, %lane0, %token_count, %rms_epsilon, %raw_output, %norm_weight, %z) : (index, index, index, index, f32, buffer, buffer, buffer) -> (f32)
   scf.if %output_is_f16 {
     %result_f16 = scalar.fptrunc %result : f32 to f16
     view.store %result_f16, %output_f16_view[%token, %channel] : f16, view<[%bounded_token_count]x[%shape_gdn_width]xf16>
@@ -497,5 +513,48 @@ kernel.def export("qwen38_gdn_norm_gate_prefill") @qwen38_gdn_norm_gate_prefill(
   %lane = kernel.workitem.id<x> : index
   %output_is_f16 = scalar.constant false : i1
   template.apply<@qwen38.gdn_norm_gate_prefill.body>(%output_is_f16, %head, %token, %lane, %token_count, %rms_epsilon, %raw_output, %norm_weight, %z, %output) : (i1, index, index, index, index, f32, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// Match the original 128-lane reduction, then pack its complete F32 head locally.
+// All lanes reach packing barriers; only the first32 lanes publish the Q8 group.
+kernel.def export("qwen38_gdn_norm_gate_q8_prefill") @qwen38_gdn_norm_gate_q8_prefill(%token_count: index) {
+  %rows = index.assume %token_count [range(%token_count, 1, 512)] : index
+  %heads = config.get @qwen.model.gdn_value_heads : index
+  %head_size0 = config.get @qwen.model.gdn_head_size : index
+  %head_size = index.assume %head_size0 [eq(%head_size0, 128)] : index
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %unit) workgroup_size(%head_size, %unit, %unit) : index
+} launch(%token_count: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer, %output: buffer) {
+  %head = kernel.workgroup.id<x> : index
+  %token = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %heads = config.get @qwen.model.gdn_value_heads : index
+  %rows = index.assume %token_count [range(%token_count, 1, 512)] : index
+  %group_count = index.mul %rows, %heads : index
+  %row_base = index.mul %token, %heads : index
+  %group = index.add %row_base, %head : index
+  %result = template.apply<@qwen38.gdn_norm_gate_prefill.value>(%head, %token, %lane, %rows, %rms_epsilon, %raw_output, %norm_weight, %z) : (index, index, index, index, f32, buffer, buffer, buffer) -> (f32)
+  %origin = index.constant 0 : offset
+  %scratch_bytes = index.constant 512 : offset
+  %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+  %values = buffer.view %scratch[%origin] : buffer -> view<128xf32>
+  view.store %result, %values[%lane] : f32, view<128xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %c32 = index.constant 32 : index
+  %c4 = index.constant 4 : index
+  %participates = index.cmp ult, %lane, %c32 : index
+  %pack_lane = index.rem %lane, %c32 : index
+  %input_values = scf.if %participates -> (vector<4xf32>) {
+    %base = index.mul %pack_lane, %c4 : index
+    %loaded = vector.load %values[%base] : view<128xf32> -> vector<4xf32>
+    scf.yield %loaded : vector<4xf32>
+  } else {
+    %zeros = vector.splatf 0.0 : vector<4xf32>
+    scf.yield %zeros : vector<4xf32>
+  }
+  %canonical = scalar.constant false : i1
+  %publish = scalar.constant true : i1
+  template.apply<@ggml.quantize_q8_1_x4.values_policy>(%canonical, %canonical, %publish, %participates, %group_count, %group, %pack_lane, %input_values, %output) : (i1, i1, i1, i1, index, index, index, vector<4xf32>, buffer)
   kernel.return
 }

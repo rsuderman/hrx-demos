@@ -595,6 +595,7 @@ exports_files(
     ["preparation_subjects_fixtures.py"],
     visibility = [
         "//lib/kernels/projection/testing/q1:__pkg__",
+        "//lib/kernels/qwen/gdn/testing:__pkg__",
         "//lib/programs/ffn/testing:__pkg__",
         "//lib/kernels/attention/testing/h512_tiled:__pkg__",
     ],

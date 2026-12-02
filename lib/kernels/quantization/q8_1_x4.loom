@@ -40,13 +40,40 @@ template.def<@ggml.q8_1_x4.word> device @ggml_q8_1_x4_word(%q8_input: buffer, %r
   template.return %values, %d : vector<4xi8>, f32
 }
 
-// Packs one logical Q8_1 block into the four-way physical layout. One 32-lane
-// subgroup cluster owns the 32 input values, with one scalar supplied by each
-// lane. The cluster writes one contiguous payload byte per lane and its leader
-// publishes the scale and scaled quantized sum.
+// Load one 128-value physical group using32 lanes. Each lane supplies four
+// consecutive values; eight lanes own each logical32-value Q8_1 block.
+template.decl @ggml.quantize_q8_1_x4.values_policy(%native_estimate: i1, %mmq_estimate: i1, %publish_output: i1, %participates: i1, %group_count0: index, %group0: index, %lane0: index, %input_values: vector<4xf32>, %output: buffer)
+
 template.def<@ggml.quantize_q8_1_x4.group_body_policy> device @ggml_quantize_q8_1_x4_group_body_policy(%native_estimate: i1, %mmq_estimate: i1, %publish_output: i1, %group_count0: index, %group0: index, %input: buffer, %output: buffer) {
   %group_count, %group = index.assume %group_count0, %group0 [range(%group_count0, 1, 524288), lt(%group0, %group_count0)] : index, index
   %lane = kernel.workitem.id<x> : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c32 = index.constant 32 : index
+  %c128 = index.constant 128 : index
+  %c0_offset = index.constant 0 : offset
+  %launched_element_count = index.mul %group_count, %c128 : index
+  %block_in_group0 = index.div %lane, %c8 : index
+  %block_in_group = index.assume %block_in_group0 [range(%block_in_group0, 0, 3)] : index
+  %word_in_block0 = index.rem %lane, %c8 : index
+  %word_in_block = index.assume %word_in_block0 [range(%word_in_block0, 0, 7)] : index
+  %group_element_base = index.mul %group, %c128 : index
+  %block_element_add = index.mul %block_in_group, %c32 : index
+  %word_element_add = index.mul %word_in_block, %c4 : index
+  %input_block_base = index.add %group_element_base, %block_element_add : index
+  %input_index = index.add %input_block_base, %word_element_add : index
+  %input_noalias, %output_noalias = buffer.assume.noalias %input, %output : buffer, buffer
+  %input_view = buffer.view %input_noalias[%c0_offset] : buffer -> view<[%launched_element_count]xf32>
+  %input_values = vector.load %input_view[%input_index] : view<[%launched_element_count]xf32> -> vector<4xf32>
+  %participates = scalar.constant true : i1
+  template.apply<@ggml.quantize_q8_1_x4.values_policy>(%native_estimate, %mmq_estimate, %publish_output, %participates, %group_count, %group, %lane, %input_values, %output_noalias) : (i1, i1, i1, i1, index, index, index, vector<4xf32>, buffer)
+  template.return
+}
+
+// All workgroup lanes reach barriers; only participating lanes own scratch and stores.
+template.def<@ggml.quantize_q8_1_x4.values_policy> device @ggml_quantize_q8_1_x4_values_policy(%native_estimate: i1, %mmq_estimate: i1, %publish_output: i1, %participates: i1, %group_count0: index, %group0: index, %lane0: index, %input_values: vector<4xf32>, %output: buffer) {
+  %group_count, %group = index.assume %group_count0, %group0 [range(%group_count0, 1, 524288), lt(%group0, %group_count0)] : index, index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -62,20 +89,11 @@ template.def<@ggml.quantize_q8_1_x4.group_body_policy> device @ggml_quantize_q8_
   %c1_f32 = scalar.constant 1.0 : f32
   %c127 = scalar.constant 127.0 : f32
   %c0_offset = index.constant 0 : offset
-  %launched_element_count = index.mul %group_count, %c128 : index
   %block_in_group0 = index.div %lane, %c8 : index
   %block_in_group = index.assume %block_in_group0 [range(%block_in_group0, 0, 3)] : index
   %word_in_block0 = index.rem %lane, %c8 : index
   %word_in_block = index.assume %word_in_block0 [range(%word_in_block0, 0, 7)] : index
-  %group_element_base = index.mul %group, %c128 : index
-  %block_element_add = index.mul %block_in_group, %c32 : index
   %block_word_add = index.mul %block_in_group, %c8 : index
-  %word_element_add = index.mul %word_in_block, %c4 : index
-  %input_block_base = index.add %group_element_base, %block_element_add : index
-  %input_index = index.add %input_block_base, %word_element_add : index
-  %input_noalias, %output_noalias = buffer.assume.noalias %input, %output : buffer, buffer
-  %input_view = buffer.view %input_noalias[%c0_offset] : buffer -> view<[%launched_element_count]xf32>
-  %input_values = vector.load %input_view[%input_index] : view<[%launched_element_count]xf32> -> vector<4xf32>
   %absolute_values = vector.absf %input_values : vector<4xf32>
   %thread_max = vector.reduce<maxnumf> %absolute_values, %c0_f32 : vector<4xf32>, f32
   %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
@@ -83,9 +101,13 @@ template.def<@ggml.quantize_q8_1_x4.group_body_policy> device @ggml_quantize_q8_
   %scratch_d = buffer.view %scratch[%scratch_d_byte_add] : buffer -> view<4xf32>
   %scratch_inverse_add = index.constant 144 : offset
   %scratch_inverse = buffer.view %scratch[%scratch_inverse_add] : buffer -> view<4xf32>
-  view.store %thread_max, %scratch_values[%lane] : f32, view<32xf32>
+  scf.if %participates {
+    view.store %thread_max, %scratch_values[%lane] : f32, view<32xf32>
+  }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %is_cohort_leader = index.cmp eq, %word_in_block, %c0 : index
+  %cohort_leader = index.cmp eq, %word_in_block, %c0 : index
+  %is_cohort_leader = scalar.andi %cohort_leader, %participates : i1
+  %publishes_output = scalar.andi %publish_output, %participates : i1
   scf.if %is_cohort_leader {
     %cohort_base = index.mul %block_in_group, %c8 : index
     %cohort_maxima = vector.load %scratch_values[%cohort_base] : view<32xf32> -> vector<8xf32>
@@ -155,11 +177,11 @@ template.def<@ggml.quantize_q8_1_x4.group_body_policy> device @ggml_quantize_q8_
   %packed_word = vector.bitcast %quantized_values : vector<4xi8> to vector<1xi32>
   %group_byte_offset = index.scale %group, %group_bytes : index, offset -> offset
   %payload_byte_offset = index.add %group_byte_offset, %payload_byte_add : offset
-  %group_ds = buffer.view %output_noalias[%group_byte_offset] : buffer -> view<8xf16>
-  %group_qs = buffer.view %output_noalias[%payload_byte_offset] : buffer -> view<32xi32>
+  %group_ds = buffer.view %output[%group_byte_offset] : buffer -> view<8xf16>
+  %group_qs = buffer.view %output[%payload_byte_offset] : buffer -> view<32xi32>
   %packed_word_index0 = index.add %block_word_add, %word_in_block : index
   %packed_word_index = index.assume %packed_word_index0 [range(%packed_word_index0, 0, 31)] : index
-  scf.if %publish_output {
+  scf.if %publishes_output {
     vector.store %packed_word, %group_qs[%packed_word_index] : vector<1xi32>, view<32xi32>
   }
   %thread_sum = scf.if %mmq_estimate -> (f32) {
@@ -175,7 +197,9 @@ template.def<@ggml.quantize_q8_1_x4.group_body_policy> device @ggml_quantize_q8_
     %quantized_sum = vector.reduce<addf> %rounded_values, %c0_f32 : vector<4xf32>, f32
     scf.yield %quantized_sum : f32
   }
-  view.store %thread_sum, %scratch_values[%lane] : f32, view<32xf32>
+  scf.if %participates {
+    view.store %thread_sum, %scratch_values[%lane] : f32, view<32xf32>
+  }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %publishes_metadata = scalar.andi %is_cohort_leader, %publish_output : i1
   scf.if %publishes_metadata {

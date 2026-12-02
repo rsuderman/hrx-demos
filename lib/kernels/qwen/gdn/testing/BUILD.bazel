@@ -3,7 +3,7 @@ load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
 load("@hrx_system//loom/build_tools/bazel:loom_library.bzl", "loom_library")
-load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
 genrule(
     name = "gdn64_fixtures",
@@ -137,3 +137,38 @@ loom_test(
         ":profile",
     ],
 )
+
+[genrule(
+    name = "packet_" + str(heads) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "packet_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["packet_" + str(heads) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location packet_fixtures.py) $(location //lib/programs/projection/testing/matrix:canonical_fixtures.py) " + str(heads) + " $@",
+) for heads in [
+    16,
+    48,
+    64,
+]]
+
+[loom_provider_checks(
+    name = "packet_" + str(heads),
+    checks = [":packet_" + str(heads) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "packet_" + str(heads) + "_provider",
+    provider_srcs = [
+        "//lib/kernels/qwen/gdn:common.loom",
+        "//lib/kernels/qwen/gdn:prefill.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
+        "//lib/kernels/quantization:q8_1_x4_canonical.loom",
+        "gdn_config.loom" if heads == 16 else ("gdn48_config.loom" if heads == 48 else ":gdn64_config.loom"),
+    ],
+) for heads in [
+    16,
+    48,
+    64,
+]]
