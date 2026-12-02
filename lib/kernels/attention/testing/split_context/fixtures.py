@@ -284,7 +284,10 @@ def fixtures(
     native_adapters=False,
     shared_native=False,
     model_adapters=False,
+    native_windows=False,
 ):
+    partitions = partitions or native_windows
+    shared_native = shared_native or native_windows
     projection = projection or partitions
     native_adapters = native_adapters or model_adapters
     adapters = adapters or native_adapters
@@ -528,6 +531,40 @@ kernel.decl @llm.platform.attention.combine_decode_state(%heads:index) launch(%H
             ] += """kernel.decl @llm.decoder.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%q:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%out:buffer)
 """
+    if native_windows:
+        # Finite window/sink extension; every pre-existing generator mode stays exact.
+        cases = [
+            (tag, c, pool, pos, count, 2, dirty, 6, h, window, sink)
+            for h in (64, 128)
+            for tag, c, pool, pos, count, dirty, window, sink in [
+                ("window_one", 128, 256, 64, 1, False, 1, 1),
+                ("sink_low_p1", 128, 0, 30, 1, False, 0, -1),
+                ("sink_high_p1", 128, 256, 31, 1, False, 0, 1),
+                ("window31", 128, 256, 64, 1, False, 31, 0),
+                ("window32", 128, 256, 64, 1, False, 32, 1),
+                ("window33", 128, 256, 64, 1, False, 33, -1),
+                ("window128", 4096, 8192, 2048, 1, False, 128, 1),
+                ("window512", 4096, 8192, 4095, 1, False, 512, -1),
+                ("window_gt_capacity", 65, 128, 64, 1, False, 512, 1),
+                ("window_global63", 4096, 4096, 1984, 1, False, 0, 1),
+                ("window_empty_last", 4096, 8192, 2048, 1, False, 0, -1),
+                ("native_one_slot", 4096, 8192, 4095, 1, False, 512, 1),
+                ("native_seven_slots", 4096, 8192, 4095, 1, False, 512, -1),
+                ("window_dirty", 128, 256, 63, 1, True, 128, 1),
+                ("window_inactive", 128, 256, 0, 0, False, 1, 1),
+                ("window_negative_count", 128, 256, 0, -1, False, 1, 1),
+                ("window_excess_count", 128, 256, 0, 2, False, 1, 1),
+                ("window_negative_base", 128, 256, -1, 1, False, 1, 1),
+                ("window_past_capacity", 128, 256, 128, 1, False, 1, 1),
+            ]
+        ]
+        for h in (64, 128):
+            lines[
+                3
+            ] += f"kernel.decl @llm.platform.attention.native_window_partition_h{h}(%QH:index,%parts:index) launch(%KH:index,%C:index,%W:index,%P:index,%S:index,%defer:i1,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%so:offset,%oo:offset,%control:buffer,%map:buffer,%q:buffer,%cache:buffer,%state:buffer,%out:buffer)\n"
+        lines[
+            3
+        ] += "template.decl @llm.attention.decode_native_window(%H:index,%QH:index,%KH:index,%C:index,%W:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%oo:offset,%has_sink:i1,%sink_origin:offset,%q:buffer,%control:buffer,%map:buffer,%cache:buffer,%sinks:buffer,%out:buffer)\n"
     if model_adapters:
         cases = [
             ("model_qwen15_short32", 4096, 4096, 31, 1, 2, False, 6, 128, 0, 0),
@@ -870,7 +907,9 @@ kernel.def @{n}.snapshot() {{
             if region
             else ["state"] if decode_state else [baseline, "split", "selected"]
         )
-        if (
+        if native_windows:
+            arms.append("complete")
+        if (native_windows and not dirty) or (
             partitions
             and not dirty
             and count == 1
@@ -910,7 +949,36 @@ kernel.def @{n}.snapshot() {{
                     lines.append(
                         f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty', 'adaptive_c512_dirty') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
-                if partitions:
+                if native_windows:
+                    lines.append(
+                        f"  %H{stage} = index.constant {head_size} : index\n"
+                        f"  %window{stage} = index.constant {window} : index\n"
+                        f"  %S{stage} = index.constant {maximum_parts} : index\n"
+                        f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %qo{stage} = index.constant 12 : offset\n"
+                        f"  %so{stage} = index.constant 20 : offset\n"
+                        f"  %oo{stage} = index.constant 28 : offset\n"
+                        f"  %sink_origin{stage} = index.constant 12 : offset\n"
+                        f"  %has_sink{stage} = scalar.constant {'true' if sink_mode else 'false'} : i1\n"
+                        f"  %defer{stage} = scalar.constant {'true' if sink_mode or arm == 'producer' else 'false'} : i1\n"
+                    )
+                    if arm == "complete":
+                        lines.append(
+                            f"  template.apply<@llm.attention.decode_native_window>(%H{stage},%QH,%KH,%C,%window{stage},%P,%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%oo{stage},%has_sink{stage},%sink_origin{stage},%q,%epoch,%map,%cache,%sinks,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,i1,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                    else:
+                        lines.append(
+                            f"  %parts{stage},%plain_combine{stage} = func.call readonly @llm.attention.decode_counts(%C,%window{stage},%QH,%S{stage},%co,%epoch) : (index,index,index,index,offset,buffer) -> (index,index)\n"
+                            f"  %combine{stage} = scf.select %has_sink{stage},%QH,%plain_combine{stage} : index\n"
+                            f"  kernel.launch @llm.platform.attention.native_window_partition_h{head_size}[%QH,%parts{stage}](%KH,%C,%window{stage},%P,%S{stage},%defer{stage},%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,index,index,i1,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                        if arm != "producer":
+                            lines.append(
+                                f"  kernel.launch @llm.platform.attention.combine_decode_state[%combine{stage}](%H{stage},%QH,%C,%window{stage},%S{stage},%co,%so{stage},%oo{stage},%has_sink{stage},%sink_origin{stage},%epoch,%workspace,%sinks,%out) : [index](index,index,index,index,index,offset,offset,offset,i1,offset,buffer,buffer,buffer,buffer)\n"
+                            )
+                elif partitions:
                     lines.append(
                         f"  %H{stage} = index.constant {head_size if shared_native else 64} : index\n"
                         f"  %window{stage} = index.constant 0 : index\n"
@@ -1056,7 +1124,7 @@ kernel.def @{n}.snapshot() {{
   %expected = buffer.view %obank[%origin] : buffer -> view<{outsize}xf32>
   %output = buffer.view %out[%origin] : buffer -> view<{outsize}xf32>
   scf.for %i = [%zero to %O step %one] {{
-    {"%v = scalar.constant -991.0 : f32" if arm == "producer" and count == 1 and 0 <= position < C else f"%v = view.load %expected[%i] : view<{outsize}xf32> -> f32"}
+    {"%v = scalar.constant -991.0 : f32" if arm == "producer" and (native_windows or (count == 1 and 0 <= position < C)) else f"%v = view.load %expected[%i] : view<{outsize}xf32> -> f32"}
     view.store %v,%output[%i] : f32,view<{outsize}xf32>
   }}
 """)
@@ -1531,5 +1599,6 @@ if __name__ == "__main__":
             ),
             shared_native=any(x.startswith("--shared-native-") for x in sys.argv[2:]),
             model_adapters="--model-adapters" in sys.argv[2:],
+            native_windows="--native-windows" in sys.argv[2:],
         )
     )

@@ -5,7 +5,7 @@ func.decl readonly @llm.attention.decode_interval(%capacity: index, %window: ind
 
 template.decl @llm.attention.scan_f32(%begin: index, %end: index, %logical_capacity: index, %pool_capacity: index, %physical_capacity: index, %pooled: i1, %map: buffer, %map_origin: offset, %cache_width: index, %row_stride: offset, %key_head_base: index, %lane: index, %key_cache: buffer, %key_origin: offset, %value_cache: buffer, %value_origin: offset, %query_value: f32, %attention_scale: f32, %initial_max: f32, %initial_sum: f32, %initial_acc: f32) -> (f32, f32, f32)
 
-template.decl @llm.platform.attention.native_state_body(%H0: index, %KH0: index, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer)
+template.decl @llm.platform.attention.native_state_body(%H0: index, %KH0: index, %window: index, %defer_output: i1, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer)
 
 kernel.def @llm.platform.attention.native_state_h64(%QH0: index, %KH0: index) {
   %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
@@ -15,7 +15,9 @@ kernel.def @llm.platform.attention.native_state_h64(%QH0: index, %KH0: index) {
 } launch(%KH0: index, %capacity0: index, %pool0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
   %one = index.constant 1 : index
   %H = index.constant 64 : index
-  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %capacity0, %pool0, %one, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %window = index.constant 0 : index
+  %defer = scalar.constant false : i1
+  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %window, %defer, %capacity0, %pool0, %one, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, i1, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -27,7 +29,9 @@ kernel.def @llm.platform.attention.native_partition_h64(%QH0: index, %parts0: in
   kernel.launch.config workgroups(%QH, %parts, %one) workgroup_size(%H, %one, %one) : index
 } launch(%KH0: index, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
   %H = index.constant 64 : index
-  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %capacity0, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %window = index.constant 0 : index
+  %defer = scalar.constant false : i1
+  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %window, %defer, %capacity0, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, i1, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -39,11 +43,13 @@ kernel.def @llm.platform.attention.native_partition_h128(%QH0: index, %parts0: i
   kernel.launch.config workgroups(%QH, %parts, %one) workgroup_size(%H, %one, %one) : index
 } launch(%KH0: index, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
   %H = index.constant 128 : index
-  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %capacity0, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %window = index.constant 0 : index
+  %defer = scalar.constant false : i1
+  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %window, %defer, %capacity0, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, i1, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
-template.def<@llm.platform.attention.native_state_body> device @llm_platform_attention_native_state_body(%H0: index, %KH0: index, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+template.def<@llm.platform.attention.native_state_body> device @llm_platform_attention_native_state_body(%H0: index, %KH0: index, %window: index, %defer_output: i1, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
   %H = index.assume %H0 [range(%H0, 64, 128), multiple_of(%H0, 64)] : index
   %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
   %pool = index.assume %pool0 [range(%pool0, 0, 4194304), multiple_of(%pool0, 64)] : index
@@ -72,7 +78,7 @@ template.def<@llm.platform.attention.native_state_body> device @llm_platform_att
   %query_base = index.mul %head, %H : index
   %element0 = index.add %query_base, %lane : index
   %element = index.assume %element0 [range(%element0, 0, 16383), lt(%element0, %qwidth)] : index
-  %valid, %begin, %visible, %parts = func.call readonly @llm.attention.decode_interval(%capacity, %zero, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
+  %valid, %begin, %visible, %parts = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
   %part0 = kernel.workgroup.id<y> : index
   %part = index.assume %part0 [range(%part0, 0, 63), lt(%part0, %slots)] : index
   %less = index.sub %parts, %one : index
@@ -106,7 +112,10 @@ template.def<@llm.platform.attention.native_state_body> device @llm_platform_att
   %column = index.add %lane, %two : index
   view.store %n, %partials[%head, %part, %column] : f32, view<[%QH]x[%slots]x[%record]xf32>
   %single = index.cmp eq, %parts, %one : index
-  scf.if %single {
+  %yes = scalar.constant true : i1
+  %finalize = scalar.xori %defer_output, %yes : i1
+  %write_output = scalar.andi %single, %finalize : i1
+  scf.if %write_output {
     %value = scf.if %needed -> (f32) {
       %normalized = scalar.divf<nnan|ninf|nsz|arcp> %n, %d : f32
       scf.yield %normalized : f32
@@ -117,4 +126,30 @@ template.def<@llm.platform.attention.native_state_body> device @llm_platform_att
     view.store %value, %out[%element] : f32, view<[%qwidth]xf32>
   }
   template.return
+}
+
+// Windowed KV-only state. Deferred output leaves even P1 finalization to combine.
+kernel.def @llm.platform.attention.native_window_partition_h64(%QH0: index, %parts0: index) {
+  %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
+  %parts = index.assume %parts0 [range(%parts0, 0, 64)] : index
+  %one = index.constant 1 : index
+  %H = index.constant 64 : index
+  kernel.launch.config workgroups(%QH, %parts, %one) workgroup_size(%H, %one, %one) : index
+} launch(%KH0: index, %capacity0: index, %window: index, %pool0: index, %slots0: index, %defer: i1, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+  %H = index.constant 64 : index
+  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %window, %defer, %capacity0, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, i1, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// Windowed KV-only state. Deferred output leaves even P1 finalization to combine.
+kernel.def @llm.platform.attention.native_window_partition_h128(%QH0: index, %parts0: index) {
+  %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
+  %parts = index.assume %parts0 [range(%parts0, 0, 64)] : index
+  %one = index.constant 1 : index
+  %H = index.constant 128 : index
+  kernel.launch.config workgroups(%QH, %parts, %one) workgroup_size(%H, %one, %one) : index
+} launch(%KH0: index, %capacity0: index, %window: index, %pool0: index, %slots0: index, %defer: i1, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+  %H = index.constant 128 : index
+  template.apply<@llm.platform.attention.native_state_body>(%H, %KH0, %window, %defer, %capacity0, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, i1, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
 }

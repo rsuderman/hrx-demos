@@ -32,7 +32,8 @@ func.def public inline @llm.attention.descriptor_position(%row: index, %rows: in
   func.return %valid, %position : i1, index
 }
 
-func.def public pure inline @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %kv_stride: offset, %window: index, %has_gate: i1, %has_sink: i1) -> (i1) {
+// Cache/shape facts only; feature and numerical admission belongs to callers.
+func.def public pure inline @llm.attention.descriptor_cache_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %kv_stride: offset) -> (i1) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %h64 = index.constant 64 : index
@@ -71,10 +72,6 @@ func.def public pure inline @llm.attention.descriptor_geometry(%rows: index, %qh
   %stride_bounded = index.cmp ule, %stride, %max_stride : index
   %stride_remainder = index.rem %stride, %two : index
   %stride_aligned = index.cmp eq, %stride_remainder, %zero : index
-  %window_ok = index.cmp eq, %window, %zero : index
-  %yes = scalar.constant true : i1
-  %no_gate = scalar.xori %has_gate, %yes : i1
-  %no_sink = scalar.xori %has_sink, %yes : i1
   %ok0 = scalar.andi %rows_positive, %rows_bounded : i1
   %ok1 = scalar.andi %ok0, %qh_positive : i1
   %ok2 = scalar.andi %ok1, %qh_bounded : i1
@@ -89,10 +86,21 @@ func.def public pure inline @llm.attention.descriptor_geometry(%rows: index, %qh
   %ok11 = scalar.andi %ok10, %stride_enough : i1
   %ok12 = scalar.andi %ok11, %stride_bounded : i1
   %ok13 = scalar.andi %ok12, %stride_aligned : i1
-  %ok14 = scalar.andi %ok13, %window_ok : i1
-  %ok15 = scalar.andi %ok14, %no_gate : i1
-  %ok16 = scalar.andi %ok15, %no_sink : i1
-  func.return %ok16 : i1
+  func.return %ok13 : i1
+}
+
+// Preserve the original nongated/global descriptor domain exactly.
+func.def public pure inline @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %kv_stride: offset, %window: index, %has_gate: i1, %has_sink: i1) -> (i1) {
+  %cache = func.call pure @llm.attention.descriptor_cache_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %kv_stride) : (index, index, index, index, index, index, offset) -> (i1)
+  %zero = index.constant 0 : index
+  %yes = scalar.constant true : i1
+  %window_ok = index.cmp eq, %window, %zero : index
+  %no_gate = scalar.xori %has_gate, %yes : i1
+  %no_sink = scalar.xori %has_sink, %yes : i1
+  %a = scalar.andi %cache, %window_ok : i1
+  %b = scalar.andi %a, %no_gate : i1
+  %valid = scalar.andi %b, %no_sink : i1
+  func.return %valid : i1
 }
 
 // Call only after admitted geometry/extents; ko and vo remain independent.

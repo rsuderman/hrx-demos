@@ -176,6 +176,14 @@ their existing priority and schedules. Pool geometry remains ordinary configurat
 until serving binds its late key. There is no Qwen-only head or capacity selector.
 The unregistered legacy GQA6 source is retained only by regression fixtures.
 
+The native component also exposes explicit-cache singleton window/sink composition.
+It reuses the visible-interval partition policy, keeps raw state KV-only, and
+defers sink-bearing one-part output to the existing sink-aware combiner. Windows
+above logical capacity retain the existing visible-prefix clamp. These component
+entries do not select GPT-OSS or Flint callers yet; those retain their scalar
+sink paths and model-owned preparation. The common descriptor now separates
+pure cache/shape facts from its unchanged global/nongated/nonsink admission.
+
 Actual Qwen2.5-0.5B H64 and Qwen2.5-1.5B H128 generated SOURCE/BC roots have bounded
 state/reset and known-answer/Serve evidence. At Q12/K2/H128/C4096/P4096, the complete
 prepared operation improves short32 by12.7%, long4096 hot by1.404x and streaming

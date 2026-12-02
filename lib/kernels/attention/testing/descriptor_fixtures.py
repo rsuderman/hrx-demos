@@ -27,6 +27,9 @@ def emit(helper, raw, destination):
     out.add(
         "func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity:index,%pool:index,%stride:offset)  ->  (offset)"
     )
+    out.add(
+        "func.decl pure @llm.attention.descriptor_cache_geometry(%rows:index,%qh:index,%kh:index,%h:index,%cap:index,%pool:index,%stride:offset) -> (i1)"
+    )
     out.add("func.decl pure @llm.attention.descriptor_no_gate(%value:f32)  ->  (f32)")
 
     def subject(name, args, body):
@@ -156,7 +159,8 @@ def emit(helper, raw, destination):
             and not gate
             and not sink
         )
-        expected(name, [int(valid)])
+        cache_valid = valid or (case[:7] == base[:7])
+        expected(name, [int(valid), int(cache_valid)])
         body = ""
         for key, value, typ in zip(
             [
@@ -178,12 +182,15 @@ def emit(helper, raw, destination):
             literal = str(value).lower() if typ == "i1" else str(value)
             body += f" %{key}={op}.constant {literal}:{typ}\n"
         body += """ %valid=func.call pure @llm.attention.descriptor_geometry(%rows,%qh,%kh,%h,%cap,%pool,%stride,%window,%gate,%sink):(index,index,index,index,index,index,offset,index,i1,i1) -> (i1)
+ %cache=func.call pure @llm.attention.descriptor_cache_geometry(%rows,%qh,%kh,%h,%cap,%pool,%stride):(index,index,index,index,index,index,offset) -> (i1)
+ %cache_flag=scalar.extui %cache:i1 to i32
  %flag=scalar.extui %valid:i1 to i32
  %o=index.constant 0:offset
- %result=buffer.view %output[%o]:buffer -> view<1xi32>
- view.store %flag,%result[0]:i32,view<1xi32>"""
+ %result=buffer.view %output[%o]:buffer -> view<2xi32>
+ view.store %flag,%result[0]:i32,view<2xi32>
+ view.store %cache_flag,%result[1]:i32,view<2xi32>"""
         subject(name, ["output"], body)
-        out.scenario(name, [("output", 1, "i32", 99)], ["output"], init=False)
+        out.scenario(name, [("output", 2, "i32", 99)], ["output"], init=False)
 
     for i, (cap, pool, stride) in enumerate([(64, 0, 256), (64, 128, 272)]):
         name = f"descriptor_plane_{i}"
