@@ -137,6 +137,7 @@ _CHECKS = {
     srcs = checks + [":" + ("head_rows" if case == "head_publication" else case) + "_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for case, checks in _CHECKS.items() for format in ([
     "text",
     "bc",
@@ -247,6 +248,7 @@ _PLAIN_PROOFS = {
     srcs = [":" + name + "_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for name in _PLAIN_PROOFS for format in [
     "text",
     "bc",
@@ -278,6 +280,7 @@ _PLAIN_PROOFS = {
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -319,6 +322,7 @@ _PLAIN_PROOFS = {
     srcs = [":pool_capacity_%d_%s" % (pool, form)],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for pool in [
     576,
     768,

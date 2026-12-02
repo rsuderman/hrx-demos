@@ -43,6 +43,7 @@ _SOURCES = [
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",

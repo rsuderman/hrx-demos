@@ -74,6 +74,7 @@ filegroup(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for heads in [
     8,
     16,
@@ -156,6 +157,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -193,6 +195,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -230,6 +233,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",

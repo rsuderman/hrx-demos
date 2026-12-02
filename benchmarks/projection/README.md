@@ -64,8 +64,9 @@ tolerance and exact inactive/input/guard checks. Existing smaller classic FFN
 and explicit Q8 operation oracles remain unchanged. F16 input preparation is an
 explicit prefill precision choice, not a claim of equivalence to Q8 rounding.
 
-`//benchmarks/projection:regression` groups the case in both forms, the actual
-composed FFN witnesses, existing classic FFN checks and scaled-Q6 matrix controls.
+`//benchmarks/projection:regression` groups the bytecode case, the composed FFN
+witnesses, the classic FFN checks and the scaled-Q6 matrix controls. The SOURCE
+checks remain available by explicit label.
 Use this affected hot-region suite for shared changes; full-model throughput is
 not part of this routine isolated gate.
 

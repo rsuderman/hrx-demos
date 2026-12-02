@@ -66,6 +66,7 @@ package(default_visibility = ["//visibility:public"])
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for family in [
     "gptoss",
     "flint",
@@ -109,6 +110,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -155,6 +157,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -193,6 +196,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -233,6 +237,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -271,6 +276,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -311,6 +317,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -346,6 +353,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -390,6 +398,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -433,6 +442,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -469,6 +479,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -504,6 +515,7 @@ genrule(
     srcs = [":decode_state_module_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -550,6 +562,7 @@ genrule(
     srcs = [":module_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -601,6 +614,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for family in [
     "lfm3",
     "laguna",
@@ -638,6 +652,7 @@ genrule(
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",

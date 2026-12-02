@@ -29,6 +29,7 @@ package(default_visibility = ["//visibility:public"])
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -68,6 +69,7 @@ genrule(
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",

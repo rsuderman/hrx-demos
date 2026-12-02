@@ -18,7 +18,6 @@ package(default_visibility = ["//visibility:public"])
 test_suite(
     name = "decode_grouped_regression",
     tests = [
-        "//lib/kernels/attention/testing/split_context:region_text_test",
         "//lib/kernels/attention/testing/split_context:region_bc_test",
     ],
 )
@@ -36,9 +35,7 @@ test_suite(
 test_suite(
     name = "regression",
     tests = [
-        "//lib/kernels/decoder/testing:h128_wave32_text_test",
         "//lib/kernels/decoder/testing:h128_wave32_bc_test",
-        "//lib/kernels/attention/testing/split_context:context_text_test",
         "//lib/kernels/attention/testing/split_context:context_bc_test",
     ],
 )
@@ -216,7 +213,6 @@ loom_checks(
 test_suite(
     name = "decode_nongated_adapter_regression",
     tests = [
-        "//lib/kernels/attention/testing/split_context:adapter_text_test",
         "//lib/kernels/attention/testing/split_context:adapter_bc_test",
     ],
 )

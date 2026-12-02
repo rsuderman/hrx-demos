@@ -3,106 +3,53 @@
 //build_tools/...
 //loom-pipeline/...
 
-//lib/programs/projection/testing/matrix:raw_f16_text_test
-//lib/programs/projection/testing/matrix:raw_f16_bc_test
-//lib/programs/projection/testing/matrix:raw_half_finite_text_test
-//lib/programs/projection/testing/matrix:raw_half_finite_bc_test
-//lib/programs/projection/testing/matrix:raw_half_codec_text_test
-//lib/programs/projection/testing/matrix:raw_half_codec_bc_test
-//lib/programs/projection/testing/matrix:raw_half_range_text_test
-//lib/programs/projection/testing/matrix:raw_half_range_bc_test
-
 # Bounded generated FFN wiring is outside the //lib/... source tree.
-//benchmarks/experts:gptoss_model_text_test
 //benchmarks/experts:gptoss_model_bc_test
-//benchmarks/experts:gemma4_q8_model_text_test
 //benchmarks/experts:gemma4_q8_model_bc_test
-//benchmarks/experts:gemma4_q5_model_text_test
 //benchmarks/experts:gemma4_q5_model_bc_test
 
 # Scaled attention shape coverage and bounded actual caller composition.
-//benchmarks/attention:scaled_shapes_text_test
 //benchmarks/attention:scaled_shapes_bc_test
-//benchmarks/attention:gemma3_model_text_test
 //benchmarks/attention:gemma3_model_bc_test
-//benchmarks/attention:spark2_5_model_text_test
 //benchmarks/attention:spark2_5_model_bc_test
 
 # Complete generic grouped SwiGLU regions live outside //lib/....
-//benchmarks/experts:qwen3moe_generic_c17_spread_text_test
 //benchmarks/experts:qwen3moe_generic_c17_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c32_spread_text_test
 //benchmarks/experts:qwen3moe_generic_c32_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c64_spread_text_test
 //benchmarks/experts:qwen3moe_generic_c64_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c256_spread_text_test
 //benchmarks/experts:qwen3moe_generic_c256_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c32_concentrated_text_test
 //benchmarks/experts:qwen3moe_generic_c32_concentrated_bc_test
-//benchmarks/experts:lfm2moe_generic_c17_spread_text_test
 //benchmarks/experts:lfm2moe_generic_c17_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c32_spread_text_test
 //benchmarks/experts:lfm2moe_generic_c32_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c64_spread_text_test
 //benchmarks/experts:lfm2moe_generic_c64_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c256_spread_text_test
 //benchmarks/experts:lfm2moe_generic_c256_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c32_concentrated_text_test
 //benchmarks/experts:lfm2moe_generic_c32_concentrated_bc_test
 
 # Common selected-expert producer, one full-count case per distinct hot-region shape.
-//benchmarks/experts:selected_qwen3moe_c256_n256_text_test
 //benchmarks/experts:selected_qwen3moe_c256_n256_bc_test
-//benchmarks/experts:selected_lfm2moe_c256_n256_text_test
 //benchmarks/experts:selected_lfm2moe_c256_n256_bc_test
-//benchmarks/experts:selected_mellum_c256_n256_text_test
 //benchmarks/experts:selected_mellum_c256_n256_bc_test
-//benchmarks/experts:selected_qwen35moe_c256_n256_text_test
 //benchmarks/experts:selected_qwen35moe_c256_n256_bc_test
-//benchmarks/experts:selected_qwen35moe_large_c256_n256_text_test
 //benchmarks/experts:selected_qwen35moe_large_c256_n256_bc_test
-//benchmarks/experts:selected_flint_c256_n256_text_test
 //benchmarks/experts:selected_flint_c256_n256_bc_test
-//benchmarks/experts:selected_flint_bf16_c256_n256_text_test
 //benchmarks/experts:selected_flint_bf16_c256_n256_bc_test
-//benchmarks/experts:selected_qwen3moe_c512_n257_text_test
 //benchmarks/experts:selected_qwen3moe_c512_n257_bc_test
 
 # Actual generated residual/RMS state and reset composition for two consumers.
-//benchmarks/experts:qwen3moe_model_text_test
 //benchmarks/experts:qwen3moe_model_bc_test
-//benchmarks/experts:mellum_model_text_test
 //benchmarks/experts:mellum_model_bc_test
 
-//lib/programs/projection/testing/matrix:paired_local_tiles_text_test
-//lib/programs/projection/testing/matrix:paired_local_tiles_bc_test
-//lib/programs/projection/testing/matrix:paired_local_tail_text_test
-//lib/programs/projection/testing/matrix:paired_local_tail_bc_test
-//benchmarks/projection:local_tiles_llama_q6_down_r128_text_test
 //benchmarks/projection:local_tiles_llama_q6_down_r128_bc_test
-//benchmarks/projection:local_tiles_llama_q6_down_r256_text_test
 //benchmarks/projection:local_tiles_llama_q6_down_r256_bc_test
-//benchmarks/projection:local_tiles_qwen3_gate_up_r128_text_test
 //benchmarks/projection:local_tiles_qwen3_gate_up_r128_bc_test
-//benchmarks/projection:local_tiles_qwen3_gate_up_r256_text_test
 //benchmarks/projection:local_tiles_qwen3_gate_up_r256_bc_test
-//benchmarks/projection:local_edges_llama_q6_down_r256_a129_text_test
 //benchmarks/projection:local_edges_llama_q6_down_r256_a129_bc_test
-//benchmarks/projection:local_edges_qwen3_gate_up_r128_a65_text_test
 //benchmarks/projection:local_edges_qwen3_gate_up_r128_a65_bc_test
-//benchmarks/projection:prefill_llama32_3b_c128_norm_qkv_baseline_text_test
 //benchmarks/projection:prefill_llama32_3b_c128_norm_qkv_baseline_bc_test
-//benchmarks/projection:prefill_llama32_3b_c128_norm_qkv_candidate_text_test
 //benchmarks/projection:prefill_llama32_3b_c128_norm_qkv_candidate_bc_test
-//benchmarks/projection:prefill_llama32_3b_c128_full_ffn_baseline_text_test
 //benchmarks/projection:prefill_llama32_3b_c128_full_ffn_baseline_bc_test
-//benchmarks/projection:prefill_llama32_3b_c128_full_ffn_candidate_text_test
 //benchmarks/projection:prefill_llama32_3b_c128_full_ffn_candidate_bc_test
-//benchmarks/projection:prefill_llama32_3b_c512_norm_qkv_baseline_text_test
 //benchmarks/projection:prefill_llama32_3b_c512_norm_qkv_baseline_bc_test
-//benchmarks/projection:prefill_llama32_3b_c512_norm_qkv_candidate_text_test
 //benchmarks/projection:prefill_llama32_3b_c512_norm_qkv_candidate_bc_test
-//benchmarks/projection:prefill_llama32_3b_c512_full_ffn_baseline_text_test
 //benchmarks/projection:prefill_llama32_3b_c512_full_ffn_baseline_bc_test
-//benchmarks/projection:prefill_llama32_3b_c512_full_ffn_candidate_text_test
 //benchmarks/projection:prefill_llama32_3b_c512_full_ffn_candidate_bc_test

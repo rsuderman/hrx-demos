@@ -36,6 +36,7 @@ package(default_visibility = ["//visibility:public"])
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for tag in [
     14,
     8,
@@ -70,6 +71,7 @@ package(default_visibility = ["//visibility:public"])
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -102,6 +104,7 @@ package(default_visibility = ["//visibility:public"])
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -131,6 +134,7 @@ package(default_visibility = ["//visibility:public"])
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",

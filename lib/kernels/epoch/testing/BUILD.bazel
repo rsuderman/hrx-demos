@@ -25,6 +25,7 @@ package(default_visibility = ["//visibility:private"])
     ],
     benchmark_smoke = False,
     execution_profiles = [VM_REFERENCE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",

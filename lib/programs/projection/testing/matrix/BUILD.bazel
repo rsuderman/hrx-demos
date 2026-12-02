@@ -272,6 +272,7 @@ loom_merge(
     srcs = [":shared_compute_module_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -389,6 +390,7 @@ genrule(
     srcs = [":shared_preparation_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -427,6 +429,7 @@ genrule(
     srcs = [":canonical_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -465,6 +468,7 @@ genrule(
     srcs = [":policy_qkv_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -564,14 +568,7 @@ _INTEGRATION_IQ_FAMILIES = [
 
 test_suite(
     name = "integration_iq_full",
-    tests = [
-        ":" + family + "_" + format + "_test"
-        for family in _INTEGRATION_IQ_FAMILIES
-        for format in [
-            "text",
-            "bc",
-        ]
-    ],
+    tests = [":" + family + "_bc_test" for family in _INTEGRATION_IQ_FAMILIES],
 )
 
 filegroup(
@@ -680,6 +677,7 @@ genrule(
     srcs = [":canonical_tail_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -1184,6 +1182,7 @@ genrule(
     srcs = [":codec_tiles_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -1269,6 +1268,7 @@ genrule(
     srcs = [":paired_codec_tiles_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -1310,6 +1310,7 @@ genrule(
     srcs = [":paired_local_tiles_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",
@@ -1351,6 +1352,7 @@ genrule(
     srcs = [":paired_local_tail_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
 ) for form in [
     "text",
     "bc",

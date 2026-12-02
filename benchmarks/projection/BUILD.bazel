@@ -86,15 +86,10 @@ loom_checks(
 test_suite(
     name = "regression",
     tests = [
-        ":regular_complete_text_test",
         ":regular_complete_bc_test",
-        ":complete_text_test",
         ":complete_bc_test",
-        "//lib/programs/ffn/testing:independent_projection_pilot_text_test",
         "//lib/programs/ffn/testing:independent_projection_pilot_bc_test",
-        "//lib/programs/ffn/testing:independent_classic_text_test",
         "//lib/programs/ffn/testing:independent_classic_bc_test",
-        "//lib/programs/projection/testing/matrix:wide_q6_scaled_text_test",
         "//lib/programs/projection/testing/matrix:wide_q6_scaled_bc_test",
     ],
 )

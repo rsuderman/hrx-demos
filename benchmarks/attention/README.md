@@ -2,7 +2,8 @@
 
 `h128_gqa2_complete_text` and `_bc` expose the maintained decoder attention
 fixture without copying its provider or independent F64 oracle. `regression`
-checks both forms, including causal/paged access, inactive rows, guards and reset.
+runs the bytecode checks for causal/paged access, inactive rows, guards and reset.
+The SOURCE checks remain available by explicit label.
 
 The `op_t17_c512`, `op_t1_c512_short` and `op_t1_c512_long` cases record Qwen3-VL
 text-path provenance: H128, QH16/KH8, pool/context512, T17 initial prefill and
@@ -41,8 +42,8 @@ bandwidth or model throughput claim.
 ## Grouped H64/H128 decode
 
 `decode_grouped_complete_text` and `_bc` reuse the maintained split-context
-fixture and independent F64 oracle. `decode_grouped_regression` checks both
-forms with access checking. These are isolated prepared-attention regions,
+fixture and independent F64 oracle. `decode_grouped_regression` runs the
+bytecode fixture with access checking. These are isolated prepared-attention regions,
 with deterministic synthetic inputs and geometry verified against cached model
 headers; they do not demonstrate generated-model selection or model throughput.
 
@@ -140,7 +141,7 @@ composition checks, not checkpoint accuracy or whole-model throughput claims.
 `decode_nongated_adapters_text` and `_bc` retain the unadopted Qwen2 H64
 candidate alongside the Llama phase0 singleton adapter. This grouped Qwen2
 prototype remains unadopted; the distinct native H64/H128 path is described below. `decode_nongated_adapter_regression`
-checks SOURCE/BC with access guards, minimal two-word packet suffixes,
+runs the bytecode checks with access guards, minimal two-word packet suffixes,
 255/256 and2047/2048 boundaries and dirty native/grouped/reset transitions.
 Short Llama anchors explicitly narrow normalized probabilities and products to
 F16, then fold F32 pairs; the original independent F64 anchors remain unchanged

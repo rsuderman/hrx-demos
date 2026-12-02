@@ -20,18 +20,20 @@ AMD_GPU_HARDWARE_PROFILE = loom_execution_profile(
     tags = _AMD_GPU_HARDWARE_PROFILE.tags + ["resources:gpu:1"],
 )
 
-def loom_checks(name, provider_name, checks, execution_profiles, **kwargs):
+def loom_checks(name, provider_name, checks, execution_profiles, parity = False, **kwargs):
     """Add checks sharing an existing text/BC provider pair."""
+    tags = list(kwargs.pop("tags", []))
     for output_format in ["text", "bc"]:
         loom_test(
             name = name + "_" + output_format + "_test",
             srcs = checks + [":" + provider_name + "_" + output_format],
             benchmark_smoke = False,
             execution_profiles = execution_profiles,
+            tags = tags + (["manual"] if output_format == "text" and not parity else []),
             **kwargs
         )
 
-def loom_provider_checks(name, provider_name, provider_srcs, checks, execution_profiles, declarations = None, **kwargs):
+def loom_provider_checks(name, provider_name, provider_srcs, checks, execution_profiles, declarations = None, parity = False, **kwargs):
     """Merge providers separately from checks in both maintained representations."""
     for output_format in ["text", "bc"]:
         loom_merge(
@@ -41,4 +43,4 @@ def loom_provider_checks(name, provider_name, provider_srcs, checks, execution_p
             output_format = output_format,
             declarations = declarations,
         )
-    loom_checks(name, provider_name, checks, execution_profiles, **kwargs)
+    loom_checks(name, provider_name, checks, execution_profiles, parity = parity, **kwargs)

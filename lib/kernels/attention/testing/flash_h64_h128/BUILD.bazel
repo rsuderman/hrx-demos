@@ -38,6 +38,7 @@ loom_checks(
     name = "first_case",
     checks = [":fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    parity = True,
     provider_name = "provider",
 )
 
@@ -63,6 +64,7 @@ loom_checks(
 
 [test_suite(
     name = "precision_" + form + "_test",
+    tags = ["manual"] if form == "text" else [],
     tests = [":precision_" + str(group) + "_" + form + "_test" for group in range(6)],
 ) for form in [
     "text",

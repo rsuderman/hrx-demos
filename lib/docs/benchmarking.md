@@ -184,24 +184,24 @@ and [compile reports](https://rocm.github.io/hrx-system/loom/workflows/compile-r
 ## Matrix integration coverage
 
 Use `//lib/programs/projection/testing/matrix:integration_iq_full` for the broad
-IQ matrix correctness batch. It selects SOURCE and bytecode checks for
+IQ matrix correctness batch. It selects bytecode checks for
 `iq4_nl`, `iq3_s`, `q3k`, `canonical`, `shared_preparation` and `policy_qkv`.
 The first three full fixtures contain their respective tiny cases, so do not
-also select those six tiny modules in this full batch. All tiny-only developer
+also select those three tiny test targets in this batch. All tiny-only developer
 targets remain available; `classic_tiny` has a distinct direct-kernel provider
 and is not covered by this omission rule.
 
 `//lib/programs/projection/testing/matrix:integration_iq_full_modules` builds
-the corresponding twelve modules; it is not an execution inventory. Before
-hardware execution, expand the test suite with the same source and configured
-Bazel wrapper outside the device lease:
+the corresponding twelve SOURCE and bytecode modules. The SOURCE checks are
+available by explicit label. Before hardware execution, expand the test suite
+with the same source and configured Bazel wrapper outside the device lease:
 
 ```bash
 bazel query 'tests(//lib/programs/projection/testing/matrix:integration_iq_full)'
 ```
 
-Require exact equality with the reviewed twelve concrete
-`<family>_<text|bc>_test_execute_amd_gpu_hardware_test` labels, and verify their
+Require exact equality with the six concrete
+`<family>_bc_test_execute_amd_gpu_hardware_test` labels, and verify their
 hardware resource metadata. Stop on missing, extra or nonhardware members;
 never silently filter future suite members. Build the selected products before
 taking the shared GPU lease and preserve all scenario, trial and expectation

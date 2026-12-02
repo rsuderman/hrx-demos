@@ -34,7 +34,7 @@ build:opt --host_cxxopt=-O3
 
 test --test_output=errors
 
-# All non-manual local Loomify tests, including SOURCE/BC hardware tests.
+# All non-manual local Loomify tests, including hardware parity witnesses.
 test:loomify --target_pattern_file=build_tools/loomify-tests.txt
 test:loomify --build_tests_only
 test:loomify --keep_going

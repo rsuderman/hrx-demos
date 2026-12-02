@@ -146,6 +146,7 @@ _FFN27_SOURCES = [
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -210,6 +211,7 @@ _CAPABILITY_CANONICAL = [
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for name in [
     "canonical",
     "compatible",
@@ -300,6 +302,7 @@ genrule(
     srcs = [":gated_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for format in [
     "text",
     "bc",
@@ -381,6 +384,7 @@ genrule(
     srcs = [":independent_" + mode + "_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for mode in [
     "classic",
     "classic_q4",

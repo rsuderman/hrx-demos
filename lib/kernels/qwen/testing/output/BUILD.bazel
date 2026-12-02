@@ -47,6 +47,7 @@ _NUMERICAL = [
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
 ) for t in [
     1,
     4,

@@ -845,6 +845,7 @@ loom_checks(
     name = "small_grid",
     checks = [":small_grid_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    parity = True,
     provider_name = "provider",
 )
 
