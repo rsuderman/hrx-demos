@@ -1,3 +1,5 @@
+#include "lib/loomify/platforms.h"
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/rotary_frequencies.h"
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
@@ -42,6 +44,25 @@ Scalars(const std::string &text) {
                             std::make_pair((*it)[2].str(), (*it)[3].str()))
                     .second);
   return out;
+}
+TEST(ConfigurationFactsTest, PlatformProductsHaveOneOrderedOwner) {
+  const auto *p = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(p, nullptr);
+  const std::vector<const char *> expected = {
+      resources::kGfx11ScaledF16Projection,
+      resources::kGfx11AttentionH256Schedule,
+      resources::kGfx11AttentionH512Schedule,
+      resources::kGfx11AttentionH128Gqa2};
+  ASSERT_EQ(p->products.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i)
+    EXPECT_STREQ(p->products[i], expected[i]);
+  EXPECT_STREQ(p->targets, resources::kGfx11Targets);
+}
+TEST(PlatformMaterialization, llama_and_qwen35) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::LlamaModelFacts());
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::QwenModelFacts());
 }
 TEST(RotaryFrequencyTable, EmitsStaticDataAndKeepsUnsupportedInputsUnchanged) {
   std::vector<uint32_t> bits;
@@ -601,69 +622,31 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
     const char *family;
     const char *root;
     uint64_t limit;
-    std::vector<RequiredOperation> required_operations;
     const char *implementation, *preparation, *execution;
     PublicationLayout publication_layout;
   };
-  for (const auto &expected :
-       std::vector<Expected>{{"llama",
-                              "generated.llama_epoch",
-                              131072,
-                              {RequiredOperation::kScaledF16ProjectionV1},
-                              resources::kLlamaImplementation,
-                              resources::kLlamaPreparation,
-                              resources::kLlamaExecution,
-                              PublicationLayout::kThreeStops},
-                             {"gemma3",
-                              "generated.gemma3_epoch",
-                              262144,
-                              {},
-                              resources::kGemmaImplementation,
-                              resources::kGemmaPreparation,
-                              resources::kGemmaExecution,
-                              PublicationLayout::kEosAndTurn},
-                             {"qwen2",
-                              "generated.qwen2_epoch",
-                              262144,
-                              {RequiredOperation::kScaledF16ProjectionV1},
-                              resources::kQwen2Implementation,
-                              resources::kQwen2Preparation,
-                              resources::kQwen2Execution,
-                              PublicationLayout::kTextAndTurn},
-                             {"qwen3",
-                              "generated.qwen3_epoch",
-                              262144,
-                              {RequiredOperation::kScaledF16ProjectionV1,
-                               RequiredOperation::kAttentionH128Gqa2V1},
-                              resources::kQwen3Implementation,
-                              resources::kQwen3Preparation,
-                              resources::kQwen3Execution,
-                              PublicationLayout::kTextAndTurn},
-                             {"qwen2vl",
-                              "generated.qwen2vl_epoch",
-                              262144,
-                              {RequiredOperation::kScaledF16ProjectionV1},
-                              resources::kQwen2VlImplementation,
-                              resources::kQwen2VlPreparation,
-                              resources::kQwen2VlExecution,
-                              PublicationLayout::kTextAndTurn},
-                             {"qwen3vl",
-                              "generated.qwen3vl_epoch",
-                              262144,
-                              {RequiredOperation::kScaledF16ProjectionV1},
-                              resources::kQwen3VlImplementation,
-                              resources::kQwen3VlPreparation,
-                              resources::kQwen3VlExecution,
-                              PublicationLayout::kTextAndTurn},
-                             {"qwen35",
-                              "generated.qwen_epoch",
-                              262144,
-                              {RequiredOperation::kAttentionPrefillH256V1,
-                               RequiredOperation::kScaledF16ProjectionV1},
-                              resources::kQwenImplementation,
-                              resources::kQwenPreparation,
-                              resources::kQwenExecution,
-                              PublicationLayout::kHostManaged}}) {
+  for (const auto &expected : std::vector<Expected>{
+           {"llama", "generated.llama_epoch", 131072,
+            resources::kLlamaImplementation, resources::kLlamaPreparation,
+            resources::kLlamaExecution, PublicationLayout::kThreeStops},
+           {"gemma3", "generated.gemma3_epoch", 262144,
+            resources::kGemmaImplementation, resources::kGemmaPreparation,
+            resources::kGemmaExecution, PublicationLayout::kEosAndTurn},
+           {"qwen2", "generated.qwen2_epoch", 262144,
+            resources::kQwen2Implementation, resources::kQwen2Preparation,
+            resources::kQwen2Execution, PublicationLayout::kTextAndTurn},
+           {"qwen3", "generated.qwen3_epoch", 262144,
+            resources::kQwen3Implementation, resources::kQwen3Preparation,
+            resources::kQwen3Execution, PublicationLayout::kTextAndTurn},
+           {"qwen2vl", "generated.qwen2vl_epoch", 262144,
+            resources::kQwen2VlImplementation, resources::kQwen2VlPreparation,
+            resources::kQwen2VlExecution, PublicationLayout::kTextAndTurn},
+           {"qwen3vl", "generated.qwen3vl_epoch", 262144,
+            resources::kQwen3VlImplementation, resources::kQwen3VlPreparation,
+            resources::kQwen3VlExecution, PublicationLayout::kTextAndTurn},
+           {"qwen35", "generated.qwen_epoch", 262144,
+            resources::kQwenImplementation, resources::kQwenPreparation,
+            resources::kQwenExecution, PublicationLayout::kHostManaged}}) {
     const auto *selected = SelectArchitecture(expected.family);
     ASSERT_NE(selected, nullptr);
     EXPECT_EQ(selected, SelectArchitecture(expected.family));
@@ -681,7 +664,6 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
         const auto root = "generated.qwen3_t" + std::to_string(rows) + "_epoch";
         EXPECT_STREQ(selected->roots[i], root.c_str());
       }
-    EXPECT_EQ(selected->required_operations, expected.required_operations);
     EXPECT_EQ(selected->context_capacity_limit, expected.limit);
     EXPECT_NE(selected->emit_configuration, nullptr);
     EXPECT_EQ(selected->publication_layout, expected.publication_layout);

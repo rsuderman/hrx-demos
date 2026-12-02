@@ -74,6 +74,9 @@ int main(int argc, char **argv) {
           context, workspace, config.source,
           {product,
            (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
+               .string(),
+           (std::filesystem::path(argv[1]) /
             "lib/platforms/amdgpu/gfx11/targets.loombc")
                .string(),
            (std::filesystem::path(argv[1]) /

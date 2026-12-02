@@ -27,30 +27,23 @@ and the existing-tool qualification path for another physical device.
 The maintained generation recipe is `amdgpu:gfx11-generic`. Its concrete target
 requirements live in `lib/platforms/amdgpu/gfx11/targets.loom`; shared kernels
 reference abstract schedule targets and need the selected provider when linked.
-The Qwen H256/F16 wave64 implementation lives in that platform's
-`attention_h256_schedule.loom`, built as the separate
-`attention_h256_implementation` product. Qwen35 declares an H256 schedule
-requirement; the existing platform mapping loads its concrete body alongside
-the shared numerical product. Its family adapter still supplies model
-configuration. Llama, Gemma and Qwen3 do not load this schedule.
+`lib/loomify/platforms.cc` owns the ordered, unconditional provider list: scaled-F16
+projection, H256 attention, H512 attention, and H128 GQA2 attention. Every family
+loads the same list after its numerical implementation and the targets product.
+Adding a supported provider requires platform resource registration and a list
+entry; architecture declarations have no operation allowlists. Native selection
+preserves provider predicates and priorities, then materialization removes unused
+providers. Standalone component fixtures explicitly supply their provider closure.
 
-Qwen3's scaled-F16 projection implementation is a separate selected native
-product under `lib/platforms/amdgpu/gfx11/projection`: Q4_K store, Q6_K store
-and fused Q4_K gate/up/SwiGLU. It owns the base64 matrix tiles, wave32 fragment
-layout and launch geometry. Shared projection operations own dimensions,
-preparation and encoding admission. The finite architecture requirement and
-platform mapping load this product through the same numerical composition
-helper used by the public builder; it is loaded for every Qwen3 capacity and
-unused operations are removed by native materialization. Shared architecture
-products declare platform-owned operations and leave their concrete bodies in
-the selected product: compatible concrete definitions can follow native
-precedence, so this is not an override or arbitrary-provider conflict verifier.
-Qwen35 uses this same selection path for its H256 schedule; explicit raw-source
-component fixtures include that schedule separately. Its shared production
-numerical product retains the declaration and wrapper, with the implementation
-provided only by the selected platform product.
+The scaled-F16 projection product under
+`lib/platforms/amdgpu/gfx11/projection` owns Q4_K store, Q6_K store, fused Q4_K
+gate/up/SwiGLU, base64 matrix tiles, wave32 fragment layout and launch geometry.
+Shared projection operations own dimensions, preparation and encoding admission.
+The platform H128 product alone owns production split-context definitions;
+Qwen2 retains its family-owned priority-30 attention adapter. Visibility alone
+does not qualify every geometry or guarantee an identical numerical method.
 
-Qwen3 also requires the separate gfx11 `attention_h128_implementation` product.
+The gfx11 `attention_h128_implementation` product is visible to every family.
 Its operation-owned adapter selects the baseline H128/global/ungated GQA2 schedule for
 exactly two query heads per KV head, with one wave per head and two heads per
 64-thread workgroup. Multirow commands use a fixed two-query register tile per

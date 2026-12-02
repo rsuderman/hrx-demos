@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "tools/model/model_descriptor.h"
 #include "gtest/gtest.h"
@@ -64,6 +65,9 @@ model::GgufCatalog MiniCpm3Catalog() {
     tensor(p + "ffn_down.weight", i % 2 ? 12 : 14, 6400, 2560);
   }
   return c;
+}
+TEST(PlatformMaterialization, minicpm3) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(MiniCpm3Catalog());
 }
 TEST(MiniCpm3, OriginalRanksAndDistinctLogicalPhysicalHeads) {
   const auto c = MiniCpm3Catalog();

@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/publication.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
@@ -21,6 +22,10 @@ model::ModelDescriptor Descriptor(uint32_t layers = 36) {
                                   &error))
     ADD_FAILURE() << error;
   return m;
+}
+TEST(PlatformMaterialization, smollm3) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      model::testing::SmolLm3Catalog());
 }
 TEST(SmolLm3Configuration, AdoptsExistingFormatsAndPhysicalAliases) {
   const auto m = Descriptor();

@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/testing/qwen2_fixture.h"
@@ -65,6 +66,10 @@ model::ModelDescriptor HeadFacts(const HeadCase &head) {
 }
 
 #ifndef LOOMIFY_QWEN2_REAL_ASSETS
+TEST(PlatformMaterialization, qwen2) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::qwen2::ModelFacts());
+}
 TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
   auto ok = [](loomc_status_t status) {
     const bool success = loomc_status_is_ok(status);
@@ -128,6 +133,9 @@ TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
         ASSERT_TRUE(LinkConfiguredProducts(
             context.get(), workspace.get(), configuration,
             {product.string(),
+             (root /
+              "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
+                 .string(),
              (root / "lib/platforms/amdgpu/gfx11/targets.loom").string(),
              (root /
               "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")

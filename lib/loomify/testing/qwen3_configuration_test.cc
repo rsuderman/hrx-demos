@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
@@ -20,6 +21,10 @@
 #endif
 namespace hrx::loomify_gguf {
 namespace {
+TEST(PlatformMaterialization, qwen3) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::Qwen3ModelFacts());
+}
 TEST(Qwen3Configuration, ConsumesResolvedYarnAndExplicitPlainSelection) {
   for (const auto &kind : {"none", "linear", "yarn"}) {
     auto m = testing::Qwen3ModelFacts(2560, 1);

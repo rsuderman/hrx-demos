@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/qwen2_fixture.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
@@ -65,6 +66,10 @@ model::GgufCatalog Catalog(bool third) {
   return c;
 }
 #ifndef LOOMIFY_QWENVL_REAL_ASSETS
+TEST(PlatformMaterialization, qwenvl) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog(false));
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog(true));
+}
 TEST(QwenVlConfiguration, KeepsSourceFamilyAndUsesExistingBackbone) {
   for (bool third : {false, true}) {
     auto c = Catalog(third);

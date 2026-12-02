@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/gguf_model_builder.h"
@@ -147,6 +148,18 @@ void CheckDense(const model::ModelDescriptor &m, bool large) {
     for (const auto &p : f.parameters)
       EXPECT_EQ(p.tensor.name.find("exps"), std::string::npos);
   }
+}
+TEST(PlatformMaterialization, gemma4) {
+  const auto c = testing::Gemma4Catalog();
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  auto file = FrequencyFile(m);
+  ASSERT_TRUE(file);
+  ASSERT_TRUE(SelectArchitecture("gemma4")->source_facts_reader(
+      file.get(), c.file_size, &m, &error))
+      << error;
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(m);
 }
 TEST(Gemma4Facts, PlainDenseProfilesAndStorage) {
   for (bool large : {false, true})

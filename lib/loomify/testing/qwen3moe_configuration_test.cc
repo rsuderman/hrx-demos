@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/qwen3moe_fixture.h"
 #include "tools/model/gguf_catalog.h"
@@ -63,6 +64,10 @@ void ExpectConfiguration(const model::ModelDescriptor &m,
   EXPECT_EQ(m.routed_experts->feed_forward_width, 768u);
 }
 #ifndef LOOMIFY_QWEN3MOE_REAL_ASSETS
+TEST(PlatformMaterialization, qwen3moe) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::qwen3moe::Catalog());
+}
 TEST(Qwen3MoeReader, PreservesOrdinaryAttentionAndTrueExpertRanks) {
   for (bool q8 : {false, true}) {
     auto catalog = testing::qwen3moe::Catalog(48, q8);

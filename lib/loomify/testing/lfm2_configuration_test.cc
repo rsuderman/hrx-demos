@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/lfm2_fixture.h"
 #include "tools/model/tensor_names.h"
@@ -77,6 +78,10 @@ void CheckDirectory(const model::ModelDescriptor &m) {
   EXPECT_EQ(a, 6u);
   EXPECT_EQ(c, 10u);
   EXPECT_EQ(tensors, 148u);
+}
+TEST(PlatformMaterialization, lfm2) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::Lfm2Catalog());
 }
 TEST(Lfm2Descriptor, ActualGeometryRolesAndCompactOrdinals) {
   auto catalog = testing::Lfm2Catalog();

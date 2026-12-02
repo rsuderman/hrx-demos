@@ -14,7 +14,6 @@ ASSEMBLIES = [
         specialized_decode = True,
         publication = "eos",
         context_limit = 4096,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Inkling supports one ordinary greedy text span; no media, checkpoints or speculative stages",
         architecture_srcs = ["//lib/architectures/inkling2_loop:model.loom"],
         implementation_srcs = ["//lib/programs/inkling2:implementation_sources"],
@@ -27,7 +26,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitSmolLm3",
         publication = "eos",
         context_limit = 131072,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "SmolLM3 requires ordinary greedy stages and matching generated capacities",
         architecture_srcs = [
             "//lib/architectures/smollm3:model.loom",
@@ -54,7 +52,6 @@ ASSEMBLIES = [
         source_facts_symbol = "ReadGemma4SourceFacts",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1", "kAttentionPrefillH512V1"],
         unsupported = "Gemma4 requires a checked dense or routed profile and actual frequency source facts",
         architecture_srcs = [
             "//lib/architectures/gemma4:model.loom",
@@ -75,7 +72,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitGptOss",
         publication = "three_stops",
         context_limit = 131072,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "GPT-OSS requires ordinary greedy stages and the supported biased MXFP4 expert profile",
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",
@@ -110,7 +106,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitMiniCpm3",
         publication = "eos",
         context_limit = 32768,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "MiniCpm3 requires ordinary greedy stages and the supported low-rank profile",
         architecture_srcs = [
             "//lib/architectures/minicpm3:model.loom",
@@ -134,7 +129,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen2Vl",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Qwen2Vl supports ordinary text only; no media, coordinate or feature inputs",
         execution_backbone = "qwen2",
     ),
@@ -146,7 +140,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen3Vl",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Qwen3Vl supports ordinary text only; no media, coordinate or feature inputs",
         execution_backbone = "qwen3",
     ),
@@ -159,7 +152,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitMuseGlimmer",
         publication = "text_and_turn",
         context_limit = 131072,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "MuseGlimmer requires ordinary greedy stages and the supported dense profile",
         architecture_srcs = [
             "//lib/architectures/muse-glimmer:model.loom",
@@ -183,7 +175,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitFlint",
         publication = "eos",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Flint requires ordinary greedy stages and sink-aware routed layers",
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",
@@ -220,7 +211,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitMellum",
         publication = "text_and_turn",
         context_limit = 131072,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Mellum requires ordinary greedy stages and the supported expert profile",
         architecture_srcs = [
             "//lib/architectures/mellum:model.loom",
@@ -244,7 +234,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitLaguna",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Laguna requires ordinary greedy stages and the supported expert profile",
         architecture_srcs = [
             "//lib/architectures/laguna:model.loom",
@@ -268,7 +257,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitPhi3",
         publication = "text_and_turn",
         context_limit = 131072,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Phi3 requires fixed-factor LongRoPE ordinary greedy stages",
         architecture_srcs = [
             "//lib/architectures/phi3:model.loom",
@@ -288,7 +276,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitLfm2",
         publication = "text_and_turn",
         context_limit = 128000,
-        required_operations = [],
         unsupported = "LFM2 requires ordinary greedy stages",
         architecture_srcs = [
             "//lib/architectures/lfm2:model.loom",
@@ -309,7 +296,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitLfm2Moe",
         publication = "text_and_turn",
         context_limit = 131072,
-        required_operations = [],
         unsupported = "LFM2MoE requires ordinary stages and the finite top4 expert profile",
         architecture_srcs = [
             "//lib/architectures/lfm2:model.loom",
@@ -332,7 +318,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitSpark25",
         publication = "eos",
         context_limit = 262144,
-        required_operations = [],
         unsupported = "Spark2.5 requires ordinary greedy stages",
         architecture_srcs = [
             "//lib/architectures/spark2_5:model.loom",
@@ -352,7 +337,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitLfm3",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = [],
         unsupported = "LFM3 requires ordinary greedy stages",
         architecture_srcs = [
             "//lib/architectures/lfm3:model.loom",
@@ -372,11 +356,9 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen2",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Qwen2 requires ordinary greedy stages and matching generated capacities",
         backbone_excluded_srcs = [
             "//lib/programs/decoder:attention_split.loom",
-            "//lib/kernels/attention:split_context_h128.loom",
         ],
         architecture_srcs = [
             "//lib/architectures/qwen2:model.loom",
@@ -385,7 +367,6 @@ ASSEMBLIES = [
         ],
         implementation_srcs = [
             "//lib/kernels/decoder:implementation_sources",
-            "//lib/kernels/attention:split_context_h128.loom",
             "//lib/programs/projection:packed_sources",
             "//lib/programs/projection:prepared_rows_sources",
             "//lib/programs/projection:matrix_sources",
@@ -404,7 +385,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitMistral3",
         publication = "eos",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Ministral3 requires ordinary greedy stages and matching generated capacities",
         architecture_srcs = [
             "//lib/architectures/mistral3:model.loom",
@@ -431,7 +411,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen3",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1", "kAttentionH128Gqa2V1"],
         unsupported = "Qwen3 requires ordinary greedy stages and matching generated capacities",
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",
@@ -458,7 +437,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen3Moe",
         publication = "text_and_turn",
         context_limit = 262144,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Qwen3MoE requires ordinary greedy stages and the supported expert profile",
         architecture_srcs = [
             "//lib/architectures/qwen3:model.loom",
@@ -484,7 +462,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitLlama",
         publication = "three_stops",
         context_limit = 131072,
-        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Llama 3B requires target-only greedy stages, empty model options and valid bounded capacities",
         publisher_symbol = "llama32_publish_epoch_id",
         architecture_srcs = [
@@ -508,7 +485,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitGemma",
         publication = "eos_and_turn",
         context_limit = 262144,
-        required_operations = [],
         unsupported = "Gemma3 requires ordinary greedy stages and matching generated capacities",
         architecture_srcs = [
             "//lib/architectures/gemma3:model.loom",
@@ -526,7 +502,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen",
         publication = "host_managed",
         context_limit = 262144,
-        required_operations = ["kAttentionPrefillH256V1", "kScaledF16ProjectionV1"],
         roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"],
         decode_root = "generated.qwen_decode_epoch",
         products = [
@@ -543,7 +518,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitQwen35Moe",
         publication = "host_managed",
         context_limit = 262144,
-        required_operations = ["kAttentionPrefillH256V1"],
         roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"],
         decode_root = "generated.qwen_decode_epoch",
         products = [
@@ -559,7 +533,6 @@ ASSEMBLIES = [
         emitter_symbol = "EmitD1",
         publication = "host_managed",
         context_limit = 512,
-        required_operations = [],
         roots = ["generated.d1_decide"],
         products = [
             "//lib/architectures/d1:implementation",

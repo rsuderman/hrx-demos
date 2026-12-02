@@ -10,3 +10,6 @@ remain separate from routine affected-region checks.
 one frozen Loom-fun reference. Use the pinned HRX tools and existing workflow in
 [lib/docs/benchmarking.md](../lib/docs/benchmarking.md). Keep generated fixtures,
 weights, native reports and private build state outside the source checkout.
+
+[Attention](attention/README.md) reuses the maintained H128 GQA2 complete-operation
+subjects and independent oracle for newly visible provider routes.

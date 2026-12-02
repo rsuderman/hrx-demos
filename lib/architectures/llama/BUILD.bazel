@@ -56,6 +56,7 @@ cc_binary(
     cxxopts = ["-std=c++17"],
     data = [
         ":layer_fixture",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
@@ -112,6 +113,7 @@ cc_test(
         "//lib/architectures/llama:architecture_sources",
         "//lib/architectures/llama:implementation",
         "//lib/architectures/llama:implementation_text",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],

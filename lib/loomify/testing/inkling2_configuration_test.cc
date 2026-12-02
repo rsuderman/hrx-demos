@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/architectures/inkling2_loop.h"
 #include "tools/model/testing/inkling2_fixture.h"
 #include "gtest/gtest.h"
@@ -11,7 +12,12 @@
 
 namespace hrx::loomify_gguf::internal {
 namespace {
+TEST(PlatformMaterialization, inkling2) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      model::testing::Inkling2Catalog());
+}
 #ifdef LOOMIFY_INKLING2_REAL_ASSETS
+
 TEST(Inkling2Configuration, ActualHeaderAndAllBindings) {
   const char *path = std::getenv("LOOMIFY_TEST_INKLING2_GGUF");
   ASSERT_NE(path, nullptr);

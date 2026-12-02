@@ -1,0 +1,23 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+# Reuse the maintained independent oracle and actual production provider closure.
+[alias(
+    name = "h128_gqa2_complete_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:h128_wave32_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+test_suite(
+    name = "regression",
+    tests = [
+        "//lib/kernels/decoder/testing:h128_wave32_text_test",
+        "//lib/kernels/decoder/testing:h128_wave32_bc_test",
+        "//lib/kernels/attention/testing/split_context:context_text_test",
+        "//lib/kernels/attention/testing/split_context:context_bc_test",
+    ],
+)

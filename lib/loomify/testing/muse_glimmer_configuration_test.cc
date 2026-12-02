@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "gtest/gtest.h"
 #include <algorithm>
@@ -132,6 +133,9 @@ void Preserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
   }
 }
 #ifndef LOOMIFY_MUSE_REAL_ASSETS
+TEST(PlatformMaterialization, muse_glimmer) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog(false));
+}
 TEST(MuseGlimmerConfiguration, BothCompleteProfilesAndEquivalentSchedules) {
   for (bool q8 : {false, true}) {
     auto c = Catalog(q8);

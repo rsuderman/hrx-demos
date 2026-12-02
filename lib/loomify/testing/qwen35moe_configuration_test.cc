@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
@@ -140,6 +141,9 @@ void Relayout(model::GgufCatalog &c) {
   c.file_size = next;
 }
 
+TEST(PlatformMaterialization, qwen35moe) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog());
+}
 TEST(Qwen35Moe, WiderRoutedGeometryUsesExistingConfigurationFacts) {
   auto c = Catalog(3072);
   model::ModelDescriptor m;

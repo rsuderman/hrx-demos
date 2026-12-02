@@ -64,23 +64,13 @@ bool LinkNumericalProducts(loomc_context_t *context,
   };
   append(architecture.implementation);
   append(platform.targets);
-  std::vector<RequiredOperation> visited;
-  for (const auto required : architecture.required_operations) {
-    if (std::find(visited.begin(), visited.end(), required) != visited.end())
-      return fail("duplicate required operation");
-    visited.push_back(required);
-    const char *product = nullptr;
-    for (const auto &implementation : platform.implementations) {
-      if (implementation.operation != required)
-        continue;
-      if (product)
-        return fail("duplicate platform operation implementation");
-      if (!implementation.product || !*implementation.product)
-        return fail("empty platform operation product");
-      product = implementation.product;
-    }
-    if (!product)
-      return fail("missing platform operation implementation");
+  std::vector<std::string_view> visited;
+  for (const auto *product : platform.products) {
+    if (!product || !*product)
+      return fail("empty platform product");
+    if (std::find(visited.begin(), visited.end(), product) != visited.end())
+      return fail("duplicate platform product");
+    visited.push_back(product);
     append(product);
   }
   // Native LINK owns actual symbols/types/predicates. Selection metadata is not

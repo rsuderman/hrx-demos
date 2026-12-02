@@ -527,7 +527,8 @@ protected:
     ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
     loomc_result_release(result);
-    // Match the production assembly's scaled-F16 operation requirement.
+    // This standalone native-link fixture supplies its platform providers
+    // explicitly, including the sole owner of split-context definitions.
     loomc_module_t *raw_projection = nullptr;
     result = nullptr;
     const auto projection_path =
@@ -536,6 +537,18 @@ protected:
         context, workspace, loomc_make_cstring_view(projection_path.c_str()),
         nullptr, loomc_allocator_system(), &raw_projection, &result)));
     Module projection(raw_projection, loomc_module_release);
+    ASSERT_TRUE(result && loomc_result_succeeded(result))
+        << Diagnostics(result);
+    loomc_result_release(result);
+    loomc_module_t *raw_attention = nullptr;
+    result = nullptr;
+    const auto attention_path =
+        root +
+        "/lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc";
+    ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(
+        context, workspace, loomc_make_cstring_view(attention_path.c_str()),
+        nullptr, loomc_allocator_system(), &raw_attention, &result)));
+    Module attention(raw_attention, loomc_module_release);
     ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
     loomc_result_release(result);
@@ -552,6 +565,8 @@ protected:
         {targets.get(), loomc_make_cstring_view("platform"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT},
         {projection.get(), loomc_make_cstring_view("scaled-F16 projection"),
+         LOOMC_LINK_PROVIDER_ROLE_INPUT},
+        {attention.get(), loomc_make_cstring_view("H128 attention"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT}};
     const loomc_string_view_t roots[] = {loomc_make_cstring_view(entry_symbol)};
     loomc_link_options_t options{};
@@ -559,7 +574,7 @@ protected:
     options.structure_size = sizeof(options);
     options.mode = LOOMC_LINK_MODE_LINK;
     options.module_providers = providers;
-    options.module_provider_count = 4;
+    options.module_provider_count = 5;
     options.root_symbols = roots;
     options.root_symbol_count = 1;
     options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
@@ -1073,6 +1088,8 @@ TEST_F(ConfiguredLlamaModelTest, ServingPoolRemainsLateThroughMaterialization) {
         context, workspace, config,
         {root + "/lib/architectures/llama/" + product,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+         root +
+             "/lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc",
          root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.llama_epoch"}, true, &raw, &error, nullptr, nullptr,
         {{"llama.attention.pool_capacity", "4096"}}))

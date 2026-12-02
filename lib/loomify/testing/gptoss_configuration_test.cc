@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/publication.h"
 #include "tools/model/text_metadata.h"
@@ -38,6 +39,10 @@ void Preserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
   }
 }
 #ifndef LOOMIFY_GPTOSS_REAL_ASSETS
+TEST(PlatformMaterialization, gptoss) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::gptoss::Catalog());
+}
 TEST(GptOssConfiguration, CompleteLayerRolesAndDerivedFacts) {
   auto c = testing::gptoss::Catalog(24, 201088);
   model::ModelDescriptor m;

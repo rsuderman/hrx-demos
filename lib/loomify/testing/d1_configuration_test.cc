@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/gguf_model_builder.h"
 #include "tools/model/testing/d1_fixture.h"
@@ -26,6 +27,9 @@ model::TensorRecord &Tensor(model::ModelDescriptor &m, const char *role,
   if (it == bindings.end())
     std::abort();
   return it->tensor;
+}
+TEST(PlatformMaterialization, d1) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(D1());
 }
 TEST(D1Configuration, EmitsActualRolesTagsAndOnlyFiniteTaskState) {
   auto m = D1();

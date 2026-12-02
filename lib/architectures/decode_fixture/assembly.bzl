@@ -14,7 +14,6 @@ DECODE_ENTRY = ordinary_assembly(
     implementation_srcs = [],
     publication = "eos",
     context_limit = 4096,
-    required_operations = [],
     unsupported = "test only",
     specialized_decode = True,
 )
@@ -28,7 +27,6 @@ DEFAULT_ENTRY = ordinary_assembly(
     implementation_srcs = [],
     publication = "eos",
     context_limit = 4096,
-    required_operations = [],
     unsupported = "test only",
     specialized_decode = False,
 )

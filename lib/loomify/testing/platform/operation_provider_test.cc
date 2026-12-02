@@ -63,14 +63,7 @@ protected:
     return std::string(member) + (GetParam() ? "_bc.loombc" : "_text.loom");
   }
   ArchitectureFiles Architecture() {
-    return {"probe",
-            nullptr,
-            "",
-            "",
-            "",
-            "",
-            {"selected_probe"},
-            {RequiredOperation::kScaledF16ProjectionV1}};
+    return {"probe", nullptr, "", "", "", "", {"selected_probe"}};
   }
   PlatformFiles Platform() { return {"test-only", "amdgpu", nullptr, {}}; }
 };
@@ -83,8 +76,7 @@ TEST_P(OperationProviderTest,
     architecture.implementation = root.c_str();
     auto platform = Platform();
     platform.targets = targets.c_str();
-    platform.implementations = {
-        {RequiredOperation::kScaledF16ProjectionV1, body.c_str()}};
+    platform.products = {body.c_str()};
     loomc_module_t *raw = nullptr;
     std::string error;
     ASSERT_TRUE(LinkNumericalProducts(context.get(), workspace.get(), Root(),
@@ -105,6 +97,8 @@ TEST_P(OperationProviderTest,
         auto bytes = loomc_source_contents(source);
         const std::string text(reinterpret_cast<const char *>(bytes.data),
                                bytes.data_length);
+        EXPECT_EQ(text.find("@unreachable_platform_operation"),
+                  std::string::npos);
         EXPECT_NE(text.find(std::string("scalar.constant ") +
                             (std::string(name) == "a" ? "17" : "29") +
                             " : i32"),
@@ -155,19 +149,28 @@ TEST_P(OperationProviderTest,
   EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(), Root(), "",
                                      architecture, platform, &raw, &error));
   EXPECT_EQ(raw, nullptr);
-  EXPECT_NE(error.find("missing platform operation"), std::string::npos);
-  platform.implementations = {
-      {RequiredOperation::kScaledF16ProjectionV1, body.c_str()},
-      {RequiredOperation::kScaledF16ProjectionV1, body.c_str()}};
+  EXPECT_NE(error.find("no accessible matching definition"), std::string::npos);
+  platform.products = {body.c_str(), body.c_str()};
   EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(), Root(), "",
                                      architecture, platform, &raw, &error));
   EXPECT_EQ(raw, nullptr);
-  EXPECT_NE(error.find("duplicate platform operation"), std::string::npos);
-  platform.implementations = {{RequiredOperation::kScaledF16ProjectionV1,
-                               "missing_selected_operation.loombc"}};
+  EXPECT_NE(error.find("duplicate platform product"), std::string::npos);
+  for (const char *empty : {static_cast<const char *>(nullptr), ""}) {
+    platform.products = {empty};
+    EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(), Root(),
+                                       "", architecture, platform, &raw,
+                                       &error));
+    EXPECT_EQ(raw, nullptr);
+    EXPECT_NE(error.find("empty platform product"), std::string::npos);
+  }
+  platform.products = {"missing_selected_operation.loombc"};
+  bool unavailable = false, internal = false;
   EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(), Root(), "",
-                                     architecture, platform, &raw, &error));
+                                     architecture, platform, &raw, &error,
+                                     false, &unavailable, &internal));
   EXPECT_EQ(raw, nullptr);
+  EXPECT_TRUE(unavailable);
+  EXPECT_FALSE(internal);
   EXPECT_NE(error.find("missing_selected_operation"), std::string::npos);
 }
 // Malformed-provider fixtures characterize native boundaries. Production uses
@@ -179,8 +182,7 @@ TEST_P(OperationProviderTest, NativeRejectsWrongWorkloadAbi) {
   architecture.implementation = root.c_str();
   auto platform = Platform();
   platform.targets = targets.c_str();
-  platform.implementations = {
-      {RequiredOperation::kScaledF16ProjectionV1, body.c_str()}};
+  platform.products = {body.c_str()};
   loomc_module_t *raw = nullptr;
   std::string error;
   EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(), Root(), "",
@@ -198,8 +200,7 @@ TEST_P(OperationProviderTest,
   architecture.implementation = root.c_str();
   auto platform = Platform();
   platform.targets = targets.c_str();
-  platform.implementations = {
-      {RequiredOperation::kScaledF16ProjectionV1, body.c_str()}};
+  platform.products = {body.c_str()};
   loomc_module_t *raw = nullptr;
   std::string error;
   // Native LINK accepts compatible concrete definitions across providers and
@@ -234,8 +235,7 @@ TEST_P(OperationProviderTest,
   architecture.implementation = root.c_str();
   auto platform = Platform();
   platform.targets = targets.c_str();
-  platform.implementations = {
-      {RequiredOperation::kScaledF16ProjectionV1, body.c_str()}};
+  platform.products = {body.c_str()};
   loomc_module_t *raw = nullptr;
   std::string error;
   EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(), Root(), "",

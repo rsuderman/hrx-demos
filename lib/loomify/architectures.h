@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 #ifndef HRX_SOLUTIONS_LIB_LOOMIFY_ARCHITECTURES_H_
 #define HRX_SOLUTIONS_LIB_LOOMIFY_ARCHITECTURES_H_
-#include "lib/loomify/platforms.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/publication.h"
 #include <string_view>
@@ -26,7 +25,6 @@ struct ArchitectureFiles {
   const char *weights;
   const char *package_name;
   std::vector<const char *> roots;
-  std::vector<RequiredOperation> required_operations;
   ConfigurationEmitter emit_configuration = nullptr;
   PublicationLayout publication_layout = PublicationLayout::kUnspecified;
   uint64_t context_capacity_limit = 0;

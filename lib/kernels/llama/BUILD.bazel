@@ -87,7 +87,6 @@ loom_library(
 _CONFIGURED_PROVIDER_SOURCES = [
     "//lib/kernels/decoder:rows.loom",
     "//lib/kernels/elementwise:decoder_residual.loom",
-    "//lib/kernels/attention:split_context_h128.loom",
     "//lib/kernels/attention:normalization.loom",
     "//lib/kernels/attention:rotary.loom",
     "//lib/programs/projection:packed_sources",

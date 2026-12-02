@@ -45,7 +45,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, required_operations, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, specialized_shapes = False, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
+def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, specialized_shapes = False, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
@@ -60,7 +60,6 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publ
         backbone_excluded_srcs = backbone_excluded_srcs,
         publication = publication,
         context_limit = context_limit,
-        required_operations = required_operations,
         unsupported = unsupported,
         publisher_symbol = publisher_symbol or family + "_publish_epoch_id",
         source_facts_symbol = source_facts_symbol,
@@ -71,7 +70,7 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publ
         ordinary = True,
     )
 
-def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, required_operations, roots, products, runtime_pool_keys = [], decode_root = None):
+def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, roots, products, runtime_pool_keys = [], decode_root = None):
     """Register real custom products without generating their host/numerical ABI."""
     return struct(
         family = family,
@@ -81,7 +80,6 @@ def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, public
         resource_stem = resource_stem,
         publication = publication,
         context_limit = context_limit,
-        required_operations = required_operations,
         roots = roots,
         decode_root = decode_root,
         products = products,
@@ -120,7 +118,7 @@ def validate_assemblies(entries):
         for key in entry.runtime_pool_keys:
             for part in key.split("."):
                 _loom_identity(part)
-        for value in [entry.reader_symbol, entry.emitter_symbol, entry.resource_stem] + entry.required_operations:
+        for value in [entry.reader_symbol, entry.emitter_symbol, entry.resource_stem]:
             _identifier(value)
         if entry.family in families:
             fail("duplicate assembly family: " + entry.family)
@@ -214,7 +212,7 @@ def native_registry(name, entries):
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
         resources = ["resources::k" + e.resource_stem + suffix for suffix in ["Implementation", "Preparation", "Execution"]]
-        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "{" + ", ".join(["RequiredOperation::" + op for op in e.required_operations]) + "}", "internal::" + e.emitter_symbol, "PublicationLayout::" + _PUBLICATIONS[e.publication], str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}"]) + "},\n"
+        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "internal::" + e.emitter_symbol, "PublicationLayout::" + _PUBLICATIONS[e.publication], str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}"]) + "},\n"
     source += "  };\n  for (const auto &entry : entries)\n    if (family == entry.family) return &entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 

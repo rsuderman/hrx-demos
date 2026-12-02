@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/gemma3_fixture.h"
 #include "tools/model/gguf_catalog.h"
@@ -24,6 +25,10 @@ void SetInteger(model::GgufCatalog &c, const char *key, uint64_t value) {
       return;
     }
   Integer(c, key, value);
+}
+TEST(PlatformMaterialization, gemma3) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::gemma3::ModelFacts());
 }
 TEST(Gemma3Configuration,
      DerivesDistinctQueryWidthMixedFormatsAndTiedIdentity) {

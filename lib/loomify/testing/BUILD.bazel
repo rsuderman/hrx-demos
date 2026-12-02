@@ -503,6 +503,7 @@ cc_test(
     cxxopts = _CXXOPTS,
     linkstatic = True,
     deps = [
+        ":platform_fixture",
         ":lfm2moe_fixture",
         "//lib/loomify:configuration",
         "//tools/model:model_descriptor",
@@ -541,6 +542,7 @@ cc_test(
     copts = _CXXOPTS,
     linkstatic = True,
     deps = [
+        ":platform_fixture",
         "//lib/loomify:configuration",
         "//lib/loomify:gguf_numerical_builder",
         "//tools/model/testing:d1_fixture",
@@ -579,6 +581,7 @@ cc_test(
     cxxopts = _CXXOPTS,
     linkstatic = True,
     deps = [
+        ":platform_fixture",
         ":gemma4_fixture",
         "//lib/loomify:architecture_selection",
         "//lib/loomify:architecture_types",
@@ -638,3 +641,26 @@ cc_test(
 )
 
 exports_files(["rotary_frequency_fixtures.cc"])
+
+iree_cc_library(
+    name = "platform_fixture",
+    testonly = True,
+    srcs = ["platform_fixture.cc"],
+    hdrs = [
+        "platform_fixture.h",
+        "publication_fixture.h",
+    ],
+    cxxopts = _CXXOPTS,
+    data = ["//lib/serving:export_products"],
+    visibility = ["//lib/loomify:__pkg__"],
+    deps = [
+        "//lib/loomify:architecture_selection",
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//lib/loomify:gguf_numerical_builder",
+        "//tools/model:model_descriptor",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+        "@googletest//:gtest",
+    ],
+)

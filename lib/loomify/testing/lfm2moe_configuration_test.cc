@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/lfm2moe_fixture.h"
 #include <gtest/gtest.h>
@@ -72,6 +73,10 @@ void Check(const model::GgufCatalog &c) {
     EXPECT_NE(facts.source.find("@lfm2.shortconv.history_base"),
               std::string::npos);
   }
+}
+TEST(PlatformMaterialization, lfm2moe) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::Lfm2MoeCatalog());
 }
 TEST(Lfm2MoeFacts, CompleteLayerRoleAndFormatTable) {
   Check(testing::Lfm2MoeCatalog());

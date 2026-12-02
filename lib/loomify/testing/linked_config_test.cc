@@ -897,46 +897,28 @@ TEST_P(LinkedConfigTest, H128SelectedProductRequiresAdaptiveBodies) {
     Link(H128Root(1, 16, 8), products, false, symbol.c_str());
   }
 }
-TEST_P(LinkedConfigTest, H128ProductionRequirementRejectsMissingAndDuplicates) {
-  const auto *actual_arch = SelectArchitecture("qwen3");
+TEST_P(LinkedConfigTest, ProductionPlatformProductsRejectEmptyAndDuplicates) {
+  const auto *arch = SelectArchitecture("qwen3");
   const auto *actual_platform = SelectPlatform("amdgpu:gfx11-generic");
-  ASSERT_NE(actual_arch, nullptr);
+  ASSERT_NE(arch, nullptr);
   ASSERT_NE(actual_platform, nullptr);
-  const auto operation = RequiredOperation::kAttentionH128Gqa2V1;
-  ASSERT_EQ(std::count(actual_arch->required_operations.begin(),
-                       actual_arch->required_operations.end(), operation),
-            1);
-  auto expect_failure = [&](const ArchitectureFiles &arch,
-                            const PlatformFiles &platform,
+  ASSERT_EQ(actual_platform->products.size(), 4u);
+  auto expect_failure = [&](const PlatformFiles &platform,
                             const char *message) {
     loomc_module_t *out = nullptr;
     std::string error;
     EXPECT_FALSE(LinkNumericalProducts(context.get(), workspace.get(),
-                                       root.string(), "", arch, platform, &out,
+                                       root.string(), "", *arch, platform, &out,
                                        &error));
     EXPECT_EQ(out, nullptr);
     EXPECT_NE(error.find(message), std::string::npos) << error;
   };
   auto platform = *actual_platform;
-  platform.implementations.erase(
-      std::remove_if(platform.implementations.begin(),
-                     platform.implementations.end(),
-                     [&](const auto &v) { return v.operation == operation; }),
-      platform.implementations.end());
-  expect_failure(*actual_arch, platform,
-                 "missing platform operation implementation");
+  platform.products.push_back(platform.products.back());
+  expect_failure(platform, "duplicate platform product");
   platform = *actual_platform;
-  const auto found = std::find_if(
-      platform.implementations.begin(), platform.implementations.end(),
-      [&](const auto &v) { return v.operation == operation; });
-  ASSERT_NE(found, platform.implementations.end());
-  const auto duplicate = *found;
-  platform.implementations.push_back(duplicate);
-  expect_failure(*actual_arch, platform,
-                 "duplicate platform operation implementation");
-  auto arch = *actual_arch;
-  arch.required_operations.push_back(operation);
-  expect_failure(arch, *actual_platform, "duplicate required operation");
+  platform.products.push_back(nullptr);
+  expect_failure(platform, "empty platform product");
 }
 TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
   ConfigurationFacts facts;

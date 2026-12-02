@@ -277,34 +277,26 @@ TEST(PublicGgufBuilder, RealModulesNeedNoServeCompanionsAndOwnTheirLifetime) {
     std::filesystem::create_directories(
         (directory / target_path).parent_path());
     std::filesystem::copy_file(root / target_path, directory / target_path);
-    const auto schedule_path = std::filesystem::path(
-        "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc");
-    EXPECT_FALSE(std::filesystem::exists(directory / schedule_path));
-    if (architecture == "qwen35") {
-      std::unique_ptr<BuiltGgufModule> missing_schedule;
-      EXPECT_FALSE(
-          selected->BuildModule(context, workspace, &missing_schedule, &error));
-      EXPECT_FALSE(missing_schedule);
-      EXPECT_NE(error.find(schedule_path.string()), std::string::npos) << error;
-      std::filesystem::copy_file(root / schedule_path,
-                                 directory / schedule_path);
+    // Every family requires the complete selected platform resource closure,
+    // including providers that materialization later removes as unused.
+    for (const char *product :
+         {"lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
+          "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+          "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc",
+          "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"}) {
+      std::unique_ptr<BuiltGgufModule> missing_provider;
+      bool unavailable = false, internal = false;
+      EXPECT_FALSE(selected->BuildModule(context, workspace, &missing_provider,
+                                         &error, &unavailable, &internal));
+      EXPECT_FALSE(missing_provider);
+      EXPECT_TRUE(unavailable);
+      EXPECT_FALSE(internal);
+      EXPECT_NE(error.find(product), std::string::npos) << error;
+      const auto path = std::filesystem::path(product);
+      std::filesystem::create_directories((directory / path).parent_path());
+      std::filesystem::copy_file(root / path, directory / path);
     }
-    if (architecture == "qwen35" || architecture == "llama") {
-      const auto projection_path = std::filesystem::path(
-          "lib/platforms/amdgpu/gfx11/projection/implementation.loombc");
-      std::unique_ptr<BuiltGgufModule> missing_projection;
-      EXPECT_FALSE(selected->BuildModule(context, workspace,
-                                         &missing_projection, &error));
-      EXPECT_FALSE(missing_projection);
-      EXPECT_NE(error.find(projection_path.string()), std::string::npos)
-          << error;
-      std::filesystem::create_directories(
-          (directory / projection_path).parent_path());
-      std::filesystem::copy_file(root / projection_path,
-                                 directory / projection_path);
-    }
-    // This sparse root has only this family product and its chosen targets;
-    // Llama/Gemma neither load Qwen schedule nor require its resource.
+    // Other architecture products are still absent from this sparse root.
     if (architecture != "qwen35") {
       EXPECT_FALSE(
           std::filesystem::exists(directory / "lib/architectures/qwen35"));

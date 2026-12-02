@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/laguna_fixture.h"
 #include "gtest/gtest.h"
@@ -69,6 +70,10 @@ void CheckOriginal(const model::GgufCatalog &c,
   }
 }
 #ifndef LOOMIFY_LAGUNA_REAL_ASSETS
+TEST(PlatformMaterialization, laguna) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::laguna::Catalog());
+}
 TEST(LagunaConfiguration, PreservesDenseRoutedSharedAndBothAttentionProfiles) {
   const auto c = testing::laguna::Catalog();
   model::ModelDescriptor m;

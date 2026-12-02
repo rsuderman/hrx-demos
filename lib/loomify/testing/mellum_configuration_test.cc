@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/mellum_fixture.h"
 #include "gtest/gtest.h"
@@ -44,6 +45,10 @@ void ExpectPreserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
   }
 }
 #ifndef LOOMIFY_MELLUM_REAL_ASSETS
+TEST(PlatformMaterialization, mellum) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::mellum::Catalog());
+}
 TEST(MellumConfiguration, PreservesOriginalRankThreeAndLayerSchedule) {
   auto c = testing::mellum::Catalog();
   model::ModelDescriptor m;

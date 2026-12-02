@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/spark2_5_fixture.h"
 #include "tools/model/tensor_names.h"
@@ -26,6 +27,10 @@ model::TensorRecord &Tensor(model::ModelDescriptor &m, size_t layer,
     if (t.role == role)
       return t.tensor;
   std::abort();
+}
+TEST(PlatformMaterialization, spark2_5) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::Spark25Catalog());
 }
 TEST(SparkDescriptor, ExtractsSourceProfilesFusedRolesAndTiedIdentity) {
   auto c = testing::Spark25Catalog();

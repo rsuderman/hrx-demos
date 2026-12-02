@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/lfm3_fixture.h"
 #include "tools/model/tensor_names.h"
@@ -14,6 +15,10 @@ model::MetadataRecord *Field(model::GgufCatalog &c, const char *key) {
     if (f.key == key)
       return &f;
   return nullptr;
+}
+TEST(PlatformMaterialization, lfm3) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::Lfm3Catalog());
 }
 TEST(Lfm3Descriptor, ExtractsKindsCompactOrdinalsAndSourceRoles) {
   auto c = testing::Lfm3Catalog();

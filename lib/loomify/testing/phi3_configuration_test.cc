@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/phi3_fixture.h"
 #include "tools/model/gguf_catalog.h"
@@ -12,6 +13,10 @@
 #include <memory>
 namespace hrx::loomify_gguf {
 namespace {
+TEST(PlatformMaterialization, phi3) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::Phi3ModelFacts());
+}
 TEST(Phi3Configuration, OriginalFusedRecordsAndShortFactorOnly) {
   const auto m = testing::Phi3ModelFacts();
   for (const auto rows : {1u, 17u, 65u}) {

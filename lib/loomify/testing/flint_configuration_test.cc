@@ -1,5 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/testing/flint_fixture.h"
 #include "gtest/gtest.h"
@@ -11,6 +12,10 @@
 #include <set>
 namespace hrx::loomify_gguf {
 namespace {
+TEST(PlatformMaterialization, flint) {
+  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+      testing::flint::Catalog());
+}
 TEST(FlintConfiguration, ExtractsSchedulesAndActualIndependentRoles) {
   for (bool bf16 : {false, true}) {
     auto c = testing::flint::Catalog(bf16);

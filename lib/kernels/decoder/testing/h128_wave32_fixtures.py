@@ -12,7 +12,11 @@ from reference import f32
 
 COLUMNS = (0, 1, 31, 32, 63, 64, 95, 127)
 SCALE = f32(1 / math.sqrt(128))
+# Qwen3-VL text-path fixture geometry for unconditional platform selection.
 CASES = [
+    ("op_t17_c512", 17, 512, 512, 0, 17, 8, False),
+    ("op_t1_c512_short", 1, 512, 512, 31, 1, 8, False),
+    ("op_t1_c512_long", 1, 512, 512, 256, 1, 8, False),
     ("full", 128, 4096, 4096, 1024, 128, 8, False),
     ("tail", 128, 4096, 4096, 1280, 73, 8, False),
     ("decode", 128, 4096, 4096, 1353, 1, 8, False),
@@ -473,8 +477,12 @@ kernel.def @{name}.advance() {{
                         f"      check.expect.bitwise actual(%inactive{bank}) expected(%inactive{bank}) : tensor<{(R-valid)*Q}xf32>\n"
                     )
             o.append("    }\n  }\n  check.return\n}\n")
-            if tag in ("op_initial", "op_long"):
+            if tag.startswith("op_"):
                 o.append(f"check.benchmark<@{name}.{arm}.case> @bench_{tag}_{arm}\n")
+                if tag.startswith("op_t") and arm == "baseline":
+                    o.append(
+                        f"check.benchmark<@{name}.{arm}.case> @bench_{tag}_{arm}_control\n"
+                    )
     Path(path).write_text("".join(o))
 
 
