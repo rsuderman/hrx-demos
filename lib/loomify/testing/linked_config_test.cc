@@ -941,7 +941,7 @@ TEST_P(LinkedConfigTest, ProductionPlatformProductsRejectEmptyAndDuplicates) {
   const auto *actual_platform = SelectPlatform("amdgpu:gfx11-generic");
   ASSERT_NE(arch, nullptr);
   ASSERT_NE(actual_platform, nullptr);
-  ASSERT_EQ(actual_platform->products.size(), 4u);
+  ASSERT_EQ(actual_platform->products.size(), 5u);
   auto expect_failure = [&](const PlatformFiles &platform,
                             const char *message) {
     loomc_module_t *out = nullptr;
@@ -1306,6 +1306,82 @@ TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
           << error;
       Module module(raw, loomc_module_release);
       CheckExecutionRows(module.get(), rows);
+    }
+  }
+}
+
+// Actual generated model roots; synthetic admitted model facts, not checkpoint
+// fidelity.
+TEST_P(LinkedConfigTest, LlamaSingletonSelectsGroupedAndQwenRetainsScalar) {
+  auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
+  for (auto &metadata : catalog.metadata)
+    if (metadata.key == "qwen2.attention.head_count")
+      metadata.scalar = uint64_t{24};
+  uint64_t offset = 4096;
+  for (auto &tensor : catalog.tensors) {
+    if (tensor.name.find("attn_k.") != std::string::npos ||
+        tensor.name.find("attn_v.") != std::string::npos)
+      tensor.normalized_extents[tensor.rank == 2 ? 1 : 0] = 128;
+    ASSERT_TRUE(hrx::model::EncodedTensorByteSize(
+        tensor.storage_type, tensor.normalized_extents[0],
+        tensor.rank == 2 ? tensor.normalized_extents[1] : 1,
+        &tensor.byte_size));
+    tensor.absolute_offset = offset;
+    offset += (tensor.byte_size + 31) / 32 * 32;
+  }
+  hrx::model::ModelDescriptor qwen;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(catalog, &qwen, &error)) << error;
+  auto alias = hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
+  alias.family = "qwen2vl";
+  alias.vision_language.emplace();
+  alias.vision_language->rope_sections = {16, 16, 16, 16};
+  alias.vision_language->interleaved_rope = false;
+  auto llama =
+      hrx::loomify_gguf::testing::LlamaModelFacts(3072, 128256, 8192, 1, 24);
+  for (const auto &descriptor : {qwen, alias, llama}) {
+    for (const bool singleton : {true, false}) {
+      SCOPED_TRACE(descriptor.family);
+      SCOPED_TRACE(singleton);
+      ConfigurationFacts facts;
+      ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {17, 4096}, &facts,
+                                      &error))
+          << error;
+      facts.source += hrx::loomify_gguf::testing::StopFacts({});
+      const auto root_name = "generated." + descriptor.family +
+                             (singleton ? "_decode_epoch" : "_epoch");
+      const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+      ASSERT_NE(platform, nullptr);
+      std::vector<std::string> products{
+          Fragment(("lib/architectures/" + descriptor.family).c_str(),
+                   "implementation"),
+          Product(platform->targets)};
+      for (const auto *provider : platform->products)
+        products.push_back(Product(provider));
+      loomc_module_t *raw = nullptr;
+      ASSERT_TRUE(LinkConfiguredProducts(
+          context.get(), workspace.get(), facts.source, products,
+          {root_name.c_str()}, true, &raw, &error))
+          << error;
+      Module module(raw, loomc_module_release);
+      const auto text = Text(module.get());
+      const bool expected = singleton && descriptor.family == "llama";
+      EXPECT_EQ(
+          text.find("kernel.launch @llm.platform.attention.decode_state[") !=
+              std::string::npos,
+          expected);
+      EXPECT_EQ(
+          text.find(
+              "kernel.launch @llm.platform.attention.combine_decode_state[") !=
+              std::string::npos,
+          expected);
+      if (descriptor.family == "qwen2")
+        EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h64["),
+                  std::string::npos);
+      CheckExecutionRows(module.get(), singleton ? 1 : 17);
+      if (expected)
+        Observe(module.get(), "nongated-" + descriptor.family + "-decode",
+                false, {}, root_name);
     }
   }
 }

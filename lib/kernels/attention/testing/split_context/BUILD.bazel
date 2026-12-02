@@ -7,6 +7,162 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
 package(default_visibility = ["//visibility:public"])
 
 genrule(
+    name = "adapter_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --nongated-adapters",
+)
+
+[loom_merge(
+    name = "adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":adapter_fixtures",
+        "llama_baseline.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/llama:configured_provider_sources",
+        "//lib/programs/attention:decode_global.loom",
+        "qwen2_candidate.loom",
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "adapter_" + form + "_test",
+    size = "medium",
+    srcs = [":adapter_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "region_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --region-benchmarks",
+)
+
+[loom_merge(
+    name = "region_module_" + form,
+    testonly = True,
+    srcs = [
+        ":region_fixtures",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/llama:configured_provider_sources",
+        "llama_baseline.loom",
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/programs/attention:decode_global.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "region_" + form + "_test",
+    size = "medium",
+    srcs = [":region_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "generalized_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["generalized_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --generalized-decode",
+)
+
+[loom_merge(
+    name = "generalized_module_" + form,
+    testonly = True,
+    srcs = [
+        ":generalized_fixtures",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "generalized_" + form + "_test",
+    size = "medium",
+    srcs = [":generalized_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "decode_state_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["decode_state_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --decode-state",
+)
+
+[loom_merge(
+    name = "decode_state_module_" + form,
+    testonly = True,
+    srcs = [
+        ":decode_state_fixtures",
+        "//lib/kernels/attention:decode_state_h128.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "decode_state_" + form + "_test",
+    size = "medium",
+    srcs = [":decode_state_module_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
     name = "fixtures",
     srcs = ["fixtures.py"],
     outs = ["checks.loom"],
@@ -21,6 +177,10 @@ genrule(
         "//lib/programs/decoder:attention_gqa2.loom",
         "//lib/programs/decoder:attention_split.loom",
         "//lib/programs/llama:attention_rows.loom",
+        "//lib/programs/attention:decode_global.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/kernels/attention:descriptor.loom",
         "//lib/kernels/llama:configured_provider_sources",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/kernels/decoder:implementation_sources",

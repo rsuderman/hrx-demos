@@ -43,7 +43,7 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m,
   const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
   ASSERT_NE(arch, nullptr);
   ASSERT_NE(platform, nullptr);
-  ASSERT_EQ(platform->products.size(), 4u);
+  ASSERT_EQ(platform->products.size(), 5u);
   ConfigurationFacts facts;
   std::string error;
   ASSERT_TRUE(DeriveConfiguration(m, "fixture", {prefill_capacity, 512}, &facts,

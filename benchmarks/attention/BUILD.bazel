@@ -6,6 +6,23 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks"
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
 
+[alias(
+    name = "decode_grouped_complete_" + form,
+    testonly = True,
+    actual = "//lib/kernels/attention/testing/split_context:region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+test_suite(
+    name = "decode_grouped_regression",
+    tests = [
+        "//lib/kernels/attention/testing/split_context:region_text_test",
+        "//lib/kernels/attention/testing/split_context:region_bc_test",
+    ],
+)
+
 # Reuse the maintained independent oracle and actual production provider closure.
 [alias(
     name = "h128_gqa2_complete_" + form,
@@ -185,4 +202,21 @@ loom_checks(
     checks = [":scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + ".loom" for profile, rows, base in _SCALED_REGRESSION_CASES],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "scaled_provider",
+)
+
+# Actual nongated caller adapters; baseline is the frozen pre-adapter operation.
+[alias(
+    name = "decode_nongated_adapters_" + form,
+    actual = "//lib/kernels/attention/testing/split_context:adapter_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+test_suite(
+    name = "decode_nongated_adapter_regression",
+    tests = [
+        "//lib/kernels/attention/testing/split_context:adapter_text_test",
+        "//lib/kernels/attention/testing/split_context:adapter_bc_test",
+    ],
 )

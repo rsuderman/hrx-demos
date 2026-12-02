@@ -64,10 +64,10 @@ func.def public readonly inline @llm.attention.h128_split_counts(%capacity: inde
 
 // Shared FP32 arithmetic; fixed-eight entry points retain their ABI and intervals.
 // Adaptive entry points pack only P slots/head, with an unchanged constant-eight path.
-template.decl @llm.attention.h128_split_body(%rows0: index, %kv_heads0: index, %layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer, %heads0: index, %head0: index, %split0: index, %lane0: index, %slots0: index)
+template.decl @llm.attention.h128_split_body(%rows0: index, %kv_heads0: index, %layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer, %heads0: index, %head0: index, %split0: index, %lane0: index, %slots0: index, %query_origin: offset, %state_origin: offset) -> (i1, f32, f32, f32)
 
-template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%rows0: index, %kv_heads0: index, %layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer, %heads0: index, %head0: index, %split0: index, %lane0: index, %slots0: index) {
-  %slots = index.assume %slots0 [range(%slots0, 8, 64)] : index
+template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%rows0: index, %kv_heads0: index, %layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer, %heads0: index, %head0: index, %split0: index, %lane0: index, %slots0: index, %query_origin: offset, %state_origin: offset) -> (i1, f32, f32, f32) {
+  %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
   %partial_values = func.call pure @llm.attention.h128_partial_values() : () -> (index)
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
@@ -84,10 +84,9 @@ template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%row
   %h = index.constant 128 : index
   %chunk = index.constant 32 : index
   %chunk_bias = index.constant 31 : index
-  %origin = index.constant 0 : offset
   %negative = scalar.constant -3.4028234663852886e+38 : f32
   %zero_value = scalar.constant 0.0 : f32
-  %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x[%slots]x[%partial_values]xf32>
+  %parts = buffer.view %workspace[%state_origin] : buffer -> view<[%heads]x[%slots]x[%partial_values]xf32>
   %valid, %position0 = func.call @llm.decoder.position(%zero, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   // Every slot is written even for empty partitions or an invalid/reset row.
   %maximum, %denominator, %accumulator = scf.if %valid -> (f32, f32, f32) {
@@ -116,7 +115,7 @@ template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%row
       %kv_base = index.mul %kv_head, %h : index
       %kvcolumn0 = index.add %kv_base, %lane : index
       %kvcolumn = index.assume %kvcolumn0 [range(%kvcolumn0, 0, 16383), lt(%kvcolumn0, %kvwidth)] : index
-      %qview = buffer.view %query[%origin] : buffer -> view<[%qwidth]xf32>
+      %qview = buffer.view %query[%query_origin] : buffer -> view<[%qwidth]xf32>
       %q = view.load %qview[%qcolumn] : view<[%qwidth]xf32> -> f32
       %pooled = index.cmp ne, %pool, %zero : index
       %physical0 = scf.select %pooled, %pool, %capacity : index
@@ -166,13 +165,14 @@ template.def<@llm.attention.h128_split_body> @llm_attention_h128_split_body(%row
     view.store %maximum, %parts[%head, %split, 0] : f32, view<[%heads]x[%slots]x[%partial_values]xf32>
     view.store %denominator, %parts[%head, %split, 1] : f32, view<[%heads]x[%slots]x[%partial_values]xf32>
   }
-  template.return
+  template.return %valid, %maximum, %denominator, %accumulator : i1, f32, f32, f32
 }
 
-template.decl @llm.attention.h128_combine_body(%capacity0: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer, %rows0: index, %heads0: index, %head0: index, %row0: index, %lane0: index, %slots0: index)
+template.decl @llm.attention.h128_combine_body(%capacity0: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer, %rows0: index, %heads0: index, %head0: index, %row0: index, %lane0: index, %slots0: index, %active0: index, %state_origin: offset, %output_origin: offset)
 
-template.def<@llm.attention.h128_combine_body> @llm_attention_h128_combine_body(%capacity0: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer, %rows0: index, %heads0: index, %head0: index, %row0: index, %lane0: index, %slots0: index) {
-  %slots = index.assume %slots0 [range(%slots0, 8, 64)] : index
+template.def<@llm.attention.h128_combine_body> @llm_attention_h128_combine_body(%capacity0: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer, %rows0: index, %heads0: index, %head0: index, %row0: index, %lane0: index, %slots0: index, %active0: index, %state_origin: offset, %output_origin: offset) {
+  %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
+  %active = index.assume %active0 [range(%active0, 1, 64), le(%active0, %slots)] : index
   %partial_values = func.call pure @llm.attention.h128_partial_values() : () -> (index)
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
@@ -184,26 +184,25 @@ template.def<@llm.attention.h128_combine_body> @llm_attention_h128_combine_body(
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %h = index.constant 128 : index
-  %origin = index.constant 0 : offset
   %negative = scalar.constant -3.4028234663852886e+38 : f32
   %zero_value = scalar.constant 0.0 : f32
   %qwidth = index.mul %heads, %h : index
   %head_base = index.mul %head, %h : index
   %column0 = index.add %head_base, %lane : index
   %column = index.assume %column0 [range(%column0, 0, 16383), lt(%column0, %qwidth)] : index
-  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%qwidth]xf32>
+  %out = buffer.view %output[%output_origin] : buffer -> view<[%rows]x[%qwidth]xf32>
   %valid0, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %first_row = index.cmp eq, %row, %zero : index
   %valid = scalar.andi %valid0, %first_row : i1
   scf.if %valid {
-    %parts = buffer.view %workspace[%origin] : buffer -> view<[%heads]x[%slots]x[%partial_values]xf32>
-    %maximum = scf.for %split = [%zero to %slots step %one](%old_m = %negative : f32) -> (f32) {
+    %parts = buffer.view %workspace[%state_origin] : buffer -> view<[%heads]x[%slots]x[%partial_values]xf32>
+    %maximum = scf.for %split = [%zero to %active step %one](%old_m = %negative : f32) -> (f32) {
       %m = view.load %parts[%head, %split, 0] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
       %next_m = scalar.maxnumf %old_m, %m : f32
       scf.yield %next_m : f32
     }
     %acc_column = index.add %lane, %two : index
-    %denominator, %accumulator = scf.for %split = [%zero to %slots step %one](%old_l = %zero_value : f32, %old_acc = %zero_value : f32) -> (f32, f32) {
+    %denominator, %accumulator = scf.for %split = [%zero to %active step %one](%old_l = %zero_value : f32, %old_acc = %zero_value : f32) -> (f32, f32) {
       %m = view.load %parts[%head, %split, 0] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
       %l = view.load %parts[%head, %split, 1] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
       %acc = view.load %parts[%head, %split, %acc_column] : view<[%heads]x[%slots]x[%partial_values]xf32> -> f32
@@ -235,7 +234,8 @@ kernel.def @llm.attention.split_context_h128(%rows0: index, %heads0: index) {
   %split0 = kernel.workgroup.id<y> : index
   %lane0 = kernel.workitem.id<x> : index
   %eight = index.constant 8 : index
-  template.apply<@llm.attention.h128_split_body>(%rows0, %kv_heads0, %layer0, %layers, %capacity0, %pool0, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace, %heads0, %head0, %split0, %lane0, %eight) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, index, index)
+  %origin = index.constant 0 : offset
+  %valid, %maximum, %denominator, %numerator = template.apply<@llm.attention.h128_split_body>(%rows0, %kv_heads0, %layer0, %layers, %capacity0, %pool0, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace, %heads0, %head0, %split0, %lane0, %eight, %origin, %origin) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, index, index, offset, offset) -> (i1, f32, f32, f32)
   kernel.return
 }
 
@@ -252,7 +252,8 @@ kernel.def @llm.attention.combine_context_h128(%rows0: index, %heads0: index) {
   %row0 = kernel.workgroup.id<y> : index
   %lane0 = kernel.workitem.id<x> : index
   %eight = index.constant 8 : index
-  template.apply<@llm.attention.h128_combine_body>(%capacity0, %control_origin, %epoch, %workspace, %output, %rows0, %heads0, %head0, %row0, %lane0, %eight) : (index, offset, buffer, buffer, buffer, index, index, index, index, index, index)
+  %origin = index.constant 0 : offset
+  template.apply<@llm.attention.h128_combine_body>(%capacity0, %control_origin, %epoch, %workspace, %output, %rows0, %heads0, %head0, %row0, %lane0, %eight, %eight, %origin, %origin) : (index, offset, buffer, buffer, buffer, index, index, index, index, index, index, index, offset, offset)
   kernel.return
 }
 
@@ -271,9 +272,11 @@ kernel.def @llm.attention.split_context_h128_adaptive(%rows0: index, %heads0: in
   %slots = kernel.workgroup.count<y> : index
   %short = index.cmp eq, %slots, %eight : index
   scf.if %short {
-    template.apply<@llm.attention.h128_split_body>(%rows0, %kv_heads0, %layer0, %layers, %capacity0, %pool0, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace, %heads0, %head0, %split0, %lane0, %eight) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, index, index)
+    %origin = index.constant 0 : offset
+    %valid, %maximum, %denominator, %numerator = template.apply<@llm.attention.h128_split_body>(%rows0, %kv_heads0, %layer0, %layers, %capacity0, %pool0, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace, %heads0, %head0, %split0, %lane0, %eight, %origin, %origin) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, index, index, offset, offset) -> (i1, f32, f32, f32)
   } else {
-    template.apply<@llm.attention.h128_split_body>(%rows0, %kv_heads0, %layer0, %layers, %capacity0, %pool0, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace, %heads0, %head0, %split0, %lane0, %slots) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, index, index)
+    %origin = index.constant 0 : offset
+    %valid, %maximum, %denominator, %numerator = template.apply<@llm.attention.h128_split_body>(%rows0, %kv_heads0, %layer0, %layers, %capacity0, %pool0, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace, %heads0, %head0, %split0, %lane0, %slots, %origin, %origin) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, index, index, offset, offset) -> (i1, f32, f32, f32)
   }
   kernel.return
 }
@@ -302,9 +305,11 @@ kernel.def @llm.attention.combine_context_h128_adaptive(%rows0: index, %heads0: 
   }
   %short = index.cmp eq, %slots, %eight : index
   scf.if %short {
-    template.apply<@llm.attention.h128_combine_body>(%capacity0, %control_origin, %epoch, %workspace, %output, %rows0, %heads0, %head0, %row0, %lane0, %eight) : (index, offset, buffer, buffer, buffer, index, index, index, index, index, index)
+    %origin = index.constant 0 : offset
+    template.apply<@llm.attention.h128_combine_body>(%capacity0, %control_origin, %epoch, %workspace, %output, %rows0, %heads0, %head0, %row0, %lane0, %eight, %eight, %origin, %origin) : (index, offset, buffer, buffer, buffer, index, index, index, index, index, index, index, offset, offset)
   } else {
-    template.apply<@llm.attention.h128_combine_body>(%capacity0, %control_origin, %epoch, %workspace, %output, %rows0, %heads0, %head0, %row0, %lane0, %slots) : (index, offset, buffer, buffer, buffer, index, index, index, index, index, index)
+    %origin = index.constant 0 : offset
+    template.apply<@llm.attention.h128_combine_body>(%capacity0, %control_origin, %epoch, %workspace, %output, %rows0, %heads0, %head0, %row0, %lane0, %slots, %slots, %origin, %origin) : (index, offset, buffer, buffer, buffer, index, index, index, index, index, index, index, offset, offset)
   }
   kernel.return
 }

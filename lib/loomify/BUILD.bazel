@@ -629,6 +629,7 @@ cc_test(
         "//lib/architectures/qwen2:implementation",
         "//lib/architectures/qwen2:implementation_text",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,

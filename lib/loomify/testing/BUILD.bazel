@@ -441,6 +441,7 @@ cc_test(
         "//lib/architectures/qwen3:implementation_text",
         "//lib/architectures/qwen3:layer_fixture",
         "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
         "//lib/platforms/amdgpu/gfx11:attention_h128_implementation_text",
         "//lib/programs/decoder:attention_gqa2.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",

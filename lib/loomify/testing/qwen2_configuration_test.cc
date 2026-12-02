@@ -136,6 +136,9 @@ TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
              (root /
               "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
                  .string(),
+             (root /
+              "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
+                 .string(),
              (root / "lib/platforms/amdgpu/gfx11/targets.loom").string(),
              (root /
               "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")

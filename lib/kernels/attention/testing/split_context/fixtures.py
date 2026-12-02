@@ -138,12 +138,24 @@ def common_value(token, head):
 
 
 @lru_cache(maxsize=None)
-def anchors(length, kh, gqa=2, maximum_parts=8):
+def anchors(
+    length,
+    kh,
+    gqa=2,
+    maximum_parts=8,
+    storage_slots=None,
+    head_size=128,
+    window=0,
+    sink_mode=0,
+):
     """F64 full and independent max-rescaled partition anchors."""
     output, workspace, empty = [], [], []
-    requested = min(maximum_parts, (length + 31) // 32) if length else 1
-    slots = 8 if maximum_parts == 8 else max(8, requested)
-    per = (length + requested - 1) // requested
+    scale = f32(1 / math.sqrt(head_size))
+    visible = min(length, window) if window else length
+    begin = length - visible
+    requested = min(maximum_parts, (visible + 31) // 32) if visible else 1
+    slots = storage_slots or (8 if maximum_parts == 8 else max(8, requested))
+    per = (visible + requested - 1) // requested
     maxima_differ = False
     for head in range(kh * gqa):
         kv = head // gqa
@@ -152,28 +164,43 @@ def anchors(length, kh, gqa=2, maximum_parts=8):
         periodic = [
             sum(
                 query(head, lane) * ((t + kv * 3 + lane) % 17 - 8) / 64
-                for lane in range(128)
+                for lane in range(head_size)
             )
             for t in range(17)
         ]
         scores = [
-            (periodic[t % 17] + query(head, 0) * (t // 32) / 64) * SCALE
+            (periodic[t % 17] + query(head, 0) * (t // 32) / 64) * scale
             for t in range(length)
         ]
         if length:
-            maximum = max(scores)
-            weights = [math.exp(s - maximum) for s in scores]
-            denom = sum(weights)
-            mean = sum(w * common_value(t, kv) for t, w in enumerate(weights)) / denom
-            output.extend(f32(mean + (lane % 7) / 32) for lane in range(128))
+            maximum = max(scores[begin:])
+            sink = f32(sink_mode * 4 + head / 32)
+            if sink_mode:
+                maximum = max(maximum, sink)
+            weights = [math.exp(s - maximum) for s in scores[begin:]]
+            denom = sum(weights) + (math.exp(sink - maximum) if sink_mode else 0)
+            mean = (
+                sum(
+                    w * common_value(t, kv)
+                    for t, w in zip(range(begin, length), weights)
+                )
+                / denom
+            )
+            output.extend(
+                f32(mean + (sum(weights) / denom) * (lane % 7) / 32)
+                for lane in range(head_size)
+            )
         else:
-            output.extend([0.0] * 128)
+            output.extend([0.0] * head_size)
         maxima = []
         for part in range(slots):
-            start, end = part * per, min((part + 1) * per, length)
+            if storage_slots is not None and part >= requested:
+                workspace.extend([math.nan] * (head_size + 2))
+                continue
+            start, end = begin + part * per, min(begin + (part + 1) * per, length)
             if start >= end:
-                workspace.extend([NEGATIVE, 0.0] + [0.0] * 128)
-                empty.append((head * slots + part) * 130)
+                workspace.extend([NEGATIVE, 0.0] + [0.0] * head_size)
+                empty.append((head * slots + part) * (head_size + 2))
                 continue
             maximum = max(scores[start:end])
             maxima.append(maximum)
@@ -184,10 +211,21 @@ def anchors(length, kh, gqa=2, maximum_parts=8):
             )
             workspace.extend([f32(maximum), f32(denom)])
             workspace.extend(
-                f32(numerator + denom * (lane % 7) / 32) for lane in range(128)
+                f32(numerator + denom * (lane % 7) / 32) for lane in range(head_size)
             )
         maxima_differ |= bool(maxima and max(maxima) - min(maxima) > 0.0001)
-    if length in (128, 129, 256, 257, 512, 513, 1353, 1354, 2048, 8192):
+    if maximum_parts > 1 and length in (
+        128,
+        129,
+        256,
+        257,
+        512,
+        513,
+        1353,
+        1354,
+        2048,
+        8192,
+    ):
         assert maxima_differ, "Data must exercise unequal partition maxima"
     return output, workspace, empty
 
@@ -200,7 +238,46 @@ def bank(name, values):
     )
 
 
-def fixtures():
+def half_probability_anchors(length, kh, gqa, head_size):
+    """Independent native-short contract: normalized half P and half products."""
+
+    def half(value):
+        return struct.unpack("<e", struct.pack("<e", value))[0]
+
+    result = []
+    scale = f32(1 / math.sqrt(head_size))
+    for head in range(kh * gqa):
+        kv = head // gqa
+        scores = [
+            sum(
+                query(head, lane)
+                * (((t + kv * 3 + lane) % 17 - 8) / 64 + (t // 32) / 64 * (lane == 0))
+                for lane in range(head_size)
+            )
+            * scale
+            for t in range(length)
+        ]
+        maximum = max(scores)
+        weights = [math.exp(v - maximum) for v in scores]
+        denominator = sum(weights)
+        probabilities = [half(f32(w / denominator)) for w in weights]
+        for lane in range(head_size):
+            terms = [
+                half(p * half(common_value(t, kv) + (lane % 7) / 32))
+                for t, p in enumerate(probabilities)
+            ]
+            acc = 0.0
+            for t in range(0, length, 2):
+                pair = f32(terms[t] + (terms[t + 1] if t + 1 < length else 0.0))
+                acc = f32(acc + pair)
+            result.append(acc)
+    return result
+
+
+def fixtures(decode_state=False, generalized=False, region=False, adapters=False):
+    region = region or adapters
+    generalized = generalized or region
+    decode_state = decode_state or generalized
     lines = [
         "// Generated independent F64 anchors.\n",
         f"""config.def @loomify.model.query_heads = 24 : index
@@ -228,24 +305,174 @@ func.decl readonly @llm.decoder.h128_adaptive_counts(%capacity:index,%qh:index,%
 kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:index,%co:offset,%epoch:buffer,%workspace:buffer,%out:buffer)
 """,
     ]
-    for case in CASES:
+    if decode_state:
+        lines[2] = ""
+        lines.append("""
+func.decl readonly @llm.attention.h128_decode_counts(%capacity:index,%heads:index,%slots:index,%origin:offset,%epoch:buffer) -> (index,index)
+kernel.decl @llm.attention.decode_state_h128(%heads:index,%parts:index) launch(%kh:index,%layer:index,%layers:index,%capacity:index,%pool:index,%slots:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%qo:offset,%so:offset,%oo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%state:buffer,%output:buffer)
+kernel.decl @llm.attention.combine_decode_state_h128(%heads:index) launch(%capacity:index,%slots:index,%co:offset,%so:offset,%oo:offset,%epoch:buffer,%state:buffer,%out:buffer)
+""")
+    cases = (
+        [
+            ("state_" + tag, 4096, pool, base, count, kh, dirty, gqa)
+            for tag, pool, base, count, kh, dirty, gqa in [
+                ("one", 4096, 0, 1, 2, False, 6),
+                ("one_slot", 0, 256, 1, 2, False, 6),
+                ("short32", 4096, 31, 1, 8, False, 3),
+                ("two33", 0, 32, 1, 2, False, 6),
+                ("empty_last", 4096, 2048, 1, 8, False, 3),
+                ("zero", 4096, 0, 0, 2, False, 6),
+                ("negative_count", 4096, 0, -1, 2, False, 6),
+                ("excess_count", 4096, 0, 2, 8, False, 3),
+                ("negative_base", 4096, -1, 1, 8, False, 3),
+                ("outside", 4096, 4096, 1, 2, False, 6),
+                ("dirty", 4096, 63, 1, 2, True, 6),
+            ]
+        ]
+        if decode_state
+        else CASES
+    )
+    if generalized:
+        cases = [
+            (
+                f"general_h{H}_g{gqa}_k{kh}",
+                length,
+                2 * ((length + 63) // 64) * 64 if i % 2 else 0,
+                length - 1,
+                1,
+                kh,
+                False,
+                gqa,
+                H,
+                window,
+                0,
+            )
+            for H in (64, 128)
+            for i, (gqa, kh, length, window) in enumerate(
+                [
+                    (2, 8, 1, 0),
+                    (6, 2, 31, 0),
+                    (3, 8, 32, 0),
+                    (4, 8, 33, 0),
+                    (8, 4, 63, 0),
+                    (7, 4, 64, 0),
+                    (7, 2, 65, 0),
+                    (1, 40, 127, 0),
+                    (16, 1, 128, 0),
+                ]
+            )
+        ] + [
+            (f"general_{tag}", C, P, base, count, kh, dirty, gqa, H, window, sink)
+            for tag, C, P, base, count, kh, dirty, gqa, H, window, sink in [
+                ("one_slot", 128, 256, 64, 1, 2, False, 7, 64, 0, 0),
+                ("seven_slots", 512, 1024, 256, 1, 2, False, 7, 128, 0, 0),
+                ("long64", 8192, 8192, 4095, 1, 4, False, 8, 64, 0, 0),
+                ("long128", 8192, 8192, 8191, 1, 8, False, 3, 128, 0, 0),
+                ("window128", 8192, 8192, 4096, 1, 2, False, 7, 64, 128, 0),
+                ("window512", 8192, 8192, 8191, 1, 8, False, 3, 128, 512, 0),
+                ("sink_high_single", 128, 256, 31, 1, 2, False, 6, 64, 0, 1),
+                ("sink_low_multi", 4096, 4096, 2048, 1, 8, False, 3, 128, 0, -1),
+                ("sink_high_window", 4096, 8192, 2048, 1, 2, False, 7, 64, 128, 1),
+                ("sink_invalid", 128, 256, -1, 1, 2, False, 6, 128, 0, 1),
+                ("negative_count", 128, 256, 0, -1, 2, False, 6, 64, 0, 0),
+                ("excess_count", 128, 0, 0, 2, 8, False, 3, 128, 0, 0),
+                ("outside", 128, 256, 128, 1, 2, False, 7, 64, 0, 0),
+                ("dirty", 128, 256, 63, 1, 2, True, 7, 64, 32, 1),
+                ("dirty_global", 128, 256, 63, 1, 8, True, 3, 128, 0, 1),
+            ]
+        ]
+        lines[
+            3
+        ] = """func.decl readonly @llm.attention.decode_counts(%capacity:index,%window:index,%heads:index,%slots:index,%co:offset,%control:buffer) -> (index,index)
+kernel.decl @llm.platform.attention.decode_state(%H:index,%QH:index,%KH:index,%parts:index) launch(%H:index,%QH:index,%KH:index,%capacity:index,%window:index,%pool:index,%slots:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%so:offset,%oo:offset,%has_sink:i1,%sink_origin:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%state:buffer,%sinks:buffer,%out:buffer)
+kernel.decl @llm.platform.attention.combine_decode_state(%heads:index) launch(%H:index,%QH:index,%capacity:index,%window:index,%slots:index,%co:offset,%so:offset,%oo:offset,%has_sink:i1,%sink_origin:offset,%control:buffer,%state:buffer,%sinks:buffer,%out:buffer)
+"""
+    if region:
+        cases = [
+            ("region_qwen2", 4096, 4096, 2047, 1, 2, False, 7, 64, 0, 0),
+            ("region_llama", 4096, 4096, 2047, 1, 8, False, 3, 128, 0, 0),
+        ]
+        lines[
+            3
+        ] += """kernel.decl @llm.decoder.attention_rows_h64(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+template.decl @check.llama.baseline_rows(%layer:index,%phase:index,%rows:index,%co:offset,%cb:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%out:buffer)
+template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%co:offset,%cb:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%out:buffer)
+"""
+    if adapters:
+        cases = [
+            (f"adapter_{model}_{tag}", 4096, 4096, base, count, kh, dirty, gqa, h, 0, 0)
+            for model, kh, gqa, h in [("qwen2", 2, 7, 64), ("llama", 8, 3, 128)]
+            for tag, base, count, dirty in [
+                ("short32", 31, 1, False),
+                ("page64", 63, 1, False),
+                ("p255", 255, 1, False),
+                ("p256", 256, 1, False),
+                ("before_split", 2046, 1, False),
+                ("long2048", 2047, 1, False),
+                ("after_split", 2048, 1, False),
+                ("zero", 0, 0, False),
+                ("negative_count", 0, -1, False),
+                ("negative_base", -1, 1, False),
+                ("capacity", 4096, 1, False),
+                ("too_many", 0, 2, False),
+                ("dirty", 255, 1, True),
+            ]
+        ]
+        lines[
+            3
+        ] += """template.decl @llm.decoder.attend_h64(%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)
+"""
+    for case in cases:
         tag, C, P, position, count, kh, dirty = case[:7]
-        gqa = case[7] if len(case) == 8 else 2
+        gqa = case[7] if len(case) >= 8 else 2
+        head_size, window, sink_mode = case[8:11] if generalized else (128, 0, 0)
+        scale = f32(1 / math.sqrt(head_size))
         n = "context_" + tag
         adaptive = tag.startswith("adaptive_")
-        maximum_parts = 64 if adaptive else 8
+        maximum_parts = (
+            (
+                1
+                if tag in ("state_one_slot", "general_one_slot")
+                else 7 if tag == "general_seven_slots" else 64
+            )
+            if decode_state
+            else (64 if adaptive else 8)
+        )
         qh = gqa * kh
-        width = qh * 128
-        kvwidth = kh * 128
+        width = qh * head_size
+        query_size = width + (3 if decode_state and not region else 0)
+        output_width = width + (7 if decode_state and not region else 0)
+        kvwidth = kh * head_size
         physical = P or C
         mo = 2048
         cb = 1284
-        cachehalves = cb // 2 + 4 * physical * kvwidth + 8
+        row_halves = kvwidth + (8 if generalized and not region else 0)
+        cachehalves = cb // 2 + 4 * physical * row_halves + 8
         maps = mo // 4 + (C + 63) // 64 + 4
-        scratch = qh * maximum_parts * 130
+        scratch = qh * maximum_parts * (head_size + 2) + (5 if decode_state else 0)
         stages = (
             (
                 {
+                    "adapter_llama_dirty": [
+                        (255, 1),
+                        (256, 1),
+                        (2046, 1),
+                        (2047, 1),
+                        (0, 0),
+                        (0, 1),
+                        (255, 1),
+                        (2047, 1),
+                    ],
+                    "adapter_qwen2_dirty": [
+                        (255, 1),
+                        (256, 1),
+                        (2046, 1),
+                        (2047, 1),
+                        (0, 0),
+                        (0, 1),
+                        (255, 1),
+                        (2047, 1),
+                    ],
                     "adaptive_dirty": [(255, 1), (256, 1), (0, 0), (2175, 1)],
                     "adaptive_c512_dirty": [(126, 1), (127, 1), (0, 0), (128, 1)],
                     "dirty_context": [(1352, 1), (1353, 1), (0, 0), (1354, 1)],
@@ -265,7 +492,7 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
         # their separate one-token publication/reset checks.
         initial_length = (
             max(base + 1 for base, active in stages if active == 1)
-            if tag == "adaptive_dirty"
+            if tag == "adaptive_dirty" or (adapters and dirty)
             else position + 1 if count == 1 and 0 <= position < C else 0
         )
         outs, partials, empties = [], [], []
@@ -273,9 +500,28 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
         snapshots = []
         for base, active in stages:
             length = base + 1 if active == 1 and 0 <= base < C else 0
-            out, work, empty = anchors(length, kh, gqa, maximum_parts)
-            carried[: len(work)] = work
-            snapshots.append((out, carried.copy(), empty))
+            out, work, empty = anchors(
+                length,
+                kh,
+                gqa,
+                maximum_parts,
+                maximum_parts if decode_state else None,
+                head_size,
+                window,
+                sink_mode,
+            )
+            if adapters and head_size == 128 and 0 < length <= 256:
+                out = half_probability_anchors(length, kh, gqa, head_size)
+            for i, value in enumerate(work):
+                if not math.isnan(value):
+                    carried[i + (5 if decode_state else 0)] = value
+            snapshots.append(
+                (
+                    ([-991.0] * 7 if decode_state and not region else []) + out,
+                    carried.copy(),
+                    [i + (5 if decode_state else 0) for i in empty],
+                )
+            )
         if dirty:
             snapshots = snapshots[-1:] + snapshots[:-1]
         for out, work, empty in snapshots:
@@ -283,14 +529,15 @@ kernel.decl @llm.attention.combine_context_h128(%R:index,%QH:index) launch(%C:in
             partials.extend(work)
             empties.append(empty)
         banks = len(stages)
-        outsize = banks * width
+        outsize = banks * output_width
         worksize = banks * scratch
         lines.extend(
             [
                 bank(n + ".output", outs),
                 bank(n + ".partial", partials),
                 bank(
-                    n + ".query", [query(h, i) for h in range(qh) for i in range(128)]
+                    n + ".query",
+                    [query(h, i) for h in range(qh) for i in range(head_size)],
                 ),
             ]
         )
@@ -331,13 +578,13 @@ func.def @{n}.epoch(%base:index,%count:i32,%epoch:buffer) {{
 func.def @{n}.fill_token(%logical:index,%cache:buffer) {{
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %H = index.constant 128 : index
+  %H = index.constant {head_size} : index
   %KH = index.constant {kh} : index
   %p = func.call @{n}.physical(%logical) : (index) -> (index)
-  %ko = index.constant {cb+4*physical*kvwidth} : offset
-  %vo = index.constant {cb+6*physical*kvwidth} : offset
-  %keys = buffer.view %cache[%ko] : buffer -> view<{physical}x{kvwidth}xf16>
-  %values = buffer.view %cache[%vo] : buffer -> view<{physical}x{kvwidth}xf16>
+  %ko = index.constant {cb+4*physical*row_halves} : offset
+  %vo = index.constant {cb+6*physical*row_halves} : offset
+  %keys = buffer.view %cache[%ko] : buffer -> view<{physical}x{row_halves}xf16>
+  %values = buffer.view %cache[%vo] : buffer -> view<{physical}x{row_halves}xf16>
   %three = index.constant 3 : index
   %seventeen = index.constant 17 : index
   %thirteen = index.constant 13 : index
@@ -387,8 +634,8 @@ func.def @{n}.fill_token(%logical:index,%cache:buffer) {{
       %k16 = scalar.fptrunc %key : f32 to f16
       %v16 = scalar.fptrunc %value : f32 to f16
       %col = index.add %hb,%lane : index
-      view.store %k16,%keys[%p,%col] : f16,view<{physical}x{kvwidth}xf16>
-      view.store %v16,%values[%p,%col] : f16,view<{physical}x{kvwidth}xf16>
+      view.store %k16,%keys[%p,%col] : f16,view<{physical}x{row_halves}xf16>
+      view.store %v16,%values[%p,%col] : f16,view<{physical}x{row_halves}xf16>
     }}
   }}
   func.return
@@ -420,7 +667,8 @@ func.def @{n}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
   %qs = index.constant {width if count==1 and 0<=position<C else 0} : index
   %bank = global.load @{n}.query : buffer
   %source = buffer.view %bank[%origin] : buffer -> view<{width}xf32>
-  %output = buffer.view %q[%origin] : buffer -> view<{width}xf32>
+  %query_origin = index.constant {12 if decode_state and not region else 0} : offset
+  %output = buffer.view %q[%query_origin] : buffer -> view<{width}xf32>
   scf.for %i = [%zero to %qs step %one] {{
     %v = view.load %source[%i] : view<{width}xf32> -> f32
     view.store %v,%output[%i] : f32,view<{width}xf32>
@@ -448,7 +696,7 @@ kernel.def @{n}.snapshot() {{
 }} launch(%bank:index,%out:buffer,%work:buffer) {{
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %O = index.constant {width} : index
+  %O = index.constant {output_width} : index
   %W = index.constant {scratch} : index
   %origin = index.constant 0 : offset
   %output = buffer.view %out[%origin] : buffer -> view<{outsize}xf32>
@@ -468,13 +716,46 @@ kernel.def @{n}.snapshot() {{
   kernel.return
 }}
 """)
+        if generalized:
+            lines.append(f"""func.def @{n}.sink_init(%sink:buffer) {{
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %heads = index.constant {qh} : index
+  %origin = index.constant 0 : offset
+  %at = index.constant 12 : offset
+  %bank = global.load @{n}.sinks : buffer
+  %src = buffer.view %bank[%origin] : buffer -> view<{qh}xf32>
+  %dst = buffer.view %sink[%at] : buffer -> view<{qh}xf32>
+  scf.for %i = [%zero to %heads step %one] {{
+    %v = view.load %src[%i] : view<{qh}xf32> -> f32
+    view.store %v,%dst[%i] : f32,view<{qh}xf32>
+  }}
+  func.return
+}}
+""")
         args = "%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%workspace:buffer,%out:buffer"
-        types = f"tensor<10xi32>,tensor<{maps}xi32>,tensor<{width}xf32>,tensor<{cachehalves}xf16>,tensor<{worksize}xf32>,tensor<{outsize}xf32>"
+        types = f"tensor<10xi32>,tensor<{maps}xi32>,tensor<{query_size}xf32>,tensor<{cachehalves}xf16>,tensor<{worksize}xf32>,tensor<{outsize}xf32>"
+        if generalized:
+            args += ",%sinks:buffer"
+            types += f",tensor<{qh+4}xf32>"
+            lines.append(
+                bank(n + ".sinks", [f32(sink_mode * 4 + h / 32) for h in range(qh)])
+            )
         baseline = "wave32" if gqa == 2 else "scalar"
-        arms = [baseline, "split", "selected"]
+        arms = (
+            ["baseline", "grouped"]
+            if region
+            else ["state"] if decode_state else [baseline, "split", "selected"]
+        )
         if adaptive:
             arms.append("fixed8")
-        if gqa == 3 and C == 4096 and P == 4096 and (position >= 256 or count != 1):
+        if (
+            not decode_state
+            and gqa == 3
+            and C == 4096
+            and P == 4096
+            and (position >= 256 or count != 1)
+        ):
             arms.append("llama")
         for arm in arms:
             lines.append(f"""command.def @{n}.{arm}() launch({args}) {{
@@ -488,7 +769,7 @@ kernel.def @{n}.snapshot() {{
   %cb = index.constant {cb} : offset
   %co = index.constant 12 : offset
   %mo = index.constant {mo} : offset
-  %scale = scalar.constant {SCALE!r} : f32
+  %scale = scalar.constant {scale!r} : f32
 """)
             if arm == "llama":
                 lines.append("  %phase0 = index.constant 0 : index\n")
@@ -498,7 +779,56 @@ kernel.def @{n}.snapshot() {{
                     lines.append(
                         f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty', 'adaptive_c512_dirty') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
-                if arm == "scalar":
+                if arm == "baseline" and region:
+                    if head_size == 64:
+                        lines.append(
+                            "  kernel.launch @llm.decoder.attention_rows_h64[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                    else:
+                        lines.append(
+                            f"  %phase0_{stage} = index.constant 0 : index\n"
+                            f"  template.apply<@check.llama.baseline_rows>(%layer,%phase0_{stage},%R,%co,%cb,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                elif adapters and arm == "grouped":
+                    if head_size == 64:
+                        lines.append(
+                            "  template.apply<@llm.decoder.attend_h64>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                    else:
+                        lines.append(
+                            f"  %phase0_{stage} = index.constant 0 : index\n  template.apply<@loomify.llama.attend_rows>(%layer,%phase0_{stage},%R,%co,%cb,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                elif arm in ("state", "grouped") and generalized:
+                    state_argument = "%workspace"
+                    if region:
+                        state_argument = f"%private{stage}"
+                        lines.append(
+                            f"  %scratch_bytes{stage} = index.constant {qh*maximum_parts*(head_size+2)*4} : offset\n"
+                            f"  {state_argument} = buffer.alloca<global> align(256) %scratch_bytes{stage} : buffer\n"
+                        )
+                    lines.append(
+                        f"  %H{stage} = index.constant {head_size} : index\n"
+                        f"  %window{stage} = index.constant {window} : index\n"
+                        f"  %S{stage} = index.constant {maximum_parts} : index\n"
+                        f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %qo{stage} = index.constant {0 if region else 12} : offset\n  %so{stage} = index.constant {0 if region else 20} : offset\n  %oo{stage} = index.constant {0 if region else 28} : offset\n"
+                        f"  %has_sink{stage} = scalar.constant {'true' if sink_mode else 'false'} : i1\n"
+                        f"  %sink_origin{stage} = index.constant 12 : offset\n"
+                        f"  %parts{stage},%combine{stage} = func.call readonly @llm.attention.decode_counts(%C,%window{stage},%QH,%S{stage},%co,%epoch) : (index,index,index,index,offset,buffer) -> (index,index)\n"
+                        f"  kernel.launch @llm.platform.attention.decode_state[%H{stage},%QH,%KH,%parts{stage}](%H{stage},%QH,%KH,%C,%window{stage},%P,%S{stage},%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%has_sink{stage},%sink_origin{stage},%epoch,%map,%q,%cache,{state_argument},%sinks,%out) : [index,index,index,index](index,index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,i1,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                        f"  kernel.launch @llm.platform.attention.combine_decode_state[%combine{stage}](%H{stage},%QH,%C,%window{stage},%S{stage},%co,%so{stage},%oo{stage},%has_sink{stage},%sink_origin{stage},%epoch,{state_argument},%sinks,%out) : [index](index,index,index,index,index,offset,offset,offset,i1,offset,buffer,buffer,buffer,buffer)\n"
+                    )
+                elif arm == "state":
+                    lines.append(
+                        f"  %slots{stage} = index.constant {maximum_parts} : index\n"
+                        f"  %parts{stage},%combine{stage} = func.call readonly @llm.attention.h128_decode_counts(%C,%QH,%slots{stage},%co,%epoch) : (index,index,index,offset,buffer) -> (index,index)\n"
+                        f"  %qo{stage} = index.constant 12 : offset\n  %so{stage} = index.constant 20 : offset\n  %oo{stage} = index.constant 28 : offset\n"
+                        f"  kernel.launch @llm.attention.decode_state_h128[%QH,%parts{stage}](%KH,%layer,%layers,%C,%P,%slots{stage},%scale,%cb,%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                        f"  kernel.launch @llm.attention.combine_decode_state_h128[%combine{stage}](%C,%slots{stage},%co,%so{stage},%oo{stage},%epoch,%workspace,%out) : [index](index,index,offset,offset,offset,buffer,buffer,buffer)\n"
+                    )
+                elif arm == "scalar":
                     lines.append(
                         "  kernel.launch @llm.decoder.attention_rows_h128[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
@@ -556,7 +886,7 @@ kernel.def @{n}.snapshot() {{
     view.store %v,%output[%i] : f32,view<{outsize}xf32>
   }}
 """)
-            if arm == "split":
+            if arm in ("split", "state"):
                 lines.append(f"""  %W = index.constant {worksize} : index
   %wbank = global.load @{n}.partial : buffer
   %wexpected = buffer.view %wbank[%origin] : buffer -> view<{worksize}xf32>
@@ -578,8 +908,8 @@ kernel.def @{n}.snapshot() {{
     %epoch = check.tensor.view %eowner offset(4) : tensor<12xi32> -> tensor<10xi32>
     %mowner = check.generate.fill value(-77) : tensor<{maps+2}xi32>
     %map = check.tensor.view %mowner offset(4) : tensor<{maps+2}xi32> -> tensor<{maps}xi32>
-    %qowner = check.generate.fill value(nan) : tensor<{width+2}xf32>
-    %q = check.tensor.view %qowner offset(4) : tensor<{width+2}xf32> -> tensor<{width}xf32>
+    %qowner = check.generate.fill value(nan) : tensor<{query_size+2}xf32>
+    %q = check.tensor.view %qowner offset(4) : tensor<{query_size+2}xf32> -> tensor<{query_size}xf32>
     %cache = check.generate.fill value(nan) : tensor<{cachehalves}xf16>
     %wowner = check.generate.fill value(nan) : tensor<{worksize+2}xf32>
     %workspace = check.tensor.view %wowner offset(4) : tensor<{worksize+2}xf32> -> tensor<{worksize}xf32>
@@ -589,22 +919,30 @@ kernel.def @{n}.snapshot() {{
     %out = check.tensor.view %owner offset(4) : tensor<{outsize+2}xf32> -> tensor<{outsize}xf32>
     %prefix = check.tensor.view %owner offset(0) : tensor<{outsize+2}xf32> -> tensor<1xf32>
     %suffix = check.tensor.view %owner offset({4*(outsize+1)}) : tensor<{outsize+2}xf32> -> tensor<1xf32>
-    check.generate<@{n}.init>(%epoch,%map,%q,%cache) : (tensor<10xi32>,tensor<{maps}xi32>,tensor<{width}xf32>,tensor<{cachehalves}xf16>) -> ()
+    check.generate<@{n}.init>(%epoch,%map,%q,%cache) : (tensor<10xi32>,tensor<{maps}xi32>,tensor<{query_size}xf32>,tensor<{cachehalves}xf16>) -> ()
 """)
+            if generalized:
+                lines.append(
+                    f"    %sinks = check.generate.fill value(nan) : tensor<{qh+4}xf32>\n"
+                )
+                if sink_mode and count == 1 and 0 <= position < C:
+                    lines.append(
+                        f"    check.generate<@{n}.sink_init>(%sinks) : (tensor<{qh+4}xf32>) -> ()\n"
+                    )
             for bank_id, (base, active) in enumerate(ordered):
                 if not (active == 1 and 0 <= base < C):
                     lines.append(
-                        f"    %inactive{bank_id} = check.tensor.view %out offset({bank_id*width*4}) : tensor<{outsize}xf32> -> tensor<{width}xf32>\n"
+                        f"    %inactive{bank_id} = check.tensor.view %out offset({(bank_id*output_width + (7 if decode_state and not region else 0))*4}) : tensor<{outsize}xf32> -> tensor<{width}xf32>\n"
                     )
-                if arm == "split":
+                if arm in ("split", "state"):
                     for j, start in enumerate(empties[bank_id]):
                         lines.append(
-                            f"    %empty{bank_id}_{j} = check.tensor.view %workspace offset({4*(bank_id*scratch+start)}) : tensor<{worksize}xf32> -> tensor<130xf32>\n"
+                            f"    %empty{bank_id}_{j} = check.tensor.view %workspace offset({4*(bank_id*scratch+start)}) : tensor<{worksize}xf32> -> tensor<{head_size+2}xf32>\n"
                         )
             lines.append(
-                f"    check.compare<@{n}.{arm},@{n}.expected_{arm}>(%epoch,%map,%q,%cache,%workspace,%out) : ({types}) -> () {{\n      check.expect.approximate actual(%out) expected(%out) atol(0.00001) rtol(0.0) nan(same) : tensor<{outsize}xf32>,tensor<{outsize}xf32>\n"
+                f"    check.compare<@{n}.{arm},@{n}.expected_{arm}>(%epoch,%map,%q,%cache,%workspace,%out{",%sinks" if generalized else ""}) : ({types}) -> () {{\n      check.expect.approximate actual(%out) expected(%out) atol(0.00001) rtol(0.0) nan(same) : tensor<{outsize}xf32>,tensor<{outsize}xf32>\n"
             )
-            if arm == "split":
+            if arm in ("split", "state"):
                 lines.append(
                     f"      check.expect.approximate actual(%workspace) expected(%workspace) atol(0.002) rtol(0.002) nan(same) : tensor<{worksize}xf32>,tensor<{worksize}xf32>\n"
                 )
@@ -619,7 +957,7 @@ kernel.def @{n}.snapshot() {{
                 ("wsuffix", "1xf32"),
                 ("eowner", "12xi32"),
                 ("mowner", f"{maps+2}xi32"),
-                ("qowner", f"{width+2}xf32"),
+                ("qowner", f"{query_size+2}xf32"),
                 ("cache", f"{cachehalves}xf16"),
             ]:
                 lines.append(
@@ -630,39 +968,68 @@ kernel.def @{n}.snapshot() {{
                     lines.append(
                         f"      check.expect.bitwise actual(%inactive{bank_id}) expected(%inactive{bank_id}) : tensor<{width}xf32>\n"
                     )
-                if arm == "split":
+                if arm in ("split", "state"):
                     for j in range(len(empties[bank_id])):
                         lines.append(
-                            f"      check.expect.bitwise actual(%empty{bank_id}_{j}) expected(%empty{bank_id}_{j}) : tensor<130xf32>\n"
+                            f"      check.expect.bitwise actual(%empty{bank_id}_{j}) expected(%empty{bank_id}_{j}) : tensor<{head_size+2}xf32>\n"
                         )
+            if generalized:
+                lines.append(
+                    f"      check.expect.bitwise actual(%sinks) expected(%sinks) : tensor<{qh+4}xf32>\n"
+                )
             lines.append("    }\n  }\n  check.return\n}\n")
-            if (tag.startswith("parity_") and tag.endswith("_2k")) or tag in (
-                "adaptive_c512_short32",
-                "adaptive_c512_at",
-                "adaptive_c512_v257",
-                "adaptive_c512_tail",
-                "adaptive_c2048_v257",
-                "adaptive_short32",
-                "adaptive_control256",
-                "adaptive_target2176",
-                "short",
-                "long",
-                "cross32",
-                "cross128",
-                "cross512",
-                "route_one",
-                "route_before",
-                "route_at",
-                "route_long",
-                "threshold_at",
-                "small128",
-                "small256",
+            if region:
+                lines.append(f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}\n")
+                if arm == "baseline":
+                    lines.append(
+                        f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_baseline_control\n"
+                    )
+            if (
+                (decode_state and tag in ("state_short32", "state_two33", "state_zero"))
+                or (tag.startswith("parity_") and tag.endswith("_2k"))
+                or tag
+                in (
+                    "adaptive_c512_short32",
+                    "adaptive_c512_at",
+                    "adaptive_c512_v257",
+                    "adaptive_c512_tail",
+                    "adaptive_c2048_v257",
+                    "adaptive_short32",
+                    "adaptive_control256",
+                    "adaptive_target2176",
+                    "short",
+                    "long",
+                    "cross32",
+                    "cross128",
+                    "cross512",
+                    "route_one",
+                    "route_before",
+                    "route_at",
+                    "route_long",
+                    "threshold_at",
+                    "small128",
+                    "small256",
+                )
             ):
                 lines.append(f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}\n")
                 if tag == "adaptive_c512_v257" and arm == "wave32":
                     lines.append(
                         f"check.benchmark<@{n}.{arm}.case> @bench_{tag}_{arm}_alias\n"
                     )
+    if decode_state:
+        result = "".join(lines)
+        if adapters:
+            result = (
+                result.replace("tensor<12xi32>", "tensor<7xi32>")
+                .replace("tensor<10xi32>", "tensor<5xi32>")
+                .replace("view<5xi32>", "view<2xi32>")
+            )
+            result = "\n".join(
+                line
+                for line in result.split("\n")
+                if not any(f"%words[{i}]" in line for i in (2, 3, 4))
+            )
+        return result
     lines.append("""
 kernel.def @context.selector_probe() {
   %one = index.constant 1 : index
@@ -969,4 +1336,11 @@ check.scenario @{name}.adaptive_counts.case {{
 
 
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_text(fixtures())
+    Path(sys.argv[1]).write_text(
+        fixtures(
+            decode_state="--decode-state" in sys.argv[2:],
+            generalized="--generalized-decode" in sys.argv[2:],
+            region="--region-benchmarks" in sys.argv[2:],
+            adapters="--nongated-adapters" in sys.argv[2:],
+        )
+    )

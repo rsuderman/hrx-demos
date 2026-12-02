@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "targets.loom",
     "attention_h128_rows.loom",
+    "attention_decode.loom",
     "attention_h256_schedule.loom",
     "attention_h256_config.loom",
 ])
@@ -52,3 +53,14 @@ loom_merge(
     "bc",
     "text",
 ]]
+
+# Generic singleton body and model-independent command adapter are always visible.
+loom_merge(
+    name = "attention_decode_implementation",
+    srcs = [
+        "attention_decode.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/programs/attention:decode_global.loom",
+    ],
+)

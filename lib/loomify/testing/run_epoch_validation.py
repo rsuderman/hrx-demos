@@ -269,6 +269,11 @@ def main():
         action="store_true",
         help="execute just the first bounded late Phi query in each form",
     )
+    parser.add_argument(
+        "--singleton-late-history",
+        action="store_true",
+        help="bounded nongated T8/C4096 actual singleton decode feedback/reset witness",
+    )
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
@@ -327,6 +332,14 @@ def validate(args):
     pool_capacity = (context + 63) // 64 * 64
     assert family == "phi3" or pool_capacity == context
     assert not args.phi_late_history or (family == "phi3" and context >= 4097)
+    if args.singleton_late_history:
+        assert family in ("llama", "qwen2") and not windowed and not qwen
+        assert context == 4096 and layout["tokens"] == 8
+        assert args.decode_root and args.decode_root == layout["decode_root"]
+        assert not args.ordinary_shapes and not args.specialized_qwen
+        assert not args.ordinary_offsets_only and not args.phi_late_history
+        assert not args.benchmark_tool
+
     tokens_capacity = layout["tokens"]
     if args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
         assert (
@@ -337,7 +350,7 @@ def validate(args):
         assert tokens_capacity == 128
         assert context == (local_window + 64 if gemma else 512)
         assert not args.decode_root or args.decode_root == layout["decode_root"]
-    else:
+    elif not args.singleton_late_history:
         assert tokens_capacity in ((8, 17) if gemma4 else (8,))
         assert (
             (64 <= context <= 131072 if family == "phi3" else context in (64, 4096))
@@ -467,7 +480,10 @@ def validate(args):
     page_map = [
         (
             (page + 3) % page_count
-            if args.specialized_qwen or routed_window or gemma4
+            if args.specialized_qwen
+            or routed_window
+            or gemma4
+            or args.singleton_late_history
             else page
         )
         for page in range(page_count)
@@ -958,7 +974,7 @@ def validate(args):
                 state_digest(actual[4]),
                 selected_id.hex() if selected_id else None,
             )
-            if windowed or args.phi_late_history:
+            if windowed or args.phi_late_history or args.singleton_late_history:
                 observations[name] = (
                     h.digest(active),
                     selected_id,
@@ -1005,7 +1021,7 @@ def validate(args):
                 "full_state_sha256": proof[1],
                 "selected_i32_bytes": proof[2],
             }
-            if windowed or args.phi_late_history:
+            if windowed or args.phi_late_history or args.singleton_late_history:
                 comparison["input_state_sha256"] = state_digest(state)
                 comparison["written_kv_sha256"] = observations[name][2]
             record["comparisons"].append(comparison)
@@ -1109,6 +1125,60 @@ def validate(args):
                     "passed": True,
                 }
             )
+            os.close(fd)
+            continue
+
+        if args.singleton_late_history:
+            record["singleton_validation"] = {
+                "root": args.decode_root,
+                "history": "defined synthetic zero K/V, nonidentity64page map; not real-text prefill",
+                "criteria": "SOURCE/BC bitwise state/active/selected guards, predicted-ID feedback, p255/256 and p2046/2047/2048, dirty reset/replay",
+                "numerical_oracle": "separate component F64 and native short F16-P checks",
+            }
+
+            def prediction(proof):
+                assert proof[2] is not None
+                return struct.unpack("<i", bytes.fromhex(proof[2]))[0]
+
+            fresh, fresh_state = run("singleton_fresh", 0, 0, 0, [100], initial_state)
+            short, short_state = run("singleton_p255", 0, 0, 255, [100], initial_state)
+            run("singleton_p256", 0, 7, 256, [prediction(short)], short_state)
+            before, before_state = run(
+                "singleton_p2046", 0, 0, 2046, [100], initial_state
+            )
+            at, at_state = run(
+                "singleton_p2047", 0, 7, 2047, [prediction(before)], before_state
+            )
+            after, after_state = run(
+                "singleton_p2048", 0, 0, 2048, [prediction(at)], at_state
+            )
+            replay, replay_state = run(
+                "singleton_late_replay", 0, 0, 2046, [100], initial_state
+            )
+            assert replay == before and replay_state == before_state, (
+                form,
+                "fresh late replay",
+            )
+            reset, reset_state = run(
+                "singleton_dirty_reset", 0, 0, 0, [100], after_state
+            )
+            assert reset[0] == fresh[0] and reset[2] == fresh[2], (
+                form,
+                "dirty reset active/selected",
+            )
+            assert (
+                observations["singleton_dirty_reset"] == observations["singleton_fresh"]
+            ), (form, "dirty reset active/selected/new KV")
+            for plane in range(plane_count):
+                offset = (
+                    kv_begin
+                    + (plane * pool_capacity + physical_position(0)) * plane_token_bytes
+                )
+                assert (
+                    reset_state[offset : offset + plane_token_bytes]
+                    == fresh_state[offset : offset + plane_token_bytes]
+                )
+            # Each run already requires unchanged retained/future state bytes.
             os.close(fd)
             continue
 

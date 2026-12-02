@@ -77,6 +77,9 @@ int main(int argc, char **argv) {
             "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
                .string(),
            (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
+               .string(),
+           (std::filesystem::path(argv[1]) /
             "lib/platforms/amdgpu/gfx11/targets.loombc")
                .string(),
            (std::filesystem::path(argv[1]) /

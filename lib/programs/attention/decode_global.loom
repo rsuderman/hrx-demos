@@ -1,0 +1,63 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Nongated/global singleton adapters. Model preparation/publication stay outside.
+func.decl readonly @llm.attention.descriptor_position(%row: index, %rows: index, %capacity: index, %co: offset, %control: buffer) -> (i1, index)
+
+func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %pool: index, %stride: offset) -> (offset)
+
+func.decl readonly @llm.attention.decode_counts(%capacity: index, %window: index, %qh: index, %slots: index, %co: offset, %control: buffer) -> (index, index)
+
+// The optional native owner preserves its short-prefix precision and invalid rows.
+// All results are used as grids, never ordinary device-derived launch scalars.
+// Caller minimum_visible is positive; supported callers supply1 or2048.
+func.def public readonly inline @llm.attention.decode_global_counts(%capacity: index, %qh: index, %slots: index, %minimum_visible: index, %native_fallback: i1, %co: offset, %control: buffer) -> (index, index, index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %valid, %position = func.call readonly @llm.attention.descriptor_position(%zero, %one, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  %minimum_base = index.sub %minimum_visible, %one : index
+  %long = index.cmp uge, %position, %minimum_base : index
+  %admitted = scalar.andi %valid, %long : i1
+  %yes = scalar.constant true : i1
+  %short_or_invalid = scalar.xori %admitted, %yes : i1
+  %native = scalar.andi %native_fallback, %short_or_invalid : i1
+  %parts, %combine = func.call readonly @llm.attention.decode_counts(%capacity, %zero, %qh, %slots, %co, %control) : (index, index, index, index, offset, buffer) -> (index, index)
+  %native_rows = scf.select %native, %one, %zero : index
+  %producer_parts = scf.select %native, %zero, %parts : index
+  %combine_heads = scf.select %native, %zero, %combine : index
+  func.return %native_rows, %producer_parts, %combine_heads : index, index, index
+}
+
+kernel.decl @llm.platform.attention.decode_state(%H$44: index, %QH$45: index, %KH$46: index, %parts: index) launch(%H$48: index, %QH$49: index, %KH$50: index, %capacity: index, %window: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %sinks: buffer, %out: buffer)
+
+kernel.decl @llm.platform.attention.combine_decode_state(%heads: index) launch(%H: index, %QH: index, %capacity: index, %window: index, %slots: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %out: buffer)
+
+template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index)
+
+template.def<@llm.attention.decode_global> @llm_attention_decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %slots = index.constant 64 : index
+  %zero_offset = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %half = index.constant 2 : offset
+  %no = scalar.constant false : i1
+  %kv_width = index.mul %KH, %H : index
+  %stride = index.scale %kv_width, %half : index, offset -> offset
+  %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
+  %key_plane = index.mul %layer, %two : index
+  %value_plane = index.add %key_plane, %one : index
+  %key_delta = index.scale %key_plane, %plane : index, offset -> offset
+  %value_delta = index.scale %value_plane, %plane : index, offset -> offset
+  %ko = index.add %cache_base, %key_delta : offset
+  %vo = index.add %cache_base, %value_delta : offset
+  %record = index.add %H, %two : index
+  %head_records = index.mul %QH, %slots : index
+  %values = index.mul %head_records, %record : index
+  %bytes = index.scale %values, %word : index, offset -> offset
+  %state = buffer.alloca<global> align(256) %bytes : buffer
+  %native_rows, %parts, %combine = func.call readonly @llm.attention.decode_global_counts(%capacity, %QH, %slots, %minimum_visible, %native_fallback, %co, %control) : (index, index, index, index, i1, offset, buffer) -> (index, index, index)
+  kernel.launch @llm.platform.attention.decode_state[%H, %QH, %KH, %parts](%H, %QH, %KH, %capacity, %zero, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %no, %zero_offset, %control, %map, %query, %cache, %state, %query, %out) : [index, index, index, index](index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  template.return %native_rows : index
+}

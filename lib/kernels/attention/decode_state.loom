@@ -1,0 +1,72 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Singleton F32[QH,S,H+2] state contract, H64/H128, F16 cache.
+// Fixed storage S1..64 differs from active P. Capacity/window are <=262144.
+// Ordinary two-i32 count/base prefix; trailing owner words are untouched.
+// Nongated adapters bind this contract; window/sink consumer bindings stay separate.
+// Writable state/output extents are disjoint from all read-only inputs.
+func.def public readonly inline @llm.attention.decode_interval(%capacity0: index, %window0: index, %slots0: index, %origin: offset, %control: buffer) -> (i1, index, index, index) {
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
+  %window = index.assume %window0 [range(%window0, 0, 262144)] : index
+  %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %limit32 = index.cast %capacity : index to i32
+  %packet = buffer.view %control[%origin] : buffer -> view<2xi32>
+  %count = view.load %packet[0] : view<2xi32> -> i32
+  %base = view.load %packet[1] : view<2xi32> -> i32
+  %single = scalar.cmpi eq, %count, %one32 : i32
+  %nonnegative = scalar.cmpi sge, %base, %zero32 : i32
+  %inside = scalar.cmpi slt, %base, %limit32 : i32
+  %valid_base = scalar.andi %nonnegative, %inside : i1
+  %valid = scalar.andi %single, %valid_base : i1
+  %safe_base = scf.select %valid, %base, %zero32 : i32
+  %position0 = index.cast %safe_base : i32 to index
+  %position = index.assume %position0 [range(%position0, 0, 262143)] : index
+  %end = index.add %position, %one : index
+  %local = index.cmp ne, %window, %zero : index
+  %requested = scf.select %local, %window, %end : index
+  %visible0 = index.min %requested, %end : index
+  %visible = index.assume %visible0 [range(%visible0, 1, 262144)] : index
+  %begin = index.sub %end, %visible : index
+  %grain = index.constant 32 : index
+  %bias = index.constant 31 : index
+  %rounded = index.add %visible, %bias : index
+  %needed = index.div %rounded, %grain : index
+  %bounded = index.min %needed, %slots : index
+  %parts = scf.select %valid, %bounded, %one : index
+  func.return %valid, %begin, %visible, %parts : i1, index, index, index
+}
+
+// Device-derived results are grid operands only, never ordinary launch scalars.
+func.def public readonly inline @llm.attention.decode_counts(%capacity: index, %window: index, %heads: index, %slots: index, %origin: offset, %control: buffer) -> (index, index) {
+  %valid, %begin, %visible, %parts = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %origin, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %multiple = index.cmp ugt, %parts, %one : index
+  %combine_heads = scf.select %multiple, %heads, %zero : index
+  func.return %parts, %combine_heads : index, index
+}
+
+// Sink is a denominator-only zero-value term, applied once at finalization.
+// Callers load it only on valid work. Disabled sink preserves plain division.
+func.def public inline @llm.attention.decode_normalize(%maximum: f32, %denominator: f32, %numerator: f32, %has_sink: i1, %sink: f32) -> (f32) {
+  %value = scf.if %has_sink -> (f32) {
+    %merged = scalar.maxnumf %maximum, %sink : f32
+    %delta = scalar.subf %maximum, %merged : f32
+    %sink_delta = scalar.subf %sink, %merged : f32
+    %weight = scalar.expf<afn> %delta : f32
+    %sink_weight = scalar.expf<afn> %sink_delta : f32
+    %scaled_sum = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %denominator : f32
+    %sum = scalar.addf<reassoc|nnan|ninf|nsz> %scaled_sum, %sink_weight : f32
+    %acc = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %numerator : f32
+    %normalized = scalar.divf<nnan|ninf|nsz|arcp> %acc, %sum : f32
+    scf.yield %normalized : f32
+  } else {
+    %normalized = scalar.divf<nnan|ninf|nsz|arcp> %numerator, %denominator : f32
+    scf.yield %normalized : f32
+  }
+  func.return %value : f32
+}

@@ -38,6 +38,52 @@ results remain dispatch/control evidence; this table alone establishes no memory
 bandwidth or model throughput claim.
 
 
+## Grouped H64/H128 decode
+
+`decode_grouped_complete_text` and `_bc` reuse the maintained split-context
+fixture and independent F64 oracle. `decode_grouped_regression` checks both
+forms with access checking. These are isolated prepared-attention regions,
+with deterministic synthetic inputs and geometry verified against cached model
+headers; they do not demonstrate generated-model selection or model throughput.
+
+| Subject prefix | Geometry provenance | H | QH / KH | Count / base | Context / pool |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `bench_region_qwen2` | Qwen2.5 0.5B | 64 | 14 / 2 | 1 / 2047 | 4096 / 4096 |
+| `bench_region_llama` | Llama 3.2 3B | 128 | 24 / 8 | 1 / 2047 | 4096 / 4096 |
+
+Append `_baseline`, `_baseline_control` or `_grouped` to either prefix.
+The control aliases the exact baseline case for A/A. Qwen2's baseline calls the
+existing shared H64 decoder attention operation; Llama's calls the current
+phase0 attention adapter, including count preparation, its skipped native branch
+and fixed-eight split/combine. Grouped calls the isolated grouped decoder with
+private64-slot partial state, count preparation, producer and combine. Neither
+point has a window, sink or gate. Both retain output/input guards and immutable
+inputs. Both arms use zero-origin Q/output payloads with outer allocation guards;
+cache rows keep their native tightly packed layout.
+
+Build an alias, then pass its module and, for example,
+`--benchmark=@bench_region_qwen2_grouped` to `loom-benchmark`. Match A/A and A/B
+warmup, batching, minimum duration and input reset under the shared benchmark
+contract. Use hot ring1, then these exact streaming counts with
+`--input-ring-min-bytes=67108864` and batch64:
+
+| Point | Touched K/V per binding set | Ring count | Total touched K/V |
+| --- | ---: | ---: | ---: |
+| H64 / KV2 | 1 MiB | 64 | 64 MiB |
+| H128 / KV8 | 8 MiB | 8 | 64 MiB |
+
+The page permutation covers2048 unique logical keys per set. The physical
+two-layer fixture cache is4 MiB or32 MiB per set, respectively, so each arm uses
+about256 MiB plus other bindings and private storage. Confirm effective native
+ring counts and memory totals. The source includes actual scratch requirements
+and every attention command; native binding/private-storage materialization,
+oracle and readback remain outside repeated dispatch-complete timing. Q/K
+preparation, KV publication, projection and whole-model work are outside this cut.
+The ordinary five-word fixture packet is not a compatibility claim for another
+model packet. The earlier zero-grid combine submission remains unresolved;
+these long-history points do not establish short-history nonregression or
+production adoption.
+
 ## Scaled H256 prefill
 
 `scaled_h256_<profile>_c<rows>_b<base>_{text,bc}_test_module` exposes a complete
@@ -87,3 +133,27 @@ Parameters and inputs remain immutable; V/cache/guards are exact. Only signs of
 newly published expected-zero K are ignored because the unchanged RoPE producer
 explicitly uses `nsz`; all15 magnitude bits are still checked. These are bounded
 composition checks, not checkpoint accuracy or whole-model throughput claims.
+
+
+## Nongated singleton caller adapters
+
+`decode_nongated_adapters_text` and `_bc` retain the unadopted Qwen2 H64
+candidate alongside the Llama phase0 singleton adapter. Qwen2 production keeps
+its original scalar route after the short-control regression. `decode_nongated_adapter_regression`
+checks SOURCE/BC with access guards, minimal two-word packet suffixes,
+255/256 and2047/2048 boundaries and dirty native/grouped/reset transitions.
+Short Llama anchors explicitly narrow normalized probabilities and products to
+F16, then fold F32 pairs; the original independent F64 anchors remain unchanged
+for ordinary F32 evaluation. The pre-adapter Llama baseline orchestration is
+frozen in the test-only `llama_baseline.loom`, sharing the maintained kernels.
+
+The bounded comparison names are
+`bench_adapter_{qwen2,llama}_{short32,long2048}_{baseline,baseline_control,grouped}`.
+Use short32 with ring1 as a dispatch control, not a bandwidth result. Long2048
+uses the same touched-KV estimates as the table above: Qwen2 ring64 or Llama
+ring8 touches64MiB, with batch64; ring1 is the separate hot diagnostic.
+The grouped caller includes count preparation, private partial storage and
+producer/combine; Llama also includes its complementary native fallback command.
+These caller boundaries must not inherit a three-command component score without
+exact lowered-boundary evidence. This pack reports no universal crossover,
+submission elimination, bandwidth or whole-model throughput guarantee.

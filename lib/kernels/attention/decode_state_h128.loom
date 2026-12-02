@@ -1,0 +1,95 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Isolated singleton H128 state interface. No default provider selects this entry.
+// State is F32[heads,storage_slots,130]: max, sum, unnormalized numerator.
+// Storage stride S is fixed; active P=min(ceil(visible/32),S) is descriptor-owned.
+// Query/output/state byte origins are independent. QH must be divisible by KH.
+// Capacity is 1..262144, storage slots 1..64; owned writable intervals are disjoint.
+// P1 normalizes in the producer without reading state; its partial store remains.
+// A zero combine grid proves no combine workgroups, not no physical submission.
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+template.decl @llm.attention.h128_split_body(%rows0: index, %kv_heads0: index, %layer0: index, %layers: index, %capacity0: index, %pool0: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer, %heads0: index, %head0: index, %split0: index, %lane0: index, %slots0: index, %query_origin: offset, %state_origin: offset) -> (i1, f32, f32, f32)
+
+template.decl @llm.attention.h128_combine_body(%capacity0: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer, %rows0: index, %heads0: index, %head0: index, %row0: index, %lane0: index, %slots0: index, %active0: index, %state_origin: offset, %output_origin: offset)
+
+// Ordinary count/base packet; invalid descriptors still launch one zeroing owner.
+func.def public readonly inline @llm.attention.h128_decode_counts(%capacity0: index, %heads: index, %slots0: index, %origin: offset, %epoch: buffer) -> (index, index) {
+  %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
+  %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %limit32 = index.cast %capacity : index to i32
+  %packet = buffer.view %epoch[%origin] : buffer -> view<5xi32>
+  %count = view.load %packet[0] : view<5xi32> -> i32
+  %base = view.load %packet[1] : view<5xi32> -> i32
+  %single = scalar.cmpi eq, %count, %one32 : i32
+  %nonnegative = scalar.cmpi sge, %base, %zero32 : i32
+  %inside = scalar.cmpi slt, %base, %limit32 : i32
+  %valid_base = scalar.andi %nonnegative, %inside : i1
+  %valid = scalar.andi %single, %valid_base : i1
+  %safe_base = scf.select %valid, %base, %zero32 : i32
+  %position0 = index.cast %safe_base : i32 to index
+  %position = index.assume %position0 [range(%position0, 0, 262143)] : index
+  %grain = index.constant 32 : index
+  %bias = index.constant 31 : index
+  %visible = index.add %position, %one : index
+  %padded = index.add %visible, %bias : index
+  %requested = index.div %padded, %grain : index
+  %capped = index.min %requested, %slots : index
+  %parts = scf.select %valid, %capped, %one : index
+  %multiple = index.cmp ugt, %parts, %one : index
+  %combine_heads = scf.select %multiple, %heads, %zero : index
+  func.return %parts, %combine_heads : index, index
+}
+
+kernel.def @llm.attention.decode_state_h128(%heads0: index, %parts0: index) {
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %parts = index.assume %parts0 [range(%parts0, 1, 64)] : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %parts, %one) workgroup_size(%h, %one, %one) : index
+} launch(%kv_heads: index, %layer: index, %layers: index, %capacity: index, %pool: index, %slots: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %query_origin: offset, %state_origin: offset, %output_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+  %heads = kernel.workgroup.count<x> : index
+  %parts = kernel.workgroup.count<y> : index
+  %head = kernel.workgroup.id<x> : index
+  %part = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %one = index.constant 1 : index
+  %valid, %maximum, %denominator, %numerator = template.apply<@llm.attention.h128_split_body>(%one, %kv_heads, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %state, %heads, %head, %part, %lane, %slots, %query_origin, %state_origin) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, index, index, offset, offset) -> (i1, f32, f32, f32)
+  %single = index.cmp eq, %parts, %one : index
+  scf.if %single {
+    %value = scf.if %valid -> (f32) {
+      %normalized = scalar.divf<nnan|ninf|nsz|arcp> %numerator, %denominator : f32
+      scf.yield %normalized : f32
+    } else {
+      %zero_value = scalar.constant 0.0 : f32
+      scf.yield %zero_value : f32
+    }
+    %h = index.constant 128 : index
+    %width = index.mul %heads, %h : index
+    %head_base = index.mul %head, %h : index
+    %column = index.add %head_base, %lane : index
+    %out = buffer.view %output[%output_origin] : buffer -> view<[%width]xf32>
+    view.store %value, %out[%column] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.attention.combine_decode_state_h128(%heads0: index) {
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%h, %one, %one) : index
+} launch(%capacity: index, %slots: index, %control_origin: offset, %state_origin: offset, %output_origin: offset, %epoch: buffer, %state: buffer, %output: buffer) {
+  %heads = kernel.workgroup.count<x> : index
+  %head = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %parts, %combine_heads = func.call readonly @llm.attention.h128_decode_counts(%capacity, %heads, %slots, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (index, index)
+  template.apply<@llm.attention.h128_combine_body>(%capacity, %control_origin, %epoch, %state, %output, %one, %heads, %head, %zero, %lane, %slots, %parts, %state_origin, %output_origin) : (index, offset, buffer, buffer, buffer, index, index, index, index, index, index, index, offset, offset)
+  kernel.return
+}

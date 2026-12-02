@@ -56,3 +56,5 @@ amdgpu.target<gfx11-generic> @llm.platform.attention.h512_prefill.wave32 {subgro
 amdgpu.target<gfx11-generic> @llm.platform.attention.h256_prefill.wave32 {subgroup_size = 32}
 
 amdgpu.target<gfx11-generic> @llm.platform.attention.h128_gqa2.wave32 {subgroup_size = 32}
+
+amdgpu.target<gfx11-generic> @llm.platform.attention.decode.wave32 {subgroup_size = 32}

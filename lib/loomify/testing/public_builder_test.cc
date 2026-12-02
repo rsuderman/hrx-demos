@@ -285,7 +285,8 @@ TEST(PublicGgufBuilder, RealModulesNeedNoServeCompanionsAndOwnTheirLifetime) {
     // Every family requires the complete selected platform resource closure,
     // including providers that materialization later removes as unused.
     for (const char *product :
-         {"lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
+         {"lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+          "lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
           "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
           "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc",
           "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"}) {

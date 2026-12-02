@@ -3,13 +3,9 @@
 // Llama packet/precision adapter around shared singleton split attention.
 kernel.decl @llama32_attention_rows(%token_capacity0: index) launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
-func.decl pure @llm.attention.h128_partial_bytes(%heads: index, %slots: index) -> (offset)
+func.decl pure @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %stride: offset, %window: index, %gate: i1, %sink: i1) -> (i1)
 
-func.decl readonly @llm.attention.h128_split_counts(%capacity: index, %rows: index, %heads: index, %minimum_visible: index, %origin: offset, %epoch: buffer) -> (index, index)
-
-kernel.decl @llm.attention.split_context_h128(%rows$27: index, %heads: index) launch(%rows$29: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer)
-
-kernel.decl @llm.attention.combine_context_h128(%rows: index, %heads: index) launch(%capacity: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer)
+template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index)
 
 template.decl @loomify.llama.attend_rows(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer)
 
@@ -19,33 +15,38 @@ template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: inde
   %zero = index.constant 0 : index
   %kh = config.get @loomify.model.kv_heads : index
   %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
   %one = index.constant 1 : index
+  %half = index.constant 2 : offset
+  %no = scalar.constant false : i1
+  %kv_width = index.mul %kh, %head_size : index
+  %stride = index.scale %kv_width, %half : index, offset -> offset
+  %geometry = func.call pure @llm.attention.descriptor_geometry(%rows, %q_heads, %kh, %head_size, %capacity, %pool, %stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
+  %singleton = index.cmp eq, %rows, %one : index
+  %standard = index.cmp eq, %phase, %zero : index
+  %shape = scalar.andi %singleton, %standard : i1
+  %minimum_capacity = index.constant 2048 : index
+  %capacity_ok = index.cmp uge, %capacity, %minimum_capacity : index
+  // Retain the already-selected production geometry for this partial milestone.
+  // Broader shapes use the native owner until their complete boundary qualifies.
   %qh24 = index.constant 24 : index
   %kh8 = index.constant 8 : index
   %h128 = index.constant 128 : index
-  %minimum = index.constant 2048 : index
-  %singleton = index.cmp eq, %rows, %one : index
-  %standard = index.cmp eq, %phase, %zero : index
   %query_ok = index.cmp eq, %q_heads, %qh24 : index
   %key_ok = index.cmp eq, %kh, %kh8 : index
   %head_ok = index.cmp eq, %head_size, %h128 : index
-  %capacity_ok = index.cmp uge, %capacity, %minimum : index
-  %shape = scalar.andi %singleton, %standard : i1
   %heads_ok = scalar.andi %query_ok, %key_ok : i1
-  %extent = scalar.andi %head_ok, %capacity_ok : i1
-  %geometry = scalar.andi %heads_ok, %extent : i1
-  %eligible = scalar.andi %shape, %geometry : i1
+  %old_geometry = scalar.andi %heads_ok, %head_ok : i1
+  %admitted = scalar.andi %geometry, %capacity_ok : i1
+  %qualified = scalar.andi %admitted, %old_geometry : i1
+  %eligible = scalar.andi %shape, %qualified : i1
   scf.if %eligible {
-    %pool = config.get @loomify.attention.pool_capacity : index
-    %layers = config.get @loomify.model.layer_count : index
     %scale = config.get @loomify.model.attention_scale : f32
-    %scalar_rows, %split_heads = func.call readonly @llm.attention.h128_split_counts(%capacity, %rows, %q_heads, %minimum, %control_origin, %control) : (index, index, index, index, offset, buffer) -> (index, index)
-    %eight = index.constant 8 : index
-    %scratch_bytes = func.call pure @llm.attention.h128_partial_bytes(%q_heads, %eight) : (index, index) -> (offset)
-    %workspace = buffer.alloca<global> align(256) %scratch_bytes : buffer
+    // Retain the existing visible2048 policy and native short-prefix precision.
+    %minimum = index.constant 2048 : index
+    %yes = scalar.constant true : i1
+    %scalar_rows = template.apply<@llm.attention.decode_global>(%head_size, %q_heads, %kh, %layer, %capacity, %pool, %scale, %minimum, %yes, %cache_base, %control_origin, %map_origin, %query, %control, %map, %cache, %attended) : (index, index, index, index, index, index, f32, index, i1, offset, offset, offset, buffer, buffer, buffer, buffer, buffer) -> (index)
     kernel.launch @llama32_attention_rows[%scalar_rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.attention.split_context_h128[%rows, %split_heads](%rows, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %control, %map, %query, %cache, %workspace) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.attention.combine_context_h128[%rows, %split_heads](%capacity, %control_origin, %control, %workspace, %attended) : [index, index](index, offset, buffer, buffer, buffer)
   } else {
     // Legacy phase1 packets and short-prefix precision policies stay native.
     kernel.launch @llama32_attention_rows[%rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)

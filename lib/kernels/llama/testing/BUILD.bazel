@@ -257,6 +257,7 @@ _PLAIN_PROOFS = {
     testonly = True,
     srcs = _NUMERICAL + [
         "minicpm_geometry_programs.loom",
+        "//lib/kernels/attention:descriptor.loom",
         "//lib/programs/llama:attention.loom",
         "//lib/programs/llama:attention_rows.loom",
     ],

@@ -102,7 +102,7 @@ The scaled-F16 projection product under
 `lib/platforms/amdgpu/gfx11/projection` owns Q4_K store, Q6_K store, fused Q4_K
 gate/up/SwiGLU, base64 matrix tiles, wave32 fragment layout and launch geometry.
 Shared projection operations own dimensions, preparation and encoding admission.
-The platform H128 product alone owns production split-context definitions;
+The platform H128 product alone owns the fixed split-context definitions;
 Qwen2 retains its family-owned priority-30 attention adapter. Visibility alone
 does not qualify every geometry or guarantee an identical numerical method.
 
@@ -115,8 +115,8 @@ LDS or barriers. The original one-query entry and the two-query entry use one
 shared traversal; singleton command selection and split/merge topology remain.
 The existing F32 query/output, F16 cache, scale order,
 causal descriptor and paged-cache contracts remain. Other head groups and raw
-consumers without the selected product keep the original H128 default; H64
-selection is unchanged. SOURCE/bytecode operation checks cover direct fallback,
+consumers without the selected product keep the original H128 default. The
+separate singleton adapters below own grouped H64 selection. SOURCE/bytecode operation checks cover direct fallback,
 eligible selection, missing reachable bodies and strict production requirements.
 For singleton QH16/KH8 with capacity at least128, a valid count1 descriptor with
 at least128 visible keys instead selects context partitions per query head and
@@ -143,6 +143,48 @@ unequal pooled capacity, adaptive partition boundaries and packed-stride reuse,
 dirty append/reset transitions, inputs and guards.
 Complete-operation measurements include count production and skipped-launch
 costs; long-context component gains do not imply a model throughput gain.
+
+The [grouped decode component](../platforms/amdgpu/gfx11/attention_decode.loom)
+supports singleton H64/H128 with positive divisible QH/KH up to128 heads,
+F32 queries/output and F16 dense or64-token-page cache rows. One Wave32 shares
+each KV traversal across up to four query heads, including partial head groups.
+Its [state contract](../kernels/attention/decode_state.loom) separates fixed
+storage slots from active window-aware partitions. Each F32 record contains a
+maximum, denominator and H unnormalized numerator values; finalization includes
+an optional per-head denominator-only sink once. Query/cache/state/output origins
+are independent, cache row padding is explicit, and invalid descriptors zero the
+owned transient output without reading query/cache/map/sink data.
+The split-context [SOURCE/BC fixtures](../kernels/attention/testing/split_context/BUILD.bazel)
+cover this component with access checking, guarded tails and dirty replay.
+
+The unconditional gfx11 `attention_decode_implementation` product publishes the
+body and [nongated global singleton adapter](../programs/attention/decode_global.loom).
+It consumes the common descriptor below, preserves the actual two-word count/base
+prefix, and owns private64-slot state plus grid-only dynamic partition counts.
+The [Qwen2 candidate](../kernels/attention/testing/split_context/qwen2_candidate.loom)
+remains test-only after a meaningful short-control regression; production Qwen2
+and Qwen2VL retain their scalar/default owners. The
+[Llama phase0 adapter](../programs/llama/attention_rows.loom) preserves native
+short-prefix precision, the existing visible2048 split policy and the original
+QH24/KH8/H128 production selector. Generalized component geometry does not grant
+broader production selection. Legacy phase1 and multirow calls remain native.
+Query preparation, KV publication, projection/residual and persistent model state
+remain with each caller. Neither adapter admits windows, sinks or gates through
+this first common descriptor; isolated support is not a consumer binding.
+
+The initial H128 launch checkpoint retained count preparation, producer and combine
+submissions, including a combine event at zero grid. The generalized component
+retains that boundary; one-part local normalization does not eliminate submission.
+Llama's complementary native fallback adds its command to the complete
+operation. The operation's short and long costs require their own evidence;
+component measurements do not establish model throughput or every geometry's gain.
+The actual checkpoint state witness reuses
+[run_epoch_validation.py](../loomify/testing/run_epoch_validation.py) with
+`--singleton-late-history` at T8/C4096: emitted singleton roots, predicted-ID
+feedback across255/256 and2046/2047/2048, mapped pages, dirty reset and SOURCE/BC
+state/output guards. Its prior history is defined synthetic K/V, not real-text
+prefill or a checkpoint-accuracy oracle. Other family bindings and common gated,
+windowed or sink operation qualification remain separate.
 
 Independent numerical fixtures include full/tail rows, the shared-epoch active1
 case, nonzero origins, unequal physical pools, guards and append/reset state.
@@ -1869,7 +1911,8 @@ unsupported feature policies are rejected. `descriptor_no_gate` is an exact F32
 identity with no gate handle/read/arithmetic. These structural facts grant no
 WMMA route, short-prefix precision equivalence, split-state layout or launch
 suppression. A3 owns its private partial state and grid-only dynamic partition
-count, and must qualify actual Llama/Qwen2 decode adapters separately.
+count. The nongated adapters above consume this contract; their model-state
+and numerical evidence remain separate from descriptor-only qualification.
 
 The maintained SOURCE/BC `//lib/kernels/attention/testing:descriptor_text_test`
 and `descriptor_bc_test` targets check exact two-word extents, invalid/clipped
