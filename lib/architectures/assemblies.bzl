@@ -484,7 +484,7 @@ ASSEMBLIES = [
         emitter_symbol = "EmitLlama",
         publication = "three_stops",
         context_limit = 131072,
-        required_operations = [],
+        required_operations = ["kScaledF16ProjectionV1"],
         unsupported = "Llama 3B requires target-only greedy stages, empty model options and valid bounded capacities",
         publisher_symbol = "llama32_publish_epoch_id",
         architecture_srcs = [
@@ -492,9 +492,11 @@ ASSEMBLIES = [
             "//lib/programs/llama:implementation_sources",
             "//lib/programs/ffn:interface.loom",
             "//lib/programs/ffn:ffn.loom",
+            "//lib/programs/ffn:down_rows.loom",
         ],
         implementation_srcs = [
             "//lib/kernels/llama:configured_provider_sources",
+            "//lib/programs/projection:matrix_sources",
             "//lib/kernels/publication:two_stops.loom",
         ],
     ),

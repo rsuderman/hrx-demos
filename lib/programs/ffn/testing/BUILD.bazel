@@ -71,6 +71,7 @@ loom_merge(
 
 _LLAMA_FIXTURE = [
     "//lib/platforms/amdgpu/gfx11:targets.loom",
+    "//lib/platforms/amdgpu/gfx11/projection:sources",
     "llama_roots.loom",
     "real_llama_roots.loom",
     "reset_bytes.loom",
@@ -154,6 +155,7 @@ _CAPABILITY_COMMON = [
     "//lib/kernels/decoder:implementation_sources",
     "//lib/programs/ffn:interface.loom",
     "//lib/programs/ffn:ffn.loom",
+    "//lib/programs/ffn:down_rows.loom",
     "//lib/programs/projection:packed_sources",
     "//lib/programs/projection:prepared_rows_sources",
     "//lib/programs/ffn:gate_up_sources",
@@ -163,6 +165,8 @@ _CAPABILITY_COMMON = [
 ]
 
 _CAPABILITY_COMPATIBLE = [
+    "//lib/programs/projection:matrix_sources",
+    "//lib/platforms/amdgpu/gfx11/projection:sources",
     "//lib/kernels/llama:ffn/ffn.loom",
     "//lib/kernels/llama:norm/norm.loom",
     "//lib/programs/llama:ffn_adapter.loom",
@@ -303,12 +307,17 @@ genrule(
         "independent_fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
         "//lib/kernels/qwen/testing/common:fixture_helpers.py",
-    ],
+    ] + (["//benchmarks/projection:cases.json"] if mode in [
+        "projection_pilot",
+    ] else []),
     outs = ["independent_" + mode + "_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) " + mode + " $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) " + mode + " $@" + (" $(location //benchmarks/projection:cases.json)" if mode in [
+        "projection_pilot",
+    ] else ""),
 ) for mode in [
     "classic",
     "classic_q4",
+    "projection_pilot",
     "q1",
     "live_qwen",
     "qwen_matrix",
@@ -333,6 +342,7 @@ genrule(
     ] else _CAPABILITY_COMMON + (_CAPABILITY_COMPATIBLE if mode in [
         "classic",
         "classic_q4",
+        "projection_pilot",
         "q1",
     ] else _CAPABILITY_CANONICAL + [
         "//lib/programs/qwen35:ffn.loom",
@@ -344,6 +354,7 @@ genrule(
 ) for mode in [
     "classic",
     "classic_q4",
+    "projection_pilot",
     "q1",
     "live_qwen",
     "qwen_matrix",
@@ -362,6 +373,7 @@ genrule(
 ) for mode in [
     "classic",
     "classic_q4",
+    "projection_pilot",
     "q1",
     "live_qwen",
     "qwen_matrix",

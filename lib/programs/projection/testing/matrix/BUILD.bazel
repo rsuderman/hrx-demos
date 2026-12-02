@@ -63,6 +63,7 @@ filegroup(
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
     ],
+    visibility = ["//benchmarks/projection:__pkg__"],
 )
 
 [loom_merge(
@@ -1225,3 +1226,13 @@ genrule(
     "text",
     "bc",
 ]]
+
+filegroup(
+    name = "benchmark_fixture_helpers",
+    testonly = True,
+    srcs = [
+        "canonical_fixtures.py",
+        "preparation_subjects_fixtures.py",
+    ],
+    visibility = ["//benchmarks/projection:__pkg__"],
+)

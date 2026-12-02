@@ -4,11 +4,17 @@
 """Independent operand/policy FFN and live Qwen gate/up numerical witnesses."""
 
 import importlib.util
+import json
 import math
 from pathlib import Path
 import sys
 
-helper, mode, destination = sys.argv[1:]
+helper, mode, destination, *case_paths = sys.argv[1:]
+pilot_case = (
+    json.loads(Path(case_paths[0]).read_text())["cases"][0]
+    if mode == "projection_pilot"
+    else None
+)
 spec = importlib.util.spec_from_file_location("fixture_helpers", helper)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
@@ -262,6 +268,28 @@ def final_values(row, hidden, ffn, tags, profile, active):
     ]
 
 
+def matrix_final_values(row, hidden, ffn, tags, profile, active):
+    """Independent original typed-matrix math; not a classic-Q8 oracle."""
+    assert tags == (12, 12, 14) and profile == 0
+    activated = gate_up(row, hidden, 12, 12, profile, active, True)
+    maximum = max(map(abs, activated), default=0.0)
+    exponent = math.frexp(maximum)[1] - 1 if maximum else 0
+    shift = min(max(exponent - 13, 0), 100)
+    scale, inverse = 2.0**-shift, 2.0**shift
+    prepared = [h.f16(h.f32(value * scale)) for value in activated]
+    initial = (-1 if row % 2 else 1) * (row + 1)
+    results = []
+    for channel in range(4):
+        # Authored Q6 logical code1, subscale3 and encoded F16 d; original
+        # donor half FMA on biased code33 with independently narrowed scale/bias.
+        d = h.f16(h.f32((channel + 1) / 4093))
+        combined = h.f32(3 * d)
+        weight = h.f16(33 * h.f16(combined) + h.f16(-32 * combined))
+        product = h.f32(math.fsum(prepared) * (ffn // 4) * weight)
+        results.append(h.f32(initial + h.f32(product * inverse)))
+    return results
+
+
 def readonly_checks(buffers):
     return "".join(
         f"      check.expect.bitwise actual(%{name}_owner) expected(%{name}_owner) : tensor<{size+guards}x{kind}>\n"
@@ -270,18 +298,28 @@ def readonly_checks(buffers):
 
 
 def classic():
+    hidden, ffn = (
+        (pilot_case["output_width"], pilot_case["input_width"])
+        if pilot_case
+        else (1024, 256)
+    )
     h.emit(
-        "config.def @llama.model.hidden_size = 1024 : index\nconfig.def @llama.model.rms_epsilon = 0.000001 : f32\n"
+        f"config.def @llama.model.hidden_size = {hidden} : index\nconfig.def @llama.model.rms_epsilon = 0.000001 : f32\n"
     )
     # The reused normalization adapter also exports an unused public layer
     # wrapper. Satisfy that wrapper's strict-link facts without replacing it.
     h.emit(
-        "config.def @loomify.ffn.profile = 0 : index\nfunc.def public pure inline @loomify.config.layer_ffn(%layer:index) -> (index,index,index,index,index,index,index) {\n  %F = index.constant 256 : index\n  %q4 = index.constant 12 : index\n  %q6 = index.constant 14 : index\n  %gb = index.constant 147456 : index\n  %db = index.constant 215040 : index\n  func.return %F,%q4,%q4,%q6,%gb,%gb,%db : index,index,index,index,index,index,index\n}\n"
+        "config.def @loomify.ffn.profile = 0 : index\n"
+        "func.def public pure inline @loomify.config.layer_ffn(%layer:index) -> (index,index,index,index,index,index,index) {\n"
+        f"  %F = index.constant {ffn} : index\n"
+        "  %q4 = index.constant 12 : index\n  %q6 = index.constant 14 : index\n"
+        f"  %gb = index.constant {extent(12, hidden, ffn)} : index\n"
+        f"  %db = index.constant {extent(14, ffn, hidden)} : index\n"
+        "  func.return %F,%q4,%q4,%q6,%gb,%gb,%db : index,index,index,index,index,index,index\n}\n"
     )
     h.emit(
         "template.decl @loomify.ffn(%E:index,%F:index,%T:index,%phase:index,%profile:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%gb:index,%ub:index,%db:index,%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%down:view<[%db]xi8>)\n"
     )
-    hidden, ffn = 1024, 256
     tuples = [
         (0, (12, 12, 14)),
         (0, (12, 14, 14)),
@@ -303,6 +341,8 @@ def classic():
         ]
     if mode == "classic_q4":
         tuples = [(0, (2, 2, 2)), (0, (2, 2, 3)), (1, (3, 2, 3))]
+    if pilot_case:
+        tuples = [(0, (12, 12, 14))]
     for profile, tags in tuples:
         gt, ut, dt = tags
         cases = [(1, 1), (17, 0), (17, 1), (17, 17)]
@@ -310,6 +350,9 @@ def classic():
             cases += [(rows, active) for rows in (8, 16, 64) for active in (0, 1, rows)]
         if 1 in tags:
             cases += [(rows, active) for rows in (8, 64) for active in (0, 1, rows)]
+        if pilot_case:
+            rows = pilot_case["rows"]
+            cases = [(rows, 0), (rows, 1), (rows, rows)]
         phased_cases = [(rows, active, 1 if rows == 1 else 0) for rows, active in cases]
         if 1 in tags:
             phased_cases.append((1, 1, 0))
@@ -333,21 +376,23 @@ def classic():
                 + weight_body(ut, hidden, "up", "up", "u", up_divisor)
                 + "  }\n"
             )
+            init += f"  %H = index.constant {hidden} : index\n  %state_row = index.cmp ult, %channel, %H : index\n  scf.if %state_row {{\n"
             init += weight_body(dt, ffn, "down", "down", "d")
             init += f"  %gamma_v = buffer.view %gamma[%origin] : buffer -> view<{hidden}xf32>\n  %gamma_f = scalar.constant 3.96875 : f32\n  view.store %gamma_f,%gamma_v[%channel] : f32,view<{hidden}xf32>\n"
             init += f"  %residual_v = buffer.view %residual[%origin] : buffer -> view<{rows}x{hidden}xf32>\n  %nanbits = scalar.constant 2143289344 : i32\n  %nan = scalar.bitcast %nanbits : i32 to f32\n"
             for row in range(rows):
                 value = (-1 if row % 2 else 1) * (row + 1)
                 init += f"  %r{row} = scalar.constant {float(value)} : f32\n  view.store {'%r'+str(row) if row<active else '%nan'},%residual_v[{row},%channel] : f32,view<{rows}x{hidden}xf32>\n"
+            init += "  }\n"
             h.kernel(
                 name + ".init",
-                hidden,
+                max(hidden, ffn),
                 "%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer",
                 init,
             )
             h.reference(
                 name + ".init",
-                hidden,
+                max(hidden, ffn),
                 "%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer",
                 f"    func.call @{name}.init.body(%channel,%gate,%up,%down,%gamma,%residual) : (index,buffer,buffer,buffer,buffer,buffer) -> ()",
             )
@@ -362,7 +407,13 @@ def classic():
                         hidden,
                         "residual",
                         [
-                            final_values(r, hidden, ffn, tags, profile, active)
+                            (
+                                matrix_final_values(
+                                    r, hidden, ffn, tags, profile, active
+                                )
+                                if pilot_case
+                                else final_values(r, hidden, ffn, tags, profile, active)
+                            )
                             for r in range(active)
                         ],
                         "expected",
@@ -382,6 +433,7 @@ def classic():
                 h.emit(
                     f"func.def @reference.{name}(%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer,%count:buffer) {{ func.return }}\n"
                 )
+            ffn_call = "  template.apply<@loomify.ffn>(%E,%F,%T,%phase,%profile,%epsilon,%gt,%ut,%dt,%gb,%ub,%db,%residual,%count,%gamma_view,%g,%u,%d) : (index,index,index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<[%gb]xi8>,view<[%ub]xi8>,view<[%db]xi8>)"
             h.emit(
                 f"""command.def @{name}.actual() launch(%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer,%count:buffer) {{
   %E = index.constant {hidden} : index
@@ -401,7 +453,7 @@ def classic():
   %u = buffer.view %up[%origin] : buffer -> view<[%ub]xi8>
   %d = buffer.view %down[%origin] : buffer -> view<[%db]xi8>
   %gamma_view = buffer.view %gamma[%origin] : buffer -> view<[%E]xf32>
-  template.apply<@loomify.ffn>(%E,%F,%T,%phase,%profile,%epsilon,%gt,%ut,%dt,%gb,%ub,%db,%residual,%count,%gamma_view,%g,%u,%d) : (index,index,index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<[%gb]xi8>,view<[%ub]xi8>,view<[%db]xi8>)
+{ffn_call}
   command.return
 }}
 check.scenario @{name}.witness {{
@@ -937,7 +989,12 @@ check.scenario @{name}.witness {{
             h.emit("    }\n  }\n  check.return\n}\n")
 
 
-if mode in ("classic", "classic_q4", "q1"):
+if mode in (
+    "classic",
+    "classic_q4",
+    "q1",
+    "projection_pilot",
+):
     classic()
 elif mode in ("live_qwen", "qwen_matrix"):
     live_qwen(mode == "qwen_matrix")

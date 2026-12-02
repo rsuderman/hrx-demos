@@ -1,0 +1,69 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["cases.json"])
+
+genrule(
+    name = "fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "cases.json",
+        "//lib/programs/projection/testing/matrix:benchmark_fixture_helpers",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = ["checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/projection/testing/matrix:benchmark_fixture_helpers) $(location //lib/programs/projection/testing:fixture_config.py) $(location cases.json) $@",
+)
+
+[loom_merge(
+    name = "provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/programs/projection/testing/matrix:matrix_provider_sources",
+        "reference.loom",
+        "//lib/programs/ffn:down_rows.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "complete",
+    checks = [":fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)
+
+[loom_merge(
+    name = "complete_" + form,
+    testonly = True,
+    srcs = [
+        ":provider_" + form,
+        ":fixtures",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+test_suite(
+    name = "regression",
+    tests = [
+        ":complete_text_test",
+        ":complete_bc_test",
+        "//lib/programs/ffn/testing:independent_projection_pilot_text_test",
+        "//lib/programs/ffn/testing:independent_projection_pilot_bc_test",
+        "//lib/programs/ffn/testing:independent_classic_text_test",
+        "//lib/programs/ffn/testing:independent_classic_bc_test",
+        "//lib/programs/projection/testing/matrix:wide_q6_scaled_text_test",
+        "//lib/programs/projection/testing/matrix:wide_q6_scaled_bc_test",
+    ],
+)

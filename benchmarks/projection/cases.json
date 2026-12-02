@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "q6_down_r128_k8192_n3072",
+      "rows": 128,
+      "input_width": 8192,
+      "output_width": 3072,
+      "weight_format": "Q6_K",
+      "provenance": {
+        "model": "Llama-3.2-3B-Instruct",
+        "variant": "Q4_K_M",
+        "role": "blk.0.ffn_down.weight",
+        "gguf_sha256": "6c99cc00ae910f6a532a80022cb4bc1939094527a089c29294b841c0bd87f74d"
+      },
+      "boundary": "Post-SwiGLU F32 activation through activation preparation and Q6_K projection; before separate residual.",
+      "input_policy": "Synthetic dense exact-grid F32 and independent packed Q6_K, 32 distinct repeated channel patterns; not checkpoint weights.",
+      "atol": 1e-05,
+      "rtol": 1e-05
+    }
+  ]
+}

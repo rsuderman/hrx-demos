@@ -72,9 +72,13 @@ int main(int argc, char **argv) {
   loomc_module_t *module = nullptr;
   if (!LinkConfiguredProducts(
           context, workspace, config.source,
-          {product, (std::filesystem::path(argv[1]) /
-                     "lib/platforms/amdgpu/gfx11/targets.loombc")
-                        .string()},
+          {product,
+           (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/targets.loombc")
+               .string(),
+           (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+               .string()},
           roots, true, &module, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;

@@ -527,6 +527,18 @@ protected:
     ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
     loomc_result_release(result);
+    // Match the production assembly's scaled-F16 operation requirement.
+    loomc_module_t *raw_projection = nullptr;
+    result = nullptr;
+    const auto projection_path =
+        root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc";
+    ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(
+        context, workspace, loomc_make_cstring_view(projection_path.c_str()),
+        nullptr, loomc_allocator_system(), &raw_projection, &result)));
+    Module projection(raw_projection, loomc_module_release);
+    ASSERT_TRUE(result && loomc_result_succeeded(result))
+        << Diagnostics(result);
+    loomc_result_release(result);
     loomc_linker_t *raw_linker = nullptr;
     ASSERT_TRUE(Ok(loomc_linker_create(context, nullptr,
                                        loomc_allocator_system(), &raw_linker)));
@@ -538,6 +550,8 @@ protected:
         {implementation.get(), loomc_make_cstring_view("implementation"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT},
         {targets.get(), loomc_make_cstring_view("platform"),
+         LOOMC_LINK_PROVIDER_ROLE_INPUT},
+        {projection.get(), loomc_make_cstring_view("scaled-F16 projection"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT}};
     const loomc_string_view_t roots[] = {loomc_make_cstring_view(entry_symbol)};
     loomc_link_options_t options{};
@@ -545,7 +559,7 @@ protected:
     options.structure_size = sizeof(options);
     options.mode = LOOMC_LINK_MODE_LINK;
     options.module_providers = providers;
-    options.module_provider_count = 3;
+    options.module_provider_count = 4;
     options.root_symbols = roots;
     options.root_symbol_count = 1;
     options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
@@ -580,10 +594,42 @@ protected:
     ASSERT_TRUE(built);
     loomc_pass_program_t *raw_passes = nullptr;
     loomc_result_t *result = nullptr;
-    ASSERT_TRUE(Ok(loomc_pass_program_create_from_pipeline_text(
-        context,
-        loomc_make_cstring_view("canonicalize,unroll-scf-for,canonicalize"),
-        nullptr, loomc_allocator_system(), &raw_passes, &result)));
+    // Match the production command-only unroll scope. Generic device matrix
+    // loops retain their own target-compilation schedule.
+    const std::string pipeline_text = R"loom(
+pass.pipeline<module> @prepare pipeline {
+  for func {
+    canonicalize
+    where op(name = "command.def") {
+      unroll-scf-for
+    }
+    canonicalize
+  }
+}
+)loom";
+    loomc_source_options_t pipeline_options{};
+    pipeline_options.format = LOOMC_SOURCE_FORMAT_TEXT;
+    pipeline_options.storage = LOOMC_SOURCE_STORAGE_COPY;
+    pipeline_options.identifier = loomc_make_cstring_view("llama-test-passes");
+    pipeline_options.contents =
+        loomc_make_byte_span(pipeline_text.data(), pipeline_text.size());
+    loomc_source_t *raw_pipeline_source = nullptr;
+    ASSERT_TRUE(Ok(loomc_source_create(
+        &pipeline_options, loomc_allocator_system(), &raw_pipeline_source)));
+    std::unique_ptr<loomc_source_t, decltype(&loomc_source_release)>
+        pipeline_source(raw_pipeline_source, loomc_source_release);
+    loomc_module_t *raw_pipeline = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_deserialize_from_source(
+        context, workspace, pipeline_source.get(), nullptr,
+        loomc_allocator_system(), &raw_pipeline, &result)));
+    Module pipeline(raw_pipeline, loomc_module_release);
+    ASSERT_TRUE(result && loomc_result_succeeded(result))
+        << Diagnostics(result);
+    loomc_result_release(result);
+    result = nullptr;
+    ASSERT_TRUE(Ok(loomc_pass_program_create_from_module_symbol(
+        pipeline.get(), loomc_make_cstring_view("prepare"), nullptr,
+        loomc_allocator_system(), &raw_passes, &result)));
     std::unique_ptr<loomc_pass_program_t, decltype(&loomc_pass_program_release)>
         passes(raw_passes, loomc_pass_program_release);
     ASSERT_TRUE(result && loomc_result_succeeded(result))
@@ -1026,7 +1072,8 @@ TEST_F(ConfiguredLlamaModelTest, ServingPoolRemainsLateThroughMaterialization) {
     ASSERT_TRUE(LinkConfiguredProducts(
         context, workspace, config,
         {root + "/lib/architectures/llama/" + product,
-         root + "/lib/platforms/amdgpu/gfx11/targets.loombc"},
+         root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.llama_epoch"}, true, &raw, &error, nullptr, nullptr,
         {{"llama.attention.pool_capacity", "4096"}}))
         << error;

@@ -609,7 +609,7 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
        std::vector<Expected>{{"llama",
                               "generated.llama_epoch",
                               131072,
-                              {},
+                              {RequiredOperation::kScaledF16ProjectionV1},
                               resources::kLlamaImplementation,
                               resources::kLlamaPreparation,
                               resources::kLlamaExecution,

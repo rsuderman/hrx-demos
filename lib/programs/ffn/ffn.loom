@@ -1,3 +1,5 @@
+template.decl @llm.ffn.down_rows(%profile: index, %phase: index, %rows: index, %width: index, %columns: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
 func.decl pure @llm.projection.retained_qk_tag(%tag: index) -> (i1)
 
 func.decl pure @llm.projection.matched_qk_pair(%gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index) -> (i1)
@@ -137,7 +139,7 @@ template.def<@loomify.ffn> @loomify_ffn_independent(%hidden: index, %ffn: index,
     template.apply<@llm.projection.policy_rows>(%profile, %rows, %hidden, %ffn, %gate_tag, %gate_bytes, %count, %normalized, %gate, %gate_values) : (index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
     template.apply<@llm.projection.policy_rows>(%profile, %rows, %hidden, %ffn, %up_tag, %up_bytes, %count, %normalized, %up, %up_values) : (index, index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
     kernel.launch @llm.projection.active_swiglu[%rows, %ffn](%rows, %ffn, %count, %gate_values, %up_values, %activated) : [index, index](index, index, buffer, buffer, buffer, buffer)
-    template.apply<@llm.projection.policy_rows>(%profile, %rows, %ffn, %hidden, %down_tag, %down_bytes, %count, %activated, %down, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%down_bytes]xi8>, buffer)
+    template.apply<@llm.ffn.down_rows>(%profile, %phase, %rows, %ffn, %hidden, %down_tag, %down_bytes, %count, %activated, %down, %projected) : (index, index, index, index, index, index, index, buffer, buffer, view<[%down_bytes]xi8>, buffer)
     kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %projected, %residual) : [index, index](index, buffer, buffer, buffer)
   }
   template.return

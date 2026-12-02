@@ -1,3 +1,7 @@
+func.decl pure @llm.projection.q6_m128_shape(%rows: index, %width: index, %columns: index) -> (i1)
+
+kernel.decl @llm.platform.q6k_scaled_f16_store_m128(%rows$4: index, %width$5: index, %columns$6: index) launch(%rows$7: index, %width$8: index, %columns$9: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
 func.decl pure @llm.projection.method(%matrix: index, %policy: index, %tag: index, %capacity: index) -> (index)
 
 func.decl pure @llm.projection.matrix_shared_input_tag(%tag: index) -> (i1)
@@ -85,7 +89,12 @@ template.def<@llm.projection.scaled_f16_store> @llm_projection_scaled_q6k(%tag: 
   %row_bytes = index.mul %blocks, %block_bytes : index
   %bytes = index.mul %output_width, %row_bytes : index
   template.apply<@llm.projection.scaled_contract>(%rows, %input_width, %output_width, %weight_bytes, %bytes) : (index, index, index, index, index)
-  kernel.launch @llm.platform.q6k_scaled_f16_store[%rows, %input_width, %output_width](%rows, %input_width, %output_width, %count, %input_f16, %row_scale, %weight, %output_f32) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  %large = func.call pure @llm.projection.q6_m128_shape(%rows, %input_width, %output_width) : (index, index, index) -> (i1)
+  scf.if %large {
+    kernel.launch @llm.platform.q6k_scaled_f16_store_m128[%rows, %input_width, %output_width](%rows, %input_width, %output_width, %count, %input_f16, %row_scale, %weight, %output_f32) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    kernel.launch @llm.platform.q6k_scaled_f16_store[%rows, %input_width, %output_width](%rows, %input_width, %output_width, %count, %input_f16, %row_scale, %weight, %output_f32) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
   template.return
 }
 

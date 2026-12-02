@@ -347,3 +347,16 @@ func.def public pure inline @llm.projection.gated_prefill_eligible(%arithmetic: 
   %eligible = scalar.andi %bulk, %format : i1
   func.return %eligible : i1
 }
+
+// One measured complete projection tuple; no checkpoint-name dispatch.
+func.def pure inline @llm.projection.q6_m128_shape(%rows: index, %width: index, %columns: index) -> (i1) {
+  %R = index.constant 128 : index
+  %K = index.constant 8192 : index
+  %N = index.constant 3072 : index
+  %r = index.cmp eq, %rows, %R : index
+  %k = index.cmp eq, %width, %K : index
+  %n = index.cmp eq, %columns, %N : index
+  %rk = scalar.andi %r, %k : i1
+  %eligible = scalar.andi %rk, %n : i1
+  func.return %eligible : i1
+}

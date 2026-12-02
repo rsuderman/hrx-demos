@@ -1,0 +1,32 @@
+{
+  "repository": "loom-fun/unsloth-Llama-3.2-3B-Instruct-loom",
+  "revision": "5bbe7a8d3ade0e4f198a38bd9993e18f0de522cb",
+  "source": "program/llm.loom",
+  "sha256": "f6d14a2da6b5fe998c7cf1dcbbc88abeb5f7dbc5741c4184082f96c7464158a6",
+  "license": "MIT (publication README metadata)",
+  "source_url": "https://huggingface.co/loom-fun/unsloth-Llama-3.2-3B-Instruct-loom/blob/5bbe7a8d3ade0e4f198a38bd9993e18f0de522cb/program/llm.loom",
+  "caller_lines": [
+    33971,
+    33985
+  ],
+  "mechanical_changes": [
+    "Extract standalone original kernel definitions and rdna3 target; no body changes."
+  ],
+  "definitions": [
+    {
+      "symbol": "g_row_scale_f16_live_lv",
+      "first_line": 46519,
+      "last_line": 46609,
+      "sha256": "534959bacf4e17f94d22376365944bbde289a136f26e4eba9f8f6ced7853ba2c"
+    },
+    {
+      "symbol": "g_gemm_q6_k_store_m128",
+      "first_line": 22464,
+      "last_line": 23092,
+      "sha256": "8d925366985ac3e612d8ea1fef9ced94eead1591c84f9117fd931cc08030e548"
+    }
+  ],
+  "source_call_record": "8a52ffbe32d1d29ca93d0a32842497e603acc5caffb9b652ef42efaeb23f1943",
+  "schedule_id": "a151ce9e1f81469a84325fba60b327a7f44c4af2ee86798e7a3d49dbceb5afe2",
+  "retained_collection": "tools/regular-matmul-donors"
+}

@@ -10,6 +10,7 @@ exports_files(["routed_selection_encoded.loom"])
 exports_files([
     "interface.loom",
     "ffn.loom",
+    "down_rows.loom",
     "matrix_swiglu.loom",
     "canonical_swiglu.loom",
     "gate_up.loom",

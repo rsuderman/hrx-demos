@@ -288,6 +288,8 @@ TEST(PublicGgufBuilder, RealModulesNeedNoServeCompanionsAndOwnTheirLifetime) {
       EXPECT_NE(error.find(schedule_path.string()), std::string::npos) << error;
       std::filesystem::copy_file(root / schedule_path,
                                  directory / schedule_path);
+    }
+    if (architecture == "qwen35" || architecture == "llama") {
       const auto projection_path = std::filesystem::path(
           "lib/platforms/amdgpu/gfx11/projection/implementation.loombc");
       std::unique_ptr<BuiltGgufModule> missing_projection;
