@@ -94,27 +94,13 @@ bool EmitLaguna(const model::ModelDescriptor &m, const std::string &asset,
     }
     if (!p.Tensor(l.tensors, "expert_router", E, X, {0}, i, 2) ||
         !p.Tensor(l.tensors, "expert_bias", X, 1, {0}, i) ||
-        !p.TensorShape(l.tensors, "expert_gate", {E, F, X}, {12}, i) ||
-        !p.TensorShape(l.tensors, "expert_up", {E, F, X}, {12}, i) ||
-        !p.TensorShape(l.tensors, "expert_down", {F, E, X}, {12}, i))
+        !BindExpertMatrices(p, l, E, F, X, experts, {12}, {12}, {12}))
       return false;
-    CanonicalProjectionFacts g, u, d;
-    if (!p.CanonicalProjection(l.tensors, "shared_gate", E, F, i, &g) ||
-        !p.CanonicalProjection(l.tensors, "shared_up", E, F, i, &u) ||
-        !p.CanonicalProjection(l.tensors, "shared_down", F, E, i, &d) ||
-        g.storage_tag != 8 || u.storage_tag != 8 || d.storage_tag != 8)
+    FfnValues values;
+    if (!BindCanonicalSharedFfn(p, l, E, F, &values, {8}))
       return Fail(error, "unsupported Laguna always-on shared expert");
     ffn.push_back(std::vector<uint64_t>(6, 0));
-    AppendExpertRow(experts, {E, F, X, 12, 12, 12,
-                              Role(l.tensors, "expert_gate")->byte_size,
-                              Role(l.tensors, "expert_up")->byte_size,
-                              Role(l.tensors, "expert_down")->byte_size});
-    if (!BuildFfnFormatsConfig(p,
-                               {E, F, g.storage_tag, u.storage_tag,
-                                d.storage_tag, g.weight_bytes, u.weight_bytes,
-                                d.weight_bytes},
-                               shared))
-      return false;
+    AppendFfnFormatsRow(shared, values);
   }
   if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "laguna", 6144, KV, embedding,
                                     attention))

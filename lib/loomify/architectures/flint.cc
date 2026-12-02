@@ -75,33 +75,16 @@ bool EmitFlint(const model::ModelDescriptor &m, const std::string &asset,
                  S = e.shared_feed_forward_width;
       if (l.feed_forward_width != F ||
           !p.Tensor(l.tensors, "expert_router", E, X, {0, 30}, i, 2) ||
-          !p.TensorShape(l.tensors, "expert_gate", {E, F, X}, {12, 13, 14, 8},
-                         i) ||
-          !p.TensorShape(l.tensors, "expert_up", {E, F, X}, {12, 13, 14, 8},
-                         i) ||
-          !p.TensorShape(l.tensors, "expert_down", {F, E, X},
-                         {12, 13, 14, 8, 6}, i))
+          !BindExpertMatrices(p, l, E, F, X, experts, {12, 13, 14, 8},
+                              {12, 13, 14, 8}, {12, 13, 14, 8, 6}))
         return false;
-      const auto &g = *Role(l.tensors, "expert_gate"),
-                 &u = *Role(l.tensors, "expert_up"),
-                 &d = *Role(l.tensors, "expert_down");
       const auto &r = *Role(l.tensors, "expert_router");
-      AppendExpertRow(experts,
-                      {E, F, X, g.storage_type, u.storage_type, d.storage_type,
-                       g.byte_size, u.byte_size, d.byte_size});
       AppendRouterRow(routers,
                       {E, X, e.experts_per_token, r.storage_type, r.byte_size});
-      CanonicalProjectionFacts gsh, ush, dsh;
-      if (!p.CanonicalProjection(l.tensors, "shared_gate", E, S, i, &gsh) ||
-          !p.CanonicalProjection(l.tensors, "shared_up", E, S, i, &ush) ||
-          !p.CanonicalProjection(l.tensors, "shared_down", S, E, i, &dsh))
+      FfnValues values;
+      if (!BindCanonicalSharedFfn(p, l, E, S, &values))
         return false;
-      if (!BuildFfnConfig(p,
-                          {E, S, gsh.storage_tag, ush.storage_tag,
-                           dsh.storage_tag, gsh.weight_bytes, ush.weight_bytes,
-                           dsh.weight_bytes},
-                          shared))
-        return false;
+      AppendFfnRow(shared, values);
       p.Projection(r, E, X);
     }
   }

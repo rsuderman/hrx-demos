@@ -65,18 +65,9 @@ bool EmitMellum(const model::ModelDescriptor &m, const std::string &asset,
         !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index) ||
         !BindOrdinaryAttentionMatrices(p, l, E, Q, KV, attention) ||
         !p.Tensor(l.tensors, "expert_router", E, X, {0}, l.index, 2) ||
-        !p.TensorShape(l.tensors, "expert_gate", {E, F, X}, {12, 13, 14, 8},
-                       l.index) ||
-        !p.TensorShape(l.tensors, "expert_up", {E, F, X}, {12, 13, 14, 8},
-                       l.index) ||
-        !p.TensorShape(l.tensors, "expert_down", {F, E, X}, {6, 8}, l.index))
+        !BindExpertMatrices(p, l, E, F, X, experts, {12, 13, 14, 8},
+                            {12, 13, 14, 8}, {6, 8}))
       return false;
-    const auto &g = *Role(l.tensors, "expert_gate"),
-               &u = *Role(l.tensors, "expert_up"),
-               &d = *Role(l.tensors, "expert_down");
-    AppendExpertRow(experts,
-                    {E, F, X, g.storage_type, u.storage_type, d.storage_type,
-                     g.byte_size, u.byte_size, d.byte_size});
     windows.push_back({l.attention_window, l.attention_window ? 1u : 0u});
   }
   if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "mellum", Q, KV, embedding,

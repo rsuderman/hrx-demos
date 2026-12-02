@@ -54,37 +54,25 @@ bool EmitPhi3(const model::ModelDescriptor &m, const std::string &asset,
       return Fail(error, "unsupported Phi3 layer geometry or attention window");
     if (!p.Tensor(l.tensors, "input_norm", E, 1, {0}, l.index) ||
         !p.Tensor(l.tensors, "post_norm", E, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "qkv", E, Q + 2 * KV, {13}, l.index) ||
-        !p.Tensor(l.tensors, "attention_output", Q, E, {12, 14}, l.index) ||
+        !BindFusedQkvMatrices(p, l, E, sizes, "qkv", attention, {13},
+                              {12, 14}) ||
         !p.Tensor(l.tensors, "gate_up", E, 2 * F, {12}, l.index) ||
         !p.Tensor(l.tensors, "ffn_down", F, E, {12, 14}, l.index))
       return false;
-    const auto &qkv = *Role(l.tensors, "qkv"),
-               &o = *Role(l.tensors, "attention_output"),
-               &gu = *Role(l.tensors, "gate_up"),
+    const auto &gu = *Role(l.tensors, "gate_up"),
                &d = *Role(l.tensors, "ffn_down");
     for (const auto &projection : std::vector<
              std::tuple<const model::TensorRecord *, uint64_t, uint64_t>>{
-             {&qkv, E, Q + 2 * KV}, {&o, Q, E}, {&gu, E, 2 * F}, {&d, F, E}}) {
+             {&gu, E, 2 * F}, {&d, F, E}}) {
       CanonicalProjectionFacts checked;
       if (!CheckCanonicalProjection(*std::get<0>(projection),
                                     std::get<1>(projection),
                                     std::get<2>(projection), &checked, error))
         return false;
     }
-    const FusedAttentionValues attention_values{E,
-                                                Q,
-                                                KV,
-                                                KV,
-                                                Q,
-                                                qkv.storage_type,
-                                                o.storage_type,
-                                                qkv.byte_size,
-                                                o.byte_size};
     const FusedFfnValues ffn_values{
         E, F, gu.storage_type, d.storage_type, gu.byte_size, d.byte_size};
-    if (!BuildFusedAttentionConfig(p, attention_values, attention) ||
-        !BuildFusedFfnConfig(p, ffn_values, ffn))
+    if (!BuildFusedFfnConfig(p, ffn_values, ffn))
       return false;
   }
   if (!EmitOrdinaryDecoderFacts(p, m, s, "phi3", Q, KV, embedding, attention,

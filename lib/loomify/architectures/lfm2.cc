@@ -72,19 +72,9 @@ bool EmitLfm2Backbone(const model::ModelDescriptor &m, const std::string &asset,
       if (!p.Tensor(l.tensors, "expert_router", E, X, {0}, l.index, 2) ||
           !p.Tensor(l.tensors, "expert_correction_bias", X, 1, {0}, l.index,
                     1) ||
-          !p.TensorShape(l.tensors, "expert_gate", {E, EF, X}, {12, 13, 14, 8},
-                         l.index) ||
-          !p.TensorShape(l.tensors, "expert_up", {E, EF, X}, {12, 13, 14, 8},
-                         l.index) ||
-          !p.TensorShape(l.tensors, "expert_down", {EF, E, X},
-                         {12, 13, 14, 8, 6}, l.index))
+          !BindExpertMatrices(p, l, E, EF, X, experts, {12, 13, 14, 8},
+                              {12, 13, 14, 8}, {12, 13, 14, 8, 6}))
         return false;
-      const auto &g = *Role(l.tensors, "expert_gate");
-      const auto &u = *Role(l.tensors, "expert_up");
-      const auto &d = *Role(l.tensors, "expert_down");
-      AppendExpertRow(experts,
-                      {E, EF, X, g.storage_type, u.storage_type, d.storage_type,
-                       g.byte_size, u.byte_size, d.byte_size});
       ffn.push_back(std::vector<uint64_t>(7, 0));
       for (const char *role : {"ffn_gate", "ffn_up", "ffn_down"})
         if (Role(l.tensors, role))

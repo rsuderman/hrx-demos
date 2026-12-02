@@ -24,11 +24,11 @@ bool EmitSpark25(const model::ModelDescriptor &m, const std::string &asset,
     return Fail(error, "unsupported Spark geometry or rotary");
   const auto QH = m.layers.front().query_heads;
   const auto KH = m.layers.front().kv_heads;
-  uint64_t Q, KV, twiceKV, fused;
+  uint64_t Q, KV;
   if (!QH || QH > 128 || !KH || KH > QH || QH % KH || !Product(QH, H, &Q) ||
-      !Product(KH, H, &KV) || !Product(KV, 2, &twiceKV) ||
-      !Sum(Q, twiceKV, &fused))
+      !Product(KH, H, &KV))
     return Fail(error, "unsupported Spark attention head geometry");
+  const AttentionSizes attention_sizes{Q, KV, KV, Q};
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -61,11 +61,8 @@ bool EmitSpark25(const model::ModelDescriptor &m, const std::string &asset,
     for (const char *role : {"input_norm", "ffn_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, l.index))
         return false;
-    CanonicalProjectionFacts qkv, o;
-    if (!p.CanonicalProjection(l.tensors, "query_key_value", E, fused, l.index,
-                               &qkv) ||
-        !p.CanonicalProjection(l.tensors, "attention_output", Q, E, l.index,
-                               &o) ||
+    if (!BindFusedQkvMatrices(p, l, E, attention_sizes, "query_key_value",
+                              attention) ||
         !p.Tensor(l.tensors, "attention_gate", E, QH, {}, l.index, 2) ||
         !BindCanonicalFfnProjections(p, l, E, ffn))
       return false;
@@ -77,17 +74,6 @@ bool EmitSpark25(const model::ModelDescriptor &m, const std::string &asset,
       p.Projection(gate, E, QH);
     }
     attention_gate.push_back({gate.storage_type, gate.byte_size});
-    const FusedAttentionValues attention_values{E,
-                                                Q,
-                                                KV,
-                                                KV,
-                                                Q,
-                                                qkv.storage_tag,
-                                                o.storage_tag,
-                                                qkv.weight_bytes,
-                                                o.weight_bytes};
-    if (!BuildFusedAttentionConfig(p, attention_values, attention))
-      return false;
     rotary.push_back({l.attention_window, rw, step});
   }
   OrdinaryLayout layout;

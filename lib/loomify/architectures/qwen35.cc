@@ -86,30 +86,16 @@ bool EmitQwen(const model::ModelDescriptor &m, const std::string &asset,
       return false;
     if (routed) {
       if (!p.Tensor(t, "expert_router", E, 256, {0}, l.index, 2) ||
-          !p.TensorShape(t, "expert_gate", {E, F, 256}, {12, 14}, l.index) ||
-          !p.TensorShape(t, "expert_up", {E, F, 256}, {12, 14, 8}, l.index) ||
-          !p.TensorShape(t, "expert_down", {F, E, 256}, {12, 13, 14, 8},
-                         l.index) ||
+          !BindExpertMatrices(p, l, E, F, 256, experts, {12, 14}, {12, 14, 8},
+                              {12, 13, 14, 8}) ||
           !p.Tensor(t, "shared_router", E, 1, {0}, l.index,
                     Role(t, "shared_router") ? Role(t, "shared_router")->rank
-                                             : 1) ||
-          !tensor(t, "shared_gate", E, F, {12, 14, 8}) ||
-          !tensor(t, "shared_up", E, F, {12, 14, 8}) ||
-          !tensor(t, "shared_down", F, E, {12, 14, 8}))
+                                             : 1))
         return false;
-      const auto &eg = *Role(t, "expert_gate"), &eu = *Role(t, "expert_up"),
-                 &ed = *Role(t, "expert_down");
-      AppendExpertRow(experts, {E, F, 256, eg.storage_type, eu.storage_type,
-                                ed.storage_type, eg.byte_size, eu.byte_size,
-                                ed.byte_size});
-      const auto &sg = *Role(t, "shared_gate"), &su = *Role(t, "shared_up"),
-                 &sd = *Role(t, "shared_down");
-      if (!BuildFfnFormatsConfig(p,
-                                 {E, F, sg.storage_type, su.storage_type,
-                                  sd.storage_type, sg.byte_size, su.byte_size,
-                                  sd.byte_size},
-                                 shared))
+      FfnValues values;
+      if (!BindSharedFfn(p, l, E, F, &values, {12, 14, 8}))
         return false;
+      AppendFfnFormatsRow(shared, values);
     } else if (!BindFfnProjections(p, l, E, {}, ffn))
       return false;
     if (l.kind == model::LayerKind::kGatedDeltaNet) {

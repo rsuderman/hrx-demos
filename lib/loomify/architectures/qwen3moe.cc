@@ -61,19 +61,9 @@ bool EmitQwen3Moe(const model::ModelDescriptor &m, const std::string &asset,
         !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index) ||
         !BindOrdinaryAttentionMatrices(p, l, E, Q, KV, attention) ||
         !p.Tensor(l.tensors, "expert_router", E, X, {0}, l.index, 2) ||
-        !p.TensorShape(l.tensors, "expert_gate", {E, F, X}, {12, 13, 14, 8},
-                       l.index) ||
-        !p.TensorShape(l.tensors, "expert_up", {E, F, X}, {12, 13, 14, 8},
-                       l.index) ||
-        !p.TensorShape(l.tensors, "expert_down", {F, E, X}, {12, 13, 14, 8, 6},
-                       l.index))
+        !BindExpertMatrices(p, l, E, F, X, experts, {12, 13, 14, 8},
+                            {12, 13, 14, 8}, {12, 13, 14, 8, 6}))
       return false;
-    const auto &gate = *Role(l.tensors, "expert_gate");
-    const auto &up = *Role(l.tensors, "expert_up");
-    const auto &down = *Role(l.tensors, "expert_down");
-    AppendExpertRow(experts, {E, F, X, gate.storage_type, up.storage_type,
-                              down.storage_type, gate.byte_size, up.byte_size,
-                              down.byte_size});
   }
   // qwen3 is the reused backbone ABI; public resources/root remain qwen3moe.
   if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", Q, KV, embedding,
