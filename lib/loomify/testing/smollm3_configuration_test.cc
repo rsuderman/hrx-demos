@@ -37,17 +37,18 @@ TEST(SmolLm3Configuration, AdoptsExistingFormatsAndPhysicalAliases) {
         DeriveConfiguration(m, "smol-weights", {rows, 512}, &facts, &error))
         << error;
     EXPECT_EQ(facts.parameters.size(), 3u + 36u * 9u);
-    EXPECT_NE(facts.source.find("@smollm3.model.layer_count = 36 : index"),
+    EXPECT_NE(facts.source.find("@loomify.model.layer_count = 36 : index"),
               std::string::npos);
-    EXPECT_NE(facts.source.find("@smollm3.model.query_heads = 16 : index"),
+    EXPECT_NE(facts.source.find("@loomify.model.query_heads = 16 : index"),
               std::string::npos);
-    EXPECT_NE(facts.source.find("@smollm3.model.kv_heads = 4 : index"),
+    EXPECT_NE(facts.source.find("@loomify.model.kv_heads = 4 : index"),
               std::string::npos);
-    EXPECT_NE(facts.source.find("@runner.smollm3.prefill_token_count = " +
+    EXPECT_NE(facts.source.find("@loomify.serving.token_capacity = " +
                                 std::to_string(rows) + " : index"),
               std::string::npos);
-    // Schedule is authored once in the family hook, not replicated as facts.
-    EXPECT_EQ(facts.source.find("rope_enabled"), std::string::npos);
+    // The same layer facts drive admission and the authored rotary hook.
+    EXPECT_NE(facts.source.find("@loomify.config.layer_rotary"),
+              std::string::npos);
     for (const auto &binding : facts.parameters) {
       EXPECT_EQ(binding.source_asset, "smol-weights");
       const auto &originals =
@@ -73,9 +74,29 @@ TEST(SmolLm3Configuration, AdoptsExistingFormatsAndPhysicalAliases) {
               m.globals.front().tensor.absolute_offset);
   }
 }
+TEST(SmolLm3Configuration, NewGeometryAndEncodingUseExistingOperations) {
+  for (uint64_t hidden : {1024u, 1536u}) {
+    const auto catalog = model::testing::SmolLm3Catalog(
+        4, hidden, 8192, hidden / 128, hidden / 512, 512, 8);
+    model::ModelDescriptor m;
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
+    ASSERT_TRUE(
+        DeriveConfiguration(m, "smol-variant", {17, 512}, &facts, &error))
+        << error;
+    EXPECT_TRUE(error.empty());
+    EXPECT_NE(facts.source.find("@loomify.model.output_tag = 8 : index"),
+              std::string::npos);
+    EXPECT_NE(facts.source.find("@loomify.model.output_arithmetic = 1 : index"),
+              std::string::npos);
+    EXPECT_EQ(facts.parameters.size(), 3u + 4u * 9u);
+    testing::CheckPlatformMaterialization(m);
+  }
+}
 TEST(SmolLm3Configuration,
      RejectsMalformedAndUnsupportedContractsTransactionally) {
-  for (int mutation = 0; mutation < 15; ++mutation) {
+  for (int mutation = 0; mutation < 17; ++mutation) {
     SCOPED_TRACE(mutation);
     auto m = Descriptor(4);
     auto &l = m.layers.front();
@@ -107,8 +128,12 @@ TEST(SmolLm3Configuration,
       auto t = l.tensors.front();
       t.role = mutation == 12 ? "query_norm" : "query_bias";
       l.tensors.push_back(std::move(t));
-    } else
+    } else if (mutation == 14)
       l.rope_base = 10000;
+    else if (mutation == 15)
+      l.rope_enabled = false;
+    else
+      m.layers[3].rope_enabled = true;
     ConfigurationFacts facts;
     facts.source = "unchanged";
     std::string error;
@@ -173,8 +198,10 @@ TEST(SmolLm3RealAssets, DerivesAllActualLayerBindingsWithoutTokenizer) {
   EXPECT_EQ(publication->raw_stops[0].id, 128012);
   EXPECT_EQ(publication->raw_stops[0].piece, "<|im_end|>");
   EXPECT_EQ(publication->terminal_index, 0u);
-  EXPECT_EQ(publication->configuration_source,
-            "config.def @smollm3.publication.eos_id = 128012 : i32\n");
+  EXPECT_TRUE(publication->configuration_source.empty());
+  EXPECT_NE(publication->effective_source.find(
+                "@loomify.publication.terminal_id = 128012"),
+            std::string::npos);
   ASSERT_EQ(m.family, "smollm3");
   ASSERT_EQ(m.layers.size(), 36u);
   EXPECT_TRUE(m.output_tied_to_embedding);

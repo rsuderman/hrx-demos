@@ -313,10 +313,11 @@ def validate(args):
         "qwen2vl",
         "qwen3vl",
         "smollm3",
+        "spark2_5",
     )
     qwen = family == "qwen35"
     gemma = family == "gemma3"
-    routed_window = family in ("mellum", "laguna", "muse-glimmer")
+    routed_window = family in ("mellum", "laguna", "muse-glimmer", "spark2_5")
     flint = family == "flint"
     gptoss = family == "gpt-oss"
     context = layout["context"]
@@ -376,9 +377,13 @@ def validate(args):
         gdn_end = state_begin + facts["qwen.model.gdn_state_bytes"]
     else:
         prefix = (
-            "qwen3"
-            if flint or gptoss or family == "qwen3vl"
-            else "qwen2" if family == "qwen2vl" else "gemma3" if gemma else family
+            "loomify"
+            if "loomify.attention.cache_base" in facts
+            else (
+                "qwen3"
+                if flint or gptoss or family == "qwen3vl"
+                else "qwen2" if family == "qwen2vl" else "gemma3" if gemma else family
+            )
         )
         if gemma4:
             state_begin = kv_begin = facts["loomify.serving.cache_base"]
@@ -404,12 +409,20 @@ def validate(args):
             metadata_bytes = 2064
             map_origin = facts[prefix + ".attention.map_origin"]
             eos = (
-                facts[family + ".publication.eos_id"]
-                if flint or family in ("minicpm3", "smollm3")
-                else facts[
-                    (family if family in ("qwen2vl", "qwen3vl", "gpt-oss") else prefix)
-                    + ".publication.end_turn_id"
-                ]
+                facts["loomify.publication.terminal_id"]
+                if prefix == "loomify"
+                else (
+                    facts[family + ".publication.eos_id"]
+                    if flint or family in ("minicpm3", "smollm3", "spark2_5")
+                    else facts[
+                        (
+                            family
+                            if family in ("qwen2vl", "qwen3vl", "gpt-oss")
+                            else prefix
+                        )
+                        + ".publication.end_turn_id"
+                    ]
+                )
             )
             vocabulary = facts[prefix + ".model.vocabulary_size"]
             plane_count = 2 * facts[prefix + ".model.layer_count"]
@@ -556,20 +569,26 @@ def validate(args):
             ]
             assert layout["rope_scaling_factor"] == 32
             assert plane_count == 80 and plane_token_bytes == 2048
-        else:
+        elif family == "muse-glimmer":
             assert layout["layer_windows"] == [
                 2048 if i % 4 != 3 else 0 for i in range(52)
             ]
             assert layout["layer_rope_bases"] == [500000] * 52
             assert layout["rope_scaling_factor"] == 1
             assert plane_count == 104 and plane_token_bytes == 512
+        else:
+            assert family == "spark2_5"
+            assert len(layout["layer_windows"]) == facts[prefix + ".model.layer_count"]
+            assert local_window > 0 and 0 in layout["layer_windows"]
+            assert all(w in (0, local_window) for w in layout["layer_windows"])
+            assert layout["rope_scaling_factor"] == 1
         record["window_validation"] = {
             "layer_windows": layout["layer_windows"],
             "layer_rope_bases": layout["layer_rope_bases"],
             "page_map": page_map,
             "local_rotary_factor": 1,
             "global_rotary_factor": layout["rope_scaling_factor"],
-            "numerical_oracle": "separate owned H128 wrapper/shared window oracle; this gate proves actual model routing/state",
+            "numerical_oracle": "separate owned attention/window oracle; this gate proves actual model routing/state",
             "criteria": f"P{local_window-1}/N3 then dependent P{local_window+2}/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset",
         }
 
@@ -911,6 +930,7 @@ def validate(args):
                     "flint",
                     "gpt-oss",
                     "muse-glimmer",
+                    "spark2_5",
                     "qwen2vl",
                     "qwen3vl",
                 )

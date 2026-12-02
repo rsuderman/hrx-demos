@@ -1362,8 +1362,16 @@ TEST_F(TokenPolicyTest, SparkSingleStopUsesRelocatedDeclaredEosOnly) {
   EXPECT_EQ(facts->raw_stops.front().id, 4);
   EXPECT_EQ(facts->raw_stops.front().piece, u8"<｜end▁of▁sentence｜>");
   EXPECT_EQ(facts->terminal_index, 0u);
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @spark2_5.publication.eos_id = 4 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
+  // Raw source EOS stays singular; the independent vocabulary conventions
+  // also retain the fixture's end-of-text and end-of-message identities.
+  ASSERT_EQ(facts->effective_stops.size(), 3u);
+  EXPECT_EQ(facts->effective_stops[0].id, 2);
+  EXPECT_EQ(facts->effective_stops[1].id, 3);
+  EXPECT_EQ(facts->effective_stops[2].id, 4);
   facts->configuration_source = "prior";
   Open(false, true, false, "unknown");
   text.token_pieces.erase(4);
@@ -1644,9 +1652,14 @@ TEST_F(TokenPolicyTest, MuseGlimmerSourceStopsKeepDeclaredEosAndTurnDistinct) {
   EXPECT_EQ(facts->raw_stops[1].id, 6);
   EXPECT_EQ(facts->raw_stops[1].piece, "<|eot|>");
   EXPECT_EQ(facts->terminal_index, 1u);
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @muse-glimmer.publication.end_text_id = 4 : i32\n"
-            "config.def @muse-glimmer.publication.end_turn_id = 6 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 6 : i32"),
+            std::string::npos);
+  ASSERT_EQ(facts->effective_stops.size(), 3u);
+  EXPECT_EQ(facts->effective_stops[0].id, 3);
+  EXPECT_EQ(facts->effective_stops[1].id, 4);
+  EXPECT_EQ(facts->effective_stops[2].id, 6);
   BoundTokenPolicy bound;
   ASSERT_TRUE(BindAnalyzedFrame(file.get(), {"eos_token"}, {"<|eot|>\n"}, text,
                                 facts, {"<|eot|>"}, Json(), &bound, &error))

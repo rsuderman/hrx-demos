@@ -11,17 +11,20 @@
 #include <set>
 namespace hrx::loomify_gguf {
 namespace {
-model::GgufCatalog Catalog(bool q8) {
+model::GgufCatalog Catalog(bool q8, uint64_t hidden = 6656,
+                           uint64_t ffn = 19968, uint64_t qh = 32,
+                           uint64_t kh = 2, uint32_t layers = 52,
+                           uint64_t vocabulary = 202048) {
   model::GgufCatalog c;
   c.architecture = "muse-glimmer";
   c.name = "Muse header fixture";
   for (auto [key, v] : std::vector<std::pair<const char *, uint64_t>>{
-           {"block_count", 52},
+           {"block_count", layers},
            {"context_length", 131072},
-           {"embedding_length", 6656},
-           {"feed_forward_length", 19968},
-           {"attention.head_count", 32},
-           {"attention.head_count_kv", 2},
+           {"embedding_length", hidden},
+           {"feed_forward_length", ffn},
+           {"attention.head_count", qh},
+           {"attention.head_count_kv", kh},
            {"attention.key_length", 128},
            {"attention.value_length", 128},
            {"attention.sliding_window", 2048}})
@@ -37,8 +40,8 @@ model::GgufCatalog Catalog(bool q8) {
   if (q8) {
     pattern.source_type = 9;
     pattern.element_type = 7;
-    pattern.element_count = 52;
-    for (int i = 0; i < 52; ++i)
+    pattern.element_count = layers;
+    for (uint32_t i = 0; i < layers; ++i)
       pattern.elements.push_back(bool(i % 4 != 3));
   } else {
     pattern.source_type = 4;
@@ -49,7 +52,7 @@ model::GgufCatalog Catalog(bool q8) {
   vocab.key = "tokenizer.ggml.tokens";
   vocab.source_type = 9;
   vocab.element_type = 8;
-  vocab.element_count = 202048;
+  vocab.element_count = vocabulary;
   vocab.elements_omitted = true;
   c.metadata.push_back(vocab);
   uint64_t next = 4096;
@@ -97,24 +100,24 @@ model::GgufCatalog Catalog(bool q8) {
     c.tensors.push_back(t);
   };
 
-  tensor("token_embd.weight", q8 ? 8 : 14, 6656, 202048);
-  tensor("output.weight", q8 ? 8 : 14, 6656, 202048);
-  tensor("output_norm.weight", 0, 6656);
-  for (int i = 0; i < 52; ++i) {
+  tensor("token_embd.weight", q8 ? 8 : 14, hidden, vocabulary);
+  tensor("output.weight", q8 ? 8 : 14, hidden, vocabulary);
+  tensor("output_norm.weight", 0, hidden);
+  for (uint32_t i = 0; i < layers; ++i) {
     const auto p = "blk." + std::to_string(i) + ".";
     for (const char *r :
          {"attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm"})
-      tensor(p + r + ".weight", 0, 6656);
+      tensor(p + r + ".weight", 0, hidden);
     for (const char *r : {"attn_q_norm", "attn_k_norm"})
       tensor(p + r + ".weight", 0, 128);
-    tensor(p + "attn_q.weight", q8 ? 8 : 12, 6656, 4096);
-    tensor(p + "attn_k.weight", q8 ? 8 : 14, 6656, 256);
-    tensor(p + "attn_v.weight", q8 ? 8 : 14, 6656, 256);
-    tensor(p + "attn_gate.weight", q8 ? 8 : 12, 6656, 4096);
-    tensor(p + "attn_output.weight", q8 ? 8 : 13, 4096, 6656);
-    tensor(p + "ffn_gate.weight", q8 ? 12 : 13, 6656, 19968);
-    tensor(p + "ffn_up.weight", q8 ? 12 : 13, 6656, 19968);
-    tensor(p + "ffn_down.weight", q8 ? 12 : 13, 19968, 6656);
+    tensor(p + "attn_q.weight", q8 ? 8 : 12, hidden, qh * 128);
+    tensor(p + "attn_k.weight", q8 ? 8 : 14, hidden, kh * 128);
+    tensor(p + "attn_v.weight", q8 ? 8 : 14, hidden, kh * 128);
+    tensor(p + "attn_gate.weight", q8 ? 8 : 12, hidden, qh * 128);
+    tensor(p + "attn_output.weight", q8 ? 8 : 13, qh * 128, hidden);
+    tensor(p + "ffn_gate.weight", q8 ? 12 : 13, hidden, ffn);
+    tensor(p + "ffn_up.weight", q8 ? 12 : 13, hidden, ffn);
+    tensor(p + "ffn_down.weight", q8 ? 12 : 13, ffn, hidden);
   }
   return c;
 }
@@ -152,10 +155,30 @@ TEST(MuseGlimmerConfiguration, BothCompleteProfilesAndEquivalentSchedules) {
       ASSERT_TRUE(DeriveConfiguration(m, "fixture.gguf", {rows, 2112}, &f, &e))
           << e;
       Preserved(c, f);
-      EXPECT_NE(f.source.find("@muse-glimmer.model.post_epsilon"),
+      EXPECT_NE(f.source.find("@loomify.model.post_epsilon"),
                 std::string::npos);
     }
   }
+}
+TEST(MuseGlimmerConfiguration, NewSizeAndMixedFormatsNeedNoFamilyAlgorithm) {
+  auto c = Catalog(false, 2048, 4096, 16, 2, 4, 512);
+  // An existing canonical-only format replaces one projection while physical
+  // source identity and an independent block-size calculation remain explicit.
+  auto &query =
+      *std::find_if(c.tensors.begin(), c.tensors.end(), [](const auto &t) {
+        return t.name == "blk.0.attn_q.weight";
+      });
+  query.storage_type = 23;
+  query.byte_size = 2048u / 256u * 136u * 2048u;
+  model::ModelDescriptor m;
+  ConfigurationFacts facts;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_TRUE(DeriveConfiguration(m, "mixed-muse", {17, 2112}, &facts, &error))
+      << error;
+  EXPECT_EQ(facts.parameters.size(), 3u + 14u * 4u);
+  EXPECT_TRUE(error.empty());
+  testing::CheckPlatformMaterialization(m);
 }
 TEST(MuseGlimmerConfiguration, RejectsDescriptorMutationsTransactionally) {
   for (bool q8 : {false, true}) {
@@ -175,7 +198,7 @@ TEST(MuseGlimmerConfiguration, RejectsDescriptorMutationsTransactionally) {
         m.vocabulary_size--;
         break;
       case 2:
-        m.layers.pop_back();
+        m.layers.back().index++;
         break;
       case 3:
         m.key_head_width = 64;
@@ -220,7 +243,7 @@ TEST(MuseGlimmerConfiguration, RejectsDescriptorMutationsTransactionally) {
         m.value_head_width = 64;
         break;
       case 17:
-        m.training_context = 4096;
+        m.training_context = 0;
         break;
       case 18:
         m.layers[2].rope_enabled = false;

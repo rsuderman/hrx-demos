@@ -1,25 +1,5 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-config.decl @phi3.model.hidden_size : index
-
-config.decl @phi3.model.query_size : index
-
-config.decl @phi3.model.kv_size : index
-
-config.decl @phi3.model.head_size : index
-
-config.decl @phi3.model.query_heads : index
-
-config.decl @phi3.model.kv_heads : index
-
-config.decl @phi3.model.layer_count : index
-
-config.decl @phi3.model.rms_epsilon : f32
-
-config.decl @phi3.model.rope_log_step : f32
-
-config.decl @phi3.model.attention_scale : f32
-
 kernel.decl @llm.decoder.rmsnorm_active(%rows$10: index, %width$11: index) launch(%rows$12: index, %width$13: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 command.decl @loomify.phi3.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer)
@@ -27,8 +7,8 @@ command.decl @loomify.phi3.attention(%layer: index, %phase: index, %rows: index,
 command.decl @loomify.phi3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
 
 command.def @loomify.phi3.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @phi3.model.hidden_size : index
-  %epsilon = config.get @phi3.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
   %normalized_elements = index.mul %rows, %hidden : index

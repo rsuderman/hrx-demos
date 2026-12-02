@@ -383,8 +383,10 @@ def format_with_declarations(arguments, source):
         if path.is_file() and path.suffix == ".loom":
             text = path.read_text()
             if re.search(
-                r"config.get @loomify\.(?:model|attention)\.", text
-            ) and not re.search(r"config.decl @loomify\.(?:model|attention)\.", text):
+                r"config.get @loomify\.(?:model|attention|serving)\.", text
+            ) and not re.search(
+                r"config.decl @loomify\.(?:model|attention|serving)\.", text
+            ):
                 dependent.append((path, text))
                 continue
         ordinary.append(argument)

@@ -73,11 +73,20 @@ class FormatterCacheTest(unittest.TestCase):
         return self.root / hashlib.sha256(cache.encoded(self.expected)).hexdigest()
 
     def test_shared_declarations_are_parser_context_without_consumer_copies(self):
+        for symbol in (
+            "model.hidden_size",
+            "attention.cache_capacity",
+            "serving.token_capacity",
+        ):
+            with self.subTest(symbol=symbol):
+                self.check_declaration_context(symbol)
+
+    def check_declaration_context(self, symbol):
         declaration = self.source / "lib/serving/model_config.loom"
-        declaration.parent.mkdir(parents=True)
-        declaration.write_text("config.decl @loomify.model.hidden_size :index\n")
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        declaration.write_text(f"config.decl @loomify.{symbol} :index\n")
         consumer = self.source / "model.loom"
-        original = "%hidden = config.get @loomify.model.hidden_size :index\n"
+        original = f"%hidden = config.get @loomify.{symbol} :index\n"
         consumer.write_text(original)
 
         def formatter(arguments, source):
@@ -95,7 +104,7 @@ class FormatterCacheTest(unittest.TestCase):
             cache.format_with_declarations(["--check", str(consumer)], self.source)
         self.assertNotIn("config.decl", consumer.read_text())
         self.assertEqual(
-            declaration.read_text(), "config.decl @loomify.model.hidden_size :index\n"
+            declaration.read_text(), f"config.decl @loomify.{symbol} :index\n"
         )
 
     def test_hit_keeps_arguments_and_never_calls_operational_wrapper(self):

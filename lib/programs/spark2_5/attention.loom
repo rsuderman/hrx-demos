@@ -8,28 +8,6 @@ template.decl @llm.projection.pack_input(%policy: index, %rows: index, %capacity
 
 template.decl @llm.projection.project_packed(%policy: index, %tag: index, %rows: index, %capacity: index, %width: index, %columns: index, %bytes: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 
-config.decl @spark2_5.model.hidden_size : index
-
-config.decl @spark2_5.model.query_size : index
-
-config.decl @spark2_5.model.kv_size : index
-
-config.decl @spark2_5.model.query_heads : index
-
-config.decl @spark2_5.model.kv_heads : index
-
-config.decl @spark2_5.model.layer_count : index
-
-config.decl @spark2_5.model.attention_scale : f32
-
-config.decl @spark2_5.attention.cache_capacity : index
-
-config.decl @spark2_5.attention.pool_capacity : index
-
-config.decl @spark2_5.attention.cache_base : offset
-
-config.decl @spark2_5.attention.map_origin : offset
-
 func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index)
 
 func.decl pure @loomify.config.layer_attention_gate(%layer: index) -> (index, index)
@@ -47,17 +25,17 @@ kernel.decl @llm.decoder.publish_kv_h256(%rows: index, %heads: index) launch(%la
 template.decl @llm.attention.attend_h256(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer)
 
 command.def @loomify.spark2_5.attention(%layer: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer) where [range(%rows, 1, 512)] {
-  %hidden = config.get @spark2_5.model.hidden_size : index
-  %qwidth = config.get @spark2_5.model.query_size : index
-  %kv = config.get @spark2_5.model.kv_size : index
-  %qh = config.get @spark2_5.model.query_heads : index
-  %kh = config.get @spark2_5.model.kv_heads : index
-  %layers = config.get @spark2_5.model.layer_count : index
-  %capacity = config.get @spark2_5.attention.cache_capacity : index
-  %pool = config.get @spark2_5.attention.pool_capacity : index
-  %cache_base = config.get @spark2_5.attention.cache_base : offset
-  %map_origin = config.get @spark2_5.attention.map_origin : offset
-  %attention_scale = config.get @spark2_5.model.attention_scale : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %qwidth = config.get @loomify.model.query_size : index
+  %kv = config.get @loomify.model.kv_size : index
+  %qh = config.get @loomify.model.query_heads : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %attention_scale = config.get @loomify.model.attention_scale : f32
   %word = index.constant 4 : offset
   %window, %rope_width, %rope_step = func.call pure @loomify.config.layer_rotary(%layer) : (index) -> (index, index, f32)
   %qkvt, %ot, %qkvb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index)

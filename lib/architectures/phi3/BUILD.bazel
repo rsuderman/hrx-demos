@@ -18,4 +18,5 @@ loom_merge(
         ":implementation",
         "//lib/architectures/phi3/testing:layer_roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )

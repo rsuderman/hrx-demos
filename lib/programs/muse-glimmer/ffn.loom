@@ -1,7 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @muse-glimmer.model.post_epsilon : f32
-
 // Shared matrix SwiGLU sequence; callers bind actual GGUF facts and weights.
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
 
@@ -13,15 +11,11 @@ kernel.decl @llm.decoder.residual(%rows: index, %width$24: index) launch(%width$
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$29: index, %width$30: index) launch(%rows$31: index, %width$32: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
-config.decl @muse-glimmer.model.hidden_size : index
-
-config.decl @muse-glimmer.model.rms_epsilon : f32
-
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
 command.def @loomify.muse-glimmer.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @muse-glimmer.model.hidden_size : index
-  %epsilon = config.get @muse-glimmer.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
   %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
@@ -43,7 +37,7 @@ command.def @loomify.muse-glimmer.ffn(%layer: index, %phase: index, %rows: index
   template.apply<@llm.projection.matrix>(%rows, %ffn, %hidden, %dt, %db, %count, %gated, %down, %projected) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
   %post = buffer.alloca<global> align(256) %projected_bytes : buffer
   %postgamma = command.parameter %parameters, "blk.{}.post_ffw_norm.weight"[%layer] : view<[%hidden]xf32>
-  %posteps = config.get @muse-glimmer.model.post_epsilon : f32
+  %posteps = config.get @loomify.model.post_epsilon : f32
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %posteps, %count, %projected, %postgamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
   command.return

@@ -149,11 +149,11 @@ TEST(SparkConfiguration, DerivesGeometryPerOperandTagsAndOrdinaryState) {
           std::string::npos)
           << key;
     };
-    fact("spark2_5.model.hidden_size", s.e);
-    fact("spark2_5.model.query_size", s.qh * 256);
-    fact("spark2_5.model.kv_size", s.kh * 256);
-    fact("spark2_5.model.output_tag", s.tied ? 14 : 12);
-    fact("spark2_5.model.tied_output", s.tied);
+    fact("loomify.model.hidden_size", s.e);
+    fact("loomify.model.query_size", s.qh * 256);
+    fact("loomify.model.kv_size", s.kh * 256);
+    fact("loomify.model.output_tag", s.tied ? 14 : 12);
+    fact("loomify.model.tie_word_embeddings", s.tied);
     fact("loomify.serving.layer_count", s.l);
     fact("loomify.serving.kv_size", s.kh * 256);
     fact("loomify.serving.cache_capacity", 1025);
@@ -163,8 +163,8 @@ TEST(SparkConfiguration, DerivesGeometryPerOperandTagsAndOrdinaryState) {
     fact("loomify.serving.recurrent_origin", 256);
     ASSERT_EQ(facts.parameters.size(), 3 + 8 * s.l);
     const char *roles[] = {
-        "input_norm",     "ffn_norm", "query_key_value", "attention_output",
-        "attention_gate", "ffn_gate", "ffn_up",          "ffn_down"};
+        "input_norm", "post_norm", "query_key_value", "attention_output",
+        "ffn_gate",   "ffn_up",    "ffn_down",        "attention_gate"};
     for (size_t layer = 0; layer < s.l; ++layer)
       for (size_t operand = 0; operand < 8; ++operand) {
         const auto &binding = facts.parameters[3 + 8 * layer + operand];
@@ -206,10 +206,10 @@ TEST(SparkConfiguration, ConsumesActualEmbeddingAndCanonicalOperandFacts) {
       ASSERT_TRUE(
           DeriveConfiguration(m, "fixture.gguf", {8, 1024}, &facts, &error))
           << error;
-      EXPECT_NE(facts.source.find("@spark2_5.model.embedding_tag = " +
+      EXPECT_NE(facts.source.find("@loomify.model.embedding_tag = " +
                                   std::to_string(embedding_tag) + " : index"),
                 std::string::npos);
-      EXPECT_NE(facts.source.find("@spark2_5.model.output_tag = " +
+      EXPECT_NE(facts.source.find("@loomify.model.output_tag = " +
                                   std::to_string(projection_tag) + " : index"),
                 std::string::npos);
       ASSERT_EQ(facts.parameters.size(), 19u);

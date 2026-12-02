@@ -138,7 +138,10 @@ bool EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
            yarn ? float(m.rope.scaling_factor) : 1);
     p.Real(prefix + "model.rope_correction_low", yarn ? m.rope.yarn_low : 0);
     p.Real(prefix + "model.rope_correction_high", yarn ? m.rope.yarn_high : 0);
-    p.Real(prefix + "model.rope_amplitude", yarn ? m.rope.yarn_amplitude : 1);
+    p.Real(prefix + "model.rope_amplitude", m.rope.scaling_kind == "longrope"
+                                                ? m.rope.longrope_amplitude
+                                            : yarn ? m.rope.yarn_amplitude
+                                                   : 1);
   }
   p.Real(prefix + "model.attention_scale", float(1 / std::sqrt(double(H))));
   p.Index(prefix + "model.embedding_tag", embedding.storage_tag);
@@ -147,10 +150,14 @@ bool EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
           Role(m.globals, "output")->byte_size);
   if (family_prefix == "loomify") {
     const auto tag = Role(m.globals, "output")->storage_type;
-    const auto arithmetic =
-        tag == 0 || tag == 1 || tag == 30 ? model::ArithmeticMode::kOriginalF32
-        : tag == 12 || tag == 14          ? model::ArithmeticMode::kCompatibleQ8
-                                          : model::ArithmeticMode::kCanonicalQ8;
+    const auto *spec = model::FindArchitectureSpec(m.family);
+    const bool canonical_output =
+        spec && spec->output.arithmetic == model::ArithmeticMode::kCanonicalQ8;
+    const auto arithmetic = tag == 0 || tag == 1 || tag == 30
+                                ? model::ArithmeticMode::kOriginalF32
+                            : !canonical_output && (tag == 12 || tag == 14)
+                                ? model::ArithmeticMode::kCompatibleQ8
+                                : model::ArithmeticMode::kCanonicalQ8;
     p.Index("loomify.model.output_arithmetic",
             static_cast<uint64_t>(arithmetic));
     p.Index("loomify.model.output_tag", tag);
@@ -193,21 +200,34 @@ bool EmitArchitecture(const model::ModelDescriptor &m, const std::string &asset,
         error,
         "configuration requires a decoder spec, output and source asset");
   const auto E = m.embedding_width, V = m.vocabulary_size, H = m.key_head_width;
+  const auto &layout = spec->layout;
   const bool biased = spec->attention == model::DecoderAttention::kBiased;
   const bool head_norm = spec->attention == model::DecoderAttention::kHeadNorm;
   const bool temperature = spec->rotary == model::DecoderRotary::kTemperature;
+  const bool longrope = spec->rotary == model::DecoderRotary::kLongRope;
+  const bool variable_rope = spec->window == model::DecoderWindow::kBooleanMap;
+  const bool periodic = spec->window == model::DecoderWindow::kPeriodicNoRope;
   const bool yarn = m.rope.scaling_kind == "yarn";
-  if (m.layers.empty() || m.layers.size() > 64 || E < 128 || E > 32768 ||
-      E % 32 || !V || V > 262208 || (H != 128 && !(biased && H == 64)) ||
+  if (m.layers.empty() || m.layers.size() > 64 || !m.training_context ||
+      E < 128 || E > 32768 || E % 32 || !V || V > 262208 ||
+      (H != spec->head_width && !(biased && H == 64)) ||
       m.value_head_width != H || m.ssm || m.short_convolution ||
-      m.routed_experts || m.low_rank_attention || m.rope.width != H ||
-      (!yarn && m.rope.scaling_factor != 1) ||
-      (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear" &&
-       !yarn) ||
+      (spec->tied_output_required && !m.output_tied_to_embedding) ||
+      m.routed_experts || m.low_rank_attention ||
+      (!longrope && (!m.rope.width || m.rope.width > H || m.rope.width % 2 ||
+                     (!variable_rope && m.rope.width != H))) ||
+      (!yarn && !longrope && m.rope.scaling_factor != 1) ||
+      (!longrope && m.rope.scaling_kind != "none" &&
+       m.rope.scaling_kind != "linear" && !yarn) ||
       (yarn && spec->rotary == model::DecoderRotary::kPlain) ||
       !PositiveF32(m.rms_epsilon) || !PositiveF32(m.rope.base) ||
       m.rope.base < 1)
     return Fail(error, "unsupported decoder geometry or rotary policy");
+  if (longrope &&
+      (H != 128 || m.rope.width != 96 || m.rope.original_context != 4096 ||
+       m.rope.scaling_kind != "longrope" || m.rope.base <= 1 ||
+       !PositiveF32(m.rope.longrope_amplitude)))
+    return Fail(error, "unsupported LongRoPE factor geometry");
   if (yarn &&
       (!PositiveF32(m.rope.scaling_factor) || m.rope.base <= 1 ||
        !m.rope.original_context || !PositiveF32(m.rope.yarn_amplitude) ||
@@ -254,20 +274,36 @@ bool EmitArchitecture(const model::ModelDescriptor &m, const std::string &asset,
   AttentionSizes sizes;
   if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
       !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
-      sizes.query_width > 32768)
+      sizes.query_width > 32768 ||
+      (layout.qkv_role && (sizes.query_width < 256 || sizes.query_width % 256 ||
+                           sizes.key_width < 256 || sizes.key_width % 256)))
     return Fail(error, "unsupported decoder attention head geometry");
+  std::set<std::string> global_roles{"token_embedding", "output_norm",
+                                     "output"};
+  if (longrope)
+    global_roles.insert({"rope_factors_short", "rope_factors_long"});
   for (const auto &binding : m.globals)
-    if (binding.role != "token_embedding" && binding.role != "output_norm" &&
-        binding.role != "output")
+    if (!global_roles.count(binding.role))
       return Fail(error,
                   "unexpected decoder global tensor role: " + binding.role);
-  std::set<std::string> roles{"input_norm", "post_norm", "query",
-                              "key",        "value",     "attention_output",
-                              "ffn_gate",   "ffn_up",    "ffn_down"};
+  std::set<std::string> roles{"input_norm", "post_norm", "attention_output",
+                              "ffn_down"};
+  if (layout.qkv_role)
+    roles.insert(layout.qkv_role);
+  else
+    roles.insert({"query", "key", "value"});
+  if (layout.fused_ffn)
+    roles.insert("gate_up");
+  else
+    roles.insert({"ffn_gate", "ffn_up"});
+  if (layout.sandwich_norm)
+    roles.insert({"attention_post_norm", "ffn_post_norm"});
   if (head_norm)
     roles.insert({"query_norm", "key_norm"});
   if (biased)
     roles.insert({"query_bias", "key_bias", "value_bias"});
+  if (layout.gate != model::AttentionGate::kNone)
+    roles.insert("attention_gate");
   Producer p(s);
   p.model = &m;
   p.asset = asset;
@@ -275,35 +311,124 @@ bool EmitArchitecture(const model::ModelDescriptor &m, const std::string &asset,
   OrdinaryEmbeddingFacts embedding;
   CanonicalProjectionFacts output;
   if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding) ||
-      !p.CanonicalProjection(m.globals, "output", E, V, std::nullopt,
-                             &output) ||
+      !p.CanonicalProjection(m.globals, "output", E, V, {}, &output) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
-  ConfigRows attention, ffn;
+  const bool long_factors =
+      longrope && s.context_capacity > m.rope.original_context;
+  if (longrope &&
+      !p.Tensor(m.globals,
+                long_factors ? "rope_factors_long" : "rope_factors_short",
+                m.rope.width / 2, 1, {0}))
+    return false;
+  // Matrix Q4/Q6 bulk uses scaled-F16 columns; canonical row operations have
+  // their larger encoded-format bounds. Keep this selected-operation boundary.
+  const auto matrix_output_fits = [&](uint32_t tag, uint64_t columns) {
+    return s.token_capacity <= 16 || (tag != 12 && tag != 14) ||
+           columns <= 32768;
+  };
+  ConfigRows attention, ffn, gates, windows;
+  std::vector<LayerRotaryFacts> rotary;
+  const auto local_window = m.layers.front().attention_window;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
+    const auto F = l.feed_forward_width;
+    const bool enabled =
+        !spec->no_rope_interval || (i + 1) % spec->no_rope_interval != 0;
+    const auto rw = variable_rope ? (l.rope_width ? l.rope_width : m.rope.width)
+                                  : m.rope.width;
     if (l.index != i || l.kind != model::LayerKind::kAttention ||
-        l.query_heads != QH || l.kv_heads != KH || !l.feed_forward_width ||
-        l.feed_forward_width > 32768 || l.feed_forward_width % 256 ||
-        l.attention_window || !l.rope_enabled || l.rope_base != m.rope.base ||
-        (l.rope_width && l.rope_width != H))
+        !l.attention_ordinal || *l.attention_ordinal != i ||
+        l.recurrent_ordinal || l.convolution_ordinal || l.query_heads != QH ||
+        l.kv_heads != KH || !F || F > 32768 || F % 256 ||
+        l.rope_enabled != enabled || !PositiveF32(l.rope_base) ||
+        l.rope_base < 1 || (!variable_rope && l.rope_base != m.rope.base) ||
+        !rw || rw > H || rw % 2 ||
+        (spec->no_rope_interval
+             ? l.rope_width != (enabled ? H : 0)
+             : (!variable_rope && l.rope_width && l.rope_width != rw)) ||
+        l.attention_window > 262144 ||
+        (spec->window == model::DecoderWindow::kNone && l.attention_window) ||
+        (spec->window == model::DecoderWindow::kUniform && l.attention_window &&
+         l.attention_window < s.context_capacity) ||
+        (periodic &&
+         (!local_window || l.attention_window != (enabled ? local_window : 0))))
       return Fail(error, "unsupported decoder layer identity or geometry");
     for (const auto &binding : l.tensors)
       if (!roles.count(binding.role))
         return Fail(error,
                     "unexpected decoder layer tensor role: " + binding.role);
-    if (!p.Tensor(l.tensors, "input_norm", E, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "post_norm", E, 1, {0}, l.index) ||
-        (head_norm && !BindQkNorms(p, l, H, H)) ||
+    for (const char *role : {"input_norm", "post_norm"})
+      if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
+        return false;
+    if (layout.sandwich_norm)
+      for (const char *role : {"attention_post_norm", "ffn_post_norm"})
+        if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
+          return false;
+    if ((head_norm && !BindQkNorms(p, l, H, H)) ||
         (biased && !BindQkvBiases(p, l, sizes.query_width, sizes.key_width,
-                                  sizes.value_width)) ||
-        !BindCanonicalAttentionMatrices(p, l, E, sizes, attention) ||
-        !BindCanonicalFfnProjections(p, l, E, ffn))
+                                  sizes.value_width)))
       return false;
+    if (layout.qkv_role) {
+      const auto *qkv = Role(l.tensors, layout.qkv_role);
+      if (!qkv ||
+          (!layout.canonical_qkv &&
+           !matrix_output_fits(qkv->storage_type,
+                               sizes.query_width + 2 * sizes.key_width)))
+        return Fail(error, "unsupported fused QKV matrix output geometry");
+      if (!BindFusedQkvMatrices(p, l, E, sizes, layout.qkv_role, attention))
+        return false;
+    } else if (!BindCanonicalAttentionMatrices(p, l, E, sizes, attention))
+      return false;
+    if (layout.fused_ffn) {
+      CanonicalProjectionFacts gu, down;
+      if (!p.CanonicalProjection(l.tensors, "gate_up", E, 2 * F, i, &gu) ||
+          !p.CanonicalProjection(l.tensors, "ffn_down", F, E, i, &down) ||
+          !BuildFusedFfnConfig(p,
+                               {E, F, gu.storage_tag, down.storage_tag,
+                                gu.weight_bytes, down.weight_bytes},
+                               ffn))
+        return false;
+      if (!matrix_output_fits(gu.storage_tag, 2 * F))
+        return Fail(error, "unsupported fused FFN matrix output geometry");
+    } else if (!BindCanonicalFfnProjections(p, l, E, ffn))
+      return false;
+    if (layout.gate != model::AttentionGate::kNone) {
+      CanonicalProjectionFacts gate;
+      const auto width = layout.gate == model::AttentionGate::kPerHead
+                             ? QH
+                             : sizes.query_width;
+      if (!p.CanonicalProjection(l.tensors, "attention_gate", E, width, i,
+                                 &gate))
+        return false;
+      gates.push_back({gate.storage_tag, gate.weight_bytes});
+    }
+    if (periodic)
+      windows.push_back({l.attention_window, enabled ? 1u : 0u});
+    if (spec->no_rope_interval || variable_rope)
+      rotary.push_back({l.attention_window, enabled ? rw : 0,
+                        enabled ? float(-2 * std::log(l.rope_base) / rw) : 0});
   }
   if (!EmitOrdinaryDecoderFacts(p, m, s, "loomify", sizes.query_width,
                                 sizes.key_width, embedding, attention, ffn))
     return false;
+  if (!rotary.empty())
+    p.LayerRotaryLookup(rotary);
+  if (!gates.empty())
+    p.Lookup(layout.gate == model::AttentionGate::kPerHead
+                 ? "loomify.config.layer_attention_gate"
+                 : "loomify.config.layer_gate",
+             gates);
+  if (!windows.empty())
+    p.Lookup("loomify.config.layer_window", windows);
+  if (longrope) {
+    p.Index("loomify.model.long_rope", long_factors);
+  }
+  if (spec->output.cap) {
+    p.Real("loomify.model.post_epsilon", float(spec->output.post_epsilon));
+    p.Real("loomify.model.logit_scale", float(spec->output.scale));
+    p.Real("loomify.model.logit_cap", float(spec->output.cap));
+  }
   if (temperature) {
     p.Real("loomify.model.temperature_scale",
            float(m.attention_temperature_scale));

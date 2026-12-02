@@ -30,6 +30,8 @@ TEST(SmolLm3Descriptor, BindsActualGeometryAndMixedRolesWithoutHeadNorms) {
     EXPECT_EQ(layer.kv_heads, 4u);
     EXPECT_EQ(layer.feed_forward_width, 11008u);
     EXPECT_EQ(layer.attention_window, 0u);
+    EXPECT_EQ(layer.rope_enabled, (layer.index + 1) % 4 != 0);
+    EXPECT_EQ(layer.rope_width, layer.rope_enabled ? 128u : 0u);
     ASSERT_EQ(layer.tensors.size(), 9u);
     const bool iq = layer.index == 27 || layer.index == 28 ||
                     layer.index == 29 || layer.index == 31 || layer.index == 32;

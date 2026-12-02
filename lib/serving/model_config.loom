@@ -58,3 +58,11 @@ config.decl @loomify.model.tie_word_embeddings : index
 config.decl @loomify.model.vocabulary_size : index
 
 config.decl @loomify.model.output_arithmetic : index
+
+config.decl @loomify.model.long_rope : index
+
+config.decl @loomify.model.post_epsilon : f32
+
+config.decl @loomify.model.logit_scale : f32
+
+config.decl @loomify.model.logit_cap : f32

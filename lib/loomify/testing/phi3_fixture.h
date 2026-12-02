@@ -5,12 +5,16 @@
 #include "tools/model/model_descriptor.h"
 #include <map>
 namespace hrx::loomify_gguf::testing {
-inline model::ModelDescriptor Phi3ModelFacts(size_t layers = 2) {
+inline model::ModelDescriptor Phi3ModelFacts(size_t layers = 2,
+                                             uint64_t hidden = 3072,
+                                             uint64_t ffn = 8192,
+                                             uint64_t qh = 24, uint64_t kh = 8,
+                                             uint64_t vocabulary = 200064) {
   model::ModelDescriptor m;
   m.family = "phi3";
   m.name = "Phi3 short-factor fixture";
-  m.embedding_width = 3072;
-  m.vocabulary_size = 200064;
+  m.embedding_width = hidden;
+  m.vocabulary_size = vocabulary;
   m.training_context = 131072;
   m.key_head_width = m.value_head_width = 128;
   m.rms_epsilon = 1e-5;
@@ -39,8 +43,8 @@ inline model::ModelDescriptor Phi3ModelFacts(size_t layers = 2) {
     return model::TensorBinding{std::move(role), std::move(t)};
   };
   m.globals.push_back(
-      tensor("token_embedding", "token_embd.weight", 14, 3072, 200064));
-  m.globals.push_back(tensor("output_norm", "output_norm.weight", 0, 3072));
+      tensor("token_embedding", "token_embd.weight", 14, hidden, vocabulary));
+  m.globals.push_back(tensor("output_norm", "output_norm.weight", 0, hidden));
   auto output = m.globals.front();
   output.role = "output";
   m.globals.push_back(output);
@@ -52,20 +56,22 @@ inline model::ModelDescriptor Phi3ModelFacts(size_t layers = 2) {
     model::LayerDescriptor l;
     l.index = i;
     l.attention_ordinal = i;
-    l.feed_forward_width = 8192;
-    l.query_heads = 24;
-    l.kv_heads = 8;
+    l.feed_forward_width = ffn;
+    l.query_heads = qh;
+    l.kv_heads = kh;
     l.rope_base = 10000;
     l.attention_window = 262144;
     const auto prefix = "blk." + std::to_string(i) + ".";
-    l.tensors = {tensor("input_norm", prefix + "attn_norm.weight", 0, 3072),
-                 tensor("post_norm", prefix + "ffn_norm.weight", 0, 3072),
-                 tensor("qkv", prefix + "attn_qkv.weight", 13, 3072, 5120),
-                 tensor("attention_output", prefix + "attn_output.weight", 12,
-                        3072, 3072),
-                 tensor("gate_up", prefix + "ffn_up.weight", 12, 3072, 16384),
-                 tensor("ffn_down", prefix + "ffn_down.weight", i % 2 ? 12 : 14,
-                        8192, 3072)};
+    l.tensors = {
+        tensor("input_norm", prefix + "attn_norm.weight", 0, hidden),
+        tensor("post_norm", prefix + "ffn_norm.weight", 0, hidden),
+        tensor("qkv", prefix + "attn_qkv.weight", 13, hidden,
+               (qh + 2 * kh) * 128),
+        tensor("attention_output", prefix + "attn_output.weight", 12, qh * 128,
+               hidden),
+        tensor("gate_up", prefix + "ffn_up.weight", 12, hidden, 2 * ffn),
+        tensor("ffn_down", prefix + "ffn_down.weight", i % 2 ? 12 : 14, ffn,
+               hidden)};
     m.layers.push_back(std::move(l));
   }
   return m;

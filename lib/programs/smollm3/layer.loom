@@ -1,33 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// SmolLM3 supplies only operation order and its fixed every-fourth-layer NoPE rule.
-config.decl @smollm3.model.hidden_size : index
-
-config.decl @smollm3.model.query_size : index
-
-config.decl @smollm3.model.kv_size : index
-
-config.decl @smollm3.model.query_heads : index
-
-config.decl @smollm3.model.kv_heads : index
-
-config.decl @smollm3.model.layer_count : index
-
-config.decl @smollm3.model.rms_epsilon : f32
-
-config.decl @smollm3.model.rope_log_step : f32
-
-config.decl @smollm3.model.attention_scale : f32
-
-config.decl @smollm3.attention.cache_capacity : index
-
-config.decl @smollm3.attention.pool_capacity : index
-
-config.decl @smollm3.attention.cache_base : offset
-
-config.decl @smollm3.attention.map_origin : offset
-
-config.decl @smollm3.publication.eos_id : i32
+// SmolLM3 supplies operation order; shared facts own the rotary schedule.
+func.decl pure @loomify.config.layer_rotary(%layer: index) -> (index, index, f32)
 
 template.decl @llm.decoder.matrix_attention(%layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 
@@ -43,20 +17,17 @@ func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index,
 
 template.def<@llm.decoder.prepare_qkv> @smollm3_prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
   %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %interval = index.constant 4 : index
-  %ordinal = index.add %layer, %one : index
-  %slot = index.rem %ordinal, %interval : index
-  %enabled = index.cmp ne, %slot, %zero : index
+  %window, %width, %step = func.call pure @loomify.config.layer_rotary(%layer) : (index) -> (index, index, f32)
+  %enabled = index.cmp ne, %width, %zero : index
   %adjacent_layout = scalar.constant false : i1
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %rope_step, %enabled, %adjacent_layout, %control_origin, %epoch, %q, %query) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %rope_step, %enabled, %adjacent_layout, %control_origin, %epoch, %k, %key) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %step, %enabled, %adjacent_layout, %control_origin, %epoch, %q, %query) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %step, %enabled, %adjacent_layout, %control_origin, %epoch, %k, %key) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
   template.return
 }
 
 command.def @loomify.smollm3.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
   %normalized_elements = index.mul %rows, %hidden : index
@@ -69,26 +40,26 @@ command.def @loomify.smollm3.layer(%layer: index, %phase: index, %rows: index, %
 }
 
 command.def @loomify.smollm3.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %qwidth = config.get @smollm3.model.query_size : index
-  %kv = config.get @smollm3.model.kv_size : index
-  %qh = config.get @smollm3.model.query_heads : index
-  %kh = config.get @smollm3.model.kv_heads : index
-  %layers = config.get @smollm3.model.layer_count : index
-  %capacity = config.get @smollm3.attention.cache_capacity : index
-  %pool = config.get @smollm3.attention.pool_capacity : index
-  %cache_base = config.get @smollm3.attention.cache_base : offset
-  %map_origin = config.get @smollm3.attention.map_origin : offset
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
-  %rope_step = config.get @smollm3.model.rope_log_step : f32
-  %scale = config.get @smollm3.model.attention_scale : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %qwidth = config.get @loomify.model.query_size : index
+  %kv = config.get @loomify.model.kv_size : index
+  %qh = config.get @loomify.model.query_heads : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %rope_step = config.get @loomify.model.rope_log_step : f32
+  %scale = config.get @loomify.model.attention_scale : f32
   template.apply<@llm.decoder.matrix_attention>(%layer, %rows, %control_origin, %hidden, %qwidth, %kv, %qh, %kh, %layers, %capacity, %pool, %cache_base, %map_origin, %rope_step, %epsilon, %scale, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, offset, index, index, index, index, index, index, index, index, offset, offset, f32, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def @loomify.smollm3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
   %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
@@ -96,25 +67,4 @@ command.def @loomify.smollm3.ffn(%layer: index, %phase: index, %rows: index) lau
   %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
   template.apply<@llm.ffn.matrix_swiglu>(%rows, %hidden, %ffn, %epsilon, %gt, %ut, %dt, %gb, %ub, %db, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>)
   command.return
-}
-
-kernel.decl @llm.decoder.output_norm_last(%capacity$1: index, %width$2: index) launch(%capacity$3: index, %width$4: index, %begin: index, %origin: offset, %epsilon: f32, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
-
-template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %control: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)
-
-template.def<@llm.output.norm_last> @loomify_smollm3_output_norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %control: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer) {
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
-  kernel.launch @llm.decoder.output_norm_last[%capacity, %hidden](%capacity, %hidden, %begin, %origin, %epsilon, %control, %input, %gamma, %output) : [index, index](index, index, index, offset, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
-  template.return
-}
-
-template.decl @llm.publication.epoch_one_stop(%source_stop: i32, %epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
-
-kernel.def @smollm3_publish_epoch_id() {
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
-} launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer) {
-  %eos = config.get @smollm3.publication.eos_id : i32
-  template.apply<@llm.publication.epoch_one_stop>(%eos, %epoch, %selected_ids, %output_ids) : (i32, buffer, buffer, buffer)
-  kernel.return
 }

@@ -1,29 +1,19 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @phi3.publication.end_text_id : i32
-
-config.decl @phi3.publication.end_turn_id : i32
-
-config.decl @runner.phi3.prefill_token_count : index
-
-config.decl @phi3.attention.cache_capacity : index
-
 func.decl @llm.epoch.valid_chunk(%rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1)
 
-template.decl @llm.publication.epoch_two_stops(%first: i32, %second: i32, %epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
+template.decl @llm.publication.epoch_effective_stops(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 
 kernel.def @phi3_publish_epoch_id() {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer) {
-  %rows = config.get @runner.phi3.prefill_token_count : index
-  %capacity = config.get @phi3.attention.cache_capacity : index
+  %rows = config.get @loomify.serving.token_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %origin = index.constant 12 : offset
   %valid = func.call @llm.epoch.valid_chunk(%rows, %capacity, %origin, %epoch) : (index, index, offset, buffer) -> (i1)
   scf.if %valid {
-    %first = config.get @phi3.publication.end_text_id : i32
-    %second = config.get @phi3.publication.end_turn_id : i32
-    template.apply<@llm.publication.epoch_two_stops>(%first, %second, %epoch, %selected_ids, %output_ids) : (i32, i32, buffer, buffer, buffer)
+    template.apply<@llm.publication.epoch_effective_stops>(%epoch, %selected_ids, %output_ids) : (buffer, buffer, buffer)
   }
   kernel.return
 }

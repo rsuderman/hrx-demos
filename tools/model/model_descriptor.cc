@@ -292,9 +292,9 @@ bool ExpectedTensorName(const ModelDescriptor &m, std::string_view role,
     if (role == "token_embedding")
       suffix = "token_embd.weight";
     else if (role == "output_norm") {
-      suffix = spec
-                   ? internal::DecoderTensorSuffix(role, false, spec->attention)
-                   : architecture->extra_tensor_name(role, false);
+      suffix = spec ? internal::DecoderTensorSuffix(role, false,
+                                                    spec->attention, spec)
+                    : architecture->extra_tensor_name(role, false);
       if (!suffix)
         suffix = "output_norm.weight";
     } else if (role == "output")
@@ -320,7 +320,7 @@ bool ExpectedTensorName(const ModelDescriptor &m, std::string_view role,
   }
   if (!suffix)
     suffix = spec ? internal::DecoderTensorSuffix(role, layer.has_value(),
-                                                  spec->attention)
+                                                  spec->attention, spec)
                   : architecture->extra_tensor_name(role, layer.has_value());
   if (!suffix)
     return false;

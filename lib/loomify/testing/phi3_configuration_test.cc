@@ -49,12 +49,43 @@ TEST(Phi3Configuration, OriginalFusedRecordsAndShortFactorOnly) {
     EXPECT_EQ(short_factors, 1u);
     EXPECT_EQ(qkv, m.layers.size());
     EXPECT_EQ(gate_up, m.layers.size());
-    const auto step = f.source.find("@phi3.model.rope_log_step = ");
+    const auto step = f.source.find("@loomify.model.rope_log_step = ");
     ASSERT_NE(step, std::string::npos);
     const auto number = f.source.find("= ", step) + 2;
     EXPECT_NEAR(std::stod(f.source.substr(number)), -0.19188209108283716, 1e-8);
-    EXPECT_NE(f.source.find("@phi3.model.rope_amplitude = 1.190238118e+00"),
+    EXPECT_NE(f.source.find("@loomify.model.rope_amplitude = 1.190238118e+00"),
               std::string::npos);
+  }
+}
+TEST(Phi3Configuration, FusedMatrixDomainTracksTagsAndCapacity) {
+  for (uint64_t kh : {64u, 128u}) {
+    auto m = testing::Phi3ModelFacts(1, 1024, 4096, 128, kh, 512);
+    auto &qkv =
+        *std::find_if(m.layers[0].tensors.begin(), m.layers[0].tensors.end(),
+                      [](const auto &b) { return b.role == "qkv"; });
+    // Q5_K remains canonical at the wider fused extent; Q4_K bulk has the
+    // independently stated32768-column matrix bound. Short rows stay canonical.
+    for (uint32_t tag : {13u, 12u}) {
+      qkv.tensor.storage_type = tag;
+      qkv.tensor.byte_size =
+          1024u / 256u * (tag == 13 ? 176u : 144u) * (128 + 2 * kh) * 128;
+      for (uint64_t rows : {16u, 17u}) {
+        ConfigurationFacts f;
+        f.source = "prior";
+        std::string error;
+        const bool supported = tag == 13 || rows == 16 || kh == 64;
+        EXPECT_EQ(
+            DeriveConfiguration(m, "fused-variant", {rows, 4096}, &f, &error),
+            supported)
+            << error;
+        if (supported)
+          EXPECT_TRUE(error.empty());
+        else {
+          EXPECT_EQ(f.source, "prior");
+          EXPECT_FALSE(error.empty());
+        }
+      }
+    }
   }
 }
 TEST(Phi3Configuration,
@@ -122,7 +153,7 @@ TEST(Phi3Configuration, SelectsOriginalFactorsOnceFromConfiguredCapacity) {
       EXPECT_EQ(b.tensor.storage_type, 0u);
     }
     EXPECT_EQ(factors, 1u);
-    EXPECT_NE(f.source.find("@phi3.model.long_rope = " +
+    EXPECT_NE(f.source.find("@loomify.model.long_rope = " +
                             std::to_string(use_long) + " : index"),
               std::string::npos);
     auto selected_tensor =

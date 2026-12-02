@@ -37,9 +37,18 @@ class DeclarationContextTest(unittest.TestCase):
         ).encode()
 
     def test_context_preserves_clone_counts_locations_and_authored_sources(self):
-        declarations = "config.decl @loomify.model.hidden_size : index\n"
+        for symbol in (
+            "model.hidden_size",
+            "attention.cache_capacity",
+            "serving.token_capacity",
+        ):
+            with self.subTest(symbol=symbol):
+                self.check_declaration_context(symbol)
+
+    def check_declaration_context(self, symbol):
+        declarations = f"config.decl @loomify.{symbol} : index\n"
         owner = self.write("lib/serving/model_config.loom", declarations)
-        source = "%n = config.get @loomify.model.hidden_size : index\n"
+        source = f"%n = config.get @loomify.{symbol} : index\n"
         consumer = self.write("lib/consumer.loom", source)
         original = {path: (self.root / path).read_bytes() for path in (owner, consumer)}
         prepared = []

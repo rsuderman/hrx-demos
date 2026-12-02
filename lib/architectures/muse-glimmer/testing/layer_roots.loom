@@ -1,11 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.muse-glimmer.prefill_token_count : index
-
-config.decl @muse-glimmer.model.hidden_size : index
-
-config.decl @muse-glimmer.model.rms_epsilon : f32
-
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$7: index, %width$8: index) launch(%rows$9: index, %width$10: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -18,7 +12,7 @@ command.decl @loomify.muse-glimmer.ffn(%layer: index, %phase: index, %rows: inde
 
 command.def @muse-glimmer.fixture.layer(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -29,7 +23,7 @@ command.def @muse-glimmer.fixture.layer(%layer: index) launch(%parameters: buffe
 
 command.def @muse-glimmer.fixture.ffn(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -40,9 +34,9 @@ command.def @muse-glimmer.fixture.ffn(%layer: index) launch(%parameters: buffer,
 
 command.def @muse-glimmer.fixture.attention(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
-  %hidden = config.get @muse-glimmer.model.hidden_size : index
-  %epsilon = config.get @muse-glimmer.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -111,27 +105,17 @@ command.def public @validated.muse-glimmer.ffn4() launch(%parameters: buffer, %r
   command.return
 }
 
-config.decl @muse-glimmer.model.embedding_weight_bytes : index
-
-config.decl @muse-glimmer.model.embedding_tag : index
-
-config.decl @muse-glimmer.model.vocabulary_size : index
-
-config.decl @muse-glimmer.model.output_weight_bytes : index
-
-config.decl @muse-glimmer.model.output_tag : index
-
 kernel.decl @muse_glimmer.embedding_norm(%rows$142: index, %width$143: index) launch(%rows$144: index, %width$145: index, %epsilon: f32, %count: buffer, %input: buffer, %output: buffer)
 
 template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocab: index, %tag: index, %bytes: index, %origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 
 command.def public @validated.muse-glimmer.embedding() launch(%parameters: buffer, %epoch: buffer, %ids: buffer, %raw: buffer, %output: buffer) {
-  %rows = config.get @runner.muse-glimmer.prefill_token_count : index
-  %hidden = config.get @muse-glimmer.model.hidden_size : index
-  %vocab = config.get @muse-glimmer.model.vocabulary_size : index
-  %tag = config.get @muse-glimmer.model.embedding_tag : index
-  %bytes = config.get @muse-glimmer.model.embedding_weight_bytes : index
-  %epsilon = config.get @muse-glimmer.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %vocab = config.get @loomify.model.vocabulary_size : index
+  %tag = config.get @loomify.model.embedding_tag : index
+  %bytes = config.get @loomify.model.embedding_weight_bytes : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %origin = index.constant 12 : offset
   %zero = index.constant 0 : offset
   %phase = index.constant 0 : index
@@ -174,11 +158,11 @@ kernel.def @muse.fixture.scores(%vocab: index) {
 }
 
 command.def public @validated.muse-glimmer.head() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %normalized: buffer, %logits: buffer, %scores: buffer) {
-  %capacity = config.get @runner.muse-glimmer.prefill_token_count : index
-  %hidden = config.get @muse-glimmer.model.hidden_size : index
-  %vocab = config.get @muse-glimmer.model.vocabulary_size : index
-  %tag = config.get @muse-glimmer.model.output_tag : index
-  %bytes = config.get @muse-glimmer.model.output_weight_bytes : index
+  %capacity = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %vocab = config.get @loomify.model.vocabulary_size : index
+  %tag = config.get @loomify.model.output_tag : index
+  %bytes = config.get @loomify.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
   %weight = command.parameter %parameters, "output.weight" : view<[%bytes]xi8>
   %zero = index.constant 0 : index

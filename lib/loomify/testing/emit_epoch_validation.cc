@@ -43,20 +43,24 @@ int main(int argc, char **argv) {
       descriptor.family != "muse-glimmer" && descriptor.family != "minicpm3" &&
       descriptor.family != "qwen2" && descriptor.family != "qwen2vl" &&
       descriptor.family != "qwen3vl" && descriptor.family != "gpt-oss" &&
-      descriptor.family != "gemma4" && descriptor.family != "smollm3")
+      descriptor.family != "gemma4" && descriptor.family != "smollm3" &&
+      descriptor.family != "spark2_5")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];
   settings.prefill_capacity = 8;
   settings.context_capacity = 64;
   if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
-      descriptor.family == "laguna" || descriptor.family == "muse-glimmer") {
+      descriptor.family == "laguna" || descriptor.family == "muse-glimmer" ||
+      descriptor.family == "spark2_5") {
     uint64_t window = 0;
     for (const auto &layer : descriptor.layers)
       window = std::max(window, layer.attention_window);
     // Cross the actual local boundary and retain one full extra page.
-    settings.context_capacity =
-        window + (descriptor.family == "mellum" ? 128 : 64);
+    settings.context_capacity = window + ((descriptor.family == "mellum" ||
+                                           descriptor.family == "spark2_5")
+                                              ? 128
+                                              : 64);
   }
   if (descriptor.family == "flint" || descriptor.family == "gpt-oss") {
     uint64_t window = 0;
@@ -132,8 +136,8 @@ int main(int argc, char **argv) {
     layout << ",\"decode_root\":\"" << decode << "\"";
   if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
       descriptor.family == "laguna" || descriptor.family == "flint" ||
-      descriptor.family == "muse-glimmer" || descriptor.family == "gpt-oss" ||
-      descriptor.family == "gemma4") {
+      descriptor.family == "muse-glimmer" || descriptor.family == "spark2_5" ||
+      descriptor.family == "gpt-oss" || descriptor.family == "gemma4") {
     layout << ",\"layer_windows\":[";
     for (size_t i = 0; i < descriptor.layers.size(); ++i)
       layout << (i ? "," : "") << descriptor.layers[i].attention_window;

@@ -1,11 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.smollm3.prefill_token_count : index
-
-config.decl @smollm3.model.hidden_size : index
-
-config.decl @smollm3.model.rms_epsilon : f32
-
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$7: index, %width$8: index) launch(%rows$9: index, %width$10: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -19,7 +13,7 @@ command.decl @loomify.smollm3.ffn(%layer: index, %phase: index, %rows: index) la
 command.def public @validated.smollm3.layer2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 2 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -31,7 +25,7 @@ command.def public @validated.smollm3.layer2() launch(%parameters: buffer, %resi
 command.def public @validated.smollm3.ffn2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 2 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -43,9 +37,9 @@ command.def public @validated.smollm3.ffn2() launch(%parameters: buffer, %residu
 command.def public @validated.smollm3.attention2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 2 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.2.attn_norm.weight" : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -63,7 +57,7 @@ command.def public @validated.smollm3.attention2() launch(%parameters: buffer, %
 command.def public @validated.smollm3.layer3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 3 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -75,7 +69,7 @@ command.def public @validated.smollm3.layer3() launch(%parameters: buffer, %resi
 command.def public @validated.smollm3.ffn3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 3 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -87,9 +81,9 @@ command.def public @validated.smollm3.ffn3() launch(%parameters: buffer, %residu
 command.def public @validated.smollm3.attention3() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 3 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.3.attn_norm.weight" : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -107,9 +101,9 @@ command.def public @validated.smollm3.attention3() launch(%parameters: buffer, %
 command.def public @validated.smollm3.attention4() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 4 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.4.attn_norm.weight" : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -127,9 +121,9 @@ command.def public @validated.smollm3.attention4() launch(%parameters: buffer, %
 command.def public @validated.smollm3.attention30() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 30 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.30.attn_norm.weight" : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -147,9 +141,9 @@ command.def public @validated.smollm3.attention30() launch(%parameters: buffer, 
 command.def public @validated.smollm3.attention31() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 31 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.31.attn_norm.weight" : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -167,9 +161,9 @@ command.def public @validated.smollm3.attention31() launch(%parameters: buffer, 
 command.def public @validated.smollm3.attention32() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 32 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.smollm3.prefill_token_count : index
-  %hidden = config.get @smollm3.model.hidden_size : index
-  %epsilon = config.get @smollm3.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.32.attn_norm.weight" : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset

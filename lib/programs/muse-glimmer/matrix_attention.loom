@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: MIT
 func.decl pure @loomify.config.layer_gate(%layer: index) -> (index, index)
 
-config.decl @muse-glimmer.model.post_epsilon : f32
-
 kernel.decl @muse_glimmer.sigmoid(%rows$4: index, %width$5: index) launch(%rows$6: index, %width$7: index, %count: buffer, %input: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$11: index, %width$12: index) launch(%rows$13: index, %width$14: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -56,7 +54,7 @@ template.def<@muse-glimmer.matrix_attention> @muse_glimmer_matrix_attention(%lay
   template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
   %post = buffer.alloca<global> align(256) %projected_bytes : buffer
   %postgamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
-  %posteps = config.get @muse-glimmer.model.post_epsilon : f32
+  %posteps = config.get @loomify.model.post_epsilon : f32
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %posteps, %count, %projected, %postgamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
   template.return

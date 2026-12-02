@@ -1,9 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @phi3.model.hidden_size : index
-
-config.decl @phi3.model.rms_epsilon : f32
-
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index)
 
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
@@ -21,8 +17,8 @@ kernel.decl @llm.projection.prepare_f32_prefix(%rows$44: index, %width$45: index
 kernel.decl @llm.decoder.residual(%rows: index, %width$52: index) launch(%width$53: index, %count: buffer, %source: buffer, %residual: buffer)
 
 command.def @loomify.phi3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @phi3.model.hidden_size : index
-  %epsilon = config.get @phi3.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %F, %gt, %dt, %gb, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index)
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
   %weight = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%gb]xi8>

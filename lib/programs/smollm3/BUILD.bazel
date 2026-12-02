@@ -8,6 +8,8 @@ filegroup(
     name = "implementation_sources",
     srcs = [
         "layer.loom",
+        "//lib/serving:model_config.loom",
+        "//lib/programs/output:configured_norm.loom",
         "//lib/kernels/embedding:ordinary_f32_sources",
         "//lib/kernels/publication:epoch_two_stops.loom",
         "//lib/programs/decoder:implementation_sources",
