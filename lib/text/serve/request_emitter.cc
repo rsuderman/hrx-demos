@@ -1,7 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/request_emitter.h"
-#include "lib/jinja/emission.h"
+#include "lib/text/serve/control_module.h"
+#include "lib/jinja/encoding.h"
 #include "lib/text/analysis/format_analysis.h"
 
 #include <array>
@@ -14,6 +15,8 @@ using analysis::TextFormatBindings;
 using hrx::jinja::CombineGeneratedTemplates;
 using hrx::jinja::Diagnostic;
 using hrx::jinja::GeneratedTemplate;
+using hrx::jinja::internal::LoomText;
+using hrx::jinja::internal::SymbolRef;
 namespace {
 bool Fail(std::string_view name, std::string message, Diagnostic *diagnostic) {
   if (diagnostic) {
@@ -37,11 +40,11 @@ bool EmitRequestAdapters(std::string_view source_name,
         source_name,
         "request adaptation needs a compiled adaptation selector and output",
         diagnostic);
-  const std::array<std::string, 4> workers{
+  const std::vector<std::string> workers{
       analysis.adaptation_message_binding,
       analysis.adaptation_message_index_binding,
       analysis.adaptation_call_binding, analysis.adaptation_call_index_binding};
-  if (adaptation_selector.adaptation_workers != workers)
+  if (adaptation_selector.native_input_bindings != workers)
     return Fail(source_name,
                 "adaptation selector worker bindings do not match analysis",
                 diagnostic);
@@ -73,7 +76,8 @@ bool EmitRequestAdapters(std::string_view source_name,
                                    "lib/text/generated_input/request.loom"};
   generated.protected_bindings.assign(protected_bindings.begin(),
                                       protected_bindings.end());
-  auto &source = generated.source;
+  internal::ControlModule module;
+  auto &source = module.body;
   std::string object = "{";
   for (const auto &[name, value] : globals.strings) {
     if (object.size() != 1)
@@ -89,23 +93,23 @@ bool EmitRequestAdapters(std::string_view source_name,
     array += hrx::jinja::internal::QuoteJsonString(name);
   }
   array += ']';
-  hrx::jinja::internal::AppendBufferLiteral("request_adapters.globals", object,
-                                            &source);
-  hrx::jinja::internal::AppendBufferLiteral("request_adapters.protected_names",
-                                            array, &source);
-  source += R"(
-func.def public inline @text.template_globals() -> (buffer) {
-  %globals = global.load @request_adapters.globals : buffer
-  func.return %globals : buffer
-}
-func.def public inline @text.request_protected_names() -> (buffer) {
-  %names = global.load @request_adapters.protected_names : buffer
-  func.return %names : buffer
-}
-)";
+  module.Literal("request_adapters.globals", object);
+  module.Literal("request_adapters.protected_names", array);
+  source += module.Functions(
+      {"text.template_globals", "text.request_protected_names"},
+      LoomText{"\nfunc.def public inline "} +
+          SymbolRef{"text.template_globals"} +
+          "() -> (buffer) {\n  %globals = global.load " +
+          SymbolRef{"request_adapters.globals"} +
+          " : buffer\n  func.return %globals : buffer\n}\nfunc.def public inline " +
+          SymbolRef{"text.request_protected_names"} +
+          "() -> (buffer) {\n  %names = global.load " +
+          SymbolRef{"request_adapters.protected_names"} +
+          " : buffer\n  func.return %names : buffer\n}\n");
   GeneratedTemplate result;
   Diagnostic error;
-  if (!CombineGeneratedTemplates({adaptation_selector, generated},
+  if (!module.Publish(generated, &error) ||
+      !CombineGeneratedTemplates({adaptation_selector, generated},
                                  generated.entrypoint, &result, &error))
     return Fail(source_name, error.message, diagnostic);
   *out = std::move(result);

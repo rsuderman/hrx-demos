@@ -77,7 +77,8 @@ iree_cc_library(
     ],
     hdrs = [
         "compiler.h",
-        "emission.h",
+        "named_inputs.h",
+        "encoding.h",
         "loom_builder.h",
     ],
     cxxopts = ["-std=c++17"],

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/lowering_context.h"
 #include "lib/jinja/ast_tools.h"
-#include "lib/jinja/emission.h"
+#include "lib/jinja/encoding.h"
 
 #include <algorithm>
 #include <charconv>
@@ -13,6 +13,8 @@ namespace hrx::jinja::internal {
 
 void PublishModule(LoomModuleBuilder module, GeneratedTemplate &generated) {
   generated.source = module.Source();
+  generated.literals.clear();
+  generated.macro_fragments.clear();
   for (const auto &literal : module.Literals())
     generated.literals.push_back(
         {literal.symbol.name, literal.bytes,
@@ -27,15 +29,7 @@ void PublishModule(LoomModuleBuilder module, GeneratedTemplate &generated) {
 bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
                    const MacroAnalysis *source_macros) {
   State state;
-  if (worker_bindings_) {
-    std::set<std::string> unique;
-    for (const auto &name : worker_bindings_->names)
-      if (name.empty() || !unique.insert(name).second) {
-        Fail(0, "adaptation worker bindings must be distinct nonempty names");
-        return false;
-      }
-  }
-  if (!AnalyzeBindings(ast, source_macros))
+  if (!ValidateInputs() || !AnalyzeBindings(ast, source_macros))
     return false;
   const std::string entrypoint = EntryPoint();
   FunctionBuilder function({entrypoint}, "public");
@@ -61,40 +55,8 @@ bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
   Require(is_object, Literal("template environment must be a JSON object"));
   frame_.environment.parsed_members = records;
   frame_.environment.parsed_count = count;
-  if (worker_bindings_) {
-    const auto message = function.AddArgument("message", "buffer");
-    const auto message_index = function.AddArgument("message_index", "i64");
-    const auto call = function.AddArgument("call", "buffer");
-    const auto call_index = function.AddArgument("call_index", "i64");
-    const auto has_call = function.AddArgument("has_call", "i1");
-    BindWorker(0, message);
-    BindWorker(1, message_index);
-    BindWorker(2, call, has_call);
-    BindWorker(3, call_index, has_call);
-  }
-  if (completion_bindings_) {
-    const auto content = function.AddArgument("content", "buffer");
-    const auto reasoning = function.AddArgument("reasoning", "buffer");
-    const auto formatted_tools =
-        function.AddArgument("formatted_tools", "buffer");
-    const auto has_tools = BufferPresent(formatted_tools);
-    const auto has_content = BufferPresent(content);
-    const auto null_content = Fresh();
-    Line(null_content + " = scalar.andi " + Not(has_content) + ", " +
-         has_tools + " : i1");
-    const auto content_kind = Fresh();
-    Line(content_kind + " = scf.select " + null_content + ", " +
-         Tag(ValueTag::None) + ", " + Tag(ValueTag::String) + " : i64");
-    const auto content_data = Fresh();
-    Line(content_data + " = scf.select " + null_content + ", " + Literal("") +
-         ", " + content + " : buffer");
-    completion_fields_["content"] = {content_data, content_kind};
-    BindCompletionOptional("reasoning_content", reasoning,
-                           BufferPresent(reasoning));
-    BindCompletionOptional("tool_calls", formatted_tools, has_tools);
-    frame_.workers[completion_bindings_->formatted_tools_name] = {
-        formatted_tools, Tag(ValueTag::String), KnownKind::String};
-  }
+  if (inputs_)
+    BindInputs(function);
   if (selector_ && NativeOutput(ast.body, !decisions_))
     state.output_role = OutputRole::Native;
   else
@@ -137,11 +99,12 @@ bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
   GeneratedTemplate result;
   PublishModule(std::move(module_), result);
   result.entrypoint = entrypoint;
-  if (worker_bindings_)
-    result.adaptation_workers = worker_bindings_->names;
-  if (completion_bindings_)
-    result.completion_workers = {completion_bindings_->assistant_name,
-                                 completion_bindings_->formatted_tools_name};
+  if (inputs_) {
+    if (inputs_->record)
+      result.native_input_bindings.push_back(inputs_->record->name);
+    for (const auto &input : inputs_->values)
+      result.native_input_bindings.push_back(input.name);
+  }
   result.helper_requirements = {"lib/text/common/strings.loom",
                                 "lib/text/common/json.loom",
                                 "lib/text/common/jinja.loom"};
@@ -210,18 +173,20 @@ void Lowering::EmitCompactDecision(State &state) {
   module_.DefineOpaque(symbol, "global.rodata.def " + symbol +
                                    " = align(8) bytes(\"" + HexBytes(bytes) +
                                    "\")\n");
+  const auto selections = decisions_->selections.size();
+  const auto view_type = "view<" + std::to_string(selections) + "xi64>";
   const auto table = Fresh(), view = Fresh(), zero = Fresh();
   Line(table + " = global.load " + symbol + " : buffer");
   Line(zero + " = index.constant 0 : offset");
-  Line(view + " = buffer.view " + table + "[" + zero +
-       "] : buffer -> view<8xi64>");
+  Line(view + " = buffer.view " + table + "[" + zero + "] : buffer -> " +
+       view_type);
   const auto index = Fresh(), bounded = Fresh(), selected = Fresh();
   Line(index + " = index.cast " + bits + " : i64 to index");
-  // Three i1 values weighted by 1,2,4 prove this exact finite domain.
-  Line(bounded + " = index.assume " + index + " [range(" + index +
-       ", 0, 7)] : index");
-  Line(selected + " = view.load " + view + "[" + bounded +
-       "] : view<8xi64> -> i64");
+  // One i1 per predicate proves the table's exact finite index domain.
+  Line(bounded + " = index.assume " + index + " [range(" + index + ", 0, " +
+       std::to_string(selections - 1) + ")] : index");
+  Line(selected + " = view.load " + view + "[" + bounded + "] : " + view_type +
+       " -> i64");
   const auto mode = I64(0);
   Line("func.return " + selected + ", " + mode + " : i64, i64");
 }
@@ -248,8 +213,8 @@ void Lowering::UseExternal(const Value &value) {
 }
 
 Value Lowering::External(const std::string &name, bool used, size_t offset) {
-  if (WorkerIndex(name) != 4 && !frame_.workers.count(name)) {
-    Fail(offset, "missing adaptation worker capture: " + name);
+  if (FindInput(name) && !frame_.workers.count(name)) {
+    Fail(offset, "missing capture for named input: " + name);
     return Undefined();
   }
   auto value = frame_.workers.count(name)
@@ -262,36 +227,139 @@ Value Lowering::External(const std::string &name, bool used, size_t offset) {
   return value;
 }
 
-size_t Lowering::WorkerIndex(const std::string &name) const {
-  if (!worker_bindings_)
-    return 4;
-  const auto &names = worker_bindings_->names;
-  return std::find(names.begin(), names.end(), name) - names.begin();
-}
-
-void Lowering::BindWorker(size_t role, ValueId value, ValueId present) {
-  Value bound;
-  if (role == 0)
-    bound = {value, Tag(ValueTag::Mapping), KnownKind::Mapping};
-  else if (role == 1)
-    bound = Integer(value);
-  else {
-    const auto yes = Tag(role == 2 ? ValueTag::Mapping : ValueTag::Number),
-               no = Tag(ValueTag::Undefined), kind = Fresh();
-    Line(kind + " = scf.select " + present + ", " + yes + ", " + no + " : i64");
-    bound = {role == 2 ? value : ValueId{}, kind};
-    if (role == 2) {
-      const auto data = Fresh(), empty = Literal("");
-      Line(data + " = scf.select " + present + ", " + value + ", " + empty +
-           " : buffer");
-      bound.data = data;
-    }
-    if (role == 3) {
-      bound.native_integer = value;
-      bound.native_integer_present = present;
+bool Lowering::ValidateInputs() {
+  if (!inputs_)
+    return true;
+  std::set<std::string> parameters{"environment"}, names;
+  auto valid_name = [](const std::string &name) {
+    const auto reserved =
+        name.size() > 1 && name.front() == 'j' &&
+        name.find_first_not_of("0123456789", 1) == std::string::npos;
+    return !name.empty() && !reserved &&
+           name.find_first_not_of(
+               "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") ==
+               std::string::npos;
+  };
+  for (const auto &parameter : inputs_->parameters)
+    if (!valid_name(parameter.name) ||
+        !parameters.insert(parameter.name).second)
+      Fail(0, "native input parameters need distinct identifier names");
+  auto is = [&](size_t index, InputParameterType type) {
+    return index < inputs_->parameters.size() &&
+           inputs_->parameters[index].type == type;
+  };
+  std::set<size_t> bound_parameters;
+  for (const auto &input : inputs_->values) {
+    const auto type = input.kind == InputValueKind::Integer
+                          ? InputParameterType::Integer
+                          : InputParameterType::Buffer;
+    if (input.name.empty() || !names.insert(input.name).second ||
+        !bound_parameters.insert(input.parameter).second ||
+        !is(input.parameter, type) ||
+        (input.present && !is(*input.present, InputParameterType::Predicate)))
+      Fail(0, "invalid named input binding: " + input.name);
+  }
+  if (inputs_->record) {
+    const auto &record = *inputs_->record;
+    if (record.name.empty() || !names.insert(record.name).second ||
+        product_ != LoweringProduct::Recipe)
+      Fail(0, "invalid projected record binding: " + record.name);
+    std::set<std::string> fields;
+    for (const auto &field : record.fields) {
+      if (field.name.empty() || !fields.insert(field.name).second ||
+          !is(field.parameter, InputParameterType::Buffer) ||
+          (field.kind == ProjectedFieldKind::NullableString) !=
+              field.null_when_nonempty.has_value() ||
+          (field.null_when_nonempty &&
+           !is(*field.null_when_nonempty, InputParameterType::Buffer)))
+        Fail(0, "invalid projected field binding: " + field.name);
     }
   }
-  frame_.workers[worker_bindings_->names[role]] = std::move(bound);
+  return !failed_;
+}
+
+const NamedInput *Lowering::FindInput(const std::string &name) const {
+  if (!inputs_)
+    return nullptr;
+  const auto &values = inputs_->values;
+  const auto found =
+      std::find_if(values.begin(), values.end(),
+                   [&](const auto &input) { return name == input.name; });
+  return found == values.end() ? nullptr : &*found;
+}
+
+void Lowering::BindInput(const NamedInput &input, ValueId value,
+                         ValueId present) {
+  const bool integer = input.kind == InputValueKind::Integer;
+  const bool mapping = input.kind == InputValueKind::Mapping;
+  const auto tag = integer   ? ValueTag::Number
+                   : mapping ? ValueTag::Mapping
+                             : ValueTag::String;
+  Value bound;
+  if (present.empty()) {
+    bound = integer ? Integer(value)
+                    : Value{value, Tag(tag),
+                            mapping ? KnownKind::Mapping : KnownKind::String};
+  } else {
+    const auto kind = Fresh();
+    Line(kind + " = scf.select " + present + ", " + Tag(tag) + ", " +
+         Tag(ValueTag::Undefined) + " : i64");
+    if (integer) {
+      bound = {ValueId{}, kind};
+      bound.native_integer = value;
+      bound.native_integer_present = present;
+    } else {
+      const auto data = Fresh();
+      Line(data + " = scf.select " + present + ", " + value + ", " +
+           Literal("") + " : buffer");
+      bound = {data, kind};
+    }
+  }
+  frame_.workers[input.name] = std::move(bound);
+}
+
+void Lowering::BindInputs(FunctionBuilder &function) {
+  std::vector<ValueId> parameters;
+  for (const auto &parameter : inputs_->parameters) {
+    const char *type = parameter.type == InputParameterType::Buffer ? "buffer"
+                       : parameter.type == InputParameterType::Integer ? "i64"
+                                                                       : "i1";
+    parameters.push_back(function.AddArgument(parameter.name, type));
+  }
+  for (const auto &input : inputs_->values)
+    BindInput(input, parameters[input.parameter],
+              input.present ? parameters[*input.present] : ValueId{});
+  if (!inputs_->record)
+    return;
+  std::map<size_t, ValueId> nonempty;
+  auto present = [&](size_t index) {
+    const auto [position, inserted] = nonempty.try_emplace(index);
+    if (inserted)
+      position->second = BufferPresent(parameters[index]);
+    return position->second;
+  };
+  for (const auto &field : inputs_->record->fields) {
+    const auto buffer = parameters[field.parameter];
+    if (field.kind == ProjectedFieldKind::String) {
+      projected_fields_[field.name] = {buffer, Tag(ValueTag::String),
+                                       KnownKind::String};
+    } else if (field.kind == ProjectedFieldKind::OptionalString) {
+      const auto kind = Fresh();
+      Line(kind + " = scf.select " + present(field.parameter) + ", " +
+           Tag(ValueTag::String) + ", " + Tag(ValueTag::Undefined) + " : i64");
+      projected_fields_[field.name] = {buffer, kind};
+    } else {
+      const auto empty = Not(present(field.parameter));
+      const auto control = present(*field.null_when_nonempty);
+      const auto is_null = Fresh(), kind = Fresh(), data = Fresh();
+      Line(is_null + " = scalar.andi " + empty + ", " + control + " : i1");
+      Line(kind + " = scf.select " + is_null + ", " + Tag(ValueTag::None) +
+           ", " + Tag(ValueTag::String) + " : i64");
+      Line(data + " = scf.select " + is_null + ", " + Literal("") + ", " +
+           buffer + " : buffer");
+      projected_fields_[field.name] = {data, kind};
+    }
+  }
 }
 
 ValueId Lowering::BufferPresent(ValueId buffer) {
@@ -302,22 +370,14 @@ ValueId Lowering::BufferPresent(ValueId buffer) {
   return present;
 }
 
-void Lowering::BindCompletionOptional(const std::string &field, ValueId buffer,
-                                      ValueId present) {
-  const auto kind = Fresh();
-  Line(kind + " = scf.select " + present + ", " + Tag(ValueTag::String) + ", " +
-       Tag(ValueTag::Undefined) + " : i64");
-  completion_fields_[field] = {buffer, kind};
+Value Lowering::ProjectedValue(const std::string &field) {
+  const auto found = projected_fields_.find(field);
+  return found == projected_fields_.end() ? Undefined() : found->second;
 }
 
-Value Lowering::CompletionField(const std::string &field) {
-  const auto found = completion_fields_.find(field);
-  return found == completion_fields_.end() ? Undefined() : found->second;
-}
-
-bool Lowering::CompletionRoot(const Expr &e) const {
-  return completion_bindings_ && !frame_.macro && e.kind == Expr::Kind::Name &&
-         e.text == completion_bindings_->assistant_name;
+bool Lowering::ProjectedRoot(const Expr &expr) const {
+  return inputs_ && inputs_->record && !frame_.macro &&
+         expr.kind == Expr::Kind::Name && expr.text == inputs_->record->name;
 }
 
 std::string Lowering::EntryPoint() const {

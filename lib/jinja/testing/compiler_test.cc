@@ -3,7 +3,7 @@
 // Test-only native SDK consumer. Generated code, its real helper closure and
 // serialized SOURCE/bytecode all execute here; Jinja itself runs independently.
 #include "lib/jinja/compiler.h"
-#include "lib/jinja/emission.h"
+#include "lib/jinja/loom_builder.h"
 #include "lib/jinja/loom_builder.h"
 #include "lib/jinja/parser.h"
 #include "lib/jinja/native/template_runner.h"
@@ -1600,6 +1600,18 @@ TEST_P(JinjaExecutionTest, RegionYieldsMaterializeNativeValuesInsideTheirArms) {
   EXPECT_EQ(output, "9223372036854775807|4|6");
 }
 
+NamedInputs ProjectedTestInputs() {
+  return {{{"content", InputParameterType::Buffer},
+           {"reasoning", InputParameterType::Buffer},
+           {"formatted_tools", InputParameterType::Buffer}},
+          {{"formatted", InputValueKind::String, 2, {}}},
+          ProjectedRecord{
+              "assistant",
+              {{"content", 0, ProjectedFieldKind::NullableString, 2},
+               {"reasoning_content", 1, ProjectedFieldKind::OptionalString, {}},
+               {"tool_calls", 2, ProjectedFieldKind::OptionalString, {}}}}};
+}
+
 TEST_P(JinjaExecutionTest, CompletionOperandsPreserveSyntheticFieldKinds) {
   const std::string source =
       "{{ assistant.content is none }}|{{ assistant.content is string }}|"
@@ -1611,14 +1623,15 @@ TEST_P(JinjaExecutionTest, CompletionOperandsPreserveSyntheticFieldKinds) {
   Template ast;
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
-  const CompletionWorkerBindings workers{"assistant", "formatted"};
+  const auto workers = ProjectedTestInputs();
   GeneratedTemplate direct, generic;
   ASSERT_TRUE(CompileTemplateRenderer(source, "completion.jinja", ast, &direct,
                                       &diagnostic, "_direct", &workers));
   ASSERT_TRUE(CompileTemplateRenderer(source, "completion.jinja", ast, &generic,
                                       &diagnostic, "_generic"));
-  ASSERT_EQ(direct.completion_workers[0], "assistant");
-  EXPECT_TRUE(generic.completion_workers[0].empty());
+  ASSERT_EQ(direct.native_input_bindings,
+            (std::vector<std::string>{"assistant", "formatted"}));
+  EXPECT_TRUE(generic.native_input_bindings.empty());
   EXPECT_EQ(direct.source.find("utf8(\"assistant\")"), std::string::npos);
   for (
       const auto &row : std::vector<std::array<std::string, 4>>{
@@ -1633,8 +1646,8 @@ TEST_P(JinjaExecutionTest, CompletionOperandsPreserveSyntheticFieldKinds) {
     GeneratedTemplate wrapper;
     wrapper.entrypoint = "test.completion";
     for (size_t i = 0; i < 3; ++i)
-      internal::AppendBufferLiteral("test.value" + std::to_string(i), row[i],
-                                    &wrapper.source);
+      wrapper.source += internal::LoomModuleBuilder::LiteralDeclaration(
+          {{"test.value" + std::to_string(i)}, row[i]});
     wrapper.source +=
         "func.def public @test.completion(%env: buffer) -> (buffer) {\n";
     for (size_t i = 0; i < 3; ++i)
@@ -1647,13 +1660,13 @@ TEST_P(JinjaExecutionTest, CompletionOperandsPreserveSyntheticFieldKinds) {
     GeneratedTemplate combined;
     ASSERT_TRUE(CombineGeneratedTemplates({direct, wrapper}, wrapper.entrypoint,
                                           &combined, &diagnostic));
-    EXPECT_TRUE(combined.completion_workers[0].empty());
+    EXPECT_TRUE(combined.native_input_bindings.empty());
     GeneratedTemplate selected, nested;
     ASSERT_TRUE(CombineGeneratedTemplates({direct, wrapper}, direct.entrypoint,
                                           &selected, &diagnostic));
     ASSERT_TRUE(CombineGeneratedTemplates({selected}, direct.entrypoint,
                                           &nested, &diagnostic));
-    EXPECT_EQ(nested.completion_workers, direct.completion_workers);
+    EXPECT_EQ(nested.native_input_bindings, direct.native_input_bindings);
     Evaluator fast, old;
     ASSERT_TRUE(fast.InitProduct(combined, GetParam()));
     ASSERT_TRUE(old.InitProduct(generic, GetParam()));
@@ -1667,7 +1680,7 @@ TEST_P(JinjaExecutionTest, CompletionOperandsPreserveSyntheticFieldKinds) {
 }
 
 TEST(JinjaCompletionOperands, EscapesAndRebindingsRetainEnvironmentAbi) {
-  const CompletionWorkerBindings workers{"assistant", "formatted"};
+  const auto workers = ProjectedTestInputs();
   for (
       const std::string source :
       {"{{ assistant }}", "{% set alias=assistant %}{{ alias.content }}",
@@ -1694,7 +1707,7 @@ TEST(JinjaCompletionOperands, EscapesAndRebindingsRetainEnvironmentAbi) {
     ASSERT_TRUE(CompileTemplateRenderer(source, "fallback.jinja", ast, &product,
                                         &diagnostic, "", &workers))
         << diagnostic.message;
-    EXPECT_TRUE(product.completion_workers[0].empty());
+    EXPECT_TRUE(product.native_input_bindings.empty());
     EXPECT_EQ(product.source, generic.source);
     EXPECT_EQ(product.external_bindings, generic.external_bindings);
     EXPECT_EQ(product.protected_bindings, generic.protected_bindings);
@@ -1806,6 +1819,49 @@ TEST(JinjaCompilerTest, MacroSlotIdentitySurvivesUnrelatedNamespaceOmission) {
   EXPECT_EQ(combined.macro_fragments.size(), 1u);
 }
 
+TEST(JinjaCompilerTest, NamedInputsRequireDistinctDataOperands) {
+  const std::string source =
+      "{% macro show() %}{{ a }}{% endmacro %}{{ show() }}";
+  Diagnostic diagnostic;
+  Template ast;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  const NamedInputs inputs{{{"buffer", InputParameterType::Buffer}},
+                           {{"a", InputValueKind::String, 0, {}},
+                            {"b", InputValueKind::String, 0, {}}},
+                           {}};
+  GeneratedTemplate product{"kept", "root", {}};
+  EXPECT_FALSE(CompileTemplateRenderer(source, "named-inputs.jinja", ast,
+                                       &product, &diagnostic, {}, &inputs));
+  EXPECT_EQ(diagnostic.message, "invalid named input binding: b");
+  EXPECT_EQ(product.source, "kept");
+}
+
+TEST_P(JinjaExecutionTest, RelocationSharesLiteralsAcrossMacroPools) {
+  const auto entry = MacroRecipe(
+      "shared{% macro show() %}shared{% endmacro %}{{ show() }}", "_one");
+  auto renamed = entry;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(internal::SuffixGeneratedTemplate(renamed, "_route", &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(renamed.entrypoint, entry.entrypoint + "_route");
+  const auto other = MacroRecipe(
+      "{% macro different() %}shared{% endmacro %}{{ different() }}", "_two");
+  GeneratedTemplate combined;
+  ASSERT_TRUE(CombineGeneratedTemplates(
+      {entry, renamed, other}, renamed.entrypoint, &combined, &diagnostic))
+      << diagnostic.message;
+  ASSERT_EQ(combined.macro_fragments.size(), 2u);
+  const std::string literal = "bytes(\"736861726564\")";
+  const auto first = combined.source.find(literal);
+  ASSERT_NE(first, std::string::npos);
+  EXPECT_EQ(combined.source.find(literal, first + 1), std::string::npos);
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(combined, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
+  EXPECT_EQ(output, "sharedshared");
+}
+
 TEST_P(JinjaExecutionTest, OwnedEntryLiteralRecordsDescribeStandaloneProducts) {
   for (const char *suffix : {"_a", "_b"}) {
     auto product = MacroRecipe("shared", suffix);
@@ -1813,8 +1869,8 @@ TEST_P(JinjaExecutionTest, OwnedEntryLiteralRecordsDescribeStandaloneProducts) {
         product.literals.begin(), product.literals.end(),
         [](const auto &literal) { return literal.bytes == "shared"; });
     ASSERT_NE(found, product.literals.end());
-    std::string expected;
-    internal::AppendBufferLiteral(found->symbol, found->bytes, &expected);
+    const auto expected = internal::LoomModuleBuilder::LiteralDeclaration(
+        {{found->symbol}, found->bytes});
     EXPECT_EQ(found->declaration, expected);
     EXPECT_NE(product.source.find(expected), std::string::npos);
     Evaluator evaluator;
@@ -1943,7 +1999,8 @@ TEST_P(JinjaExecutionTest, LiteralSharingExcludesWrappersAndQuotedLookalikes) {
   const auto native = literal.symbol + "_native";
   b.source +=
       "\n// @" + literal.symbol + " @" + native + "\n// " + literal.declaration;
-  internal::AppendBufferLiteral(native, "shared", &b.source);
+  b.source +=
+      internal::LoomModuleBuilder::LiteralDeclaration({{native}, "shared"});
   b.source += "func.def @test.literal_text(%unused: buffer) -> (buffer) {\n"
               "  %text = buffer.constant utf8(\"@" +
               literal.symbol +
@@ -2064,8 +2121,8 @@ TEST(JinjaCompilerTest, InvalidLiteralRecordsDoNotPublishComposition) {
       literal.symbol = "bad symbol";
       part.source.erase(at, literal.declaration.size());
       literal.declaration.clear();
-      internal::AppendBufferLiteral(literal.symbol, literal.bytes,
-                                    &literal.declaration);
+      literal.declaration = internal::LoomModuleBuilder::LiteralDeclaration(
+          {{literal.symbol}, literal.bytes});
       part.source += literal.declaration;
     }
     if (mode == 7)
@@ -2089,8 +2146,8 @@ TEST(JinjaCompilerTest, InvalidLiteralRecordsDoNotPublishComposition) {
   for (const auto &symbol : macro.macro_fragments.front().symbols) {
     GeneratedLiteral literal{
         macro.macro_fragments.front().prefix + symbol, "shared", {}};
-    internal::AppendBufferLiteral(literal.symbol, literal.bytes,
-                                  &literal.declaration);
+    literal.declaration = internal::LoomModuleBuilder::LiteralDeclaration(
+        {{literal.symbol}, literal.bytes});
     if (macro.source.find(literal.declaration) != std::string::npos) {
       macro.literals.push_back(literal);
       overlap = true;

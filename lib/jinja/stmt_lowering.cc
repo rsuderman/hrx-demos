@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/lowering_context.h"
 #include "lib/jinja/ast_tools.h"
-#include "lib/jinja/emission.h"
 
 #include <algorithm>
 #include <charconv>

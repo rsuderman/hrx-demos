@@ -1,8 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/output_emitter.h"
+#include "lib/text/serve/control_module.h"
+#include "lib/text/serve/format_dispatch.h"
 #include <algorithm>
-#include "lib/jinja/emission.h"
 #include "lib/text/analysis/format_analysis.h"
 
 #include <cstdint>
@@ -17,8 +18,10 @@ using analysis::TextToolKind;
 using analysis::TextValueWire;
 using hrx::jinja::Diagnostic;
 using hrx::jinja::GeneratedTemplate;
+using hrx::jinja::internal::LoomText;
+using hrx::jinja::internal::SymbolRef;
 namespace {
-using hrx::jinja::internal::AppendBufferLiteral;
+using internal::ControlModule;
 bool Fail(std::string_view name, std::string message, size_t offset,
           Diagnostic *diagnostic) {
   if (diagnostic) {
@@ -138,11 +141,14 @@ const char *ParserDifference(const TextToolFormat &a, const TextToolFormat &b) {
 
 class TaggedEmitter {
 public:
-  TaggedEmitter(size_t id, const TextTaggedFormat &shape, bool key_value)
-      : prefix_("generated_output.tagged." + std::to_string(id)), shape_(shape),
+  TaggedEmitter(ControlModule &module, size_t id, const TextTaggedFormat &shape,
+                bool key_value)
+      : module_(module),
+        prefix_("generated_output.tagged." + std::to_string(id)), shape_(shape),
         key_value_(key_value) {}
-  std::string Emit() {
-    body_ = "func.def @" + prefix_ +
+  LoomText Emit() {
+    module_.Own(prefix_);
+    body_ = "func.def " + SymbolRef{prefix_} +
             "(%schemas: buffer, %response: buffer) -> (buffer) {\n";
     Line("%zero = index.constant 0 : offset");
     Line("%size = buffer.length %response");
@@ -151,7 +157,8 @@ public:
     if (cdata) {
       Line("%nonempty = index.cmp ne, %size, %zero : offset");
       Line("scf.if %nonempty {");
-      Line("func.call @output_tagged.cdata_schema(%schemas) : (buffer)");
+      Line((LoomText{"func.call "} + SymbolRef{"output_tagged.cdata_schema"} +
+            "(%schemas) : (buffer)"));
       Line("}");
     }
     const auto empty = Buffer("");
@@ -176,13 +183,18 @@ public:
       const auto end_marker = Buffer(Trim(shape_.after_arguments));
       const auto key_at = Fresh(), has_key = Fresh(), end_at = Fresh(),
                  has_end = Fresh();
-      Line(key_at + ", " + has_key + " = func.call @text.find(%response, " +
+      Line(key_at + ", " + has_key +
+           (LoomText{" = func.call "} + SymbolRef{"text.find"} +
+            "(%response, ") +
            cursor + ", " + key_marker +
            ") : (buffer, offset, buffer) -> (offset, i1)");
-      Line(end_at + ", " + has_end + " = func.call @text.find(%response, " +
+      Line(end_at + ", " + has_end +
+           (LoomText{" = func.call "} + SymbolRef{"text.find"} +
+            "(%response, ") +
            cursor + ", " + end_marker +
            ") : (buffer, offset, buffer) -> (offset, i1)");
-      Line("func.call @text.output_check(" + has_end + ") : (i1)");
+      Line((LoomText{"func.call "} + SymbolRef{"text.output_check"} + "(") +
+           has_end + ") : (i1)");
       const auto earlier = Fresh(), args = Fresh(), stop = Fresh();
       Line(earlier + " = index.cmp ult, " + key_at + ", " + end_at +
            " : offset");
@@ -190,8 +202,10 @@ public:
       Line(stop + " = scf.select " + args + ", " + key_at + ", " + end_at +
            " : offset");
       name = Fresh();
-      Line(name + " = func.call @text.slice(%response, " + cursor + ", " +
-           stop + ") : (buffer, offset, offset) -> (buffer)");
+      Line(name +
+           (LoomText{" = func.call "} + SymbolRef{"text.slice"} +
+            "(%response, ") +
+           cursor + ", " + stop + ") : (buffer, offset, offset) -> (buffer)");
       cursor = stop;
     }
     for (size_t i = 0; i < shape_.name_echoes.size(); ++i) {
@@ -200,14 +214,16 @@ public:
                                  : shape_.name_echoes[i + 1];
       const auto echo = Capture(cursor, Trim(delimiter));
       const auto equal = Fresh();
-      Line(equal + " = func.call @text.equal(" + name + ", " + echo.first +
-           ") : (buffer, buffer) -> (i1)");
-      Line("func.call @text.output_check(" + equal + ") : (i1)");
+      Line(equal + (LoomText{" = func.call "} + SymbolRef{"text.equal"} + "(") +
+           name + ", " + echo.first + ") : (buffer, buffer) -> (i1)");
+      Line((LoomText{"func.call "} + SymbolRef{"text.output_check"} + "(") +
+           equal + ") : (i1)");
       cursor = echo.second;
     }
     const auto initial = Fresh();
-    Line(initial + " = func.call @output_tagged.begin(" + name +
-         ") : (buffer) -> (buffer)");
+    Line(initial +
+         (LoomText{" = func.call "} + SymbolRef{"output_tagged.begin"} + "(") +
+         name + ") : (buffer) -> (buffer)");
     const auto args_end = Fresh(), args_xml = Fresh();
     Line(args_end + ", " + args_xml + " = scf.while(%arg_p = " + cursor +
          " : offset, %arg_xml = " + initial +
@@ -215,16 +231,18 @@ public:
     const auto arg_at = Skip("%arg_p");
     const auto key_marker = Buffer(Trim(shape_.before_key));
     const auto has_arg = Fresh();
-    Line(has_arg + " = func.call @text.at(%response, " + arg_at + ", " +
-         key_marker + ") : (buffer, offset, buffer) -> (i1)");
+    Line(has_arg +
+         (LoomText{" = func.call "} + SymbolRef{"text.at"} + "(%response, ") +
+         arg_at + ", " + key_marker + ") : (buffer, offset, buffer) -> (i1)");
     Line("scf.condition " + has_arg + ", " + arg_at +
          ", %arg_xml : i1, offset, buffer");
     Line("} do(%arg_p: offset, %arg_xml: buffer) {");
     const auto key_begin = Expect(shape_.before_key, "%arg_p");
     const auto key = Capture(key_begin, Trim(shape_.after_key));
     if (cdata)
-      Line("func.call @output_tagged.cdata_scalar(%schemas, " + name + ", " +
-           key.first + ") : (buffer, buffer, buffer)");
+      Line((LoomText{"func.call "} + SymbolRef{"output_tagged.cdata_scalar"} +
+            "(%schemas, ") +
+           name + ", " + key.first + ") : (buffer, buffer, buffer)");
     const auto raw =
         Capture(key.second, Trim(shape_.after_value),
                 shape_.value_codec.wire ==
@@ -232,14 +250,16 @@ public:
     if (cdata) {
       const auto marker = Buffer("<![CDATA[");
       const auto wrapped = Fresh();
-      Line(wrapped + " = func.call @text.at(%response, " + key.second + ", " +
-           marker + ") : (buffer, offset, buffer) -> (i1)");
+      Line(wrapped +
+           (LoomText{" = func.call "} + SymbolRef{"text.at"} + "(%response, ") +
+           key.second + ", " + marker + ") : (buffer, offset, buffer) -> (i1)");
       Line("scf.if " + wrapped + " {");
       const auto final_call = Expect(shape_.after_arguments, raw.second);
       const auto final_end = Skip(final_call);
       const auto finished = Fresh();
       Line(finished + " = index.cmp eq, " + final_end + ", %size : offset");
-      Line("func.call @text.output_check(" + finished + ") : (i1)");
+      Line((LoomText{"func.call "} + SymbolRef{"text.output_check"} + "(") +
+           finished + ") : (i1)");
       Line("}");
     }
     const auto after_key = std::string_view(shape_.after_key);
@@ -248,17 +268,23 @@ public:
     const auto closing = Buffer(after_value.substr(
         0, after_value.size() - TrimLeft(after_value).size()));
     auto value = Fresh();
-    Line(value + " = func.call @output_tagged.unframe(" + raw.first + ", " +
-         opening + ", " + closing + ") : (buffer, buffer, buffer) -> (buffer)");
+    Line(
+        value +
+        (LoomText{" = func.call "} + SymbolRef{"output_tagged.unframe"} + "(") +
+        raw.first + ", " + opening + ", " + closing +
+        ") : (buffer, buffer, buffer) -> (buffer)");
     if (shape_.value_codec.wire == TextValueWire::Json) {
       const auto decoded = Fresh();
-      Line(decoded + " = func.call @output_tagged.json_value(" + value +
-           ") : (buffer) -> (buffer)");
+      Line(decoded +
+           (LoomText{" = func.call "} + SymbolRef{"output_tagged.json_value"} +
+            "(") +
+           value + ") : (buffer) -> (buffer)");
       value = decoded;
     }
     if (shape_.value_codec.trim) {
       const auto trimmed = Fresh();
-      Line(trimmed + " = func.call @text.trim(" + value +
+      Line(trimmed +
+           (LoomText{" = func.call "} + SymbolRef{"text.trim"} + "(") + value +
            ") : (buffer) -> (buffer)");
       value = trimmed;
     }
@@ -267,13 +293,17 @@ public:
         shape_.value_codec.wire ==
             TextValueWire::ConditionalCdataStringElseScalar) {
       const auto normalized = Fresh();
-      Line(normalized + " = func.call @output_tagged.python_scalar(%schemas, " +
+      Line(normalized +
+           (LoomText{" = func.call "} +
+            SymbolRef{"output_tagged.python_scalar"} + "(%schemas, ") +
            name + ", " + key.first + ", " + value +
            ") : (buffer, buffer, buffer, buffer) -> (buffer)");
       value = normalized;
     }
     const auto appended = Fresh();
-    Line(appended + " = func.call @output_tagged.parameter(%arg_xml, " +
+    Line(appended +
+         (LoomText{" = func.call "} + SymbolRef{"output_tagged.parameter"} +
+          "(%arg_xml, ") +
          key.first + ", " + value + ") : (buffer, buffer, buffer) -> (buffer)");
     Line("scf.yield " + raw.second + ", " + appended + " : offset, buffer");
     Line("}");
@@ -282,8 +312,9 @@ public:
       const auto terminal = Buffer(shape_.final_suffix);
       const auto middle = Buffer(shape_.intermediate_suffix);
       const auto has_terminal = Fresh(), at_end = Fresh(), next = Fresh();
-      Line(has_terminal + " = func.call @text.at(%response, " + end + ", " +
-           terminal + ") : (buffer, offset, buffer) -> (i1)");
+      Line(has_terminal +
+           (LoomText{" = func.call "} + SymbolRef{"text.at"} + "(%response, ") +
+           end + ", " + terminal + ") : (buffer, offset, buffer) -> (i1)");
       Line(at_end + " = index.cmp eq, " + end + ", %size : offset");
       const auto final = Fresh();
       Line(final + " = scalar.ori " + has_terminal + ", " + at_end + " : i1");
@@ -295,65 +326,80 @@ public:
       Line(finish + " = scf.select " + has_terminal + ", " + full_end + ", " +
            end + " : offset");
       Line(valid + " = index.cmp eq, " + finish + ", %size : offset");
-      Line("func.call @text.output_check(" + valid + ") : (i1)");
+      Line((LoomText{"func.call "} + SymbolRef{"text.output_check"} + "(") +
+           valid + ") : (i1)");
       if (!shape_.final_is_terminal)
-        Line("func.call @text.output_check(" + has_terminal + ") : (i1)");
+        Line((LoomText{"func.call "} + SymbolRef{"text.output_check"} + "(") +
+             has_terminal + ") : (i1)");
       Line("scf.yield " + finish + " : offset");
       Line("} else {");
       const auto after_middle = Fresh(), header = Buffer(shape_.before_name),
                  has_next = Fresh();
-      Line(after_middle + " = func.call @output_tagged.expect(%response, " +
+      Line(after_middle +
+           (LoomText{" = func.call "} + SymbolRef{"output_tagged.expect"} +
+            "(%response, ") +
            end + ", %size, " + middle +
            ") : (buffer, offset, offset, buffer) -> (offset)");
-      Line(has_next + " = func.call @text.at(%response, " + after_middle +
-           ", " + header + ") : (buffer, offset, buffer) -> (i1)");
-      Line("func.call @text.output_check(" + has_next + ") : (i1)");
+      Line(has_next +
+           (LoomText{" = func.call "} + SymbolRef{"text.at"} + "(%response, ") +
+           after_middle + ", " + header +
+           ") : (buffer, offset, buffer) -> (i1)");
+      Line((LoomText{"func.call "} + SymbolRef{"text.output_check"} + "(") +
+           has_next + ") : (i1)");
       Line("scf.yield " + after_middle + " : offset");
       Line("}");
       end = next;
     }
     const auto completed = Fresh(), joined = Fresh();
-    Line(completed + " = func.call @output_tagged.end(" + args_xml +
-         ") : (buffer) -> (buffer)");
+    Line(completed +
+         (LoomText{" = func.call "} + SymbolRef{"output_tagged.end"} + "(") +
+         args_xml + ") : (buffer) -> (buffer)");
     Line(
-        joined + " = func.call @text.join8(%prior, " + completed + ", " +
-        empty + ", " + empty + ", " + empty + ", " + empty + ", " + empty +
-        ", " + empty +
+        joined +
+        (LoomText{" = func.call "} + SymbolRef{"text.join8"} + "(%prior, ") +
+        completed + ", " + empty + ", " + empty + ", " + empty + ", " + empty +
+        ", " + empty + ", " + empty +
         ") : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)");
     Line("scf.yield " + end + ", " + joined + " : offset, buffer");
     Line("}");
     const auto checks = Fresh(), calls = Fresh();
     Line(checks + " = scalar.constant " +
          std::string((key_value_ || cdata) ? "true" : "false") + " : i1");
-    Line(calls + " = func.call @output_tagged.finish(%schemas, %xml, " +
+    Line(calls +
+         (LoomText{" = func.call "} + SymbolRef{"output_tagged.finish"} +
+          "(%schemas, %xml, ") +
          checks + ") : (buffer, buffer, i1) -> (buffer)");
     Line("func.return " + calls + " : buffer");
     body_ += "}\n";
-    return constants_ + body_;
+    return body_;
   }
 
 private:
   std::string Fresh() { return "%t" + std::to_string(next_++); }
-  void Line(const std::string &line) { body_ += "  " + line + "\n"; }
+  void Line(const LoomText &line) { body_ += "  " + line + "\n"; }
   std::string Buffer(std::string_view value) {
     const auto name = prefix_ + ".constant." + std::to_string(next_++);
-    AppendBufferLiteral(name, value, &constants_);
+    module_.Literal(name, value);
     const auto result = Fresh();
-    Line(result + " = global.load @" + name + " : buffer");
+    Line(result + " = global.load " + SymbolRef{name} + " : buffer");
     return result;
   }
   std::string Skip(const std::string &at) {
     const auto result = Fresh();
-    Line(result + " = func.call @output_schema.skip(%response, " + at +
-         ") : (buffer, offset) -> (offset)");
+    Line(result +
+         (LoomText{" = func.call "} + SymbolRef{"output_schema.skip"} +
+          "(%response, ") +
+         at + ") : (buffer, offset) -> (offset)");
     return result;
   }
   std::string Expect(std::string_view literal, std::string at) {
     for (const auto &piece : MarkerPieces(literal)) {
       at = Skip(at);
       const auto marker = Buffer(piece), next = Fresh();
-      Line(next + " = func.call @output_tagged.expect(%response, " + at +
-           ", %size, " + marker +
+      Line(next +
+           (LoomText{" = func.call "} + SymbolRef{"output_tagged.expect"} +
+            "(%response, ") +
+           at + ", %size, " + marker +
            ") : (buffer, offset, offset, buffer) -> (offset)");
       at = next;
     }
@@ -363,13 +409,16 @@ private:
                                               std::string_view delimiter,
                                               bool cdata = false) {
     const auto marker = Buffer(delimiter), value = Fresh(), end = Fresh();
-    Line(value + ", " + end + " = func.call @output_tagged." +
-         std::string(cdata ? "capture_cdata" : "capture") + "(%response, " +
-         at + ", %size, " + marker +
+    Line(value + ", " + end + " = func.call " +
+         SymbolRef{cdata ? "output_tagged.capture_cdata"
+                         : "output_tagged.capture"} +
+         "(%response, " + at + ", %size, " + marker +
          ") : (buffer, offset, offset, buffer) -> (buffer, offset)");
     return {value, end};
   }
-  std::string prefix_, constants_, body_;
+  ControlModule &module_;
+  std::string prefix_;
+  LoomText body_;
   const TextTaggedFormat &shape_;
   bool key_value_;
   size_t next_ = 0;
@@ -520,92 +569,156 @@ bool EmitOutputParser(std::string_view source_name,
     generated.helper_requirements.push_back(
         "lib/text/output/tagged_calls.loom");
   }
-  auto &source = generated.source;
-  source = R"(
-func.decl @text.output_check(%condition: i1)
-func.decl @text.output_scan_messages(%response: buffer, %previous: i64, %state: i64, %phase: i32, %header: buffer, %content: buffer, %reasoning: buffer, %close: buffer, %terminal: buffer) -> (i64, i64, i64, i64)
-func.decl @text.output_scan(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %after_open: buffer, %after_close: buffer) -> (i64, i64, i64, i64)
-func.decl @text.output_scan_message(%response: buffer, %previous: i64, %state: i64, %phase: i32, %open: buffer, %close: buffer, %tool: buffer, %header: buffer, %content_entry: buffer) -> (i64, i64, i64, i64)
-)";
-  if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair)
-    source += R"(
-func.decl @output_json.parse_named_json_calls(%schemas: buffer, %response: buffer, %open: buffer, %boundary: buffer, %close: buffer, %name: buffer, %arguments: buffer) -> (buffer)
-func.decl @output_json.parse_json_calls(%schemas: buffer, %response: buffer, %open: buffer, %close: buffer, %name: buffer, %arguments: buffer, %json_arguments: i1) -> (buffer)
-)";
-  if (tools.kind == TextToolKind::JsonLikeMapping)
-    source += R"(
-func.decl @output_json.parse_like_calls(%schemas: buffer, %response: buffer, %prefix: buffer, %boundary: buffer, %suffix: buffer, %string_open: buffer, %string_close: buffer) -> (buffer)
-)";
-  if (tools.kind == TextToolKind::CallNotation)
-    source += R"(
-func.decl @output_json.parse_call_notation(%schemas: buffer, %response: buffer, %open: buffer, %close: buffer, %call_separator: buffer, %arg_separator: buffer) -> (buffer)
-)";
-  if (any_ambiguous)
-    source += R"(
-func.decl @output_json.has_requested_tools(%environment: buffer) -> (i1)
-)";
-  if (has_tagged)
-    source += R"(
-func.decl @text.at(%text: buffer, %at: offset, %marker: buffer) -> (i1)
-func.decl @text.find(%text: buffer, %start: offset, %marker: buffer) -> (offset, i1)
-func.decl @text.slice(%text: buffer, %begin: offset, %end: offset) -> (buffer)
-func.decl @text.trim(%text: buffer) -> (buffer)
-func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
-func.decl @output_schema.skip(%text: buffer, %start: offset) -> (offset)
-func.decl @output_tagged.expect(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (offset)
-func.decl @output_tagged.capture(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (buffer, offset)
-func.decl @output_tagged.cdata_schema(%schemas: buffer)
-
-func.decl @output_tagged.cdata_scalar(%schemas: buffer, %name: buffer, %key: buffer)
-
-func.decl @output_tagged.capture_cdata(%text: buffer, %at: offset, %limit: offset, %marker: buffer) -> (buffer, offset)
-func.decl @output_tagged.unframe(%value: buffer, %prefix: buffer, %suffix: buffer) -> (buffer)
-func.decl @output_tagged.begin(%name: buffer) -> (buffer)
-func.decl @output_tagged.parameter(%prior: buffer, %key: buffer, %value: buffer) -> (buffer)
-func.decl @output_tagged.python_scalar(%schemas: buffer, %function: buffer, %key: buffer, %value: buffer) -> (buffer)
-func.decl @output_tagged.json_value(%value: buffer) -> (buffer)
-func.decl @output_tagged.end(%prior: buffer) -> (buffer)
-func.decl @output_tagged.finish(%schemas: buffer, %xml: buffer, %check_calls: i1) -> (buffer)
-func.decl @output_tagged.check_recipients(%environment: buffer, %prefix: buffer, %after_name: buffer, %reason: buffer, %content: buffer)
-)";
+  ControlModule module;
+  auto &source = module.body;
+  {
+    module.Declare({"text.output_check"},
+                   {{"i1"}, {}, {"condition"}, "", false});
+    module.Declare({"text.output_scan_messages"},
+                   {{"buffer", "i64", "i64", "i32", "buffer", "buffer",
+                     "buffer", "buffer", "buffer"},
+                    {"i64", "i64", "i64", "i64"},
+                    {"response", "previous", "state", "phase", "header",
+                     "content", "reasoning", "close", "terminal"}});
+    module.Declare({"text.output_scan"},
+                   {{"buffer", "i64", "i64", "i32", "buffer", "buffer",
+                     "buffer", "buffer", "buffer"},
+                    {"i64", "i64", "i64", "i64"},
+                    {"response", "previous", "state", "phase", "open", "close",
+                     "tool", "after_open", "after_close"}});
+    module.Declare({"text.output_scan_message"},
+                   {{"buffer", "i64", "i64", "i32", "buffer", "buffer",
+                     "buffer", "buffer", "buffer"},
+                    {"i64", "i64", "i64", "i64"},
+                    {"response", "previous", "state", "phase", "open", "close",
+                     "tool", "header", "content_entry"}});
+  }
+  if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair) {
+    module.Declare(
+        {"output_json.parse_named_json_calls"},
+        {{"buffer", "buffer", "buffer", "buffer", "buffer", "buffer", "buffer"},
+         {"buffer"},
+         {"schemas", "response", "open", "boundary", "close", "name",
+          "arguments"}});
+    module.Declare(
+        {"output_json.parse_json_calls"},
+        {{"buffer", "buffer", "buffer", "buffer", "buffer", "buffer", "i1"},
+         {"buffer"},
+         {"schemas", "response", "open", "close", "name", "arguments",
+          "json_arguments"}});
+  }
+  if (tools.kind == TextToolKind::JsonLikeMapping) {
+    module.Declare(
+        {"output_json.parse_like_calls"},
+        {{"buffer", "buffer", "buffer", "buffer", "buffer", "buffer", "buffer"},
+         {"buffer"},
+         {"schemas", "response", "prefix", "boundary", "suffix", "string_open",
+          "string_close"}});
+  }
+  if (tools.kind == TextToolKind::CallNotation) {
+    module.Declare(
+        {"output_json.parse_call_notation"},
+        {{"buffer", "buffer", "buffer", "buffer", "buffer", "buffer"},
+         {"buffer"},
+         {"schemas", "response", "open", "close", "call_separator",
+          "arg_separator"}});
+  }
+  if (any_ambiguous) {
+    module.Declare({"output_json.has_requested_tools"},
+                   {{"buffer"}, {"i1"}, {"environment"}});
+  }
+  if (has_tagged) {
+    module.Declare(
+        {"text.at"},
+        {{"buffer", "offset", "buffer"}, {"i1"}, {"text", "at", "marker"}});
+    module.Declare({"text.find"}, {{"buffer", "offset", "buffer"},
+                                   {"offset", "i1"},
+                                   {"text", "start", "marker"}});
+    module.Declare(
+        {"text.slice"},
+        {{"buffer", "offset", "offset"}, {"buffer"}, {"text", "begin", "end"}});
+    module.Declare({"text.trim"}, {{"buffer"}, {"buffer"}, {"text"}});
+    module.Declare({"text.equal"}, {{"buffer", "buffer"}, {"i1"}, {"a", "b"}});
+    module.Declare({"output_schema.skip"},
+                   {{"buffer", "offset"}, {"offset"}, {"text", "start"}});
+    module.Declare({"output_tagged.expect"},
+                   {{"buffer", "offset", "offset", "buffer"},
+                    {"offset"},
+                    {"text", "at", "limit", "marker"}});
+    module.Declare({"output_tagged.capture"},
+                   {{"buffer", "offset", "offset", "buffer"},
+                    {"buffer", "offset"},
+                    {"text", "at", "limit", "marker"}});
+    module.Declare({"output_tagged.cdata_schema"},
+                   {{"buffer"}, {}, {"schemas"}, "", false});
+    module.Declare({"output_tagged.cdata_scalar"},
+                   {{"buffer", "buffer", "buffer"},
+                    {},
+                    {"schemas", "name", "key"},
+                    "",
+                    false});
+    module.Declare({"output_tagged.capture_cdata"},
+                   {{"buffer", "offset", "offset", "buffer"},
+                    {"buffer", "offset"},
+                    {"text", "at", "limit", "marker"}});
+    module.Declare({"output_tagged.unframe"}, {{"buffer", "buffer", "buffer"},
+                                               {"buffer"},
+                                               {"value", "prefix", "suffix"}});
+    module.Declare({"output_tagged.begin"}, {{"buffer"}, {"buffer"}, {"name"}});
+    module.Declare({"output_tagged.parameter"}, {{"buffer", "buffer", "buffer"},
+                                                 {"buffer"},
+                                                 {"prior", "key", "value"}});
+    module.Declare({"output_tagged.python_scalar"},
+                   {{"buffer", "buffer", "buffer", "buffer"},
+                    {"buffer"},
+                    {"schemas", "function", "key", "value"}});
+    module.Declare({"output_tagged.json_value"},
+                   {{"buffer"}, {"buffer"}, {"value"}});
+    module.Declare({"output_tagged.end"}, {{"buffer"}, {"buffer"}, {"prior"}});
+    module.Declare({"output_tagged.finish"},
+                   {{"buffer", "buffer", "i1"},
+                    {"buffer"},
+                    {"schemas", "xml", "check_calls"}});
+    module.Declare(
+        {"output_tagged.check_recipients"},
+        {{"buffer", "buffer", "buffer", "buffer", "buffer"},
+         {},
+         {"environment", "prefix", "after_name", "reason", "content"},
+         "",
+         false});
+  }
   for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
     const auto &f = analysis.alternatives[i];
     const auto prefix = "generated_output." + std::to_string(i) + ".";
-    AppendBufferLiteral(prefix + "open", f.reasoning_open, &source);
-    AppendBufferLiteral(prefix + "close", f.reasoning_close, &source);
-    AppendBufferLiteral(prefix + "after_open", f.reasoning_after_open, &source);
-    AppendBufferLiteral(prefix + "after_close", f.reasoning_after_close,
-                        &source);
-    AppendBufferLiteral(prefix + "tool", f.tools.open, &source);
+    module.Literal(prefix + "open", f.reasoning_open);
+    module.Literal(prefix + "close", f.reasoning_close);
+    module.Literal(prefix + "after_open", f.reasoning_after_open);
+    module.Literal(prefix + "after_close", f.reasoning_after_close);
+    module.Literal(prefix + "tool", f.tools.open);
     if (f.reasoning_message) {
-      AppendBufferLiteral(prefix + "header", f.assistant_header, &source);
-      AppendBufferLiteral(prefix + "content_entry", f.content_entry, &source);
+      module.Literal(prefix + "header", f.assistant_header);
+      module.Literal(prefix + "content_entry", f.content_entry);
       if (!f.tools.tagged.restore_header.empty())
-        AppendBufferLiteral(prefix + "first_name_end",
-                            f.tools.tagged.name_echoes.front(), &source);
+        module.Literal(prefix + "first_name_end",
+                       f.tools.tagged.name_echoes.front());
     }
     if (f.messages) {
       const auto &m = *f.messages;
-      AppendBufferLiteral(prefix + "message_header", m.header, &source);
-      AppendBufferLiteral(prefix + "message_content", m.header + m.content,
-                          &source);
-      AppendBufferLiteral(prefix + "message_reasoning", m.header + m.reasoning,
-                          &source);
-      AppendBufferLiteral(prefix + "message_close", m.close, &source);
-      AppendBufferLiteral(prefix + "message_terminal", m.terminal, &source);
+      module.Literal(prefix + "message_header", m.header);
+      module.Literal(prefix + "message_content", m.header + m.content);
+      module.Literal(prefix + "message_reasoning", m.header + m.reasoning);
+      module.Literal(prefix + "message_close", m.close);
+      module.Literal(prefix + "message_terminal", m.terminal);
     }
   }
   if (tools.kind == TextToolKind::JsonEnvelope || dialect_pair) {
-    AppendBufferLiteral("generated_output.parser.open", json_tools.open,
-                        &source);
-    AppendBufferLiteral("generated_output.parser.boundary",
-                        json_tools.name_boundary, &source);
-    AppendBufferLiteral("generated_output.parser.close", json_tools.close,
-                        &source);
-    AppendBufferLiteral("generated_output.parser.name", json_tools.name_field,
-                        &source);
-    AppendBufferLiteral("generated_output.parser.arguments",
-                        json_tools.arguments_field, &source);
+    module.Literal("generated_output.parser.open", json_tools.open);
+    module.Literal("generated_output.parser.boundary",
+                   json_tools.name_boundary);
+    module.Literal("generated_output.parser.close", json_tools.close);
+    module.Literal("generated_output.parser.name", json_tools.name_field);
+    module.Literal("generated_output.parser.arguments",
+                   json_tools.arguments_field);
   } else if (tools.kind == TextToolKind::JsonLikeMapping) {
     for (const auto &[name, value] :
          {std::pair<std::string_view, std::string_view>{
@@ -614,31 +727,31 @@ func.decl @output_tagged.check_recipients(%environment: buffer, %prefix: buffer,
           {"suffix", std::string_view(tools.tagged.after_arguments).substr(1)},
           {"string_open", tools.tagged.value_codec.string_open},
           {"string_close", tools.tagged.value_codec.string_close}})
-      AppendBufferLiteral("generated_output.parser." + std::string(name), value,
-                          &source);
+      module.Literal("generated_output.parser." + std::string(name), value);
   } else if (tools.kind == TextToolKind::CallNotation) {
     for (const auto &[name, value] :
          {std::pair<std::string_view, std::string_view>{"open", tools.open},
           {"close", tools.close},
           {"call_separator", tools.repeat_separator},
           {"arg_separator", tools.argument_separator}})
-      AppendBufferLiteral("generated_output.parser." + std::string(name), value,
-                          &source);
+      module.Literal("generated_output.parser." + std::string(name), value);
   } else if (has_tagged) {
-    AppendBufferLiteral("generated_output.parser.restore_header",
-                        tools.tagged.restore_header, &source);
-    source += TaggedEmitter(0, tools.tagged,
+    module.Literal("generated_output.parser.restore_header",
+                   tools.tagged.restore_header);
+    source += TaggedEmitter(module, 0, tools.tagged,
                             tools.kind == TextToolKind::TaggedKeyValue)
                   .Emit();
   }
-  source += R"(
-func.def public inline @text.output_check_environment(%environment: buffer, %format: i64) {
-)";
+  source += module.Functions({"text.output_check_environment"},
+                             LoomText{"\nfunc.def public inline "} +
+                                 SymbolRef{"text.output_check_environment"} +
+                                 "(%environment: buffer, %format: i64) {\n");
   if (any_ambiguous) {
-    source += R"(
-  %false = scalar.constant false : i1
-  %requested = func.call @output_json.has_requested_tools(%environment) : (buffer) -> (i1)
-)";
+    source +=
+        (LoomText{
+             "\n  %false = scalar.constant false : i1\n  %requested = func.call "} +
+         SymbolRef{"output_json.has_requested_tools"} +
+         "(%environment) : (buffer) -> (i1)\n");
     std::string ambiguous = "%false";
     for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
       if (!analysis.alternatives[i].ambiguous_bare_json_tools)
@@ -653,10 +766,10 @@ func.def public inline @text.output_check_environment(%environment: buffer, %for
     }
     source +=
         "  %unsupported = scalar.andi %requested, " + ambiguous + " : i1\n";
-    source += R"(
-  %allowed = scalar.cmpi eq, %unsupported, %false : i1
-  func.call @text.output_check(%allowed) : (i1)
-)";
+    source +=
+        (LoomText{
+             "\n  %allowed = scalar.cmpi eq, %unsupported, %false : i1\n  func.call "} +
+         SymbolRef{"text.output_check"} + "(%allowed) : (i1)\n");
   }
   for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
     const auto &f = analysis.alternatives[i];
@@ -668,36 +781,36 @@ func.def public inline @text.output_check_environment(%environment: buffer, %for
               " = scalar.cmpi eq, %format, %recipient_id" + n + " : i64\n";
     source += "  scf.if %recipient_selected" + n + " {\n";
     for (const auto *key : {"tool", "first_name_end", "open", "content_entry"})
-      source += "    %recipient_" + std::string(key) + n +
-                " = global.load @generated_output." + n + "." + key +
-                " : buffer\n";
-    source +=
-        "    func.call @output_tagged.check_recipients(%environment, %recipient_tool" +
-        n + ", %recipient_first_name_end" + n + ", %recipient_open" + n +
-        ", %recipient_content_entry" + n +
-        ") : (buffer, buffer, buffer, buffer, buffer)\n";
+      source += "    %recipient_" + std::string(key) + n + " = global.load " +
+                SymbolRef{"generated_output." + n + "." + key} + " : buffer\n";
+    source += (LoomText{"    func.call "} +
+               SymbolRef{"output_tagged.check_recipients"} +
+               "(%environment, %recipient_tool") +
+              n + ", %recipient_first_name_end" + n + ", %recipient_open" + n +
+              ", %recipient_content_entry" + n +
+              ") : (buffer, buffer, buffer, buffer, buffer)\n";
     source += "  }\n";
   }
-  source += R"(
-  func.return
-}
-func.def @generated_output.initial(%format: i64, %startup: i64) -> (i64) {
+  source +=
+      module.Functions({"generated_output.initial"},
+                       LoomText{"\n  func.return\n}\nfunc.def "} +
+                           SymbolRef{"generated_output.initial"} +
+                           R"LOOM((%format: i64, %startup: i64) -> (i64) {
   %zero = scalar.constant 0 : i64
   %one = scalar.constant 1 : i64
   %two = scalar.constant 2 : i64
   %three = scalar.constant 3 : i64
   %shift = scalar.constant 32 : i64
   %lower = scalar.cmpi sge, %format, %zero : i64
-  %limit = scalar.constant )" +
-            std::to_string(analysis.alternatives.size()) + R"( : i64
+  %limit = scalar.constant )LOOM") +
+      std::to_string(analysis.alternatives.size()) + (LoomText{R"LOOM( : i64
   %upper = scalar.cmpi ult, %format, %limit : i64
   %valid_id = scalar.andi %lower, %upper : i1
-  func.call @text.output_check(%valid_id) : (i1)
+  func.call )LOOM"} + SymbolRef{"text.output_check"} + R"LOOM((%valid_id) : (i1)
   %mode_lower = scalar.cmpi sge, %startup, %zero : i64
   %mode_upper = scalar.cmpi ule, %startup, %two : i64
   %valid_mode = scalar.andi %mode_lower, %mode_upper : i1
-  func.call @text.output_check(%valid_mode) : (i1)
-)";
+  func.call )LOOM" + SymbolRef{"text.output_check"} + "(%valid_mode) : (i1)\n");
   // The producer records the exact semantic mode at the same terminal that
   // emits the selector result. The initializer owns all private packing.
   source += "  %false = scalar.constant false : i1\n";
@@ -719,7 +832,8 @@ func.def @generated_output.initial(%format: i64, %startup: i64) -> (i64) {
               " : i1\n";
     allowed = "%allowed" + n;
   }
-  source += "  func.call @text.output_check(" + allowed + ") : (i1)\n";
+  source += (LoomText{"  func.call "} + SymbolRef{"text.output_check"} + "(") +
+            allowed + ") : (i1)\n";
   source += R"(
   %content = scalar.cmpi eq, %startup, %zero : i64
   %optional = scalar.cmpi eq, %startup, %two : i64
@@ -739,67 +853,75 @@ func.def @generated_output.initial(%format: i64, %startup: i64) -> (i64) {
     initial = "%initial" + n;
   }
   source += "  %mode = scalar.ori " + initial + ", %zero : i64\n";
-  source += R"(
+  source += module.Functions(
+      {"output_next"},
+      LoomText{R"LOOM(
   %identity = scalar.shli %format, %shift : i64
   %state = scalar.ori %identity, %mode : i64
   func.return %state : i64
 }
-func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
+func.def public )LOOM"} +
+          SymbolRef{"output_next"} +
+          R"LOOM((%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
   %shift = scalar.constant 32 : i64
   %format = scalar.shrui %state, %shift : i64
-)";
-  // Small finite dispatch. Every accepted id is tested, then asserted at the
-  // leaf; no unknown format is silently interpreted as the last alternative.
-  for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
-    const auto n = std::to_string(i);
-    source += "  %id" + n + " = scalar.constant " + n + " : i64\n";
-    source += "  %is" + n + " = scalar.cmpi eq, %format, %id" + n + " : i64\n";
-    source += "  %k" + n + ", %b" + n + ", %e" + n + ", %s" + n +
-              " = scf.if %is" + n + " -> (i64, i64, i64, i64) {\n";
-    const auto &f = analysis.alternatives[i];
-    const std::vector<std::string_view> keys =
-        f.messages
-            ? std::vector<std::string_view>{"header", "content", "reasoning",
-                                            "close", "terminal"}
-        : f.reasoning_message
-            ? std::vector<std::string_view>{"open", "close", "tool", "header",
-                                            "content_entry"}
-            : std::vector<std::string_view>{"open", "close", "tool",
-                                            "after_open", "after_close"};
-    for (const auto key : keys)
-      source += "    %" + std::string(key) + n +
-                " = global.load @generated_output." + n + "." +
-                (f.messages ? "message_" : "") + std::string(key) +
-                " : buffer\n";
-    const auto scanner = f.messages            ? "output_scan_messages"
-                         : f.reasoning_message ? "output_scan_message"
-                                               : "output_scan";
-    source += "    %k, %b, %e, %s = func.call @text." + std::string(scanner) +
-              "(%response, %previous, %state, %phase";
-    for (const auto key : keys)
-      source += ", %" + std::string(key) + n;
-    source +=
-        ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
-    source += "    scf.yield %k, %b, %e, %s : i64, i64, i64, i64\n  } else {\n";
-  }
-  source +=
-      "    %invalid = scalar.constant false : i1\n    func.call @text.output_check(%invalid) : (i1)\n    %zero = scalar.constant 0 : i64\n    scf.yield %zero, %previous, %previous, %state : i64, i64, i64, i64\n";
-  for (size_t i = analysis.alternatives.size(); i-- > 0;) {
-    const auto n = std::to_string(i);
-    source += "  }\n";
-    source += i ? "  scf.yield %k" + n + ", %b" + n + ", %e" + n + ", %s" + n +
-                      " : i64, i64, i64, i64\n"
-                : "  func.return %k0, %b0, %e0, %s0 : i64, i64, i64, i64\n}\n";
-  }
-  source += R"(
-func.def public inline @text.output_initial(%format: i64, %startup: i64) -> (i64) {
-  %ordinary = func.call @generated_output.initial(%format, %startup) : (i64, i64) -> (i64)
+)LOOM");
+  internal::AppendFormatDispatch(
+      source, analysis.alternatives.size(), "  ", {"k", "b", "e", "s"},
+      "i64, i64, i64, i64",
+      [&](size_t i, const std::string &indent) {
+        const auto n = std::to_string(i);
+        const auto &f = analysis.alternatives[i];
+        const std::vector<std::string_view> keys =
+            f.messages ? std::vector<std::string_view>{"header", "content",
+                                                       "reasoning", "close",
+                                                       "terminal"}
+            : f.reasoning_message
+                ? std::vector<std::string_view>{"open", "close", "tool",
+                                                "header", "content_entry"}
+                : std::vector<std::string_view>{"open", "close", "tool",
+                                                "after_open", "after_close"};
+        for (const auto key : keys)
+          source +=
+              indent + "  %" + std::string(key) + n + " = global.load " +
+              SymbolRef{"generated_output." + n + "." +
+                        (f.messages ? "message_" : "") + std::string(key)} +
+              " : buffer\n";
+        const auto scanner = f.messages            ? "output_scan_messages"
+                             : f.reasoning_message ? "output_scan_message"
+                                                   : "output_scan";
+        source += indent + "  %k, %b, %e, %s = func.call " +
+                  SymbolRef{"text." + std::string(scanner)} +
+                  "(%response, %previous, %state, %phase";
+        for (const auto key : keys)
+          source += ", %" + std::string(key) + n;
+        source +=
+            ") : (buffer, i64, i64, i32, buffer, buffer, buffer, buffer, buffer) -> (i64, i64, i64, i64)\n";
+        source += indent + "  scf.yield %k, %b, %e, %s : i64, i64, i64, i64\n";
+      },
+      [&](const std::string &indent) {
+        source += indent + "%invalid = scalar.constant false : i1\n";
+        source +=
+            indent + (LoomText{"func.call "} + SymbolRef{"text.output_check"} +
+                      "(%invalid) : (i1)\n");
+        source += indent + "%zero = scalar.constant 0 : i64\n";
+        source +=
+            indent +
+            "scf.yield %zero, %previous, %previous, %state : i64, i64, i64, i64\n";
+      });
+  source += "  func.return %k0, %b0, %e0, %s0 : i64, i64, i64, i64\n}\n";
+  source += module.Functions(
+      {"text.output_initial"},
+      LoomText{"\nfunc.def public inline "} + SymbolRef{"text.output_initial"} +
+          "(%format: i64, %startup: i64) -> (i64) {\n  %ordinary = func.call " +
+          SymbolRef{"generated_output.initial"} +
+          R"LOOM((%format, %startup) : (i64, i64) -> (i64)
   %mask = scalar.constant -8 : i64
   %six = scalar.constant 6 : i64
   %upper = scalar.andi %ordinary, %mask : i64
   %framed = scalar.ori %upper, %six : i64
   %false = scalar.constant false : i1
-)";
+)LOOM");
   std::string framed = "%false";
   for (size_t i = 0; i < analysis.alternatives.size(); ++i) {
     if (!analysis.alternatives[i].messages)
@@ -814,20 +936,20 @@ func.def public inline @text.output_initial(%format: i64, %startup: i64) -> (i64
   source += "  %result = scf.select " + framed +
             ", %framed, %ordinary : i64\n  func.return %result : i64\n}\n";
   if (dialect_pair) {
-    source += TaggedEmitter(0, tagged_tools.tagged, false).Emit();
-    AppendBufferLiteral("generated_output.parser.tagged_prefix", tagged_prefix,
-                        &source);
+    source += TaggedEmitter(module, 0, tagged_tools.tagged, false).Emit();
+    module.Literal("generated_output.parser.tagged_prefix", tagged_prefix);
   }
-  source += R"(
-func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {
-)";
+  source += module.Functions(
+      {"parse_tools"},
+      LoomText{"\nfunc.def public "} + SymbolRef{"parse_tools"} +
+          "(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {\n");
   // Incomplete-tail and malformed-record behavior belongs to the shared
   // source-qualified dialect. Neither hook argument permits request routing.
   if (dialect_pair) {
     for (const auto *key :
          {"open", "close", "name", "arguments", "tagged_prefix"})
-      source += "  %" + std::string(key) +
-                " = global.load @generated_output.parser." + key +
+      source += "  %" + std::string(key) + " = global.load " +
+                SymbolRef{std::string("generated_output.parser.") + key} +
                 " : buffer\n";
     source +=
         "  %json_arguments = scalar.constant " +
@@ -835,57 +957,81 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i6
                         ? "true"
                         : "false") +
         " : i1\n";
-    source += R"(
+    source +=
+        (LoomText{R"LOOM(
   %zero = index.constant 0 : offset
   %zero64 = scalar.constant 0 : i64
   %limited = scalar.cmpi ne, %truncated, %zero64 : i64
   %empty_calls = buffer.constant utf8("[]") : buffer
   %object = buffer.constant utf8("{") : buffer
-  %trimmed = func.call @text.trim(%response) : (buffer) -> (buffer)
+  %trimmed = func.call )LOOM"} +
+         SymbolRef{"text.trim"} + R"LOOM((%response) : (buffer) -> (buffer)
   %size = buffer.length %trimmed
-  %envelope = func.call @text.at(%trimmed, %zero, %open) : (buffer, offset, buffer) -> (i1)
+  %envelope = func.call )LOOM" +
+         SymbolRef{"text.at"} +
+         R"LOOM((%trimmed, %zero, %open) : (buffer, offset, buffer) -> (i1)
   %calls = scf.if %envelope -> (buffer) {
     %open_size = buffer.length %open
-    %body = func.call @output_schema.skip(%trimmed, %open_size) : (buffer, offset) -> (offset)
-    %json = func.call @text.at(%trimmed, %body, %object) : (buffer, offset, buffer) -> (i1)
-    %tagged = func.call @text.at(%trimmed, %body, %tagged_prefix) : (buffer, offset, buffer) -> (i1)
+    %body = func.call )LOOM" +
+         SymbolRef{"output_schema.skip"} +
+         R"LOOM((%trimmed, %open_size) : (buffer, offset) -> (offset)
+    %json = func.call )LOOM" +
+         SymbolRef{"text.at"} +
+         R"LOOM((%trimmed, %body, %object) : (buffer, offset, buffer) -> (i1)
+    %tagged = func.call )LOOM" +
+         SymbolRef{"text.at"} +
+         R"LOOM((%trimmed, %body, %tagged_prefix) : (buffer, offset, buffer) -> (i1)
     %known = scalar.ori %json, %tagged : i1
     %parsed = scf.if %known -> (buffer) {
       %selected = scf.if %json -> (buffer) {
-        %result = func.call @output_json.parse_json_calls(%schemas, %response, %open, %close, %name, %arguments, %json_arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
+        %result = func.call )LOOM" +
+         SymbolRef{"output_json.parse_json_calls"} +
+         R"LOOM((%schemas, %response, %open, %close, %name, %arguments, %json_arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
         scf.yield %result : buffer
       } else {
-        %result = func.call @generated_output.tagged.0(%schemas, %response) : (buffer, buffer) -> (buffer)
+        %result = func.call )LOOM" +
+         SymbolRef{"generated_output.tagged.0"} +
+         R"LOOM((%schemas, %response) : (buffer, buffer) -> (buffer)
         scf.yield %result : buffer
       }
       scf.yield %selected : buffer
     } else {
-      %tail = func.call @text.slice(%trimmed, %body, %size) : (buffer, offset, offset) -> (buffer)
-      %tag_partial = func.call @text.at(%tagged_prefix, %zero, %tail) : (buffer, offset, buffer) -> (i1)
-      %object_partial = func.call @text.at(%object, %zero, %tail) : (buffer, offset, buffer) -> (i1)
+      %tail = func.call )LOOM" +
+         SymbolRef{"text.slice"} +
+         R"LOOM((%trimmed, %body, %size) : (buffer, offset, offset) -> (buffer)
+      %tag_partial = func.call )LOOM" +
+         SymbolRef{"text.at"} +
+         R"LOOM((%tagged_prefix, %zero, %tail) : (buffer, offset, buffer) -> (i1)
+      %object_partial = func.call )LOOM" +
+         SymbolRef{"text.at"} +
+         R"LOOM((%object, %zero, %tail) : (buffer, offset, buffer) -> (i1)
       %partial = scalar.ori %tag_partial, %object_partial : i1
       %pending = scalar.andi %limited, %partial : i1
-      func.call @text.output_check(%pending) : (i1)
+      func.call )LOOM" +
+         SymbolRef{"text.output_check"} + R"LOOM((%pending) : (i1)
       scf.yield %empty_calls : buffer
     }
     scf.yield %parsed : buffer
   } else {
     %empty = index.cmp eq, %size, %zero : offset
-    %prefix = func.call @text.at(%open, %zero, %trimmed) : (buffer, offset, buffer) -> (i1)
+    %prefix = func.call )LOOM" +
+         SymbolRef{"text.at"} +
+         R"LOOM((%open, %zero, %trimmed) : (buffer, offset, buffer) -> (i1)
     %partial = scalar.andi %limited, %prefix : i1
     %valid = scalar.ori %empty, %partial : i1
-    func.call @text.output_check(%valid) : (i1)
+    func.call )LOOM" +
+         SymbolRef{"text.output_check"} + R"LOOM((%valid) : (i1)
     scf.yield %empty_calls : buffer
   }
   func.return %calls : buffer
-)";
+)LOOM");
   } else if (tools.kind == TextToolKind::None) {
     source += "  %empty = buffer.constant utf8(\"[]\") : buffer\n"
               "  func.return %empty : buffer\n";
   } else if (tools.kind == TextToolKind::JsonEnvelope) {
     for (const auto *key : {"open", "close", "name", "arguments"})
-      source += "  %" + std::string(key) +
-                " = global.load @generated_output.parser." + key +
+      source += "  %" + std::string(key) + " = global.load " +
+                SymbolRef{std::string("generated_output.parser.") + key} +
                 " : buffer\n";
     source += "  %json_arguments = scalar.constant " +
               std::string(tools.json_argument_wire == TextJsonArgumentWire::Json
@@ -893,50 +1039,64 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i6
                               : "false") +
               " : i1\n";
     if (!tools.name_boundary.empty()) {
-      source += R"(
-  %boundary = global.load @generated_output.parser.boundary : buffer
-  %calls = func.call @output_json.parse_named_json_calls(%schemas, %response, %open, %boundary, %close, %name, %arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+      source +=
+          (LoomText{"\n  %boundary = global.load "} +
+           SymbolRef{"generated_output.parser.boundary"} +
+           " : buffer\n  %calls = func.call " +
+           SymbolRef{"output_json.parse_named_json_calls"} +
+           R"LOOM((%schemas, %response, %open, %boundary, %close, %name, %arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
   func.return %calls : buffer
-)";
+)LOOM");
     } else {
-      source += R"(
-  %calls = func.call @output_json.parse_json_calls(%schemas, %response, %open, %close, %name, %arguments, %json_arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
+      source +=
+          (LoomText{"\n  %calls = func.call "} +
+           SymbolRef{"output_json.parse_json_calls"} +
+           R"LOOM((%schemas, %response, %open, %close, %name, %arguments, %json_arguments) : (buffer, buffer, buffer, buffer, buffer, buffer, i1) -> (buffer)
   func.return %calls : buffer
-)";
+)LOOM");
     }
 
   } else if (tools.kind == TextToolKind::JsonLikeMapping) {
     for (const auto *key :
          {"prefix", "boundary", "suffix", "string_open", "string_close"})
-      source += "  %" + std::string(key) +
-                " = global.load @generated_output.parser." + key +
+      source += "  %" + std::string(key) + " = global.load " +
+                SymbolRef{std::string("generated_output.parser.") + key} +
                 " : buffer\n";
-    source += R"(
-  %calls = func.call @output_json.parse_like_calls(%schemas, %response, %prefix, %boundary, %suffix, %string_open, %string_close) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+    source +=
+        (LoomText{"\n  %calls = func.call "} +
+         SymbolRef{"output_json.parse_like_calls"} +
+         R"LOOM((%schemas, %response, %prefix, %boundary, %suffix, %string_open, %string_close) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
   func.return %calls : buffer
-)";
+)LOOM");
   } else if (tools.kind == TextToolKind::CallNotation) {
     for (const auto *key : {"open", "close", "call_separator", "arg_separator"})
-      source += "  %" + std::string(key) +
-                " = global.load @generated_output.parser." + key +
+      source += "  %" + std::string(key) + " = global.load " +
+                SymbolRef{std::string("generated_output.parser.") + key} +
                 " : buffer\n";
-    source += R"(
-  %calls = func.call @output_json.parse_call_notation(%schemas, %response, %open, %close, %call_separator, %arg_separator) : (buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+    source +=
+        (LoomText{"\n  %calls = func.call "} +
+         SymbolRef{"output_json.parse_call_notation"} +
+         R"LOOM((%schemas, %response, %open, %close, %call_separator, %arg_separator) : (buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
   func.return %calls : buffer
-)";
+)LOOM");
   } else {
     if (!tools.tagged.restore_header.empty()) {
-      source += R"(
-  %restore = global.load @generated_output.parser.restore_header : buffer
+      source +=
+          (LoomText{"\n  %restore = global.load "} +
+           SymbolRef{"generated_output.parser.restore_header"} +
+           R"LOOM( : buffer
   %empty = buffer.constant utf8("") : buffer
   %zero = index.constant 0 : offset
   %size = buffer.length %response
   %nonempty = index.cmp ne, %size, %zero : offset
   %prefix = scf.select %nonempty, %restore, %empty : buffer
-  %wire = func.call @text.join8(%prefix, %response, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
-)";
+  %wire = func.call )LOOM" +
+           SymbolRef{"text.join8"} +
+           R"LOOM((%prefix, %response, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+)LOOM");
     }
-    source += "  %calls = func.call @generated_output.tagged.0(%schemas, " +
+    source += (LoomText{"  %calls = func.call "} +
+               SymbolRef{"generated_output.tagged.0"} + "(%schemas, ") +
               std::string(tools.tagged.restore_header.empty() ? "%response"
                                                               : "%wire") +
               ") : (buffer, buffer) -> (buffer)\n";
@@ -945,6 +1105,8 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i6
 )";
   }
   source += "}\n";
+  if (!module.Publish(generated, diagnostic))
+    return false;
   *out = std::move(generated);
   if (diagnostic)
     *diagnostic = Diagnostic{};

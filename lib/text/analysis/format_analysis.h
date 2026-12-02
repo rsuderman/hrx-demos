@@ -3,6 +3,7 @@
 #ifndef HRX_SOLUTIONS_LIB_TEXT_ANALYSIS_FORMAT_ANALYSIS_H_
 #define HRX_SOLUTIONS_LIB_TEXT_ANALYSIS_FORMAT_ANALYSIS_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -235,6 +236,12 @@ struct TextPromptPrefix {
   bool macro_call = false;
 };
 
+struct TextDecisionProgram {
+  jinja::Template prelude;
+  std::array<jinja::Expr, 3> predicates;
+  std::array<int64_t, 8> selections;
+};
+
 struct TextFormatAnalysis {
   std::vector<TextFormatAlternative> alternatives;
   // Completion-only source provenance from this analyzer's existing resolved
@@ -262,7 +269,7 @@ struct TextFormatAnalysis {
   // environment. Its second terminal integer is zero. Keeping this separate
   // prevents source type tests from observing the projection they select.
   jinja::Template adaptation_selector_template;
-  std::optional<jinja::CompactDecisionProgram> compact_adaptation;
+  std::optional<TextDecisionProgram> compact_adaptation;
 
   // Generated predicate identifiers are collision-free with all source
   // bindings. Consumers resolve their actual semantic identity through this

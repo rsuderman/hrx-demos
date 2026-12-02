@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/lowering_context.h"
 #include "lib/jinja/ast_tools.h"
-#include "lib/jinja/emission.h"
 
 #include <algorithm>
 #include <charconv>
@@ -461,7 +460,7 @@ void Lowering::AnalyzeCaptures(const std::string &name) {
   for (const auto &parameter : macro.parameters)
     names.erase(parameter);
   for (const auto &used : names) {
-    if (WorkerIndex(used) != 4)
+    if (FindInput(used))
       capture.workers.insert(used);
     if (module_names_.count(used))
       capture.values.insert(used);
@@ -529,7 +528,9 @@ std::string Lowering::MacroIdentity() const {
     names("closed", capture.closed_local_roots);
     names("calls", macro_calls_.at(name));
     for (const auto &worker : capture.workers) {
-      identity << "\nworker:" << WorkerIndex(worker) << ':';
+      const auto &input = *FindInput(worker);
+      identity << "\ninput:" << static_cast<int>(input.kind) << ':'
+               << input.present.has_value() << ':';
       text(worker);
     }
     auto ids = capture.namespaces;
@@ -649,14 +650,15 @@ Value Lowering::MacroCall(const Expr &expr, State &state) {
     types.insert(types.end(), {"buffer", "i64"});
   }
   for (const auto &name : captures.workers) {
-    const auto role = WorkerIndex(name);
+    const auto &input = *FindInput(name);
+    const bool integer = input.kind == InputValueKind::Integer;
     const auto &worker = frame_.workers.at(name);
-    arguments.push_back(role % 2 == 0 ? worker.data : worker.native_integer);
-    types.push_back(role % 2 == 0 ? "buffer" : "i64");
-    if (role >= 2) {
+    arguments.push_back(integer ? worker.native_integer : worker.data);
+    types.push_back(integer ? "i64" : "buffer");
+    if (input.present) {
       arguments.push_back(
-          role == 2 ? Compare("ne", worker.kind, Tag(ValueTag::Undefined))
-                    : worker.native_integer_present);
+          integer ? worker.native_integer_present
+                  : Compare("ne", worker.kind, Tag(ValueTag::Undefined)));
       types.push_back("i1");
     }
   }
@@ -710,14 +712,15 @@ void Lowering::EmitMacro(const Node &macro) {
     if (!state.locals.count(capture))
       state.locals[capture] = value;
   }
-  std::vector<std::tuple<size_t, ValueId, ValueId>> worker_parameters;
+  std::vector<std::tuple<const NamedInput *, ValueId, ValueId>>
+      worker_parameters;
   for (const auto &name : captures.workers) {
-    const auto role = WorkerIndex(name);
-    const auto value =
-        function_builder.AddArgument(role % 2 == 0 ? "buffer" : "i64");
+    const auto *input = FindInput(name);
+    const auto value = function_builder.AddArgument(
+        input->kind == InputValueKind::Integer ? "i64" : "buffer");
     const auto present =
-        role >= 2 ? function_builder.AddArgument("i1") : ValueId{};
-    worker_parameters.emplace_back(role, value, present);
+        input->present ? function_builder.AddArgument("i1") : ValueId{};
+    worker_parameters.emplace_back(input, value, present);
   }
   std::vector<LoomText> result_types{"buffer"};
   for (const auto id : captures.namespaces) {
@@ -741,8 +744,8 @@ void Lowering::EmitMacro(const Node &macro) {
   BeginFunctionOperands();
   frame_.environment = {environment, Tag(ValueTag::Mapping),
                         KnownKind::Mapping};
-  for (const auto &[role, value, present] : worker_parameters)
-    BindWorker(role, value, present);
+  for (const auto &[input, value, present] : worker_parameters)
+    BindInput(*input, value, present);
   StartOutput(state);
   for (const auto id : captures.local_namespaces)
     if (!state.namespaces.count(id)) {

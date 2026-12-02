@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/discovery_support.h"
 #include "lib/jinja/analysis.h"
-#include "lib/jinja/emission.h"
+#include "lib/jinja/encoding.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>

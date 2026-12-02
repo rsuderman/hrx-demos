@@ -162,16 +162,14 @@ public:
            std::string_view symbol_suffix = {},
            std::string_view entrypoint = {},
            std::string_view symbol_prefix = {},
-           const AdaptationWorkerBindings *workers = nullptr,
-           const CompactDecisionProgram *decisions = nullptr,
-           const CompletionWorkerBindings *completion = nullptr)
+           const NamedInputs *inputs = nullptr,
+           const DecisionProgram *decisions = nullptr)
       : source_(source), diagnostic_(diagnostic),
         selector_(product == LoweringProduct::IntegerPair ||
                   product == LoweringProduct::CompactDecision),
         product_(product), symbol_suffix_(symbol_suffix),
         pair_entrypoint_(entrypoint), pair_symbol_prefix_(symbol_prefix),
-        worker_bindings_(workers), completion_bindings_(completion),
-        decisions_(decisions) {}
+        inputs_(inputs), decisions_(decisions) {}
 
   bool Run(const Template &ast, GeneratedTemplate *out,
            const MacroAnalysis *source_macros = nullptr);
@@ -182,14 +180,13 @@ private:
   void RecordProtected(const std::string &name);
   void UseExternal(const Value &value);
   Value External(const std::string &name, bool used, size_t offset);
-  size_t WorkerIndex(const std::string &name) const;
-  void BindWorker(size_t role, ValueId value, ValueId present = {});
-
+  bool ValidateInputs();
+  const NamedInput *FindInput(const std::string &name) const;
+  void BindInput(const NamedInput &input, ValueId value, ValueId present = {});
+  void BindInputs(FunctionBuilder &function);
   ValueId BufferPresent(ValueId buffer);
-  void BindCompletionOptional(const std::string &field, ValueId buffer,
-                              ValueId present);
-  Value CompletionField(const std::string &field);
-  bool CompletionRoot(const Expr &e) const;
+  Value ProjectedValue(const std::string &field);
+  bool ProjectedRoot(const Expr &expr) const;
 
   std::string EntryPoint() const;
   std::string SymbolPrefix() const;
@@ -429,10 +426,9 @@ private:
   std::string symbol_suffix_;
   std::string pair_entrypoint_;
   std::string pair_symbol_prefix_;
-  const AdaptationWorkerBindings *worker_bindings_ = nullptr;
-  const CompletionWorkerBindings *completion_bindings_ = nullptr;
-  std::map<std::string, Value> completion_fields_;
-  const CompactDecisionProgram *decisions_ = nullptr;
+  const NamedInputs *inputs_ = nullptr;
+  std::map<std::string, Value> projected_fields_;
+  const DecisionProgram *decisions_ = nullptr;
   std::vector<std::pair<const Expr *, ValueId>> decision_facts_;
   bool failed_ = false;
   bool uses_casing_ = false;

@@ -1659,7 +1659,7 @@ public:
         "and", projection_predicates[1],
         MakeUnary("not", MakeBinary("or", raw_mapping, rejected_string))));
     if (CompactDecisionsEligible(projection_predicates, ast.body)) {
-      jinja::CompactDecisionProgram compact;
+      TextDecisionProgram compact;
       compact.prelude = result.adaptation_selector_template;
       std::copy(projection_predicates.begin(), projection_predicates.end(),
                 compact.predicates.begin());

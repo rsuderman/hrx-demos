@@ -1,7 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/analysis/selector.h"
-#include "lib/text/analysis/format_analysis.h"
 
 #include <algorithm>
 #include <charconv>
@@ -133,7 +132,7 @@ bool CompileTemplateSelector(std::string_view original_source,
                              const Template &selector_slice,
                              GeneratedTemplate *out, Diagnostic *diagnostic,
                              TemplateSelectorKind kind,
-                             const jinja::AdaptationWorkerBindings *workers) {
+                             const jinja::NamedInputs *workers) {
   Diagnostic error;
   GeneratedTemplate result;
   if (!out) {
@@ -160,22 +159,6 @@ bool CompileTemplateSelector(std::string_view original_source,
   if (diagnostic)
     *diagnostic = std::move(error);
   return false;
-}
-
-bool CompileAdaptationSelector(std::string_view source, std::string_view name,
-                               const TextFormatAnalysis &analysis,
-                               GeneratedTemplate *out, Diagnostic *diagnostic) {
-  const jinja::AdaptationWorkerBindings workers{
-      {analysis.adaptation_message_binding,
-       analysis.adaptation_message_index_binding,
-       analysis.adaptation_call_binding,
-       analysis.adaptation_call_index_binding}};
-  if (analysis.compact_adaptation)
-    return jinja::internal::CompileCompactAdaptation(
-        source, name, *analysis.compact_adaptation, workers, out, diagnostic);
-  return CompileTemplateSelector(
-      source, name, analysis.adaptation_selector_template, out, diagnostic,
-      TemplateSelectorKind::Adaptation, &workers);
 }
 
 } // namespace hrx::text::analysis

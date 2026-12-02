@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/lowering_context.h"
 #include "lib/jinja/ast_tools.h"
-#include "lib/jinja/emission.h"
+#include "lib/jinja/encoding.h"
 #include "lib/jinja/parser.h"
 #include "lib/jinja/source_template.h"
 
@@ -321,8 +321,8 @@ Value Lowering::Expression(const Expr &expr, State &state) {
     return Choice(Condition(expr.args[0], state), expr.args[1], expr.args[2],
                   state);
   case Kind::GetAttr:
-    if (CompletionRoot(expr.args[0]))
-      return CompletionField(expr.text);
+    if (ProjectedRoot(expr.args[0]))
+      return ProjectedValue(expr.text);
     if (expr.args[0].kind == Kind::Name &&
         state.bindings.count(expr.args[0].text))
       return NamespaceField(expr.args[0].text, expr.text, state);
@@ -331,8 +331,8 @@ Value Lowering::Expression(const Expr &expr, State &state) {
       return LoopAttribute(expr, state);
     return Get(Expression(expr.args[0], state), Literal(expr.text));
   case Kind::GetItem: {
-    if (CompletionRoot(expr.args[0]) && expr.args[1].kind == Kind::String)
-      return CompletionField(expr.args[1].text);
+    if (ProjectedRoot(expr.args[0]) && expr.args[1].kind == Kind::String)
+      return ProjectedValue(expr.args[1].text);
     const auto value = Expression(expr.args[0], state);
     const auto key = Expression(expr.args[1], state);
     if (key.known == KnownKind::String)

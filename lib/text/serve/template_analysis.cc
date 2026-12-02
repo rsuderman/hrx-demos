@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/template_analysis.h"
 #include "lib/text/serve/discovery_support.h"
+#include "lib/text/serve/native_bindings.h"
 #include "lib/text/serve/pattern_lowering.h"
 #include "lib/text/analysis/selector.h"
 #include "lib/jinja/source_template.h"
@@ -20,6 +21,29 @@ namespace hrx::text::serve {
 using namespace hrx::jinja;
 using namespace hrx::text::analysis;
 using namespace internal;
+bool CompileAdaptationSelector(std::string_view source, std::string_view name,
+                               const TextFormatAnalysis &analysis,
+                               GeneratedTemplate *out, Diagnostic *diagnostic) {
+  const auto workers =
+      AdaptationInputs({analysis.adaptation_message_binding,
+                        analysis.adaptation_message_index_binding,
+                        analysis.adaptation_call_binding,
+                        analysis.adaptation_call_index_binding});
+  if (analysis.compact_adaptation) {
+    const auto &program = *analysis.compact_adaptation;
+    const jinja::DecisionProgram table{
+        program.prelude,
+        {program.predicates.begin(), program.predicates.end()},
+        {program.selections.begin(), program.selections.end()}};
+    return jinja::internal::CompileTemplateDecisionTable(
+        source, name, table, "jinja.select_adaptation", "jinja.adaptation.",
+        workers, out, diagnostic);
+  }
+  return CompileTemplateSelector(
+      source, name, analysis.adaptation_selector_template, out, diagnostic,
+      TemplateSelectorKind::Adaptation, &workers);
+}
+
 bool internal::AnalyzeTemplate(const SourceTemplate &unit,
                                const GeneratedTemplate &input,
                                const TextFormatBindings &bindings,

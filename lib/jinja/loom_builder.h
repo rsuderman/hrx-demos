@@ -160,9 +160,11 @@ public:
   void Declare(SymbolRef symbol, const FunctionSignature &signature);
   void Define(FunctionBuilder function);
   void DefineOpaque(SymbolRef symbol, LoomText definition);
+  void DefineOpaque(LoomText definitions, std::vector<std::string> symbols);
   void DefineMacros(std::string canonical_prefix, std::string prefix,
                     std::string capture_identity, LoomModuleBuilder body);
   void AppendRaw(std::string_view source);
+  LoomModuleBuilder WithSymbolSuffix(std::string_view suffix) const;
   void Merge(const LoomModuleBuilder &other);
 
   const std::vector<LoomLiteral> &Literals() const { return literals_; }
@@ -196,7 +198,11 @@ private:
   void AddMacros(LoomMacroGroup macros);
   void AddLiteral(LoomLiteral literal);
   bool ReserveDefinition(const std::string &name);
-  void Write(std::string &out, const SymbolAliases &symbols) const;
+  void CollectLiteralAliases(std::map<std::string_view, std::string> &canonical,
+                             SymbolAliases &duplicates,
+                             const SymbolAliases &symbols) const;
+  void Write(std::string &out, const SymbolAliases &symbols,
+             const SymbolAliases &duplicates) const;
 
   std::vector<Entry> entries_;
   std::vector<LoomLiteral> literals_;

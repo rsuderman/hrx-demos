@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/compiler.h"
 #include "lib/text/analysis/selector.h"
+#include "lib/text/serve/native_bindings.h"
 #include "lib/jinja/source_template.h"
 #include "lib/jinja/parser.h"
 #include "lib/jinja/native/template_runner.h"
@@ -230,7 +231,8 @@ TEST(TemplateSelectorTest,
       << diagnostic.message;
   Template adaptation_ast;
   ASSERT_TRUE(ParseTemplate(adaptation_source, &adaptation_ast, &diagnostic));
-  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  const auto workers =
+      serve::internal::AdaptationInputs({"m", "mi", "c", "ci"});
   ASSERT_TRUE(CompileTemplateSelector(
       adaptation_source, "adaptation.jinja", adaptation_ast, &adaptation,
       &diagnostic, TemplateSelectorKind::Adaptation, &workers))
@@ -365,9 +367,29 @@ std::string DecisionTree(const std::array<std::string, 3> &predicates,
          "{% endif %}";
 }
 
+TEST(TemplateSelectorTest, GenericDecisionTableMatchesItsPredicateWidth) {
+  Diagnostic diagnostic;
+  Template parsed;
+  ASSERT_TRUE(ParseTemplate("{{ flag }}", &parsed, &diagnostic));
+  DecisionProgram program{{}, {parsed.body[0].expression}, {7, 9}};
+  GeneratedTemplate product;
+  ASSERT_TRUE(internal::CompileTemplateDecisionTable(
+      "{{ flag }}", "generic-table.jinja", program, "test.select_flags",
+      "test.flags.", {}, &product, &diagnostic))
+      << diagnostic.message;
+  EXPECT_NE(product.source.find("view<2xi64>"), std::string::npos);
+  for (bool bytecode : {false, true}) {
+    auto prepared = PrepareSelector(product, bytecode);
+    ASSERT_NE(prepared, nullptr);
+    ExpectSelection(*prepared, R"({"flag":false})", 7, 0);
+    ExpectSelection(*prepared, R"({"flag":true})", 9, 0);
+  }
+}
+
 TEST(TemplateSelectorTest,
      CompactAdaptationMatchesMasksWorkersAndPreludeErrors) {
-  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  const auto workers =
+      serve::internal::AdaptationInputs({"m", "mi", "c", "ci"});
   for (const auto &predicates : std::vector<std::array<std::string, 3>>{
            {"m.a", "c is defined and c.b", "m.d"},
            {"m.a and m.a", "c is defined and c.b and c.b", "m.d"},
@@ -377,7 +399,7 @@ TEST(TemplateSelectorTest,
         "{% if reject | default(false) %}"
         "{{ raise_exception('required prelude') }}{% endif %}";
     const auto reference_source = prelude + DecisionTree(predicates);
-    CompactDecisionProgram program;
+    DecisionProgram program;
     program.selections = {0, 1, 2, 2, 4, 5, 6, 6};
     Diagnostic diagnostic;
     ASSERT_TRUE(ParseTemplate(prelude, &program.prelude, &diagnostic));
@@ -385,20 +407,21 @@ TEST(TemplateSelectorTest,
       Template parsed;
       ASSERT_TRUE(
           ParseTemplate("{{ " + predicates[i] + " }}", &parsed, &diagnostic));
-      program.predicates[i] = parsed.body.front().expression;
+      program.predicates.push_back(parsed.body.front().expression);
     }
     Template reference_ast;
     ASSERT_TRUE(ParseTemplate(reference_source, &reference_ast, &diagnostic));
     GeneratedTemplate compact, reference;
-    ASSERT_TRUE(internal::CompileCompactAdaptation(
-        reference_source, "compact.jinja", program, workers, &compact,
-        &diagnostic))
+    ASSERT_TRUE(internal::CompileTemplateDecisionTable(
+        reference_source, "compact.jinja", program, "jinja.select_adaptation",
+        "jinja.adaptation.", workers, &compact, &diagnostic))
         << diagnostic.message;
     ASSERT_TRUE(CompileTemplateSelector(
         reference_source, "reference.jinja", reference_ast, &reference,
         &diagnostic, TemplateSelectorKind::Adaptation, &workers))
         << diagnostic.message;
-    EXPECT_EQ(compact.adaptation_workers, workers.names);
+    EXPECT_EQ(compact.native_input_bindings,
+              (std::vector<std::string>{"m", "mi", "c", "ci"}));
     EXPECT_NE(compact.source.find("view<8xi64>"), std::string::npos);
     for (bool bytecode : {false, true}) {
       auto old = PrepareSelector(reference, bytecode);
@@ -449,20 +472,21 @@ TEST(TemplateSelectorTest, CompactAdaptationReusesPriorCompoundRoot) {
   const std::array<std::string, 3> predicates{"m.a and m.b", "m.a and m.b",
                                               "false"};
   const auto source = DecisionTree(predicates);
-  CompactDecisionProgram program;
+  DecisionProgram program;
   program.selections = {0, 1, 2, 2, 4, 5, 6, 6};
   Diagnostic diagnostic;
   for (size_t i = 0; i < predicates.size(); ++i) {
     Template parsed;
     ASSERT_TRUE(
         ParseTemplate("{{ " + predicates[i] + " }}", &parsed, &diagnostic));
-    program.predicates[i] = parsed.body.front().expression;
+    program.predicates.push_back(parsed.body.front().expression);
   }
-  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  const auto workers =
+      serve::internal::AdaptationInputs({"m", "mi", "c", "ci"});
   GeneratedTemplate generated;
-  ASSERT_TRUE(internal::CompileCompactAdaptation(source, "prior-compound.jinja",
-                                                 program, workers, &generated,
-                                                 &diagnostic))
+  ASSERT_TRUE(internal::CompileTemplateDecisionTable(
+      source, "prior-compound.jinja", program, "jinja.select_adaptation",
+      "jinja.adaptation.", workers, &generated, &diagnostic))
       << diagnostic.message;
   // The second independently parsed compound root must reuse the first
   // dominating result, rather than re-read either of its two leaves.
@@ -498,7 +522,8 @@ TEST(TemplateSelectorTest, AdaptationCannotReturnParserStartupState) {
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
   GeneratedTemplate generated{"kept", "kept", {}};
-  const AdaptationWorkerBindings workers{{"m", "mi", "c", "ci"}};
+  const auto workers =
+      serve::internal::AdaptationInputs({"m", "mi", "c", "ci"});
   EXPECT_FALSE(CompileTemplateSelector(
       source, "adaptation.jinja", ast, &generated, &diagnostic,
       TemplateSelectorKind::Adaptation, &workers));

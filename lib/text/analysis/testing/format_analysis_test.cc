@@ -1,12 +1,13 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/parser.h"
-#include "lib/jinja/emission.h"
+#include "lib/jinja/loom_builder.h"
 #include "lib/text/analysis/selector.h"
 #include "lib/text/analysis/format_analysis.h"
 #include "lib/jinja/native/template_runner.h"
 #include "lib/text/serve/discovery_support.h"
 #include "lib/text/serve/pattern_lowering.h"
+#include "lib/text/serve/template_analysis.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -143,8 +144,9 @@ PrepareSelection(std::string_view source, const Template &slice, bool bytecode,
         adaptation->adaptation_call_binding,
         adaptation->adaptation_call_index_binding};
     for (size_t i = 0; i < names.size(); ++i)
-      hrx::jinja::internal::AppendBufferLiteral(
-          "fixture.worker." + std::to_string(i), names[i], &generated.source);
+      generated.source +=
+          hrx::jinja::internal::LoomModuleBuilder::LiteralDeclaration(
+              {{"fixture.worker." + std::to_string(i)}, names[i]});
     GeneratedTemplate fixture;
     fixture.entrypoint = "test.adaptation_fixture";
     fixture.source = R"(

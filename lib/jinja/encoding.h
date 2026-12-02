@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-#ifndef HRX_SOLUTIONS_LIB_JINJA_EMISSION_H_
-#define HRX_SOLUTIONS_LIB_JINJA_EMISSION_H_
+#ifndef HRX_SOLUTIONS_LIB_JINJA_ENCODING_H_
+#define HRX_SOLUTIONS_LIB_JINJA_ENCODING_H_
 
 #include <string>
 #include <string_view>
@@ -17,12 +17,6 @@ inline std::string HexBytes(std::string_view bytes) {
     result += digits[byte & 15];
   }
   return result;
-}
-
-inline void AppendBufferLiteral(std::string_view name, std::string_view bytes,
-                                std::string *out) {
-  *out += "global.rodata.def @" + std::string(name) + " = bytes(\"" +
-          HexBytes(bytes) + "\")\n";
 }
 
 // JSON escaping and Loom byte encoding are separate operations: UTF-8 bytes

@@ -840,9 +840,13 @@ TEST(TemplateAnalysisTest, EquivalentTurnRecipesKeepEveryFormatRoute) {
             std::string::npos);
   EXPECT_EQ(code.find("@jinja.render_format_recipe_turn_2("),
             std::string::npos);
-  for (int id = 0; id < 3; ++id)
-    EXPECT_NE(code.find("@turn.generation." + std::to_string(id)),
-              std::string::npos);
+  for (const auto &format : analysis.alternatives)
+    EXPECT_EQ(std::count_if(controls.renderer.literals.begin(),
+                            controls.renderer.literals.end(),
+                            [&](const auto &literal) {
+                              return literal.bytes == format.generation_prefix;
+                            }),
+              1);
 
   // Differing literals, free captures, defaults, keywords and source
   // locations must all keep a distinct implementation. Expressions are parsed

@@ -121,6 +121,8 @@ cc_test(
         "//lib/jinja:compiler",
         "//lib/text/analysis:selector",
         "//lib/text/analysis:format_analysis",
+        "//lib/text/serve:native_bindings",
+        "//lib/text/serve:template_analysis",
         "//lib/text/serve:request_emitter",
         "@googletest//:gtest_main",
         "@hrx_system//runtime/src/iree/base",

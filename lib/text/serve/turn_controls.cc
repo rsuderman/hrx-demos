@@ -1,12 +1,14 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/template_analysis.h"
+#include "lib/text/serve/control_module.h"
 #include "lib/text/serve/discovery_support.h"
+#include "lib/text/serve/format_dispatch.h"
+#include "lib/text/serve/native_bindings.h"
 #include "lib/text/serve/pattern_lowering.h"
 #include "lib/jinja/source_template.h"
 #include "lib/jinja/analysis.h"
 #include "lib/jinja/ast_tools.h"
-#include "lib/jinja/emission.h"
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -20,13 +22,14 @@
 #include <vector>
 
 namespace hrx::text::serve {
+using hrx::jinja::internal::LoomText;
+using hrx::jinja::internal::SymbolRef;
 namespace {
 using namespace hrx::jinja;
 using namespace hrx::text::analysis;
 using namespace internal;
 using hrx::jinja::MakeMember;
 using hrx::jinja::MakeName;
-using hrx::jinja::internal::AppendBufferLiteral;
 using TurnParts = std::vector<TextFormatPart>;
 Expr TurnInt(int value) {
   Expr e;
@@ -1130,7 +1133,8 @@ bool internal::EmitTextTurnControls(
   wrapper.helper_requirements = {"lib/text/common/strings.loom",
                                  "lib/text/common/json.loom",
                                  "lib/text/common/jinja.loom"};
-  auto &code = wrapper.source;
+  ControlModule module;
+  auto &code = module.body;
   for (size_t id = 0; id < analysis.alternatives.size(); ++id) {
     const auto &format = analysis.alternatives[id];
     // Evaluate original-request-dependent append validation before its context
@@ -1288,8 +1292,8 @@ bool internal::EmitTextTurnControls(
         });
     if (recipe == turn_recipes.end()) {
       GeneratedTemplate turn;
-      const CompletionWorkerBindings workers{assistant_binding,
-                                             formatted_tools_binding};
+      const auto workers =
+          CompletionInputs(assistant_binding, formatted_tools_binding);
       if (!CompileTemplateRenderer(source, name, turn_ast, &turn, diagnostic,
                                    "_turn_" + std::to_string(id), &workers))
         return false;
@@ -1303,16 +1307,17 @@ bool internal::EmitTextTurnControls(
                        request_inputs, &omitted, source, name, Offset(format),
                        diagnostic))
       return false;
-    const auto &completion = recipe->product.completion_workers;
-    const bool direct = !completion[0].empty();
-    if (direct && (completion[0] != assistant_binding ||
-                   completion[1] != formatted_tools_binding))
+    const auto &completion = recipe->product.native_input_bindings;
+    const bool direct = !completion.empty();
+    if (direct &&
+        (completion.size() != 2 || completion[0] != assistant_binding ||
+         completion[1] != formatted_tools_binding))
       return Fail(source, name, Offset(format),
                   "inconsistent completion recipe ABI", diagnostic);
     direct_turns.push_back(direct);
     turns.push_back(recipe->product.entrypoint);
-    AppendBufferLiteral("turn.generation." + std::to_string(id),
-                        format.generation_prefix, &code);
+    module.Literal("turn.generation." + std::to_string(id),
+                   format.generation_prefix);
     if (format.tools.kind != TextToolKind::None ||
         format.historical_single_call || !format.tools.call_body.empty()) {
       if (factored_singleton) {
@@ -1349,9 +1354,16 @@ bool internal::EmitTextTurnControls(
       GeneratedTemplate call;
       if (!call_builder.BuildCall(call_parts, &call_ast, &error))
         return Fail(source, name, Offset(format), error, diagnostic);
-      if (!CompileTemplateRenderer(source, name, call_ast, &call, diagnostic,
-                                   "_native_call"))
+      const auto same = std::find_if(
+          candidates.begin(), candidates.end(), [&](const auto &candidate) {
+            return SameRecipe(candidate.ast, call_ast);
+          });
+      if (same != candidates.end()) {
+        call = same->product;
+      } else if (!CompileTemplateRenderer(source, name, call_ast, &call,
+                                          diagnostic, "_native_call")) {
         return false;
+      }
       if (!TurnAvailable(call, bindings,
                          {call_builder.assistant_binding(), ordinal_binding},
                          request_inputs, &omitted, source, name, Offset(format),
@@ -1415,10 +1427,9 @@ bool internal::EmitTextTurnControls(
     formatters.resize(analysis.alternatives.size());
     formatter_mapping.resize(analysis.alternatives.size());
     for (const auto &candidate : candidates) {
-      GeneratedTemplate product;
-      if (!CompileTemplateRenderer(
-              source, name, candidate.ast, &product, diagnostic,
-              "_native_call_" + std::to_string(candidate.alternative)))
+      auto product = candidate.product;
+      if (!jinja::internal::SuffixGeneratedTemplate(
+              product, "_" + std::to_string(candidate.alternative), diagnostic))
         return false;
       formatters[candidate.alternative] = product;
       formatter_mapping[candidate.alternative] = candidate.mapping;
@@ -1446,34 +1457,50 @@ bool internal::EmitTextTurnControls(
     return false;
   const auto reflow_entry = reflow.entrypoint;
   products.push_back(std::move(reflow));
-  AppendBufferLiteral("turn.assistant_key", assistant_binding, &code);
-  AppendBufferLiteral("turn.formatted_tools_key", formatted_tools_binding,
-                      &code);
-  AppendBufferLiteral("turn.ordinal_key", ordinal_binding, &code);
-  AppendBufferLiteral("turn.call_header", formatter_header, &code);
-  AppendBufferLiteral("turn.call_suffix", formatter_suffix, &code);
-  code += R"(
-func.decl @text.json_quote(%value: buffer) -> (buffer)
-func.decl @text.input_set_member(%object: buffer, %key: buffer, %value: buffer) -> (buffer)
-func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
-func.decl @text.join8(%a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer)
-func.decl @text.slice(%text: buffer, %begin: offset, %end: offset) -> (buffer)
-func.decl @jinja.integer(%a0: i64) -> (buffer)
-func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
-
-func.def inline @text.turn_check(%valid: i1) {
+  module.Literal("turn.assistant_key", assistant_binding);
+  module.Literal("turn.formatted_tools_key", formatted_tools_binding);
+  module.Literal("turn.ordinal_key", ordinal_binding);
+  module.Literal("turn.call_header", formatter_header);
+  module.Literal("turn.call_suffix", formatter_suffix);
+  {
+    module.Declare({"text.json_quote"}, {{"buffer"}, {"buffer"}, {"value"}});
+    module.Declare({"text.input_set_member"}, {{"buffer", "buffer", "buffer"},
+                                               {"buffer"},
+                                               {"object", "key", "value"}});
+    module.Declare({"text.equal"}, {{"buffer", "buffer"}, {"i1"}, {"a", "b"}});
+    module.Declare({"text.join8"}, {{"buffer", "buffer", "buffer", "buffer",
+                                     "buffer", "buffer", "buffer", "buffer"},
+                                    {"buffer"},
+                                    {"a", "b", "c", "d", "e", "f", "g", "h"}});
+    module.Declare(
+        {"text.slice"},
+        {{"buffer", "offset", "offset"}, {"buffer"}, {"text", "begin", "end"}});
+    module.Declare({"jinja.integer"}, {{"i64"}, {"buffer"}, {"a0"}});
+    module.Declare(
+        {"require"},
+        {{"i32", "buffer"}, {}, {"condition", "diagnostic"}, "input", false});
+    code += module.Functions(
+        {"text.turn_check", "text.turn_set", "text.turn_environment",
+         "text.turn_prefix", "text.append_valid"},
+        LoomText{"\n\nfunc.def inline "} + SymbolRef{"text.turn_check"} +
+            R"LOOM((%valid: i1) {
   %flag = scalar.extui %valid : i1 to i32
   %error = buffer.constant utf8("invalid source-derived turn completion") : buffer
-  func.call @require(%flag, %error) : (i32, buffer)
-  func.return
-}
-
-func.def inline @text.turn_set(%object: buffer, %key: buffer, %value: buffer) -> (buffer) {
-  %quoted = func.call @text.json_quote(%value) : (buffer) -> (buffer)
-  %result = func.call @text.input_set_member(%object, %key, %quoted) : (buffer, buffer, buffer) -> (buffer)
+  func.call )LOOM" +
+            SymbolRef{"require"} +
+            "(%flag, %error) : (i32, buffer)\n  func.return\n}\n\nfunc.def inline " +
+            SymbolRef{"text.turn_set"} +
+            R"LOOM((%object: buffer, %key: buffer, %value: buffer) -> (buffer) {
+  %quoted = func.call )LOOM" +
+            SymbolRef{"text.json_quote"} +
+            "(%value) : (buffer) -> (buffer)\n  %result = func.call " +
+            SymbolRef{"text.input_set_member"} +
+            R"LOOM((%object, %key, %quoted) : (buffer, buffer, buffer) -> (buffer)
   func.return %result : buffer
 }
-func.def inline @text.turn_environment(%content: buffer, %reasoning: buffer, %tools: buffer) -> (buffer) {
+func.def inline )LOOM" +
+            SymbolRef{"text.turn_environment"} +
+            R"LOOM((%content: buffer, %reasoning: buffer, %tools: buffer) -> (buffer) {
   %empty_object = buffer.constant utf8("{}") : buffer
   %content_key = buffer.constant utf8("content") : buffer
   %reason_key = buffer.constant utf8("reasoning_content") : buffer
@@ -1489,116 +1516,140 @@ func.def inline @text.turn_environment(%content: buffer, %reasoning: buffer, %to
   %null_content = scalar.andi %empty_content, %has_tools : i1
   %content_object = scf.if %null_content -> (buffer) {
     %null = buffer.constant utf8("null") : buffer
-    %updated = func.call @text.input_set_member(%empty_object, %content_key, %null) : (buffer, buffer, buffer) -> (buffer)
+    %updated = func.call )LOOM" +
+            SymbolRef{"text.input_set_member"} +
+            R"LOOM((%empty_object, %content_key, %null) : (buffer, buffer, buffer) -> (buffer)
     scf.yield %updated : buffer
   } else {
-    %updated = func.call @text.turn_set(%empty_object, %content_key, %content) : (buffer, buffer, buffer) -> (buffer)
+    %updated = func.call )LOOM" +
+            SymbolRef{"text.turn_set"} +
+            R"LOOM((%empty_object, %content_key, %content) : (buffer, buffer, buffer) -> (buffer)
     scf.yield %updated : buffer
   }
   %reason_bytes = buffer.length %reasoning
   %has_reason = index.cmp ne, %reason_bytes, %zero : offset
   %with_reason = scf.if %has_reason -> (buffer) {
-    %updated = func.call @text.turn_set(%content_object, %reason_key, %reasoning) : (buffer, buffer, buffer) -> (buffer)
+    %updated = func.call )LOOM" +
+            SymbolRef{"text.turn_set"} +
+            R"LOOM((%content_object, %reason_key, %reasoning) : (buffer, buffer, buffer) -> (buffer)
     scf.yield %updated : buffer
   } else { scf.yield %content_object : buffer }
   %assistant = scf.if %has_tools -> (buffer) {
-    %updated = func.call @text.turn_set(%with_reason, %calls_key, %tools) : (buffer, buffer, buffer) -> (buffer)
+    %updated = func.call )LOOM" +
+            SymbolRef{"text.turn_set"} +
+            R"LOOM((%with_reason, %calls_key, %tools) : (buffer, buffer, buffer) -> (buffer)
     scf.yield %updated : buffer
   } else { scf.yield %with_reason : buffer }
-  %globals = func.call @text.template_globals() : () -> (buffer)
-  %assistant_key = global.load @turn.assistant_key : buffer
-  %with_assistant = func.call @text.input_set_member(%globals, %assistant_key, %assistant) : (buffer, buffer, buffer) -> (buffer)
-  %tools_key = global.load @turn.formatted_tools_key : buffer
-  %environment = func.call @text.turn_set(%with_assistant, %tools_key, %tools) : (buffer, buffer, buffer) -> (buffer)
+  %globals = func.call )LOOM" +
+            SymbolRef{"text.template_globals"} +
+            "() : () -> (buffer)\n  %assistant_key = global.load " +
+            SymbolRef{"turn.assistant_key"} +
+            " : buffer\n  %with_assistant = func.call " +
+            SymbolRef{"text.input_set_member"} +
+            R"LOOM((%globals, %assistant_key, %assistant) : (buffer, buffer, buffer) -> (buffer)
+  %tools_key = global.load )LOOM" +
+            SymbolRef{"turn.formatted_tools_key"} +
+            " : buffer\n  %environment = func.call " +
+            SymbolRef{"text.turn_set"} +
+            R"LOOM((%with_assistant, %tools_key, %tools) : (buffer, buffer, buffer) -> (buffer)
   func.return %environment : buffer
 }
-func.def inline @text.turn_prefix(%prompt: buffer, %tail: buffer) -> (buffer) {
+func.def inline )LOOM" +
+            SymbolRef{"text.turn_prefix"} +
+            R"LOOM((%prompt: buffer, %tail: buffer) -> (buffer) {
   %length = buffer.length %prompt
   %tail_length = buffer.length %tail
   %fits = index.cmp ule, %tail_length, %length : offset
-  func.call @text.turn_check(%fits) : (i1)
+  func.call )LOOM" +
+            SymbolRef{"text.turn_check"} + R"LOOM((%fits) : (i1)
   %end = index.sub %length, %tail_length : offset
-  %actual = func.call @text.slice(%prompt, %end, %length) : (buffer, offset, offset) -> (buffer)
-  %exact = func.call @text.equal(%actual, %tail) : (buffer, buffer) -> (i1)
-  func.call @text.turn_check(%exact) : (i1)
-  %zero = index.constant 0 : offset
-  %prefix = func.call @text.slice(%prompt, %zero, %end) : (buffer, offset, offset) -> (buffer)
+  %actual = func.call )LOOM" +
+            SymbolRef{"text.slice"} +
+            R"LOOM((%prompt, %end, %length) : (buffer, offset, offset) -> (buffer)
+  %exact = func.call )LOOM" +
+            SymbolRef{"text.equal"} +
+            "(%actual, %tail) : (buffer, buffer) -> (i1)\n  func.call " +
+            SymbolRef{"text.turn_check"} +
+            "(%exact) : (i1)\n  %zero = index.constant 0 : offset\n  %prefix = func.call " +
+            SymbolRef{"text.slice"} +
+            R"LOOM((%prompt, %zero, %end) : (buffer, offset, offset) -> (buffer)
   func.return %prefix : buffer
 }
-func.def @text.append_valid(%environment: buffer, %state: i64) -> (i1) {
+func.def )LOOM" +
+            SymbolRef{"text.append_valid"} +
+            R"LOOM((%environment: buffer, %state: i64) -> (i1) {
   %shift = scalar.constant 32 : i64
   %format = scalar.shrui %state, %shift : i64
-)";
-  std::string valid_indent = "  ";
-  for (size_t id = 0; id < append_checks.size(); ++id) {
-    const auto n = std::to_string(id);
-    code += valid_indent + "%id" + n + " = scalar.constant " + n + " : i64\n";
-    code += valid_indent + "%selected" + n + " = scalar.cmpi eq, %format, %id" +
-            n + " : i64\n";
-    code += valid_indent + "%valid" + n + " = scf.if %selected" + n +
-            " -> (i1) {\n";
-    if (append_checks[id].empty()) {
-      code += valid_indent + "  %ok = scalar.constant true : i1\n";
-    } else {
-      code += valid_indent + "  %checked = func.call @" + append_checks[id] +
-              "(%environment) : (buffer) -> (buffer)\n";
-      code += valid_indent + "  %one = buffer.constant utf8(\"1\") : buffer\n";
-      code +=
-          valid_indent +
-          "  %ok = func.call @text.equal(%checked, %one) : (buffer, buffer) -> (i1)\n";
-    }
-    code +=
-        valid_indent + "  scf.yield %ok : i1\n" + valid_indent + "} else {\n";
-    valid_indent += "  ";
+)LOOM");
   }
-  code += valid_indent + "%invalid = scalar.constant false : i1\n";
-  code += valid_indent + "func.call @text.turn_check(%invalid) : (i1)\n";
-  code += valid_indent + "scf.yield %invalid : i1\n";
-  for (size_t id = append_checks.size(); id-- > 0;) {
-    valid_indent.resize(valid_indent.size() - 2);
-    code += valid_indent + "}\n";
-    if (id)
-      code +=
-          valid_indent + "scf.yield %valid" + std::to_string(id) + " : i1\n";
-  }
-  code += R"(
-  func.return %valid0 : i1
-}
-func.def public @text.completion_initial(%environment: buffer, %state: i64) -> (i64) {
-)";
-  code += "  %reflow = func.call @" + reflow_entry +
+  AppendFormatDispatch(
+      code, append_checks.size(), "  ", {"valid"}, "i1",
+      [&](size_t id, const std::string &indent) {
+        if (append_checks[id].empty()) {
+          code += indent + "  %ok = scalar.constant true : i1\n";
+        } else {
+          code += indent + "  %checked = func.call " +
+                  SymbolRef{append_checks[id]} +
+                  "(%environment) : (buffer) -> (buffer)\n";
+          code += indent + "  %one = buffer.constant utf8(\"1\") : buffer\n";
+          code += indent +
+                  (LoomText{"  %ok = func.call "} + SymbolRef{"text.equal"} +
+                   "(%checked, %one) : (buffer, buffer) -> (i1)\n");
+        }
+        code += indent + "  scf.yield %ok : i1\n";
+      },
+      [&](const std::string &indent) {
+        code += indent + "%invalid = scalar.constant false : i1\n";
+        code += indent + (LoomText{"func.call "} +
+                          SymbolRef{"text.turn_check"} + "(%invalid) : (i1)\n");
+        code += indent + "scf.yield %invalid : i1\n";
+      });
+  code += module.Functions(
+      {"text.completion_initial"},
+      LoomText{"\n  func.return %valid0 : i1\n}\nfunc.def public "} +
+          SymbolRef{"text.completion_initial"} +
+          "(%environment: buffer, %state: i64) -> (i64) {\n");
+  code += "  %reflow = func.call " + SymbolRef{reflow_entry} +
           "(%environment) : (buffer) -> (buffer)\n";
-  code += R"(
-  %one = buffer.constant utf8("1") : buffer
-  %changed = func.call @text.equal(%reflow, %one) : (buffer, buffer) -> (i1)
+  code += module.Functions(
+      {"complete_text"},
+      LoomText{
+          "\n  %one = buffer.constant utf8(\"1\") : buffer\n  %changed = func.call "} +
+          SymbolRef{"text.equal"} +
+          R"LOOM((%reflow, %one) : (buffer, buffer) -> (i1)
   %flag = scalar.constant 8 : i64
   %zero = scalar.constant 0 : i64
   %bits = scf.select %changed, %flag, %zero : i64
-  %append_valid = func.call @text.append_valid(%environment, %state) : (buffer, i64) -> (i1)
+  %append_valid = func.call )LOOM" +
+          SymbolRef{"text.append_valid"} +
+          R"LOOM((%environment, %state) : (buffer, i64) -> (i1)
   %invalid_bit = scalar.constant 16 : i64
   %append_bits = scf.select %append_valid, %zero, %invalid_bit : i64
   %metadata = scalar.ori %bits, %append_bits : i64
   %result = scalar.ori %state, %metadata : i64
   func.return %result : i64
 }
-func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buffer, %reasoning: buffer, %tools: buffer, %initial_state: i64, %final_state: i64) -> (buffer, i32) {
+func.def public )LOOM" +
+          SymbolRef{"complete_text"} +
+          R"LOOM((%prompt: buffer, %response: buffer, %content: buffer, %reasoning: buffer, %tools: buffer, %initial_state: i64, %final_state: i64) -> (buffer, i32) {
   %shift = scalar.constant 32 : i64
   %format = scalar.shrui %initial_state, %shift : i64
-)";
+)LOOM");
   const std::string completion_tools =
       deferred_formatter ? "%formatted_tools" : "%tools";
   if (deferred_formatter)
-    code +=
-        "  %formatted_tools = func.call @text.turn_format_tools(%tools, %format) : (buffer, i64) -> (buffer)\n";
+    code += (LoomText{"  %formatted_tools = func.call "} +
+             SymbolRef{"text.turn_format_tools"} +
+             "(%tools, %format) : (buffer, i64) -> (buffer)\n");
   const bool all_direct = std::all_of(direct_turns.begin(), direct_turns.end(),
                                       [](bool value) { return value; });
   if (all_direct)
-    code +=
-        "  %environment = func.call @text.template_globals() : () -> (buffer)\n";
+    code += (LoomText{"  %environment = func.call "} +
+             SymbolRef{"text.template_globals"} + "() : () -> (buffer)\n");
   else
-    code +=
-        "  %environment = func.call @text.turn_environment(%content, %reasoning, " +
-        completion_tools + ") : (buffer, buffer, buffer) -> (buffer)\n";
+    code += (LoomText{"  %environment = func.call "} +
+             SymbolRef{"text.turn_environment"} + "(%content, %reasoning, ") +
+            completion_tools + ") : (buffer, buffer, buffer) -> (buffer)\n";
   code += R"(
 
   %append_mask = scalar.constant 16 : i64
@@ -1606,75 +1657,81 @@ func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buf
   %zero64 = scalar.constant 0 : i64
   %append_invalid = scalar.cmpi ne, %append_bits, %zero64 : i64
 )";
-  std::string indent = "  ";
-  for (size_t id = 0; id < turns.size(); ++id) {
-    const auto n = std::to_string(id);
-    code += indent + "%id" + n + " = scalar.constant " + n + " : i64\n";
-    code += indent + "%selected" + n + " = scalar.cmpi eq, %format, %id" + n +
-            " : i64\n";
-    code += indent + "%canonical" + n + " = scf.if %selected" + n +
-            " -> (buffer) {\n";
-    code +=
-        indent + "  %tail = global.load @turn.generation." + n + " : buffer\n";
-    code +=
-        indent +
-        "  %prefix = func.call @text.turn_prefix(%prompt, %tail) : (buffer, buffer) -> (buffer)\n";
-    code += indent + "  %turn = scf.if %append_invalid -> (buffer) {\n";
-    if (!append_errors[id].empty()) {
-      if (all_direct)
+  AppendFormatDispatch(
+      code, turns.size(), "  ", {"canonical"}, "buffer",
+      [&](size_t id, const std::string &indent) {
+        const auto n = std::to_string(id);
+        code += indent + "  %tail = global.load " +
+                SymbolRef{"turn.generation." + n} + " : buffer\n";
+        code += indent + (LoomText{"  %prefix = func.call "} +
+                          SymbolRef{"text.turn_prefix"} +
+                          "(%prompt, %tail) : (buffer, buffer) -> (buffer)\n");
+        code += indent + "  %turn = scf.if %append_invalid -> (buffer) {\n";
+        if (!append_errors[id].empty()) {
+          if (all_direct)
+            code += indent +
+                    (LoomText{"    %error_environment = func.call "} +
+                     SymbolRef{"text.turn_environment"} +
+                     "(%content, %reasoning, ") +
+                    completion_tools +
+                    ") : (buffer, buffer, buffer) -> (buffer)\n";
+          code += indent + "    %error = func.call " +
+                  SymbolRef{append_errors[id]} +
+                  (all_direct ? "(%error_environment)" : "(%environment)") +
+                  " : (buffer) -> (buffer)\n";
+          code += indent + "    scf.yield %error : buffer\n";
+        } else {
+          code += indent + "    %valid = scalar.constant false : i1\n";
+          code += indent + (LoomText{"    func.call "} +
+                            SymbolRef{"text.turn_check"} + "(%valid) : (i1)\n");
+          code += indent + "    %empty = buffer.constant utf8(\"\") : buffer\n";
+          code += indent + "    scf.yield %empty : buffer\n";
+        }
+        code += indent + "  } else {\n";
+        code += indent + "    %rendered = func.call " + SymbolRef{turns[id]} +
+                (direct_turns[id] ? "(%environment, %content, %reasoning, " +
+                                        completion_tools +
+                                        ") : (buffer, buffer, buffer, buffer)"
+                                  : "(%environment) : (buffer)") +
+                " -> (buffer)\n";
+        code += indent + "    scf.yield %rendered : buffer\n";
+        code += indent + "  }\n";
+        code += indent + "  %empty = buffer.constant utf8(\"\") : buffer\n";
         code +=
             indent +
-            "    %error_environment = func.call @text.turn_environment(%content, %reasoning, " +
-            completion_tools + ") : (buffer, buffer, buffer) -> (buffer)\n";
-      code += indent + "    %error = func.call @" + append_errors[id] +
-              (all_direct ? "(%error_environment)" : "(%environment)") +
-              " : (buffer) -> (buffer)\n";
-      code += indent + "    scf.yield %error : buffer\n";
-    } else {
-      code += indent + "    %valid = scalar.constant false : i1\n";
-      code += indent + "    func.call @text.turn_check(%valid) : (i1)\n";
-      code += indent + "    %empty = buffer.constant utf8(\"\") : buffer\n";
-      code += indent + "    scf.yield %empty : buffer\n";
-    }
-    code += indent + "  } else {\n";
-    code += indent + "    %rendered = func.call @" + turns[id] +
-            (direct_turns[id]
-                 ? "(%environment, %content, %reasoning, " + completion_tools +
-                       ") : (buffer, buffer, buffer, buffer)"
-                 : "(%environment) : (buffer)") +
-            " -> (buffer)\n";
-    code += indent + "    scf.yield %rendered : buffer\n";
-    code += indent + "  }\n";
-    code += indent + "  %empty = buffer.constant utf8(\"\") : buffer\n";
-    code +=
-        indent +
-        "  %result = func.call @text.join8(%prefix, %turn, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)\n";
-    code += indent + "  scf.yield %result : buffer\n" + indent + "} else {\n";
-    indent += "  ";
-  }
-  code += indent + "%invalid = scalar.constant false : i1\n";
-  code += indent + "func.call @text.turn_check(%invalid) : (i1)\n";
-  code += indent + "%empty = buffer.constant utf8(\"\") : buffer\n";
-  code += indent + "scf.yield %empty : buffer\n";
-  for (size_t i = turns.size(); i-- > 0;) {
-    indent.resize(indent.size() - 2);
-    code += indent + "}\n";
-    if (i)
-      code +=
-          indent + "scf.yield %canonical" + std::to_string(i) + " : buffer\n";
-  }
-  code += R"(
-  %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
+            (LoomText{"  %result = func.call "} + SymbolRef{"text.join8"} +
+             R"LOOM((%prefix, %turn, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+)LOOM");
+        code += indent + "  scf.yield %result : buffer\n";
+      },
+      [&](const std::string &indent) {
+        code += indent + "%invalid = scalar.constant false : i1\n";
+        code += indent + (LoomText{"func.call "} +
+                          SymbolRef{"text.turn_check"} + "(%invalid) : (i1)\n");
+        code += indent + "%empty = buffer.constant utf8(\"\") : buffer\n";
+        code += indent + "scf.yield %empty : buffer\n";
+      });
+  code +=
+      (LoomText{"\n  %terminal = func.call "} +
+       SymbolRef{"loomify.tokens.terminal_marker"} + R"LOOM(() : () -> (buffer)
   %empty = buffer.constant utf8("") : buffer
-  %expected = func.call @text.join8(%prompt, %response, %terminal, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
-  %exact = func.call @text.equal(%canonical0, %expected) : (buffer, buffer) -> (i1)
-  %visible = func.call @text.equal(%response, %content) : (buffer, buffer) -> (i1)
-  %no_reason = func.call @text.equal(%reasoning, %empty) : (buffer, buffer) -> (i1)
-  %no_tools = func.call @text.equal(%tools, %empty) : (buffer, buffer) -> (i1)
-  %empty_terminal = func.call @text.equal(%terminal, %empty) : (buffer, buffer) -> (i1)
+  %expected = func.call )LOOM" +
+       SymbolRef{"text.join8"} +
+       R"LOOM((%prompt, %response, %terminal, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %exact = func.call )LOOM" +
+       SymbolRef{"text.equal"} +
+       "(%canonical0, %expected) : (buffer, buffer) -> (i1)\n  %visible = func.call " +
+       SymbolRef{"text.equal"} +
+       "(%response, %content) : (buffer, buffer) -> (i1)\n  %no_reason = func.call " +
+       SymbolRef{"text.equal"} +
+       "(%reasoning, %empty) : (buffer, buffer) -> (i1)\n  %no_tools = func.call " +
+       SymbolRef{"text.equal"} +
+       "(%tools, %empty) : (buffer, buffer) -> (i1)\n  %empty_terminal = func.call " +
+       SymbolRef{"text.equal"} +
+       R"LOOM((%terminal, %empty) : (buffer, buffer) -> (i1)
   %true = scalar.constant true : i1
   %has_terminal = scalar.xori %empty_terminal, %true : i1
-)";
+)LOOM");
   code += std::string("  %reuse_allowed = scalar.constant ") +
           (allow_terminal_reuse ? "true" : "false") + " : i1\n";
   code += R"(
@@ -1693,69 +1750,100 @@ func.def public @complete_text(%prompt: buffer, %response: buffer, %content: buf
 }
 )";
   if (!have_formatter) {
-    code += R"(
-func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
+    code += module.Functions(
+        {"render_tool"},
+        LoomText{"\nfunc.def public "} + SymbolRef{"render_tool"} +
+            R"LOOM((%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
   %empty = buffer.constant utf8("") : buffer
   %zero = scalar.constant 0 : i64
   func.return %empty, %zero : buffer, i64
 }
-)";
+)LOOM");
   } else {
     const auto count = deferred_formatter ? formatters.size() : 1;
     for (size_t id = 0; id < count; ++id) {
       if (deferred_formatter) {
         formatter = formatters[id];
         mapped_arguments = formatter_mapping[id];
+        const auto hook_name = "text.turn_call_" + std::to_string(id);
+        module.Own(hook_name);
         code +=
-            "func.def @text.turn_call_" + std::to_string(id) +
+            "func.def " + SymbolRef{hook_name} +
             "(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {\n";
       } else {
-        code +=
-            "func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {\n";
+        code += module.Functions(
+            {"render_tool"},
+            LoomText{"func.def public "} + SymbolRef{"render_tool"} +
+                "(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {\n");
       }
-      code += R"(
+      code +=
+          (LoomText{R"LOOM(
   %object = buffer.constant utf8("{}") : buffer
   %name_key = buffer.constant utf8("name") : buffer
   %arguments_key = buffer.constant utf8("arguments") : buffer
   %function_key = buffer.constant utf8("function") : buffer
-  %with_name = func.call @text.turn_set(%object, %name_key, %name) : (buffer, buffer, buffer) -> (buffer)
-)";
+  %with_name = func.call )LOOM"} +
+           SymbolRef{"text.turn_set"} +
+           "(%object, %name_key, %name) : (buffer, buffer, buffer) -> (buffer)\n");
       code +=
-          "  %function = func.call @text." +
-          std::string(mapped_arguments ? "input_set_member" : "turn_set") +
+          "  %function = func.call " +
+          SymbolRef{mapped_arguments ? "text.input_set_member"
+                                     : "text.turn_set"} +
           "(%with_name, %arguments_key, %arguments) : (buffer, buffer, buffer) -> (buffer)\n";
-      code += R"(
-  %call = func.call @text.input_set_member(%object, %function_key, %function) : (buffer, buffer, buffer) -> (buffer)
-  %globals = func.call @text.template_globals() : () -> (buffer)
-  %assistant_key = global.load @turn.assistant_key : buffer
-  %with_call = func.call @text.input_set_member(%globals, %assistant_key, %call) : (buffer, buffer, buffer) -> (buffer)
-  %ordinal_key = global.load @turn.ordinal_key : buffer
-  %ordinal_text = func.call @jinja.integer(%ordinal) : (i64) -> (buffer)
-  %environment = func.call @text.input_set_member(%with_call, %ordinal_key, %ordinal_text) : (buffer, buffer, buffer) -> (buffer)
-)";
-      code += "  %rendered_call = func.call @" + formatter.entrypoint +
+      code +=
+          (LoomText{"\n  %call = func.call "} +
+           SymbolRef{"text.input_set_member"} +
+           R"LOOM((%object, %function_key, %function) : (buffer, buffer, buffer) -> (buffer)
+  %globals = func.call )LOOM" +
+           SymbolRef{"text.template_globals"} +
+           "() : () -> (buffer)\n  %assistant_key = global.load " +
+           SymbolRef{"turn.assistant_key"} +
+           " : buffer\n  %with_call = func.call " +
+           SymbolRef{"text.input_set_member"} +
+           R"LOOM((%globals, %assistant_key, %call) : (buffer, buffer, buffer) -> (buffer)
+  %ordinal_key = global.load )LOOM" +
+           SymbolRef{"turn.ordinal_key"} +
+           " : buffer\n  %ordinal_text = func.call " +
+           SymbolRef{"jinja.integer"} +
+           "(%ordinal) : (i64) -> (buffer)\n  %environment = func.call " +
+           SymbolRef{"text.input_set_member"} +
+           R"LOOM((%with_call, %ordinal_key, %ordinal_text) : (buffer, buffer, buffer) -> (buffer)
+)LOOM");
+      code += "  %rendered_call = func.call " +
+              SymbolRef{formatter.entrypoint} +
               "(%environment) : (buffer) -> (buffer)\n";
       if (singleton_formatter) {
-        code += R"(
+        code += (LoomText{R"LOOM(
   %zero64 = scalar.constant 0 : i64
   %first = scalar.cmpi eq, %ordinal, %zero64 : i64
-  func.call @text.turn_check(%first) : (i1)
- )";
+  func.call )LOOM"} +
+                 SymbolRef{"text.turn_check"} + "(%first) : (i1)\n ");
         if (!factored_formatter) {
-          code += R"(
-  %header = global.load @turn.call_header : buffer
-  %suffix = global.load @turn.call_suffix : buffer
-  %without_suffix = func.call @text.turn_prefix(%rendered_call, %suffix) : (buffer, buffer) -> (buffer)
+          code +=
+              (LoomText{"\n  %header = global.load "} +
+               SymbolRef{"turn.call_header"} +
+               " : buffer\n  %suffix = global.load " +
+               SymbolRef{"turn.call_suffix"} +
+               " : buffer\n  %without_suffix = func.call " +
+               SymbolRef{"text.turn_prefix"} +
+               R"LOOM((%rendered_call, %suffix) : (buffer, buffer) -> (buffer)
   %zero = index.constant 0 : offset
   %header_length = buffer.length %header
   %full_length = buffer.length %without_suffix
   %fits = index.cmp ule, %header_length, %full_length : offset
-  func.call @text.turn_check(%fits) : (i1)
-  %actual_header = func.call @text.slice(%without_suffix, %zero, %header_length) : (buffer, offset, offset) -> (buffer)
-  %same_header = func.call @text.equal(%actual_header, %header) : (buffer, buffer) -> (i1)
-  func.call @text.turn_check(%same_header) : (i1)
-  %result = func.call @text.slice(%without_suffix, %header_length, %full_length) : (buffer, offset, offset) -> (buffer)
-)";
+  func.call )LOOM" +
+               SymbolRef{"text.turn_check"} +
+               "(%fits) : (i1)\n  %actual_header = func.call " +
+               SymbolRef{"text.slice"} +
+               R"LOOM((%without_suffix, %zero, %header_length) : (buffer, offset, offset) -> (buffer)
+  %same_header = func.call )LOOM" +
+               SymbolRef{"text.equal"} +
+               "(%actual_header, %header) : (buffer, buffer) -> (i1)\n  func.call " +
+               SymbolRef{"text.turn_check"} +
+               "(%same_header) : (i1)\n  %result = func.call " +
+               SymbolRef{"text.slice"} +
+               R"LOOM((%without_suffix, %header_length, %full_length) : (buffer, offset, offset) -> (buffer)
+)LOOM");
         }
       }
       const std::string result_name = singleton_formatter && !factored_formatter
@@ -1764,44 +1852,69 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
       code += "  %length = buffer.length " + result_name + "\n";
       code += "  %zero_length = index.constant 0 : offset\n";
       code += "  %nonempty = index.cmp ne, %length, %zero_length : offset\n";
-      code += "  func.call @text.turn_check(%nonempty) : (i1)\n";
+      code += (LoomText{"  func.call "} + SymbolRef{"text.turn_check"} +
+               "(%nonempty) : (i1)\n");
       code += "  %length64 = index.cast %length : offset to i64\n";
       code += "  func.return " + result_name + ", %length64 : buffer, i64\n}\n";
     }
   }
   if (deferred_formatter) {
-    code += R"(
+    {
+      module.Declare({"members"},
+                     {{"buffer"}, {"buffer", "i32", "i64"}, {"value"}, "json"});
+      module.Declare({"text.input_member"},
+                     {{"buffer", "buffer", "i64", "i64"},
+                      {"buffer", "buffer", "i64"},
+                      {"source", "members", "count", "ordinal"}});
+      module.Declare({"text.string"},
+                     {{"buffer", "buffer"}, {"buffer", "i1"}, {"json", "key"}});
+      code += module.Functions(
+          {"render_tool", "text.turn_format_tools"},
+          LoomText{R"LOOM(
 // Native concatenates source-owned fragments. They are not public tool JSON.
-func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
+func.def public )LOOM"} +
+              SymbolRef{"render_tool"} +
+              R"LOOM((%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
   %object = buffer.constant utf8("{}") : buffer
   %name_key = buffer.constant utf8("name") : buffer
   %args_key = buffer.constant utf8("arguments") : buffer
-  %named = func.call @text.turn_set(%object, %name_key, %name) : (buffer, buffer, buffer) -> (buffer)
-  %record = func.call @text.turn_set(%named, %args_key, %arguments) : (buffer, buffer, buffer) -> (buffer)
+  %named = func.call )LOOM" +
+              SymbolRef{"text.turn_set"} +
+              R"LOOM((%object, %name_key, %name) : (buffer, buffer, buffer) -> (buffer)
+  %record = func.call )LOOM" +
+              SymbolRef{"text.turn_set"} +
+              R"LOOM((%named, %args_key, %arguments) : (buffer, buffer, buffer) -> (buffer)
   %zero = scalar.constant 0 : i64
   %valid = scalar.cmpi sge, %ordinal, %zero : i64
-  func.call @text.turn_check(%valid) : (i1)
+  func.call )LOOM" +
+              SymbolRef{"text.turn_check"} + R"LOOM((%valid) : (i1)
   %first = scalar.cmpi eq, %ordinal, %zero : i64
   %empty = buffer.constant utf8("") : buffer
   %comma = buffer.constant utf8(",") : buffer
   %separator = scf.select %first, %empty, %comma : buffer
-  %result = func.call @text.join8(%separator, %record, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %result = func.call )LOOM" +
+              SymbolRef{"text.join8"} +
+              R"LOOM((%separator, %record, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
   %length = buffer.length %result
   %wide = index.cast %length : offset to i64
   func.return %result, %wide : buffer, i64
 }
-func.decl import("json") @members(%value: buffer) -> (buffer, i32, i64)
-func.decl @text.input_member(%source: buffer, %members: buffer, %count: i64, %ordinal: i64) -> (buffer, buffer, i64)
-func.decl @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
-func.def @text.turn_format_tools(%fragments: buffer, %format: i64) -> (buffer) {
+func.def )LOOM" +
+              SymbolRef{"text.turn_format_tools"} +
+              R"LOOM((%fragments: buffer, %format: i64) -> (buffer) {
   %open = buffer.constant utf8("[") : buffer
   %close = buffer.constant utf8("]") : buffer
   %empty = buffer.constant utf8("") : buffer
-  %array = func.call @text.join8(%open, %fragments, %close, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
-  %records, %kind, %count0 = func.call @members(%array) : (buffer) -> (buffer, i32, i64)
+  %array = func.call )LOOM" +
+              SymbolRef{"text.join8"} +
+              R"LOOM((%open, %fragments, %close, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %records, %kind, %count0 = func.call )LOOM" +
+              SymbolRef{"members"} +
+              R"LOOM((%array) : (buffer) -> (buffer, i32, i64)
   %array_kind = scalar.constant 3 : i32
   %is_array = scalar.cmpi eq, %kind, %array_kind : i32
-  func.call @text.turn_check(%is_array) : (i1)
+  func.call )LOOM" +
+              SymbolRef{"text.turn_check"} + R"LOOM((%is_array) : (i1)
   %count64 = scalar.assume %count0 [range(%count0, 0, 2147483647)] : i64
   %count = index.cast %count64 : i64 to index
   %zero = index.constant 0 : index
@@ -1810,45 +1923,48 @@ func.def @text.turn_format_tools(%fragments: buffer, %format: i64) -> (buffer) {
   %args_key = buffer.constant utf8("arguments") : buffer
   %result = scf.for %i = [%zero to %count step %one](%prior = %empty : buffer) -> (buffer) {
     %ordinal = index.cast %i : index to i64
-    %ignored, %record, %record_kind = func.call @text.input_member(%array, %records, %count64, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
-    %name, %has_name = func.call @text.string(%record, %name_key) : (buffer, buffer) -> (buffer, i1)
-    %args, %has_args = func.call @text.string(%record, %args_key) : (buffer, buffer) -> (buffer, i1)
+    %ignored, %record, %record_kind = func.call )LOOM" +
+              SymbolRef{"text.input_member"} +
+              R"LOOM((%array, %records, %count64, %ordinal) : (buffer, buffer, i64, i64) -> (buffer, buffer, i64)
+    %name, %has_name = func.call )LOOM" +
+              SymbolRef{"text.string"} +
+              R"LOOM((%record, %name_key) : (buffer, buffer) -> (buffer, i1)
+    %args, %has_args = func.call )LOOM" +
+              SymbolRef{"text.string"} +
+              R"LOOM((%record, %args_key) : (buffer, buffer) -> (buffer, i1)
     %valid = scalar.andi %has_name, %has_args : i1
-    func.call @text.turn_check(%valid) : (i1)
-)";
-    std::string nesting = "    ";
-    for (size_t id = 0; id < formatters.size(); ++id) {
-      const auto n = std::to_string(id);
-      code += nesting + "%id" + n + " = scalar.constant " + n + " : i64\n";
-      code += nesting + "%is" + n + " = scalar.cmpi eq, %format, %id" + n +
-              " : i64\n";
-      code += nesting + "%call" + n + " = scf.if %is" + n + " -> (buffer) {\n";
-      code +=
-          nesting + "  %call, %length = func.call @text.turn_call_" + n +
-          "(%name, %args, %ordinal) : (buffer, buffer, i64) -> (buffer, i64)\n";
-      code += nesting + "  scf.yield %call : buffer\n" + nesting + "} else {\n";
-      nesting += "  ";
+    func.call )LOOM" +
+              SymbolRef{"text.turn_check"} + "(%valid) : (i1)\n");
     }
-    code += nesting + "%invalid = scalar.constant false : i1\n";
-    code += nesting + "func.call @text.turn_check(%invalid) : (i1)\n";
-    code += nesting + "scf.yield %empty : buffer\n";
-    for (size_t id = formatters.size(); id-- > 0;) {
-      nesting.resize(nesting.size() - 2);
-      code += nesting + "}\n";
-      if (id)
-        code +=
-            nesting + "scf.yield %call" + std::to_string(id) + " : buffer\n";
-    }
-    code += R"(
-    %joined = func.call @text.join8(%prior, %call0, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+    AppendFormatDispatch(
+        code, formatters.size(), "    ", {"call"}, "buffer",
+        [&](size_t id, const std::string &indent) {
+          code +=
+              indent + "  %call, %length = func.call " +
+              SymbolRef{"text.turn_call_" + std::to_string(id)} +
+              "(%name, %args, %ordinal) : (buffer, buffer, i64) -> (buffer, i64)\n";
+          code += indent + "  scf.yield %call : buffer\n";
+        },
+        [&](const std::string &indent) {
+          code += indent + "%invalid = scalar.constant false : i1\n";
+          code +=
+              indent + (LoomText{"func.call "} + SymbolRef{"text.turn_check"} +
+                        "(%invalid) : (i1)\n");
+          code += indent + "scf.yield %empty : buffer\n";
+        });
+    code +=
+        (LoomText{"\n    %joined = func.call "} + SymbolRef{"text.join8"} +
+         R"LOOM((%prior, %call0, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
     scf.yield %joined : buffer
   }
   func.return %result : buffer
 }
-)";
+)LOOM");
   }
   for (auto &recipe : turn_recipes)
     products.push_back(std::move(recipe.product));
+  if (!module.Publish(wrapper, diagnostic))
+    return false;
   products.push_back(std::move(wrapper));
   GeneratedTemplate result;
   if (!CombineGeneratedTemplates(products, "complete_text", &result,

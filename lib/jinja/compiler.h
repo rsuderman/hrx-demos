@@ -12,6 +12,7 @@
 #include <vector>
 #include "lib/jinja/ast.h"
 #include "lib/jinja/diagnostic.h"
+#include "lib/jinja/named_inputs.h"
 
 namespace hrx::jinja {
 
@@ -42,25 +43,12 @@ struct GeneratedMacroFragment {
   std::vector<std::string> symbols;
 };
 
-// Analyzer-owned names for the four fixed direct adaptation operands:
-// message, message_index, optional call, optional call_index.
-struct AdaptationWorkerBindings {
-  std::array<std::string, 4> names;
-};
-
-// Analyzer-owned names for the fixed completion buffers. Only eligible recipes
-// use the direct ABI; escaping or rebound synthetic values retain the old ABI.
-struct CompletionWorkerBindings {
-  std::string assistant_name;
-  std::string formatted_tools_name;
-};
-
-// Analyzer-owned bounded adaptation input. Its prelude retains the original
-// validation/effects; only stable final predicates may use this compact path.
-struct CompactDecisionProgram {
+// A finite decision table over stable predicate results. The prelude retains
+// the original evaluation and validation; each bit pattern selects one value.
+struct DecisionProgram {
   Template prelude;
-  std::array<Expr, 3> predicates;
-  std::array<int64_t, 8> selections;
+  std::vector<Expr> predicates;
+  std::vector<int64_t> selections;
 };
 
 // An owned, source-derived renderer. Helpers identify finite BUILD-owned
@@ -76,10 +64,8 @@ struct GeneratedTemplate {
   // source identifiers are not a guessed reserved-name blacklist.
   std::vector<std::string> protected_bindings;
   std::vector<GeneratedMacroFragment> macro_fragments;
-  // Fixed operand identity only for an adaptation root; composition preserves
-  // the selected root's record so its request consumer can check the contract.
-  std::array<std::string, 4> adaptation_workers;
-  std::array<std::string, 2> completion_workers;
+  // The selected root's direct input names in binding order.
+  std::vector<std::string> native_input_bindings;
   std::vector<GeneratedLiteral> literals;
   // Immutable compiler ownership at composition. Serving callers may append
   // raw wrappers to source; the builder-owned prefix and records stay exact.
@@ -104,20 +90,21 @@ bool CompileTemplateRenderer(std::string_view original_source,
                              const Template &renderer_slice,
                              GeneratedTemplate *out, Diagnostic *diagnostic,
                              std::string_view symbol_suffix = {},
-                             const CompletionWorkerBindings *workers = nullptr);
+                             const NamedInputs *inputs = nullptr);
 
 // Lowers an AST whose emitted result is a pair of i64 integer literals through
 // the same expression/scope machinery as text compilation. The caller validates
 // one pair per returning path, no pair emission from loops, and domain-specific
 // literal ranges, and supplies the entrypoint/private symbol
-// identities. An adaptation worker binding record selects the fixed six-operand
-// internal entrypoint; other integer pairs take one environment. Failure
+// identities and any direct inputs. Failure
 // preserves *out.
-bool CompileTemplateIntegerPair(
-    std::string_view original_source, std::string_view source_name,
-    const Template &slice, std::string_view entrypoint,
-    std::string_view symbol_prefix, GeneratedTemplate *out,
-    Diagnostic *diagnostic, const AdaptationWorkerBindings *workers = nullptr);
+bool CompileTemplateIntegerPair(std::string_view original_source,
+                                std::string_view source_name,
+                                const Template &slice,
+                                std::string_view entrypoint,
+                                std::string_view symbol_prefix,
+                                GeneratedTemplate *out, Diagnostic *diagnostic,
+                                const NamedInputs *inputs = nullptr);
 
 // Composes owned compiler products before native LINK. Their one-line helper
 // declarations are deduplicated only when identical; conflicting declarations
@@ -145,14 +132,19 @@ bool ReadTemplateStringDefault(std::string_view source,
 
 class SourceTemplate;
 namespace internal {
-// Dedicated native adaptation lowering; ordinary template/selector outputs
-// retain their literal-pair contract. Worker names and the finite table are
-// supplied by the analyzer, not inferred from source spellings.
-bool CompileCompactAdaptation(std::string_view original_source,
-                              std::string_view source_name,
-                              const CompactDecisionProgram &program,
-                              const AdaptationWorkerBindings &workers,
-                              GeneratedTemplate *out, Diagnostic *diagnostic);
+// Publishes a checked builder or leaves the existing product unchanged.
+bool SetGeneratedModule(LoomModuleBuilder module, GeneratedTemplate &product,
+                        Diagnostic *diagnostic);
+
+// Clones a compiler-owned product with all module-local symbols relocated.
+bool SuffixGeneratedTemplate(GeneratedTemplate &product,
+                             std::string_view suffix, Diagnostic *diagnostic);
+
+bool CompileTemplateDecisionTable(
+    std::string_view original_source, std::string_view source_name,
+    const DecisionProgram &program, std::string_view entrypoint,
+    std::string_view symbol_prefix, const NamedInputs &inputs,
+    GeneratedTemplate *out, Diagnostic *diagnostic);
 
 // Finite default/d binding only. Null slots denote omitted arguments. Binding
 // performs no evaluation; consumers retain the original child evaluation order.

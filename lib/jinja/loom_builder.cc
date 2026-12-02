@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/loom_builder.h"
-#include "lib/jinja/emission.h"
+#include "lib/jinja/encoding.h"
 
 #include <algorithm>
 #include <utility>
@@ -70,7 +70,7 @@ inline bool IsOwnedSymbolCharacter(unsigned char c) {
 
 // Advance over opaque quoted/comment bytes, including unterminated EOF spans.
 // Matching declarations or symbols remains the caller's responsibility.
-inline bool SkipOwnedOpaqueSpan(std::string_view source, size_t *cursor) {
+inline bool SkipQuotedOrComment(std::string_view source, size_t *cursor) {
   auto &i = *cursor;
   if (i >= source.size())
     return false;
@@ -114,7 +114,7 @@ struct SymbolAt {
 
 std::optional<SymbolAt> FirstSymbol(std::string_view line) {
   for (size_t cursor = 0; cursor < line.size();) {
-    if (SkipOwnedOpaqueSpan(line, &cursor))
+    if (SkipQuotedOrComment(line, &cursor))
       continue;
     if (line[cursor++] != '@')
       continue;
@@ -129,7 +129,7 @@ LoomText TokenizeSymbols(std::string_view text) {
   LoomText result;
   size_t start = 0;
   for (size_t cursor = 0; cursor < text.size();) {
-    if (SkipOwnedOpaqueSpan(text, &cursor))
+    if (SkipQuotedOrComment(text, &cursor))
       continue;
     if (text[cursor++] != '@')
       continue;
@@ -424,6 +424,11 @@ void LoomModuleBuilder::DefineOpaque(SymbolRef symbol, LoomText definition) {
   AddOpaque({std::move(definition), {std::move(symbol.name)}});
 }
 
+void LoomModuleBuilder::DefineOpaque(LoomText definitions,
+                                     std::vector<std::string> symbols) {
+  AddOpaque({std::move(definitions), std::move(symbols)});
+}
+
 void LoomModuleBuilder::AddOpaque(Opaque opaque) {
   for (const auto &name : opaque.definitions)
     if (!ReserveDefinition(name))
@@ -501,7 +506,7 @@ void LoomModuleBuilder::AppendRaw(std::string_view source) {
           opaque.definitions.push_back(symbol->symbol.name);
       }
     }
-    if (SkipOwnedOpaqueSpan(source, &cursor))
+    if (SkipQuotedOrComment(source, &cursor))
       continue;
     if (source[cursor++] != '@')
       continue;
@@ -517,6 +522,46 @@ void LoomModuleBuilder::AppendRaw(std::string_view source) {
   if (!source.empty() && source.back() != '\n' && !opaque.source.empty())
     opaque.source += "\n";
   AddOpaque(std::move(opaque));
+}
+
+LoomModuleBuilder
+LoomModuleBuilder::WithSymbolSuffix(std::string_view suffix) const {
+  LoomModuleBuilder result;
+  if (!error_.empty()) {
+    result.Fail(error_);
+    return result;
+  }
+  SymbolAliases aliases;
+  for (const auto &name : definitions_)
+    aliases[name] = name + std::string(suffix);
+  for (const auto &macro : macros_)
+    for (const auto &name : macro.symbols)
+      aliases[macro.prefix + name] = macro.prefix + std::string(suffix) + name;
+  for (const auto &entry : entries_) {
+    if (const auto *literal = std::get_if<LiteralIndex>(&entry)) {
+      auto copy = literals_[literal->index];
+      copy.symbol.name = ResolveSymbol(copy.symbol.name, aliases);
+      result.AddLiteral(std::move(copy));
+    } else if (const auto *macro = std::get_if<MacroIndex>(&entry)) {
+      auto copy = macros_[macro->index];
+      copy.prefix += suffix;
+      result.AddMacros(std::move(copy));
+    } else if (const auto *declaration = std::get_if<Declaration>(&entry)) {
+      result.AddDeclaration({{ResolveSymbol(declaration->symbol.name, aliases)},
+                             declaration->spelling.Relocated(aliases)});
+    } else if (const auto *function = std::get_if<FunctionBuilder>(&entry)) {
+      result.Define(function->Relocated(aliases));
+    } else {
+      auto opaque = std::get<Opaque>(entry);
+      opaque.source = opaque.source.Relocated(aliases);
+      for (auto &name : opaque.definitions)
+        name = ResolveSymbol(name, aliases);
+      result.AddOpaque(std::move(opaque));
+    }
+    if (!result.error_.empty())
+      break;
+  }
+  return result;
 }
 
 void LoomModuleBuilder::Merge(const LoomModuleBuilder &other) {
@@ -598,38 +643,69 @@ void LoomModuleBuilder::Merge(const LoomModuleBuilder &other) {
 }
 
 std::string LoomModuleBuilder::LiteralDeclaration(const LoomLiteral &literal) {
-  std::string result;
-  AppendBufferLiteral(literal.symbol.name, literal.bytes, &result);
-  return result;
+  return "global.rodata.def @" + literal.symbol.name + " = bytes(\"" +
+         HexBytes(literal.bytes) + "\")\n";
 }
 
-void LoomModuleBuilder::Write(std::string &out,
-                              const SymbolAliases &symbols) const {
+void LoomModuleBuilder::CollectLiteralAliases(
+    std::map<std::string_view, std::string> &canonical,
+    SymbolAliases &duplicates, const SymbolAliases &symbols) const {
+  for (const auto &literal : literals_) {
+    const auto &name = ResolveSymbol(literal.symbol.name, symbols);
+    const auto [existing, added] = canonical.try_emplace(literal.bytes, name);
+    if (!added && name != existing->second)
+      duplicates.emplace(name, existing->second);
+  }
+  for (const auto &macro : macros_) {
+    SymbolAliases local = symbols;
+    for (const auto &suffix : macro.symbols)
+      local[macro.canonical_prefix + suffix] =
+          ResolveSymbol(macro.prefix + suffix, symbols);
+    macro.body->CollectLiteralAliases(canonical, duplicates, local);
+  }
+}
+
+void LoomModuleBuilder::Write(std::string &out, const SymbolAliases &symbols,
+                              const SymbolAliases &duplicates) const {
+  SymbolAliases resolved;
+  if (!duplicates.empty()) {
+    resolved = duplicates;
+    for (const auto &[name, local] : symbols)
+      resolved[name] = ResolveSymbol(local, duplicates);
+  }
+  const auto &references = duplicates.empty() ? symbols : resolved;
   for (const auto &entry : entries_) {
     if (const auto *literal = std::get_if<LiteralIndex>(&entry)) {
       const auto &owned = literals_[literal->index];
-      AppendBufferLiteral(ResolveSymbol(owned.symbol.name, symbols),
-                          owned.bytes, &out);
+      const auto &name = ResolveSymbol(owned.symbol.name, symbols);
+      if (!duplicates.count(name))
+        out += "global.rodata.def @" + name + " = bytes(\"" +
+               HexBytes(owned.bytes) + "\")\n";
     } else if (const auto *macro = std::get_if<MacroIndex>(&entry)) {
       const auto &owned = macros_[macro->index];
       SymbolAliases macros = symbols;
       for (const auto &suffix : owned.symbols)
         macros[owned.canonical_prefix + suffix] =
             ResolveSymbol(owned.prefix + suffix, symbols);
-      owned.body->Write(out, macros);
+      owned.body->Write(out, macros, duplicates);
     } else if (const auto *declaration = std::get_if<Declaration>(&entry)) {
-      declaration->spelling.Write(out, {}, {}, symbols);
+      declaration->spelling.Write(out, {}, {}, references);
     } else if (const auto *function = std::get_if<FunctionBuilder>(&entry)) {
-      function->Write(out, symbols);
+      function->Write(out, references);
     } else {
-      std::get<Opaque>(entry).source.Write(out, {}, {}, symbols);
+      std::get<Opaque>(entry).source.Write(out, {}, {}, references);
     }
   }
 }
 
 std::string LoomModuleBuilder::Source() const {
   std::string result;
-  Write(result, {});
+  SymbolAliases duplicates;
+  if (!macros_.empty()) {
+    std::map<std::string_view, std::string> canonical;
+    CollectLiteralAliases(canonical, duplicates, {});
+  }
+  Write(result, {}, duplicates);
   return result;
 }
 

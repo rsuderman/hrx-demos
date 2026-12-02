@@ -59,6 +59,13 @@ struct AnalyzedTemplate {
   jinja::Diagnostic continuation_diagnostic;
 };
 
+// Lowers the analyzed request adaptation into the fixed Serve worker ABI.
+bool CompileAdaptationSelector(std::string_view original_source,
+                               std::string_view source_name,
+                               const analysis::TextFormatAnalysis &analysis,
+                               jinja::GeneratedTemplate *out,
+                               jinja::Diagnostic *diagnostic);
+
 // Constructs the source-derived selectors, cold reasoning facts and actual USER
 // product. Native execution is needed only for finite effort discovery,
 // stopping on its first active context. Broad differential qualification is

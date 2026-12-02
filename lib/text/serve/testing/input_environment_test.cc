@@ -5,6 +5,8 @@
 #include "lib/jinja/native/template_runner.h"
 #include "lib/text/analysis/format_analysis.h"
 #include "lib/text/serve/request_emitter.h"
+#include "lib/text/serve/native_bindings.h"
+#include "lib/text/serve/template_analysis.h"
 #include "iree/base/internal/json.h"
 #include "gtest/gtest.h"
 #include <cstdlib>
@@ -871,7 +873,7 @@ TEST(InputEnvironmentShapeTest,
   GeneratedTemplate composed;
   ASSERT_TRUE(CombineGeneratedTemplates({selector}, selector.entrypoint,
                                         &composed, &diagnostic));
-  EXPECT_EQ(composed.adaptation_workers, selector.adaptation_workers);
+  EXPECT_EQ(composed.native_input_bindings, selector.native_input_bindings);
   ASSERT_TRUE(EmitRequestAdapters("native-workers.jinja", analysis, composed,
                                   {}, {}, &adapters, &diagnostic))
       << diagnostic.message;
@@ -893,10 +895,11 @@ TEST_P(InputEnvironmentTest,
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &analysis.adaptation_selector_template,
                             &diagnostic));
-  AdaptationWorkerBindings workers{{analysis.adaptation_message_binding,
-                                    analysis.adaptation_message_index_binding,
-                                    analysis.adaptation_call_binding,
-                                    analysis.adaptation_call_index_binding}};
+  const auto workers = hrx::text::serve::internal::AdaptationInputs(
+      {analysis.adaptation_message_binding,
+       analysis.adaptation_message_index_binding,
+       analysis.adaptation_call_binding,
+       analysis.adaptation_call_index_binding});
   GeneratedTemplate direct, duplicate, generic, combined, nested;
   ASSERT_TRUE(CompileAdaptationSelector(source, "shared-workers.jinja",
                                         analysis, &direct, &diagnostic));
@@ -917,7 +920,7 @@ TEST_P(InputEnvironmentTest,
   ASSERT_EQ(combined.macro_fragments.size(), 2u);
   ASSERT_TRUE(CombineGeneratedTemplates({combined}, direct.entrypoint, &nested,
                                         &diagnostic));
-  EXPECT_EQ(nested.adaptation_workers, direct.adaptation_workers);
+  EXPECT_EQ(nested.native_input_bindings, direct.native_input_bindings);
   EXPECT_EQ(nested.macro_fragments.size(), 2u);
   const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
                      Required("TEST_WORKSPACE"))

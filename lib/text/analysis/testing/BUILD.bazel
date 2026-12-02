@@ -66,6 +66,7 @@ cc_test(
     deps = [
         "//lib/jinja/native:template_runner",
         "//lib/jinja:compiler",
+        "//lib/text/serve:native_bindings",
         "//lib/text/analysis:selector",
         "@googletest//:gtest_main",
     ],

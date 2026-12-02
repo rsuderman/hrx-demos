@@ -1,7 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/compiler.h"
-#include "lib/jinja/emission.h"
 #include "lib/jinja/lowering_context.h"
 #include "lib/jinja/analysis.h"
 #include "lib/jinja/ast_tools.h"
@@ -98,56 +97,56 @@ bool MergeProduct(const GeneratedTemplate &part,
 // Admit only fixed member observations of the exact synthetic binding. Reject
 // every rebinding and every whole-object use, including all macro captures and
 // defaults, so macro closure identity and calling conventions stay unchanged.
-bool CompletionExpression(const Expr &e, const CompletionWorkerBindings &w,
-                          bool macro = false) {
-  const auto bound = [&](const Expr &v) {
-    return v.kind == Expr::Kind::Name &&
-           (v.text == w.assistant_name || v.text == w.formatted_tools_name);
+bool ProjectedExpression(const Expr &expr, const NamedInputs &inputs,
+                         bool macro) {
+  const auto &record = inputs.record->name;
+  auto named = [&](const Expr &value) {
+    return value.kind == Expr::Kind::Name &&
+           (value.text == record ||
+            std::any_of(
+                inputs.values.begin(), inputs.values.end(),
+                [&](const auto &input) { return input.name == value.text; }));
   };
   if (!macro &&
-      (e.kind == Expr::Kind::GetAttr ||
-       (e.kind == Expr::Kind::GetItem && e.args.size() == 2 &&
-        e.args[1].kind == Expr::Kind::String)) &&
-      !e.args.empty() && e.args[0].kind == Expr::Kind::Name &&
-      e.args[0].text == w.assistant_name)
+      (expr.kind == Expr::Kind::GetAttr ||
+       (expr.kind == Expr::Kind::GetItem && expr.args.size() == 2 &&
+        expr.args[1].kind == Expr::Kind::String)) &&
+      !expr.args.empty() && expr.args[0].kind == Expr::Kind::Name &&
+      expr.args[0].text == record)
     return true;
-  if (bound(e))
-    return !macro && e.text == w.formatted_tools_name;
-  if (e.kind == Expr::Kind::Call && !e.args.empty() &&
-      (e.args[0].kind == Expr::Kind::GetAttr ||
-       e.args[0].kind == Expr::Kind::GetItem) &&
-      !e.args[0].args.empty() && bound(e.args[0].args[0]))
+  if (named(expr))
+    return !macro && expr.text != record;
+  if (expr.kind == Expr::Kind::Call && !expr.args.empty() &&
+      (expr.args[0].kind == Expr::Kind::GetAttr ||
+       expr.args[0].kind == Expr::Kind::GetItem) &&
+      !expr.args[0].args.empty() && named(expr.args[0].args[0]))
     return false;
-  return std::all_of(e.args.begin(), e.args.end(), [&](const Expr &a) {
-    return CompletionExpression(a, w, macro);
+  return std::all_of(expr.args.begin(), expr.args.end(), [&](const Expr &arg) {
+    return ProjectedExpression(arg, inputs, macro);
   });
 }
-bool CompletionNodes(const std::vector<Node> &nodes,
-                     const CompletionWorkerBindings &w, bool macro = false) {
-  for (const auto &n : nodes) {
-    const auto rebound = [&](const std::string &name) {
-      if (n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture ||
-          n.kind == Node::Kind::For || n.kind == Node::Kind::Macro) {
-        const auto comma = n.text.find(',');
-        if (n.text == name || n.text == name + "." ||
-            n.text.rfind(name + ".", 0) == 0 ||
-            (comma != std::string::npos && (n.text.substr(0, comma) == name ||
-                                            n.text.substr(comma + 1) == name)))
-          return true;
-      }
-      return std::find(n.parameters.begin(), n.parameters.end(), name) !=
-             n.parameters.end();
-    };
-    if (rebound(w.assistant_name) || rebound(w.formatted_tools_name))
+bool ProjectedNodes(const std::vector<Node> &nodes, const NamedInputs &inputs,
+                    bool macro = false) {
+  for (const auto &node : nodes) {
+    bool rebound = false;
+    VisitBindingTargets(node, [&](std::string_view name) {
+      rebound |=
+          name == inputs.record->name ||
+          std::any_of(inputs.values.begin(), inputs.values.end(),
+                      [&](const auto &input) { return name == input.name; });
+    });
+    if (rebound)
       return false;
-    const bool nested_macro = macro || n.kind == Node::Kind::Macro;
-    if (!CompletionExpression(n.expression, w, nested_macro) ||
-        (n.predicate && !CompletionExpression(*n.predicate, w, nested_macro)) ||
-        !std::all_of(
-            n.defaults.begin(), n.defaults.end(),
-            [&](const Expr &e) { return CompletionExpression(e, w, true); }) ||
-        !CompletionNodes(n.body, w, nested_macro) ||
-        !CompletionNodes(n.otherwise, w, nested_macro))
+    const bool nested_macro = macro || node.kind == Node::Kind::Macro;
+    if (!ProjectedExpression(node.expression, inputs, nested_macro) ||
+        (node.predicate &&
+         !ProjectedExpression(*node.predicate, inputs, nested_macro)) ||
+        !std::all_of(node.defaults.begin(), node.defaults.end(),
+                     [&](const Expr &expr) {
+                       return ProjectedExpression(expr, inputs, true);
+                     }) ||
+        !ProjectedNodes(node.body, inputs, nested_macro) ||
+        !ProjectedNodes(node.otherwise, inputs, nested_macro))
       return false;
   }
   return true;
@@ -339,19 +338,58 @@ bool internal::CompileTemplate(const SourceTemplate &unit,
   return true;
 }
 
-bool internal::CompileCompactAdaptation(std::string_view original_source,
-                                        std::string_view source_name,
-                                        const CompactDecisionProgram &program,
-                                        const AdaptationWorkerBindings &workers,
-                                        GeneratedTemplate *out,
-                                        Diagnostic *diagnostic) {
+bool internal::SetGeneratedModule(LoomModuleBuilder module,
+                                  GeneratedTemplate &product,
+                                  Diagnostic *diagnostic) {
+  if (!module.Error().empty()) {
+    if (diagnostic)
+      diagnostic->message = module.Error();
+    return false;
+  }
+  PublishModule(std::move(module), product);
+  if (diagnostic)
+    *diagnostic = {};
+  return true;
+}
+
+bool internal::SuffixGeneratedTemplate(GeneratedTemplate &product,
+                                       std::string_view suffix,
+                                       Diagnostic *diagnostic) {
+  Diagnostic error;
+  if (!product.module || !MatchOwnership(product, error) ||
+      product.source != product.module->Source() || suffix.empty() ||
+      suffix.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+          std::string_view::npos) {
+    if (diagnostic)
+      diagnostic->message =
+          "symbol relocation requires an unmodified owned product and identifier suffix";
+    return false;
+  }
+  auto relocated = product.module->WithSymbolSuffix(suffix);
+  if (!SetGeneratedModule(std::move(relocated), product, diagnostic))
+    return false;
+  product.entrypoint += suffix;
+  return true;
+}
+
+bool internal::CompileTemplateDecisionTable(
+    std::string_view original_source, std::string_view source_name,
+    const DecisionProgram &program, std::string_view entrypoint,
+    std::string_view symbol_prefix, const NamedInputs &inputs,
+    GeneratedTemplate *out, Diagnostic *diagnostic) {
   Diagnostic error;
   GeneratedTemplate result;
   if (!out) {
-    error.message = "compact adaptation compilation needs an output slot";
+    error.message = "decision-table compilation needs an output slot";
+  } else if (program.predicates.size() >= std::numeric_limits<size_t>::digits ||
+             program.predicates.size() >=
+                 std::numeric_limits<int64_t>::digits ||
+             program.selections.size() !=
+                 (size_t{1} << program.predicates.size())) {
+    error.message = "decision table must cover all predicate outcomes";
   } else if (Lowering(original_source, &error, LoweringProduct::CompactDecision,
-                      {}, "jinja.select_adaptation", "jinja.adaptation.",
-                      &workers, &program)
+                      {}, entrypoint, symbol_prefix, &inputs, &program)
                  .Run(program.prelude, &result)) {
     *out = std::move(result);
     if (diagnostic)
@@ -370,13 +408,13 @@ bool CompileTemplateIntegerPair(std::string_view original_source,
                                 std::string_view entrypoint,
                                 std::string_view symbol_prefix,
                                 GeneratedTemplate *out, Diagnostic *diagnostic,
-                                const AdaptationWorkerBindings *workers) {
+                                const NamedInputs *inputs) {
   Diagnostic error;
   GeneratedTemplate result;
   if (!out) {
     error.message = "template integer-pair compilation needs an output slot";
   } else if (Lowering(original_source, &error, LoweringProduct::IntegerPair, {},
-                      entrypoint, symbol_prefix, workers)
+                      entrypoint, symbol_prefix, inputs)
                  .Run(slice, &result)) {
     *out = std::move(result);
     if (diagnostic)
@@ -394,7 +432,7 @@ bool CompileTemplateRenderer(std::string_view original_source,
                              const Template &renderer_slice,
                              GeneratedTemplate *out, Diagnostic *diagnostic,
                              std::string_view symbol_suffix,
-                             const CompletionWorkerBindings *workers) {
+                             const NamedInputs *inputs) {
   Diagnostic error;
   GeneratedTemplate result;
   if (!out) {
@@ -405,14 +443,11 @@ bool CompileTemplateRenderer(std::string_view original_source,
       std::string_view::npos) {
     error.message = "template recipe symbol suffix must be an identifier";
   } else if (Lowering(original_source, &error, LoweringProduct::Recipe,
-                      symbol_suffix, {}, {}, nullptr, nullptr,
-                      workers && !workers->assistant_name.empty() &&
-                              !workers->formatted_tools_name.empty() &&
-                              workers->assistant_name !=
-                                  workers->formatted_tools_name &&
-                              CompletionNodes(renderer_slice.body, *workers)
-                          ? workers
-                          : nullptr)
+                      symbol_suffix, {}, {},
+                      inputs && inputs->record &&
+                              !ProjectedNodes(renderer_slice.body, *inputs)
+                          ? nullptr
+                          : inputs)
                  .Run(renderer_slice, &result)) {
     *out = std::move(result);
     if (diagnostic)
@@ -438,8 +473,7 @@ bool CombineGeneratedTemplates(const std::vector<GeneratedTemplate> &parts,
     internal::LoomModuleBuilder module;
     for (const auto &part : parts) {
       if (part.entrypoint == entrypoint) {
-        result.adaptation_workers = part.adaptation_workers;
-        result.completion_workers = part.completion_workers;
+        result.native_input_bindings = part.native_input_bindings;
       }
       if (!MergeProduct(part, module, error))
         break;
