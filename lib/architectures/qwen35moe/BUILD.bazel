@@ -66,6 +66,8 @@ cc_binary(
     data = [
         ":block_fixture",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
     ],
     deps = [

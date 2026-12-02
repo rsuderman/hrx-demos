@@ -9,6 +9,7 @@ exports_files([
     "attention_h128_rows.loom",
     "attention_decode.loom",
     "attention_decode_native.loom",
+    "attention_decode_wide.loom",
     "attention_h256_schedule.loom",
     "attention_h256_config.loom",
 ])
@@ -63,6 +64,7 @@ loom_merge(
     srcs = [
         "attention_decode.loom",
         "attention_decode_native.loom",
+        "attention_decode_wide.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:descriptor.loom",
         "//lib/programs/attention:decode_global.loom",

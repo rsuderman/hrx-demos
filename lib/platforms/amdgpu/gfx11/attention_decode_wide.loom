@@ -1,0 +1,307 @@
+// Copyright 2026 AMD ROCm Software
+// Copyright (c) 2026 Loom Fun contributors
+// SPDX-License-Identifier: MIT
+// Per-head U16 split traversal adapted from loom-skills gen_llm.py at9df25ce.
+// F32 query/output/partial state, F16 cache. This is the donor block-max/FMA
+// policy, distinct from sequential guarded scalar and vector8 merge policies.
+// Shared wide math only: architecture adapters retain descriptor validation,
+// normalization/gate preparation, publication, origins and eligibility.
+
+func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
+
+func.def pure inline @llm.attention.wide_per_head_parts(%visible: index, %slots: index) -> (index) {
+  %one = index.constant 1 : index
+  %thirtyone = index.constant 31 : index
+  %thirtytwo = index.constant 32 : index
+  %rounded = index.add %visible, %thirtyone : index
+  %target = index.div %rounded, %thirtytwo : index
+  %capped = index.min %target, %slots : index
+  %count = index.max %capped, %one : index
+  %parts = index.assume %count [range(%count, 1, 64), le(%count, %slots)] : index
+  func.return %parts : index
+}
+
+// Recursive halving and reversed all-gather reproduce the donor butterfly.
+func.def inline @llm.platform.attention.wide_half(%count: index, %half: index, %mask: i32, %high: i1, %values: vector<16xf32>) -> (vector<16xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = scalar.constant 32 : i32
+  %empty = vector.splatf 0.0 : vector<16xf32>
+  %result = scf.for %i = [%zero to %half step %one](%bank = %empty : vector<16xf32>) -> (vector<16xf32>) unroll {
+    %other = index.add %i, %half : index
+    %a = vector.extract %values[%i] : vector<16xf32> -> f32
+    %b = vector.extract %values[%other] : vector<16xf32> -> f32
+    %send = scf.select %high, %a, %b : f32
+    %keep = scf.select %high, %b, %a : f32
+    %peer, %unused = kernel.subgroup.shuffle<xor> %send, %mask, %width : f32, i32, i32
+    %sum = scalar.addf %keep, %peer : f32
+    %updated = vector.insert %sum into %bank[%i] : f32, vector<16xf32>
+    scf.yield %updated : vector<16xf32>
+  }
+  func.return %result : vector<16xf32>
+}
+
+func.def inline @llm.platform.attention.wide_gather(%count: index, %twice: index, %mask: i32, %high: i1, %values: vector<16xf32>) -> (vector<16xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = scalar.constant 32 : i32
+  %empty = vector.splatf 0.0 : vector<16xf32>
+  %result = scf.for %i = [%zero to %count step %one](%bank = %empty : vector<16xf32>) -> (vector<16xf32>) unroll {
+    %value = vector.extract %values[%i] : vector<16xf32> -> f32
+    %peer, %unused = kernel.subgroup.shuffle<xor> %value, %mask, %width : f32, i32, i32
+    %low = scf.select %high, %peer, %value : f32
+    %upper = scf.select %high, %value, %peer : f32
+    %other = index.add %i, %count : index
+    %a = vector.insert %low into %bank[%i] : f32, vector<16xf32>
+    %b = vector.insert %upper into %a[%other] : f32, vector<16xf32>
+    scf.yield %b : vector<16xf32>
+  }
+  func.return %result : vector<16xf32>
+}
+
+func.def inline @llm.platform.attention.wide_butterfly16(%lane: index, %values: vector<16xf32>) -> (vector<16xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %m16 = scalar.constant 16 : i32
+  %m8 = scalar.constant 8 : i32
+  %m4 = scalar.constant 4 : i32
+  %m2 = scalar.constant 2 : i32
+  %m1 = scalar.constant 1 : i32
+  %width = scalar.constant 32 : i32
+  %q16 = index.div %lane, %sixteen : index
+  %r16 = index.rem %q16, %two : index
+  %h16 = index.cmp ne, %r16, %zero : index
+  %q8 = index.div %lane, %eight : index
+  %r8 = index.rem %q8, %two : index
+  %h8 = index.cmp ne, %r8, %zero : index
+  %q4 = index.div %lane, %four : index
+  %r4 = index.rem %q4, %two : index
+  %h4 = index.cmp ne, %r4, %zero : index
+  %q2 = index.div %lane, %two : index
+  %r2 = index.rem %q2, %two : index
+  %h2 = index.cmp ne, %r2, %zero : index
+  %a = func.call @llm.platform.attention.wide_half(%sixteen, %eight, %m16, %h16, %values) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  %b = func.call @llm.platform.attention.wide_half(%eight, %four, %m8, %h8, %a) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  %c = func.call @llm.platform.attention.wide_half(%four, %two, %m4, %h4, %b) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  %d = func.call @llm.platform.attention.wide_half(%two, %one, %m2, %h2, %c) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  %v = vector.extract %d[%zero] : vector<16xf32> -> f32
+  %peer, %unused = kernel.subgroup.shuffle<xor> %v, %m1, %width : f32, i32, i32
+  %sum = scalar.addf %v, %peer : f32
+  %seed = vector.splat %sum : vector<16xf32>
+  %g2 = func.call @llm.platform.attention.wide_gather(%one, %two, %m2, %h2, %seed) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  %g4 = func.call @llm.platform.attention.wide_gather(%two, %four, %m4, %h4, %g2) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  %g8 = func.call @llm.platform.attention.wide_gather(%four, %eight, %m8, %h8, %g4) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  %g16 = func.call @llm.platform.attention.wide_gather(%eight, %sixteen, %m16, %h16, %g8) : (index, index, i32, i1, vector<16xf32>) -> (vector<16xf32>)
+  // The donor explicitly adds positive zero to each gathered score.
+  %zero_scores = vector.splatf 0.0 : vector<16xf32>
+  %result = vector.addf %g16, %zero_scores : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+func.def inline @llm.platform.attention.wide_per_head_scan(%columns: index, %kvwidth: index, %kvbase: index, %lane: index, %start: index, %stop: index, %capacity: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %map: buffer, %cache: buffer, %query: vector<[%columns]xf32>) -> (f32, f32, vector<[%columns]xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %sixteen = index.constant 16 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %negative = scalar.constant -3.0000000000000001e+38 : f32
+  %zero_columns = vector.splat %zero_f : vector<[%columns]xf32>
+  %aligned0 = index.div %start, %sixteen : index
+  %aligned = index.mul %aligned0, %sixteen : index
+  %pooled = index.cmp ne, %pool, %zero : index
+  %lane_base = index.mul %lane, %columns : index
+  %element = index.add %kvbase, %lane_base : index
+  %maximum, %denominator, %numerator = scf.for %block = [%aligned to %stop step %sixteen](%m = %negative : f32, %d = %zero_f : f32, %n = %zero_columns : vector<[%columns]xf32>) -> (f32, f32, vector<[%columns]xf32>) {
+    // Aligned16 fits within a64-position page. Only one page lookup per block.
+    %logical = index.assume %block [range(%block, 0, 262143), lt(%block, %capacity)] : index
+    %physical = scf.if %pooled -> (index) {
+      %mapped = func.call @qwen38_kv_position(%capacity, %map, %mo, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
+      scf.yield %mapped : index
+    } else {
+      scf.yield %logical : index
+    }
+    %row_offset = index.scale %physical, %stride : index, offset -> offset
+    %key_block = index.add %ko, %row_offset : offset
+    %value_block = index.add %vo, %row_offset : offset
+    %empty_scores = vector.splat %zero_f : vector<16xf32>
+    %empty_values = vector.splat %zero_f : vector<16x[%columns]xf32>
+    %local_scores, %values = scf.for %i = [%zero to %sixteen step %one](%score_bank = %empty_scores : vector<16xf32>, %value_bank = %empty_values : vector<16x[%columns]xf32>) -> (vector<16xf32>, vector<16x[%columns]xf32>) unroll {
+      %key = index.add %block, %i : index
+      %after = index.cmp uge, %key, %start : index
+      %before = index.cmp ult, %key, %stop : index
+      %valid = scalar.andi %after, %before : i1
+      // Do not read unpublished/poisoned padding or cross a contiguous tail.
+      %k, %v = scf.if %valid -> (vector<[%columns]xf32>, vector<[%columns]xf32>) {
+        %delta = index.scale %i, %stride : index, offset -> offset
+        %key_origin = index.add %key_block, %delta : offset
+        %value_origin = index.add %value_block, %delta : offset
+        %keys = buffer.view %cache[%key_origin] : buffer -> view<[%kvwidth]xf16>
+        %vals = buffer.view %cache[%value_origin] : buffer -> view<[%kvwidth]xf16>
+        %kh = vector.load %keys[%element] : view<[%kvwidth]xf16> -> vector<[%columns]xf16>
+        %vh = vector.load %vals[%element] : view<[%kvwidth]xf16> -> vector<[%columns]xf16>
+        %kf = vector.extf %kh : vector<[%columns]xf16> to vector<[%columns]xf32>
+        %vf = vector.extf %vh : vector<[%columns]xf16> to vector<[%columns]xf32>
+        scf.yield %kf, %vf : vector<[%columns]xf32>, vector<[%columns]xf32>
+      } else {
+        scf.yield %zero_columns, %zero_columns : vector<[%columns]xf32>, vector<[%columns]xf32>
+      }
+      %product = vector.mulf %query, %k : vector<[%columns]xf32>
+      %score = vector.reduce<addf> %product, %zero_f : vector<[%columns]xf32>, f32
+      %next_scores = vector.insert %score into %score_bank[%i] : f32, vector<16xf32>
+      %next_values = vector.insert %v into %value_bank[%i] : vector<[%columns]xf32>, vector<16x[%columns]xf32>
+      scf.yield %next_scores, %next_values : vector<16xf32>, vector<16x[%columns]xf32>
+    }
+    %reduced = func.call @llm.platform.attention.wide_butterfly16(%lane, %local_scores) : (index, vector<16xf32>) -> (vector<16xf32>)
+    %scores = scf.for %i = [%zero to %sixteen step %one](%bank = %reduced : vector<16xf32>) -> (vector<16xf32>) unroll {
+      %key = index.add %block, %i : index
+      %after = index.cmp uge, %key, %start : index
+      %before = index.cmp ult, %key, %stop : index
+      %valid = scalar.andi %after, %before : i1
+      %raw = vector.extract %reduced[%i] : vector<16xf32> -> f32
+      %score = scf.select %valid, %raw, %negative : f32
+      %updated = vector.insert %score into %bank[%i] : f32, vector<16xf32>
+      scf.yield %updated : vector<16xf32>
+    }
+    %next_m = scf.for %i = [%zero to %sixteen step %one](%old = %m : f32) -> (f32) unroll {
+      %score = vector.extract %scores[%i] : vector<16xf32> -> f32
+      %value = scalar.maxnumf %old, %score : f32
+      scf.yield %value : f32
+    }
+    %delta = scalar.subf %m, %next_m : f32
+    %alpha = scalar.expf<afn> %delta : f32
+    %scaled_d = scalar.mulf %d, %alpha : f32
+    %alpha_v = vector.splat %alpha : vector<[%columns]xf32>
+    %scaled_n = vector.mulf %n, %alpha_v : vector<[%columns]xf32>
+    %next_d, %next_n = scf.for %i = [%zero to %sixteen step %one](%old_d = %scaled_d : f32, %old_n = %scaled_n : vector<[%columns]xf32>) -> (f32, vector<[%columns]xf32>) unroll {
+      %key = index.add %block, %i : index
+      %after = index.cmp uge, %key, %start : index
+      %before = index.cmp ult, %key, %stop : index
+      %valid = scalar.andi %after, %before : i1
+      %score = vector.extract %scores[%i] : vector<16xf32> -> f32
+      %shift = scalar.subf %score, %next_m : f32
+      %weight0 = scalar.expf<afn> %shift : f32
+      %weight = scf.select %valid, %weight0, %zero_f : f32
+      %new_d = scalar.addf %old_d, %weight : f32
+      %weight_v = vector.splat %weight : vector<[%columns]xf32>
+      %value = vector.extract %values[%i] : vector<16x[%columns]xf32> -> vector<[%columns]xf32>
+      %new_n = vector.fmaf %weight_v, %value, %old_n : vector<[%columns]xf32>
+      scf.yield %new_d, %new_n : f32, vector<[%columns]xf32>
+    }
+    scf.yield %next_m, %next_d, %next_n : f32, f32, vector<[%columns]xf32>
+  }
+  func.return %maximum, %denominator, %numerator : f32, f32, vector<[%columns]xf32>
+}
+
+// Every slot<P publishes a full record, including an empty final interval.
+// The adapter guards invalid metadata before calling this numerical body.
+func.def inline @llm.platform.attention.wide_per_head_state(%H: index, %QH: index, %KH: index, %head: index, %lane: index, %part: index, %begin: index, %visible: index, %capacity: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %qo: offset, %so: offset, %map: buffer, %query: buffer, %cache: buffer, %state: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %thirtytwo = index.constant 32 : index
+  %parts = func.call pure @llm.attention.wide_per_head_parts(%visible, %slots) : (index, index) -> (index)
+  %active = index.cmp ult, %part, %parts : index
+  scf.if %active {
+    %less = index.sub %parts, %one : index
+    %rounded = index.add %visible, %less : index
+    %per = index.div %rounded, %parts : index
+    %lo0 = index.mul %part, %per : index
+    %hi0 = index.add %lo0, %per : index
+    %lo = index.min %lo0, %visible : index
+    %hi = index.min %hi0, %visible : index
+    %start = index.add %begin, %lo : index
+    %stop = index.add %begin, %hi : index
+    %nonempty = index.cmp ult, %start, %stop : index
+    %columns = index.div %H, %thirtytwo : index
+    %width = index.mul %QH, %H : index
+    %kvwidth = index.mul %KH, %H : index
+    %ratio = index.div %QH, %KH : index
+    %kv = index.div %head, %ratio : index
+    %kvbase = index.mul %kv, %H : index
+    %lane_base = index.mul %lane, %columns : index
+    %head_base = index.mul %head, %H : index
+    %element = index.add %head_base, %lane_base : index
+    %zero_f = scalar.constant 0.0 : f32
+    %negative = scalar.constant -3.0000000000000001e+38 : f32
+    %zero_v = vector.splat %zero_f : vector<[%columns]xf32>
+    %m, %d, %n = scf.if %nonempty -> (f32, f32, vector<[%columns]xf32>) {
+      %q = buffer.view %query[%qo] : buffer -> view<[%width]xf32>
+      %raw = vector.load %q[%element] : view<[%width]xf32> -> vector<[%columns]xf32>
+      %scale_v = vector.splat %scale : vector<[%columns]xf32>
+      %scaled = vector.mulf %raw, %scale_v : vector<[%columns]xf32>
+      %maximum, %denominator, %numerator = func.call @llm.platform.attention.wide_per_head_scan(%columns, %kvwidth, %kvbase, %lane, %start, %stop, %capacity, %pool, %stride, %ko, %vo, %mo, %map, %cache, %scaled) : (index, index, index, index, index, index, index, index, offset, offset, offset, offset, buffer, buffer, vector<[%columns]xf32>) -> (f32, f32, vector<[%columns]xf32>)
+      scf.yield %maximum, %denominator, %numerator : f32, f32, vector<[%columns]xf32>
+    } else {
+      scf.yield %negative, %zero_f, %zero_v : f32, f32, vector<[%columns]xf32>
+    }
+    %record = index.add %H, %two : index
+    %partials = buffer.view %state[%so] : buffer -> view<[%QH]x[%slots]x[%record]xf32>
+    %first = index.cmp eq, %lane, %zero : index
+    scf.if %first {
+      view.store %m, %partials[%head, %part, 0] : f32, view<[%QH]x[%slots]x[%record]xf32>
+      view.store %d, %partials[%head, %part, 1] : f32, view<[%QH]x[%slots]x[%record]xf32>
+    }
+    %column = index.add %lane_base, %two : index
+    vector.store %n, %partials[%head, %part, %column] : vector<[%columns]xf32>, view<[%QH]x[%slots]x[%record]xf32>
+  }
+  func.return
+}
+
+// Separate donor global-max two-pass combine: retain the active split order,
+// once-only normalization and optional prepared factor. Invalid callers skip
+// this body entirely and retain their previously cleared transient output.
+func.def inline @llm.platform.attention.wide_per_head_combine(%H: index, %QH: index, %head: index, %lane: index, %visible: index, %slots: index, %so: offset, %oo: offset, %fo: offset, %state: buffer, %factor: buffer, %output: buffer, %has_factor: i1) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %thirtytwo = index.constant 32 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %one_f = scalar.constant 1.0 : f32
+  %negative = scalar.constant -3.0000000000000001e+38 : f32
+  %parts = func.call pure @llm.attention.wide_per_head_parts(%visible, %slots) : (index, index) -> (index)
+  %columns = index.div %H, %thirtytwo : index
+  %record = index.add %H, %two : index
+  %lane_base = index.mul %lane, %columns : index
+  %column = index.add %lane_base, %two : index
+  %partials = buffer.view %state[%so] : buffer -> view<[%QH]x[%slots]x[%record]xf32>
+  %maximum = scf.for %part = [%zero to %parts step %one](%old = %negative : f32) -> (f32) {
+    %slot = index.assume %part [range(%part, 0, 63), lt(%part, %slots)] : index
+    %m = view.load %partials[%head, %slot, 0] : view<[%QH]x[%slots]x[%record]xf32> -> f32
+    %next = scalar.maxnumf %old, %m : f32
+    scf.yield %next : f32
+  }
+  %zero_v = vector.splat %zero_f : vector<[%columns]xf32>
+  %denominator, %numerator = scf.for %part = [%zero to %parts step %one](%d = %zero_f : f32, %n = %zero_v : vector<[%columns]xf32>) -> (f32, vector<[%columns]xf32>) {
+    %slot = index.assume %part [range(%part, 0, 63), lt(%part, %slots)] : index
+    %m = view.load %partials[%head, %slot, 0] : view<[%QH]x[%slots]x[%record]xf32> -> f32
+    %pd = view.load %partials[%head, %slot, 1] : view<[%QH]x[%slots]x[%record]xf32> -> f32
+    %pn = vector.load %partials[%head, %slot, %column] : view<[%QH]x[%slots]x[%record]xf32> -> vector<[%columns]xf32>
+    %delta = scalar.subf %m, %maximum : f32
+    %weight = scalar.expf<afn> %delta : f32
+    %wd = scalar.mulf %weight, %pd : f32
+    %next_d = scalar.addf %d, %wd : f32
+    %weight_v = vector.splat %weight : vector<[%columns]xf32>
+    %next_n = vector.fmaf %weight_v, %pn, %n : vector<[%columns]xf32>
+    scf.yield %next_d, %next_n : f32, vector<[%columns]xf32>
+  }
+  %inverse = scalar.divf %one_f, %denominator : f32
+  %inverse_v = vector.splat %inverse : vector<[%columns]xf32>
+  %normalized = vector.mulf %numerator, %inverse_v : vector<[%columns]xf32>
+  %width = index.mul %QH, %H : index
+  %head_base = index.mul %head, %H : index
+  %element = index.add %head_base, %lane_base : index
+  %value = scf.if %has_factor -> (vector<[%columns]xf32>) {
+    %factors = buffer.view %factor[%fo] : buffer -> view<[%width]xf32>
+    %f = vector.load %factors[%element] : view<[%width]xf32> -> vector<[%columns]xf32>
+    %scaled = vector.mulf %normalized, %f : vector<[%columns]xf32>
+    scf.yield %scaled : vector<[%columns]xf32>
+  } else {
+    scf.yield %normalized : vector<[%columns]xf32>
+  }
+  %out = buffer.view %output[%oo] : buffer -> view<[%width]xf32>
+  vector.store %value, %out[%element] : vector<[%columns]xf32>, view<[%width]xf32>
+  func.return
+}

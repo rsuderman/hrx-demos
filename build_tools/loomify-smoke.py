@@ -9,6 +9,7 @@ and isolated server state are removed; the JSON result goes to stdout.
 """
 
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
@@ -90,6 +91,7 @@ stop = _serve_helpers.stop
 def smoke(args, paths, converter, serve):
     root = Path(tempfile.mkdtemp(prefix="loomify-smoke-"))
     children = []
+    lease = None
     result = {
         "success": False,
         "inputs": {k: str(v) for k, v in paths.items()},
@@ -156,6 +158,14 @@ def smoke(args, paths, converter, serve):
                         raise RuntimeError(f"{fmt} export failed")
                 finally:
                     stop(process)
+        # Native export/materialization is CPU preparation. Do not reserve the
+        # shared device until both immutable packages are ready to register.
+        if args.gpu_lock:
+            lease = args.gpu_lock.open("a")
+            fcntl.flock(lease, fcntl.LOCK_EX)
+        for fmt, case in zip(("loom", "bc"), result["cases"]):
+            directory = root / fmt
+            package = directory / "package"
             model = json.loads((package / "model.json").read_text())
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
@@ -321,6 +331,13 @@ def smoke(args, paths, converter, serve):
                     stop(child)
                 except RuntimeError as error:
                     result.update(success=False, cleanup_error=str(error))
+                finally:
+                    if child.poll() is None:
+                        child.wait()
+            # Keep failure/signal cleanup inside the same lease too. In
+            # particular, stop() reports forced shutdown after waiting for exit.
+            if lease is not None:
+                lease.close()
             if all(child.poll() is not None for child in children):
                 try:
                     shutil.rmtree(root)
@@ -359,6 +376,11 @@ def main():
         help="maintained generation recipe, independent of the runtime device",
     )
     parser.add_argument("--device", default="amdgpu")
+    parser.add_argument(
+        "--gpu-lock",
+        type=Path,
+        help="existing shared lock: acquire after CPU exports, release after owned shutdown",
+    )
     parser.add_argument("--pool-backing", choices=("fixed", "elastic"), default="fixed")
     for name in ("memory-bytes", "weight-slab-bytes", "state-slab-bytes"):
         parser.add_argument(

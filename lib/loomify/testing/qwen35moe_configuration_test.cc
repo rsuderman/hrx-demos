@@ -627,6 +627,9 @@ TEST(Qwen35Moe, NonCheckpointShapesMaterializeCompleteSourceAndBytecodeRoots) {
                 "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
                    .string(),
                (root /
+                "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
+                   .string(),
+               (root /
                 "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc")
                    .string()},
               {"generated.qwen_epoch"}, true, &raw_module, &error, nullptr,

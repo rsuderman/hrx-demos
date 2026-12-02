@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 import importlib.util
+import fcntl
 import io
 import json
 import os
@@ -78,13 +79,32 @@ class LocalRecipeInputsTest(unittest.TestCase):
 
 
 class PlatformForwardingTest(unittest.TestCase):
-    def run_smoke(self, arguments=(), export_status=0, completion_texts=None):
+    def run_smoke(
+        self,
+        arguments=(),
+        export_status=0,
+        completion_texts=None,
+        lease_path=None,
+        lease_events=None,
+        fail_first_stop=False,
+    ):
         completion_texts = iter(completion_texts or ["ok"] * 6)
         commands = []
+
+        def locked():
+            with lease_path.open("a") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                return False
 
         def launch(command, **_kwargs):
             commands.append(command)
             process = mock.Mock(returncode=None)
+            process.fixture_kind = Path(command[0]).name
+            if lease_events is not None:
+                lease_events.append((process.fixture_kind, locked()))
             if Path(command[0]).name == "fixture-converter":
                 package = Path(
                     next(
@@ -100,7 +120,15 @@ class PlatformForwardingTest(unittest.TestCase):
             process.poll.side_effect = lambda: process.returncode
             return process
 
+        stop_failed = False
+
         def stop(process):
+            nonlocal stop_failed
+            if process.returncode is None and lease_events is not None:
+                lease_events.append(("stop", locked()))
+                if fail_first_stop and not stop_failed:
+                    stop_failed = True
+                    raise RuntimeError("fixture shutdown failure")
             process.returncode = 0
 
         def response(request, **_kwargs):
@@ -137,6 +165,8 @@ class PlatformForwardingTest(unittest.TestCase):
                 "--serve=fixture-serve",
                 *arguments,
             ]
+            if lease_path is not None:
+                argv.append(f"--gpu-lock={lease_path}")
             output = io.StringIO()
             opener = mock.Mock()
             opener.open.side_effect = response
@@ -160,6 +190,26 @@ class PlatformForwardingTest(unittest.TestCase):
                 socket.return_value.__enter__.return_value.connect_ex.return_value = 1
                 status = smoke.main()
         return status, json.loads(output.getvalue()), commands
+
+    def test_exports_precede_lease_and_failure_cleanup_releases_after_stop(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "gpu.lock"
+                events = []
+                status, report, _ = self.run_smoke(
+                    lease_path=path, lease_events=events, fail_first_stop=fail
+                )
+                self.assertEqual(status, int(fail))
+                self.assertEqual(events[:2], [("fixture-converter", False)] * 2)
+                self.assertTrue(all(held for _, held in events[2:]))
+                self.assertEqual(events[2][0], "fixture-serve")
+                self.assertEqual(events[-1][0], "stop")
+                if fail:
+                    self.assertEqual(report["error"], "fixture shutdown failure")
+                    self.assertEqual([name for name, _ in events].count("stop"), 2)
+                with path.open("a") as probe:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertTrue(path.exists())
 
     def test_lifecycle_second_turn_and_fresh_replay(self):
         status, report, _ = self.run_smoke(
@@ -194,10 +244,10 @@ class PlatformForwardingTest(unittest.TestCase):
         self.assertEqual(result["platform"], "amdgpu:gfx11-generic")
         self.assertEqual(result["device"], "amdgpu")
         self.assertEqual([case["format"] for case in result["cases"]], ["loom", "bc"])
-        for command in commands[::2]:
+        for command in [c for c in commands if c[0] == "fixture-converter"]:
             self.assertIn("--platform=amdgpu:gfx11-generic", command)
             self.assertFalse(any(a.startswith("--device=") for a in command))
-        for command in commands[1::2]:
+        for command in [c for c in commands if c[0] == "fixture-serve"]:
             self.assertIn("--device=amdgpu", command)
             self.assertFalse(any(a.startswith("--platform=") for a in command))
 
@@ -208,9 +258,9 @@ class PlatformForwardingTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(result["platform"], "fixture-recipe")
         self.assertEqual(result["device"], "fixture-device")
-        for command in commands[::2]:
+        for command in [c for c in commands if c[0] == "fixture-converter"]:
             self.assertIn("--platform=fixture-recipe", command)
-        for command in commands[1::2]:
+        for command in [c for c in commands if c[0] == "fixture-serve"]:
             self.assertIn("--device=fixture-device", command)
 
     def test_elastic_budget_reaches_serve_and_report(self):
@@ -232,12 +282,12 @@ class PlatformForwardingTest(unittest.TestCase):
                 "state_slab_bytes": 2097152,
             },
         )
-        for command in commands[1::2]:
+        for command in [c for c in commands if c[0] == "fixture-serve"]:
             self.assertIn("--pool_backing=elastic", command)
             self.assertIn("--memory_bytes=805306368", command)
             self.assertIn("--weight_slab_bytes=2097152", command)
             self.assertIn("--state_slab_bytes=2097152", command)
-        for command in commands[::2]:
+        for command in [c for c in commands if c[0] == "fixture-converter"]:
             self.assertFalse(any(a.startswith("--memory_bytes=") for a in command))
 
     def test_rejects_invalid_pool_configuration_before_launch(self):

@@ -1,0 +1,236 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "qwen_sources",
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_wide.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+        "//lib/kernels/attention:core.loom",
+        "//lib/kernels/attention:kv_position.loom",
+        "//lib/kernels/qwen:common/spans.loom",
+        "//lib/kernels/qwen/attention:clear.loom",
+        "//lib/kernels/qwen/attention:attention_spans.loom",
+        "//lib/kernels/qwen/attention:attention_split.loom",
+        "//lib/kernels/qwen/attention:attention_prefill_wmma.loom",
+        "//lib/programs/attention:decode_qwen.loom",
+    ],
+)
+
+[genrule(
+    name = "qwen_q" + str(heads) + "_" + mode + "_" + scope + "_fixtures",
+    testonly = True,
+    srcs = [
+        "qwen_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+    ],
+    outs = ["qwen_q" + str(heads) + "_" + mode + "_" + scope + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ " + str(heads) + " " + mode + " " + scope,
+) for heads in [
+    8,
+    16,
+] for mode in [
+    "paged",
+    "dense",
+    "long",
+] for scope in [
+    "component",
+    "evaluator",
+]]
+
+[loom_merge(
+    name = "qwen_q" + str(heads) + "_" + mode + "_" + scope + "_module_" + form,
+    testonly = True,
+    srcs = [
+        ":qwen_q" + str(heads) + "_" + mode + "_" + scope + "_fixtures",
+        ":qwen_sources",
+    ],
+    output_format = form,
+) for heads in [
+    8,
+    16,
+] for mode in [
+    "paged",
+    "dense",
+    "long",
+] for scope in [
+    "component",
+    "evaluator",
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "qwen_q" + str(heads) + "_" + mode + "_" + scope + "_" + form + "_test",
+    size = "medium",
+    srcs = [":qwen_q" + str(heads) + "_" + mode + "_" + scope + "_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for heads in [
+    8,
+    16,
+] for mode in [
+    "paged",
+    "dense",
+    "long",
+] for scope in [
+    "component",
+    "evaluator",
+] for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "qwen_prepared_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        "qwen_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+    ],
+    outs = ["qwen_prepared_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ 8 " + mode + " comparison",
+) for mode in [
+    "long",
+    "short_hot",
+    "short_single",
+    "short_streaming",
+]]
+
+[loom_merge(
+    name = "qwen_prepared_" + mode + "_module_" + form,
+    testonly = True,
+    srcs = [
+        ":qwen_prepared_" + mode + "_fixtures",
+        ":qwen_sources",
+    ],
+    output_format = form,
+) for mode in [
+    "long",
+    "short_hot",
+    "short_single",
+    "short_streaming",
+] for form in [
+    "text",
+    "bc",
+]]
+
+# Preserve the existing independent finite WMMA oracle/budgets on C4 fallback.
+genrule(
+    name = "qwen_native_c4_fixtures",
+    testonly = True,
+    srcs = [
+        "qwen_fixtures.py",
+        "//lib/kernels/qwen/attention/testing:wmma_checks.loom",
+    ],
+    outs = ["qwen_native_c4_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) native $(location //lib/kernels/qwen/attention/testing:wmma_checks.loom) $@",
+)
+
+[loom_merge(
+    name = "qwen_native_c4_module_" + form,
+    testonly = True,
+    srcs = [
+        ":qwen_native_c4_fixtures",
+        ":qwen_sources",
+        "//lib/kernels/qwen/attention/testing:config.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "qwen_native_c4_" + form + "_test",
+    size = "medium",
+    srcs = [":qwen_native_c4_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+# One adversarial F32 score-range witness for the new block/two-pass policy.
+genrule(
+    name = "qwen_adversarial_fixtures",
+    testonly = True,
+    srcs = [
+        "qwen_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+    ],
+    outs = ["qwen_adversarial_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ 8 adversarial component",
+)
+
+[loom_merge(
+    name = "qwen_adversarial_module_" + form,
+    testonly = True,
+    srcs = [
+        ":qwen_adversarial_fixtures",
+        ":qwen_sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "qwen_adversarial_" + form + "_test",
+    size = "medium",
+    srcs = [":qwen_adversarial_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+# QH16 remains on the normal operation's native branch.
+genrule(
+    name = "qwen_native_q16_fixtures",
+    testonly = True,
+    srcs = [
+        "qwen_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+    ],
+    outs = ["qwen_native_q16_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ 16 paged native",
+)
+
+[loom_merge(
+    name = "qwen_native_q16_module_" + form,
+    testonly = True,
+    srcs = [
+        ":qwen_native_q16_fixtures",
+        ":qwen_sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "qwen_native_q16_" + form + "_test",
+    size = "medium",
+    srcs = [":qwen_native_q16_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]

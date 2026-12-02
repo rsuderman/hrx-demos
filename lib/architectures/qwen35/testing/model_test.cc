@@ -155,6 +155,9 @@ protected:
     auto schedule = Load(
         root +
         "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc");
+    auto decode = Load(
+        root +
+        "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc");
     auto projection = Load(
         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc");
     loomc_link_module_provider_t providers[] = {
@@ -166,6 +169,8 @@ protected:
          LOOMC_LINK_PROVIDER_ROLE_INPUT},
         {projection.get(), loomc_make_cstring_view("projection schedule"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT},
+        {decode.get(), loomc_make_cstring_view("decode attention"),
+         LOOMC_LINK_PROVIDER_ROLE_INPUT},
         {schedule.get(), loomc_make_cstring_view("attention schedule"),
          LOOMC_LINK_PROVIDER_ROLE_INPUT}};
     const loomc_string_view_t symbols[] = {
@@ -174,7 +179,7 @@ protected:
     loomc_link_options_t options{};
     options.mode = LOOMC_LINK_MODE_LINK;
     options.module_providers = providers;
-    options.module_provider_count = 5;
+    options.module_provider_count = 6;
     options.root_symbols = symbols;
     options.root_symbol_count = both_roots ? 2 : 1;
     options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
@@ -638,12 +643,13 @@ protected:
       EXPECT_EQ(Constant(view.module, args.values[2]), int64_t(origin));
     }
   }
-  void Compile(loomc_module_t *module) {
+  void Compile(loomc_module_t *module,
+               const char *root_symbol = "generated.qwen_epoch") {
     loomc_target_profile_t *profile = nullptr;
     ASSERT_TRUE(Ok(loomc_target_profile_select(
         environment, loomc_make_cstring_view("amdgpu:gfx1100"),
         loomc_allocator_system(), &profile)));
-    const auto symbol = loomc_make_cstring_view("generated.qwen_epoch");
+    const auto symbol = loomc_make_cstring_view(root_symbol);
     std::vector<loomc_request_t *> requests;
     loomc_cmd_program_module_options_t options{};
     options.root_symbols = &symbol;
@@ -711,6 +717,8 @@ protected:
         configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {root + "/lib/architectures/qwen35/" + provider,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+         root +
+             "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
          root +
              "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
          root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
@@ -920,6 +928,44 @@ protected:
   loomc_workspace_t *workspace = nullptr;
   std::string root;
 };
+TEST_F(QwenModelTest, PreparedSingletonEvaluatorCompilesWithSelectedProducts) {
+  ConfigurationFacts configuration;
+  std::string error;
+  ASSERT_TRUE(DeriveConfiguration(testing::QwenModelFacts(), "fixture",
+                                  {128, 128}, &configuration, &error))
+      << error;
+  // Exercise model-owned packet glue and hardware math across the actual public
+  // product boundary, without selecting the candidate in a production root.
+  const std::string probe = R"(
+    template.decl @llm.attention.decode_qwen(%C:index,%spans:index,%layer:offset,%epoch:buffer,%rows:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer)
+    kernel.decl @qwen38_attention_clear_attended(%C:index) launch(%C:index,%out:buffer)
+    command.def public @qwen_prepared_probe() launch(%epoch:buffer,%rows:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer) {
+      %one=index.constant 1:index
+      %layer=index.constant 0:offset
+      template.apply<@llm.attention.decode_qwen>(%one,%one,%layer,%epoch,%rows,%query,%gate,%cache,%out):(index,index,offset,buffer,buffer,buffer,buffer,buffer,buffer)
+      command.return
+    }
+  )";
+  for (const char *form :
+       {"implementation.loombc", "implementation_text.loom"}) {
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context, workspace,
+        configuration.source + testing::StopFacts({}) + probe,
+        {root + "/lib/architectures/qwen35/" + form,
+         root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+         root +
+             "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+         root +
+             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
+        {"qwen_prepared_probe"}, true, &raw, &error))
+        << error;
+    Module module(raw, loomc_module_release);
+    ASSERT_TRUE(module);
+    Compile(module.get(), "qwen_prepared_probe");
+  }
+}
 TEST_F(QwenModelTest, NormalAndDecodeRootsShareOneModelBody) {
   for (const bool large : {false, true}) {
     const auto facts = testing::QwenModelFacts(large);
@@ -1179,6 +1225,8 @@ TEST_F(QwenModelTest, ChangedGgufFactsReachTheNormalConstructor) {
           {root + "/lib/architectures/qwen35/" + name,
            root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
            root +
+               "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+           root +
                "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
            root +
                "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
@@ -1211,6 +1259,8 @@ TEST_F(QwenModelTest, UnsupportedQueryEncodingFailsBeforeNumericalPublication) {
         {root + "/lib/architectures/qwen35/" + name,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
+             "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+         root +
              "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
          root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.qwen_epoch"}, true, &raw, &error));
@@ -1242,6 +1292,8 @@ TEST_F(QwenModelTest,
         {root + "/lib/architectures/qwen35/" + name,
          root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
+             "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+         root +
              "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
          root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
         {"generated.qwen_epoch"}, true, &raw, &error));
@@ -1272,6 +1324,8 @@ TEST_F(QwenModelTest, SeparatePlatformScheduleMaterializesAcrossModules) {
         context, workspace,
         configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {input, root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+         root +
+             "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
          root +
              "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
          root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
@@ -1326,6 +1380,8 @@ TEST_F(QwenModelTest, ExcludingPlatformSchedulePredicateFailsMaterialization) {
       {root + "/lib/architectures/qwen35/implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
        root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom",
+       root +
+           "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
        path},
       {"generated.qwen_epoch"}, true, &raw, &error));
@@ -1347,6 +1403,8 @@ TEST_F(QwenModelTest, MissingPlatformScheduleFailsFinalMaterialization) {
       {root + "/lib/architectures/qwen35/implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
        root + "/lib/platforms/amdgpu/gfx11/attention_h256_config.loom",
+       root +
+           "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
        root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
       {"generated.qwen_epoch"}, true, &raw, &error));
   Module module(raw, loomc_module_release);

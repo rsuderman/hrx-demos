@@ -7,4 +7,5 @@ exports_files([
     "decode_global.loom",
     "decode_scalar.loom",
     "decode_native_h64.loom",
+    "decode_qwen.loom",
 ])

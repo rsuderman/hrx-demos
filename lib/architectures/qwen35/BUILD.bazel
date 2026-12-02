@@ -39,6 +39,8 @@ _NUMERICAL_SOURCES = [
     "//lib/kernels/qwen/attention:attention_prefill.loom",
     "//lib/kernels/qwen/attention:attention_prefill_wmma.loom",
     "//lib/kernels/qwen/attention:attention_spans.loom",
+    "//lib/kernels/qwen/attention:attention_split.loom",
+    "//lib/programs/attention:decode_qwen.loom",
     "//lib/kernels/attention:core.loom",
     "//lib/kernels/qwen:output/interface.loom",
     "//lib/kernels/qwen:output/embedding.loom",
@@ -143,6 +145,7 @@ cc_binary(
     data = [
         ":block_fixture",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
     ],

@@ -78,6 +78,8 @@ loom_test(
 # Full-layer fixtures call the owned numerical layer directly. The independent
 # logical oracle/runner remains beside these maintained call sequences.
 exports_files([
+    "config.loom",
+    "wmma_checks.loom",
     "layer_fixture.py",
     "run_layer_fixture.sh",
 ])

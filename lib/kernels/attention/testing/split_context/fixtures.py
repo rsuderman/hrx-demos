@@ -148,10 +148,12 @@ def anchors(
     window=0,
     sink_mode=0,
     sink_values=None,
+    score_scale=None,
+    query_scale=1.0,
 ):
     """F64 full and independent max-rescaled partition anchors."""
     output, workspace, empty = [], [], []
-    scale = f32(1 / math.sqrt(head_size))
+    scale = f32(1 / math.sqrt(head_size) if score_scale is None else score_scale)
     visible = min(length, window) if window else length
     begin = length - visible
     requested = min(maximum_parts, (visible + 31) // 32) if visible else 1
@@ -160,17 +162,18 @@ def anchors(
     maxima_differ = False
     for head in range(kh * gqa):
         kv = head // gqa
+        queries = [f32(query(head, lane) * query_scale) for lane in range(head_size)]
         # Dyadic terms make this period decomposition exact in F64. It avoids
         # regenerating the same 128-column sum for every logical cache token.
         periodic = [
             sum(
-                query(head, lane) * ((t + kv * 3 + lane) % 17 - 8) / 64
+                queries[lane] * ((t + kv * 3 + lane) % 17 - 8) / 64
                 for lane in range(head_size)
             )
             for t in range(17)
         ]
         scores = [
-            (periodic[t % 17] + query(head, 0) * (t // 32) / 64) * scale
+            (periodic[t % 17] + queries[0] * (t // 32) / 64) * scale
             for t in range(length)
         ]
         if length:
