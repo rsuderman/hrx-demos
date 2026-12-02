@@ -43,6 +43,7 @@ Expr TurnInt(int value) {
 bool SameRecipeExpression(const Expr &a, const Expr &b) {
   return a.kind == b.kind && a.text == b.text && a.offset == b.offset &&
          a.end == b.end && a.keywords == b.keywords &&
+         a.comparison_operators == b.comparison_operators &&
          a.args.size() == b.args.size() &&
          std::equal(a.args.begin(), a.args.end(), b.args.begin(),
                     SameRecipeExpression);

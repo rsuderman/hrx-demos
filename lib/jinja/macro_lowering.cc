@@ -121,6 +121,7 @@ bool Lowering::ClosedRootExpression(const Expr &expr, const std::string &root,
   case Expr::Kind::Undefined:
   case Expr::Kind::Unary:
   case Expr::Kind::Binary:
+  case Expr::Kind::CompareChain:
   case Expr::Kind::Conditional:
   case Expr::Kind::GetItem:
   case Expr::Kind::GetAttr:

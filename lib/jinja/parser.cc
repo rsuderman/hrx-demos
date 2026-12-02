@@ -516,23 +516,35 @@ private:
       std::string op = Peek().text;
       if (Peek().kind == Token::String || Peek().kind == Token::End)
         break;
-      if (op == "not" && Peek(1).text == "in")
+      if (op == "not" && Peek(1).kind == Token::Name && Peek(1).text == "in")
         op = "not in";
       int precedence = Precedence(op);
       if (precedence < minimum)
         break;
-      if (precedence == 4 && comparison)
-        return Error(Peek().begin, "chained comparisons are not supported");
-      comparison = precedence == 4;
       Take();
       if (op == "not in")
         Take();
-      Expr left = std::move(*out), right;
+      Expr right;
       if (!Binary(precedence + 1, &right))
         return false;
-      *out = Make(Expr::Kind::Binary, op, left.offset, right.end);
-      Child(out, std::move(left));
+      const bool infix_comparison = precedence == 4;
+      if (infix_comparison && comparison) {
+        // Only extend comparisons parsed by this call. A parenthesized
+        // comparison in the initial operand keeps its original grouping.
+        if (out->kind == Expr::Kind::Binary) {
+          out->kind = Expr::Kind::CompareChain;
+          out->comparison_operators.push_back(std::move(out->text));
+          out->text.clear();
+        }
+        out->comparison_operators.push_back(std::move(op));
+        out->end = right.end;
+      } else {
+        Expr left = std::move(*out);
+        *out = Make(Expr::Kind::Binary, std::move(op), left.offset, right.end);
+        Child(out, std::move(left));
+      }
       Child(out, std::move(right));
+      comparison = infix_comparison;
     }
     return true;
   }
@@ -647,8 +659,27 @@ private:
         Expr base = std::move(*out);
         *out = Make(Expr::Kind::Test, test.text, base.offset, test.end);
         Child(out, std::move(base));
-        if (Accept("(") && !Arguments(out))
-          return false;
+        if (Accept("(")) {
+          if (!Arguments(out))
+            return false;
+        } else if (At("is")) {
+          return Error(Peek().begin, "cannot chain tests with is");
+        } else if (test.text == "eq" || test.text == "equalto" ||
+                   test.text == "in" || test.text == "divisibleby" ||
+                   test.text == "integer" || test.text == "float" ||
+                   test.text == "even" || test.text == "odd") {
+          const auto kind = Peek().kind;
+          const bool name =
+              kind == Token::Name && !At("else") && !At("or") && !At("and");
+          if (name || kind == Token::String || kind == Token::Integer ||
+              kind == Token::Floating || At("[") || At("{")) {
+            Expr argument;
+            if (!Primary(&argument) || !Postfix(&argument, false))
+              return false;
+            out->end = argument.end;
+            Child(out, std::move(argument));
+          }
+        }
         if (negate) {
           Expr test_expr = std::move(*out);
           *out =

@@ -346,6 +346,22 @@ func.def public inline @jinja.buf_append(%buf: buffer, %used: offset, %chunk: bu
   func.return %result, %end : buffer, offset
 }
 
+func.def public @jinja.loop_queue_push(%queue: buffer, %used: offset, %ordinal: i64) -> (buffer, offset) {
+  %zero = index.constant 0 : offset
+  %eight = index.constant 8 : offset
+  %word = buffer.alloca<private> align(8) %eight : buffer
+  %slot = buffer.view %word[%zero] : buffer -> view<1xi64>
+  view.store %ordinal, %slot[0] : i64, view<1xi64>
+  %pending, %size = func.call @jinja.buf_append(%queue, %used, %word) : (buffer, offset, buffer) -> (buffer, offset)
+  func.return %pending, %size : buffer, offset
+}
+
+func.def public inline @jinja.loop_queue_read(%queue: buffer, %head: offset) -> (i64) {
+  %slot = buffer.view %queue[%head] : buffer -> view<1xi64>
+  %ordinal = view.load %slot[0] : view<1xi64> -> i64
+  func.return %ordinal : i64
+}
+
 func.def inline @jinja.buf_append_delimited(%buf: buffer, %used: offset, %delimiter: buffer, %first: i1, %piece: buffer) -> (buffer, offset) {
   %empty = global.load @jinja.empty : buffer
   %separator = scf.select %first, %empty, %delimiter : buffer
@@ -2634,7 +2650,7 @@ func.def public @jinja.slice_checked(%value: buffer, %kind: i64, %begin: buffer,
 
 // JSON arrays are immutable values. Copy their interiors into a fresh result;
 // retain member bytes so concatenation introduces no numeric spelling changes.
-func.def @jinja.concat_arrays(%a: buffer, %b: buffer) -> (buffer) {
+func.def public @jinja.concat_arrays(%a: buffer, %b: buffer) -> (buffer) {
   %a_trimmed = func.call @text.trim(%a) : (buffer) -> (buffer)
   %b_trimmed = func.call @text.trim(%b) : (buffer) -> (buffer)
   %a_length = buffer.length %a_trimmed

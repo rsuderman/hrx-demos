@@ -42,6 +42,17 @@ std::optional<ValueTag> ExactTag(KnownKind kind) {
   return std::nullopt;
 }
 
+const std::map<std::string_view, std::pair<std::string_view, int64_t>>
+    kOrderingPredicates{{"<", {"slt", 0}},
+                        {"<=", {"sle", 1}},
+                        {">", {"sgt", 2}},
+                        {">=", {"sge", 3}}};
+
+bool IsComparison(std::string_view op) {
+  return op == "==" || op == "!=" || op == "in" || op == "not in" ||
+         kOrderingPredicates.count(op) != 0;
+}
+
 bool ProvenScalar(KnownKind kind) {
   return kind != KnownKind::Unknown && kind != KnownKind::List &&
          kind != KnownKind::Tuple && kind != KnownKind::Mapping;
@@ -412,6 +423,128 @@ ValueId Lowering::Condition(const Expr &expr, State &state) {
   return Truth(Expression(expr, state));
 }
 
+Value Lowering::CompareOperands(std::string_view operation, Value left,
+                                Value right) {
+  const auto a_integer = ConstantIntegral(left);
+  const auto b_integer = ConstantIntegral(right);
+  if (operation == "==" || operation == "!=") {
+    if (a_integer && b_integer)
+      return Boolean(Bool((*a_integer == *b_integer) == (operation == "==")));
+    if (left.known == KnownKind::Floating ||
+        right.known == KnownKind::Floating) {
+      const auto a = ConstantFloatingOperand(left);
+      const auto b = ConstantFloatingOperand(right);
+      if (a && b)
+        return Boolean(Bool((*a == *b) == (operation == "==")));
+    }
+    // Direct ordinals retain native integers, including an explicit
+    // Undefined presence bit for an absent current call. No text is needed
+    // to compare two proven signed integers (or two absent values).
+    if (!left.native_integer.empty() && !right.native_integer.empty()) {
+      auto equal = Compare("eq", left.native_integer, right.native_integer);
+      if (!left.native_integer_present.empty() ||
+          !right.native_integer_present.empty()) {
+        const auto a = left.native_integer_present.empty()
+                           ? Bool(true)
+                           : left.native_integer_present;
+        const auto b = right.native_integer_present.empty()
+                           ? Bool(true)
+                           : right.native_integer_present;
+        const auto both = Fresh(), numeric = Fresh(), absent = Fresh(),
+                   result = Fresh();
+        Line(both + " = scalar.andi " + a + ", " + b + " : i1");
+        Line(numeric + " = scalar.andi " + both + ", " + equal + " : i1");
+        const auto na = Not(a), nb = Not(b);
+        Line(absent + " = scalar.andi " + na + ", " + nb + " : i1");
+        Line(result + " = scalar.ori " + numeric + ", " + absent + " : i1");
+        equal = result;
+      }
+      return Boolean(operation == "!=" ? Not(equal) : equal);
+    }
+    ValueId equal;
+    if (left.known == KnownKind::String && right.known == KnownKind::String) {
+      equal = TextEqual(left.data, right.data);
+    } else if (left.known == KnownKind::Boolean &&
+               right.known == KnownKind::Boolean)
+      equal = Compare("eq", left.kind, right.kind);
+    else if (DisjointEqualityKinds(left.known, right.known))
+      equal = Bool(false);
+    else if (left.known == right.known && (left.known == KnownKind::None ||
+                                           left.known == KnownKind::Undefined ||
+                                           left.known == KnownKind::Callable))
+      equal = Bool(true);
+    else if (ProvenScalar(left.known) || ProvenScalar(right.known))
+      equal = Call("jinja.equal_scalar",
+                   {Data(left), left.kind, Data(right), right.kind},
+                   {"buffer", "i64", "buffer", "i64"}, "i1");
+    else if (left.tuple_data || right.tuple_data)
+      equal =
+          Call("jinja.equal_with_policy",
+               {Data(left), left.kind, Data(right), right.kind, Bool(false)},
+               {"buffer", "i64", "buffer", "i64", "i1"}, "i1");
+    else
+      equal =
+          Call("jinja.equal", {Data(left), left.kind, Data(right), right.kind},
+               {"buffer", "i64", "buffer", "i64"}, "i1");
+    return Boolean(operation == "!=" ? Not(equal) : equal);
+  }
+  if (operation == "in" || operation == "not in") {
+    ValueId contains;
+    if (left.known == KnownKind::String && right.known == KnownKind::String) {
+      const auto needle = ConstantText(left.data);
+      const auto text = ConstantText(right.data);
+      if (needle && text)
+        contains = Bool(text->find(*needle) != std::string_view::npos);
+      else
+        contains = Call("jinja.string_contains", {right.data, left.data},
+                        {"buffer", "buffer"}, "i1");
+    } else {
+      contains = Contains(right, left);
+    }
+    return Boolean(operation == "not in" ? Not(contains) : contains);
+  }
+  if (const auto predicate = kOrderingPredicates.find(operation);
+      predicate != kOrderingPredicates.end()) {
+    const auto a = ConstantFloatingOperand(left);
+    const auto b = ConstantFloatingOperand(right);
+    if (a && b) {
+      if (operation == "<")
+        return Boolean(Bool(*a < *b));
+      if (operation == "<=")
+        return Boolean(Bool(*a <= *b));
+      if (operation == ">")
+        return Boolean(Bool(*a > *b));
+      return Boolean(Bool(*a >= *b));
+    }
+    const auto integral = [](KnownKind kind) {
+      return kind == KnownKind::Integer || kind == KnownKind::Boolean;
+    };
+    if (integral(left.known) && integral(right.known))
+      return Boolean(Compare(std::string(predicate->second.first),
+                             ToInteger(left), ToInteger(right)));
+    return Boolean(Call("jinja.compare",
+                        {Data(left), left.kind, Data(right), right.kind,
+                         I64(predicate->second.second)},
+                        {"buffer", "i64", "buffer", "i64", "i64"}, "i1"));
+  }
+  return Undefined();
+}
+
+ValueId Lowering::CompareChainTail(const Expr &expr, size_t index, Value left,
+                                   State &state) {
+  const auto right = Expression(expr.args[index + 1], state);
+  const auto test =
+      Truth(CompareOperands(expr.comparison_operators[index], left, right));
+  if (index + 1 == expr.comparison_operators.size())
+    return test;
+  return SelectPredicate(
+      test, state,
+      [&](State &branch) {
+        return CompareChainTail(expr, index + 1, right, branch);
+      },
+      [&](State &) { return Bool(false); });
+}
+
 Value Lowering::Expression(const Expr &expr, State &state) {
   using Kind = Expr::Kind;
   if (failed_)
@@ -449,25 +582,28 @@ Value Lowering::Expression(const Expr &expr, State &state) {
     if (expr.text == "not")
       return Boolean(Not(Condition(expr.args[0], state)));
     const auto value = Expression(expr.args[0], state);
-    if (value.known == KnownKind::Floating && expr.text == "+")
-      return value;
-    if (value.known == KnownKind::Floating && expr.text == "-") {
-      auto result = Pair("jinja.floating_negate", {Data(value), value.kind},
-                         {"buffer", "i64"});
-      result.known = KnownKind::Floating;
-      return result;
-    }
-    if (expr.text == "+")
-      return Integer(ToInteger(value));
-    if (expr.text == "-") {
-      if (const auto integer = ConstantIntegral(value);
-          integer && *integer != std::numeric_limits<int64_t>::min())
-        return Integer(I64(-*integer));
-      const auto scalar = ToInteger(value), zero = I64(0), negated = Fresh();
-      Require(Compare("ne", scalar, I64(std::numeric_limits<int64_t>::min())),
-              Literal("template integer negation exceeds signed range"));
-      Line(negated + " = scalar.subi " + zero + ", " + scalar + " : i64");
-      return Integer(negated);
+    if (expr.text == "+" || expr.text == "-") {
+      const bool negate = expr.text == "-";
+      if (value.known == KnownKind::Integer ||
+          value.known == KnownKind::Boolean || !value.native_integer.empty()) {
+        if (!negate)
+          return Integer(ToInteger(value));
+        if (const auto integer = ConstantIntegral(value);
+            integer && *integer != std::numeric_limits<int64_t>::min())
+          return Integer(I64(-*integer));
+        const auto scalar = ToInteger(value), zero = I64(0), negated = Fresh();
+        Require(Compare("ne", scalar, I64(std::numeric_limits<int64_t>::min())),
+                Literal("template integer negation exceeds signed range"));
+        Line(negated + " = scalar.subi " + zero + ", " + scalar + " : i64");
+        return Integer(negated);
+      }
+      uses_arithmetic_ |= !dormant_branch_;
+      return {Call("jinja.unary_number",
+                   {Data(value), value.kind, Bool(negate)},
+                   {"buffer", "i64", "i1"}, "buffer"),
+              Tag(ValueTag::Number),
+              value.known == KnownKind::Floating ? KnownKind::Floating
+                                                 : KnownKind::Unknown};
     }
     break;
   }
@@ -530,51 +666,52 @@ Value Lowering::Expression(const Expr &expr, State &state) {
       if (const auto result =
               FoldIntegerBinary(expr.text, *a_integer, *b_integer))
         return Integer(I64(*result));
+    const auto integral = [](KnownKind kind) {
+      return kind == KnownKind::Integer || kind == KnownKind::Boolean;
+    };
+    const bool integers = integral(left.known) && integral(right.known);
     if (expr.text == "+") {
-      if ((left.known == KnownKind::Integer || !left.native_integer.empty()) &&
-          (right.known == KnownKind::Integer || !right.native_integer.empty()))
+      if ((integral(left.known) || !left.native_integer.empty()) &&
+          (integral(right.known) || !right.native_integer.empty()))
         return Integer(Call("jinja.add_integer",
                             {ToInteger(left), ToInteger(right)}, {"i64", "i64"},
                             "i64"));
       if (left.known == KnownKind::String && right.known == KnownKind::String)
         return {Concat(Data(left), Data(right)), Tag(ValueTag::String),
                 KnownKind::String};
-      auto result =
-          Pair("jinja.add", {Data(left), left.kind, Data(right), right.kind},
-               {"buffer", "i64", "buffer", "i64"});
-      const auto integral = [](KnownKind kind) {
-        return kind == KnownKind::Integer || kind == KnownKind::Boolean;
-      };
-      if (integral(left.known) && integral(right.known))
-        SetKnownResultKind(result, KnownKind::Integer);
-      // The checked generic operation can succeed with a list operand only
-      // as list+list. Keep its validation, but publish that successful result
-      // tag directly rather than rediscover it across helper/namespace phis.
-      if (left.known == KnownKind::List || right.known == KnownKind::List) {
+      uses_arithmetic_ |= !dormant_branch_;
+      auto result = Pair("jinja.add_value",
+                         {Data(left), left.kind, Data(right), right.kind},
+                         {"buffer", "i64", "buffer", "i64"});
+      // These checked paths can succeed only with the same two sequence
+      // kinds. Keep the successful tag visible to subsequent consumers.
+      if (left.known == KnownKind::List || right.known == KnownKind::List)
         SetKnownResultKind(result, KnownKind::List);
-      }
+      else if (left.known == KnownKind::String ||
+               right.known == KnownKind::String)
+        SetKnownResultKind(result, KnownKind::String);
+      else if (left.known == KnownKind::Floating ||
+               right.known == KnownKind::Floating)
+        SetKnownResultKind(result, KnownKind::Floating);
       return result;
     }
     if (expr.text == "~")
       return {Concat(ToString(left), ToString(right)), Tag(ValueTag::String),
               KnownKind::String};
-    if (expr.text == "%")
+    if (expr.text == "%" && integers)
       return Integer(Call("jinja.remainder",
                           {ToInteger(left), ToInteger(right)}, {"i64", "i64"},
                           "i64"));
     static const std::map<std::string_view, int64_t> numeric_operations{
-        {"*", 0}, {"/", 1}, {"//", 2}, {"**", 3}};
+        {"*", 0}, {"/", 1}, {"//", 2}, {"**", 3}, {"-", 5}, {"%", 6}};
     if (const auto op = numeric_operations.find(expr.text);
-        op != numeric_operations.end()) {
+        op != numeric_operations.end() && !(integers && expr.text == "-")) {
       uses_arithmetic_ |= !dormant_branch_;
       auto known = KnownKind::Unknown;
-      const auto integral = [](KnownKind kind) {
-        return kind == KnownKind::Integer || kind == KnownKind::Boolean;
-      };
       if (expr.text == "/" || left.known == KnownKind::Floating ||
           right.known == KnownKind::Floating) {
         known = KnownKind::Floating;
-      } else if (integral(left.known) && integral(right.known) &&
+      } else if (integers &&
                  (expr.text != "**" || (b_integer && *b_integer >= 0))) {
         known = KnownKind::Integer;
       }
@@ -584,113 +721,8 @@ Value Lowering::Expression(const Expr &expr, State &state) {
                    {"buffer", "i64", "buffer", "i64", "i64"}, "buffer"),
               Tag(ValueTag::Number), known};
     }
-    if (expr.text == "==" || expr.text == "!=") {
-      if (a_integer && b_integer)
-        return Boolean(Bool((*a_integer == *b_integer) == (expr.text == "==")));
-      if (left.known == KnownKind::Floating ||
-          right.known == KnownKind::Floating) {
-        const auto a = ConstantFloatingOperand(left);
-        const auto b = ConstantFloatingOperand(right);
-        if (a && b)
-          return Boolean(Bool((*a == *b) == (expr.text == "==")));
-      }
-      // Direct ordinals retain native integers, including an explicit
-      // Undefined presence bit for an absent current call. No text is needed
-      // to compare two proven signed integers (or two absent values).
-      if (!left.native_integer.empty() && !right.native_integer.empty()) {
-        auto equal = Compare("eq", left.native_integer, right.native_integer);
-        if (!left.native_integer_present.empty() ||
-            !right.native_integer_present.empty()) {
-          const auto a = left.native_integer_present.empty()
-                             ? Bool(true)
-                             : left.native_integer_present;
-          const auto b = right.native_integer_present.empty()
-                             ? Bool(true)
-                             : right.native_integer_present;
-          const auto both = Fresh(), numeric = Fresh(), absent = Fresh(),
-                     result = Fresh();
-          Line(both + " = scalar.andi " + a + ", " + b + " : i1");
-          Line(numeric + " = scalar.andi " + both + ", " + equal + " : i1");
-          const auto na = Not(a), nb = Not(b);
-          Line(absent + " = scalar.andi " + na + ", " + nb + " : i1");
-          Line(result + " = scalar.ori " + numeric + ", " + absent + " : i1");
-          equal = result;
-        }
-        return Boolean(expr.text == "!=" ? Not(equal) : equal);
-      }
-      ValueId equal;
-      if (left.known == KnownKind::String && right.known == KnownKind::String) {
-        equal = TextEqual(left.data, right.data);
-      } else if (left.known == KnownKind::Boolean &&
-                 right.known == KnownKind::Boolean)
-        equal = Compare("eq", left.kind, right.kind);
-      else if (DisjointEqualityKinds(left.known, right.known))
-        equal = Bool(false);
-      else if (left.known == right.known &&
-               (left.known == KnownKind::None ||
-                left.known == KnownKind::Undefined ||
-                left.known == KnownKind::Callable))
-        equal = Bool(true);
-      else if (ProvenScalar(left.known) || ProvenScalar(right.known))
-        equal = Call("jinja.equal_scalar",
-                     {Data(left), left.kind, Data(right), right.kind},
-                     {"buffer", "i64", "buffer", "i64"}, "i1");
-      else if (left.tuple_data || right.tuple_data)
-        equal =
-            Call("jinja.equal_with_policy",
-                 {Data(left), left.kind, Data(right), right.kind, Bool(false)},
-                 {"buffer", "i64", "buffer", "i64", "i1"}, "i1");
-      else
-        equal = Call("jinja.equal",
-                     {Data(left), left.kind, Data(right), right.kind},
-                     {"buffer", "i64", "buffer", "i64"}, "i1");
-      return Boolean(expr.text == "!=" ? Not(equal) : equal);
-    }
-    if (membership) {
-      ValueId contains;
-      if (left.known == KnownKind::String && right.known == KnownKind::String) {
-        const auto needle = ConstantText(left.data);
-        const auto text = ConstantText(right.data);
-        if (needle && text)
-          contains = Bool(text->find(*needle) != std::string_view::npos);
-        else
-          contains = Call("jinja.string_contains", {right.data, left.data},
-                          {"buffer", "buffer"}, "i1");
-      } else {
-        contains = Contains(right, left);
-      }
-      return Boolean(expr.text == "not in" ? Not(contains) : contains);
-    }
-    static const std::map<std::string_view,
-                          std::pair<std::string_view, int64_t>>
-        predicates{{"<", {"slt", 0}},
-                   {"<=", {"sle", 1}},
-                   {">", {"sgt", 2}},
-                   {">=", {"sge", 3}}};
-    if (const auto predicate = predicates.find(expr.text);
-        predicate != predicates.end()) {
-      const auto a = ConstantFloatingOperand(left);
-      const auto b = ConstantFloatingOperand(right);
-      if (a && b) {
-        if (expr.text == "<")
-          return Boolean(Bool(*a < *b));
-        if (expr.text == "<=")
-          return Boolean(Bool(*a <= *b));
-        if (expr.text == ">")
-          return Boolean(Bool(*a > *b));
-        return Boolean(Bool(*a >= *b));
-      }
-      const auto integral = [](KnownKind kind) {
-        return kind == KnownKind::Integer || kind == KnownKind::Boolean;
-      };
-      if (integral(left.known) && integral(right.known))
-        return Boolean(Compare(std::string(predicate->second.first),
-                               ToInteger(left), ToInteger(right)));
-      return Boolean(Call("jinja.compare",
-                          {Data(left), left.kind, Data(right), right.kind,
-                           I64(predicate->second.second)},
-                          {"buffer", "i64", "buffer", "i64", "i64"}, "i1"));
-    }
+    if (IsComparison(expr.text))
+      return CompareOperands(expr.text, left, right);
     if (expr.text == "-") {
       const auto a = ToInteger(left), b = ToInteger(right), result = Fresh();
       Line(result + " = scalar.subi " + a + ", " + b + " : i64");
@@ -708,6 +740,17 @@ Value Lowering::Expression(const Expr &expr, State &state) {
       return Integer(result);
     }
     break;
+  }
+  case Kind::CompareChain: {
+    if (expr.args.size() < 3 || expr.args.size() > 128 ||
+        expr.comparison_operators.size() != expr.args.size() - 1 ||
+        !std::all_of(expr.comparison_operators.begin(),
+                     expr.comparison_operators.end(), IsComparison)) {
+      Fail(expr.offset, "malformed chained comparison");
+      return Undefined();
+    }
+    const auto left = Expression(expr.args[0], state);
+    return Boolean(CompareChainTail(expr, 0, left, state));
   }
   case Kind::Conditional:
     return Choice(Condition(expr.args[0], state), expr.args[1], expr.args[2],
@@ -840,11 +883,46 @@ Value Lowering::LoopRow(const Loop &loop, ValueId ordinal) {
   return TupleResult(result, loop.sequence);
 }
 
-Value Lowering::LoopAttribute(const Expr &expr, State &) {
-  const auto &loop = frame_.loops.back();
-  if (loop.filtered) {
-    Fail(expr.offset, "filtered-loop metadata is not supported");
-    return Undefined();
+Value Lowering::LoopAttribute(const Expr &expr, State &state) {
+  const auto loop = frame_.loops.back();
+  const bool total = expr.text == "length" || expr.text == "revindex" ||
+                     expr.text == "revindex0";
+  const bool peek = expr.text == "last" || expr.text == "nextitem";
+  if (loop.filtered && (total || peek)) {
+    if (!loop.filter_scope) {
+      Fail(expr.offset, "missing filtered-loop lookahead frame");
+      return Undefined();
+    }
+    EnsureFilteredRows(loop, state, total);
+    const auto progress =
+        state.loop_progress.at(loop.filter_scope->progress_id);
+    if (peek) {
+      const auto available = LoopHasPending(progress);
+      if (expr.text == "last")
+        return Boolean(Not(available));
+      return TupleResult(
+          SelectValue(
+              available, state,
+              [&](State &) { return LoopRow(loop, PendingOrdinal(progress)); },
+              [&](State &) { return Undefined(); }),
+          loop.sequence);
+    }
+    const auto bytes = Fresh(), bytes64 = Fresh(), remaining = Fresh();
+    Line(bytes + " = index.sub " + progress.pending.used + ", " +
+         progress.head + " : offset");
+    Line(bytes64 + " = index.cast " + bytes + " : offset to i64");
+    Line(remaining + " = scalar.divui " + bytes64 + ", " + I64(8) + " : i64");
+    if (expr.text == "revindex0")
+      return Integer(remaining);
+    const auto including_current = Fresh();
+    Line(including_current + " = scalar.addi " + remaining + ", " + I64(1) +
+         " : i64");
+    if (expr.text == "revindex")
+      return Integer(including_current);
+    const auto length = Fresh();
+    Line(length + " = scalar.addi " + including_current + ", " + loop.position +
+         " : i64");
+    return Integer(length);
   }
   if (expr.text == "index0")
     return Integer(loop.position);
@@ -872,10 +950,13 @@ Value Lowering::LoopAttribute(const Expr &expr, State &) {
   if (expr.text == "last")
     return Boolean(Compare("eq", next, loop.count));
   if (expr.text == "previtem" || expr.text == "nextitem") {
-    const auto position = Fresh();
-    Line(position + " = scalar." +
-         (expr.text == "previtem" ? "subi " : "addi ") + loop.position + ", " +
-         one + " : i64");
+    auto position = loop.previous_raw;
+    if (!loop.filtered) {
+      position = Fresh();
+      Line(position + " = scalar." +
+           (expr.text == "previtem" ? "subi " : "addi ") + loop.position +
+           ", " + one + " : i64");
+    }
     const auto exists = expr.text == "previtem"
                             ? Compare("sgt", loop.position, I64(0))
                             : Compare("slt", position, loop.count);
@@ -900,6 +981,27 @@ Value Lowering::LoopAttribute(const Expr &expr, State &) {
 }
 
 Value Lowering::Test(const Expr &expr, State &state) {
+  const bool equality = expr.text == "eq" || expr.text == "equalto";
+  const bool membership = expr.text == "in";
+  const bool divisible = expr.text == "divisibleby";
+  if (equality || membership || divisible) {
+    const auto keyword = KeywordAt(expr, 1);
+    if (expr.args.size() != 2 ||
+        (!keyword.empty() && !((membership && keyword == "seq") ||
+                               (divisible && keyword == "num")))) {
+      Fail(expr.offset, "invalid arguments for test: " + expr.text);
+      return Undefined();
+    }
+    const auto subject = Expression(expr.args[0], state);
+    const auto argument = Expression(expr.args[1], state);
+    if (!divisible)
+      return CompareOperands(equality ? "==" : "in", subject, argument);
+    uses_arithmetic_ |= !dormant_branch_;
+    return Boolean(
+        Call("jinja.divisible",
+             {Data(subject), subject.kind, Data(argument), argument.kind},
+             {"buffer", "i64", "buffer", "i64"}, "i1"));
+  }
   if (expr.args.size() != 1) {
     Fail(expr.offset, "this test does not accept arguments: " + expr.text);
     return Undefined();
@@ -917,6 +1019,32 @@ Value Lowering::Test(const Expr &expr, State &state) {
     return Boolean(expr.text == "defined" ? defined : Not(defined));
   }
   const auto value = Expression(expr.args[0], state);
+  if (expr.text == "integer" || expr.text == "float") {
+    const bool integer_test = expr.text == "integer";
+    if (!value.native_integer.empty())
+      return Boolean(integer_test ? (value.native_integer_present.empty()
+                                         ? Bool(true)
+                                         : value.native_integer_present)
+                                  : Bool(false));
+    if (value.known != KnownKind::Unknown)
+      return Boolean(Bool(value.known == (integer_test ? KnownKind::Integer
+                                                       : KnownKind::Floating)));
+    const auto number = Compare("eq", value.kind, Tag(ValueTag::Number));
+    return Boolean(SelectPredicate(
+        number, state,
+        [&](State &) {
+          const auto integer =
+              Call("jinja.is_integer", {Data(value)}, {"buffer"}, "i1");
+          return integer_test ? integer : Not(integer);
+        },
+        [&](State &) { return Bool(false); }));
+  }
+  if (expr.text == "even" || expr.text == "odd") {
+    uses_arithmetic_ |= !dormant_branch_;
+    return Boolean(Call("jinja.number_parity",
+                        {Data(value), value.kind, Bool(expr.text == "odd")},
+                        {"buffer", "i64", "i1"}, "i1"));
+  }
   std::vector<ValueTag> kinds;
   if (expr.text == "defined")
     return Boolean(value.known == KnownKind::Unknown

@@ -75,6 +75,19 @@ struct BufferBuilder {
   ValueId buffer, used;
 };
 
+struct LoopProgress {
+  ValueId cursor;
+  BufferBuilder pending;
+  ValueId head;
+
+  bool operator==(const LoopProgress &other) const {
+    return cursor == other.cursor && pending.buffer == other.pending.buffer &&
+           pending.used == other.pending.used && head == other.head;
+  }
+};
+
+using LoopProgressMap = std::map<size_t, LoopProgress>;
+
 struct State {
   OutputRole output_role = OutputRole::Text;
   std::map<std::string, Value> locals;
@@ -95,6 +108,7 @@ struct State {
   };
   std::map<std::string, size_t> bindings;
   std::map<size_t, Namespace> namespaces;
+  LoopProgressMap loop_progress;
   BufferBuilder output;
   // Immutable pieces and the already checked logical extent including them.
   std::vector<ValueId> output_pieces;
@@ -102,6 +116,16 @@ struct State {
   // Selector results travel as scalars; captured and macro output stays text.
   ValueId pair_first, pair_second, pair_count;
 };
+
+struct FilterScope {
+  const Node &node;
+  const State &lexical;
+  const std::vector<std::string> &targets;
+  size_t progress_id;
+  bool items_rows;
+  bool source_tuple;
+};
+
 struct Loop {
   Value sequence;
   ValueId position;
@@ -114,6 +138,8 @@ struct Loop {
   // is valid only on the is_list arm.
   ValueId members;
   ValueId is_list;
+  ValueId previous_raw;
+  const FilterScope *filter_scope = nullptr;
 };
 
 struct MemberTable {
@@ -350,6 +376,20 @@ private:
                                             const State &yes, const State &no);
   void MergeNamespaces(State &state, State result, const State &yes,
                        const State &no);
+  static std::set<size_t>
+  ChangedLoopProgress(const State &incoming, const State &yes, const State &no);
+  static void LoopProgressValues(const LoopProgressMap &progress,
+                                 const std::set<size_t> &ids,
+                                 std::vector<ValueId> *values,
+                                 std::vector<std::string> *types);
+  LoopProgressMap LoopProgressResults(const std::set<size_t> &ids,
+                                      std::vector<ValueId> *values,
+                                      std::vector<std::string> *types);
+  static void MergeLoopProgress(State &state, const LoopProgressMap &results);
+  static void LoopProgressHeader(const LoopProgressMap &incoming,
+                                 const LoopProgressMap &initial,
+                                 const std::set<size_t> &carried,
+                                 std::vector<LoopArgument> *header);
   template <typename Yes, typename No>
   void SelectBranches(ValueId condition, State &state,
                       std::vector<ValueId> outputs,
@@ -360,15 +400,18 @@ private:
     auto yes_body = CaptureBranch([&] { a = yes_fn(yes); });
     auto no_body = CaptureBranch([&] { b = no_fn(no); });
     const auto changed = ChangedNamespaces(state, yes, no);
+    const auto advanced = ChangedLoopProgress(state, yes, no);
     auto types = value_types;
     auto merged =
         NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
+    const auto progress = LoopProgressResults(advanced, &outputs, &types);
     const auto yield = [&](LoomBlock &block, const State &branch,
                            std::vector<ValueId> values) {
       ScopedValue current(body_, &block);
       ScopedValue boxes(integer_boxes_, integer_boxes_);
       auto arm_types = value_types;
       NamespaceValues(NamespaceSubset(branch, changed), &values, &arm_types);
+      LoopProgressValues(branch.loop_progress, advanced, &values, &arm_types);
       EmitYield(values, arm_types);
     };
     yield(yes_body, yes, std::move(a));
@@ -376,6 +419,7 @@ private:
     body_->Emit(IfRegion{condition, Bindings(outputs, types),
                          std::move(yes_body), std::move(no_body)});
     MergeNamespaces(state, std::move(merged), yes, no);
+    MergeLoopProgress(state, progress);
   }
   // Both arms are always lowered for diagnostics. Keep only the executable
   // arm's operations and state when the predicate is known.
@@ -439,8 +483,16 @@ private:
   ValueId Condition(const Expr &expr, State &state);
 
   Value Expression(const Expr &expr, State &state);
+  Value CompareOperands(std::string_view operation, Value left, Value right);
+  ValueId CompareChainTail(const Expr &expr, size_t index, Value left,
+                           State &state);
 
   Value LoopRow(const Loop &loop, ValueId ordinal);
+  ValueId LoopHasPending(const LoopProgress &progress);
+  ValueId PendingOrdinal(const LoopProgress &progress);
+  void EnsureFilteredRows(const Loop &loop, State &state, bool all);
+  void BindLoopRow(const std::vector<std::string> &targets, bool items_rows,
+                   Value row, State &state);
 
   Value LoopAttribute(const Expr &expr, State &);
 
@@ -477,7 +529,7 @@ private:
 
   void Yield(State &state, const std::map<std::string, Value> &locals,
              const std::vector<std::string> &types,
-             const std::set<size_t> &changed);
+             const std::set<size_t> &changed, const std::set<size_t> &advanced);
 
   std::set<size_t> LoopMutations(const Node &node, const State &state) const;
 
@@ -502,6 +554,7 @@ private:
   bool uses_casing_ = false;
   bool uses_arithmetic_ = false;
   bool uses_collections_ = false;
+  size_t next_filter_scope_ = 0;
   struct FunctionFrame {
     Value environment;
     std::map<std::string, Value> workers;

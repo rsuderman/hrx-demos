@@ -30,6 +30,7 @@ struct Expr {
     List,
     Tuple,
     Dict,
+    CompareChain,
   };
   Kind kind = Kind::None;
   std::string text;
@@ -42,6 +43,9 @@ struct Expr {
   // Conditional: args = [condition, yes, no]. Dict alternates key/value
   // children.
   std::vector<std::string> keywords;
+  // A CompareChain owns each operand once, in args. Operators are in source
+  // order, with operator i comparing args[i] and args[i + 1].
+  std::vector<std::string> comparison_operators;
 };
 
 struct Node {

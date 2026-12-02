@@ -71,12 +71,14 @@ struct LoopArgument {
 
 struct IfRegion;
 struct ForRegion;
+struct WhileRegion;
 
 class LoomBlock {
 public:
   void Emit(LoomText instruction);
   void Emit(IfRegion region);
   void Emit(ForRegion region);
+  void Emit(WhileRegion region);
   void Append(LoomBlock block);
 
   void Write(std::string &out, size_t depth,
@@ -86,7 +88,8 @@ public:
 
 private:
   using Entry = std::variant<LoomText, std::shared_ptr<const IfRegion>,
-                             std::shared_ptr<const ForRegion>>;
+                             std::shared_ptr<const ForRegion>,
+                             std::shared_ptr<const WhileRegion>>;
   std::vector<Entry> entries_;
 };
 
@@ -102,6 +105,13 @@ struct ForRegion {
   std::vector<LoopArgument> arguments;
   std::vector<ValueBinding> results;
   LoomBlock body;
+};
+
+struct WhileRegion {
+  std::vector<LoopArgument> arguments;
+  std::vector<ValueBinding> results;
+  LoomBlock before;
+  LoomBlock after;
 };
 
 struct FunctionSignature {

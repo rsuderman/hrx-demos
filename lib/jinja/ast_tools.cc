@@ -80,7 +80,9 @@ bool ContainsName(const Expr &expression, std::string_view name) {
   return found;
 }
 bool SameExpressionIgnoringLocations(const Expr &a, const Expr &b) {
-  if (a.kind != b.kind || a.text != b.text || a.args.size() != b.args.size())
+  if (a.kind != b.kind || a.text != b.text ||
+      a.comparison_operators != b.comparison_operators ||
+      a.args.size() != b.args.size())
     return false;
   for (size_t i = 0; i < std::max(a.keywords.size(), b.keywords.size()); ++i) {
     if (KeywordAt(a, i) != KeywordAt(b, i))

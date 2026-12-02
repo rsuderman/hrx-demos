@@ -204,6 +204,10 @@ void LoomBlock::Emit(ForRegion region) {
   entries_.emplace_back(std::make_shared<const ForRegion>(std::move(region)));
 }
 
+void LoomBlock::Emit(WhileRegion region) {
+  entries_.emplace_back(std::make_shared<const WhileRegion>(std::move(region)));
+}
+
 void LoomBlock::Append(LoomBlock block) {
   for (auto &entry : block.entries_)
     entries_.push_back(std::move(entry));
@@ -235,8 +239,9 @@ void LoomBlock::Write(std::string &out, size_t depth,
         region.otherwise->Write(out, depth + 1, value_names, values, symbols);
       }
       out += indent + "}\n";
-    } else {
-      const auto &region = *std::get<std::shared_ptr<const ForRegion>>(entry);
+    } else if (const auto *loop =
+                   std::get_if<std::shared_ptr<const ForRegion>>(&entry)) {
+      const auto &region = **loop;
       WriteResultValues(region.results, out, value_names, values, symbols);
       write("scf.for " + region.index + " = [" + region.begin + " to " +
             region.end + " step " + region.step + "](");
@@ -257,6 +262,24 @@ void LoomBlock::Write(std::string &out, size_t depth,
       out += ") {\n";
       region.body.Write(out, depth + 1, value_names, local_values, symbols);
       out += indent + "}\n";
+    } else {
+      const auto &region = *std::get<std::shared_ptr<const WhileRegion>>(entry);
+      WriteResultValues(region.results, out, value_names, values, symbols);
+      out += "scf.while(";
+      Join(region.arguments, out, [&](const LoopArgument &arg) {
+        write(arg.value + " = " + arg.initial + " : " + arg.type);
+      });
+      out += ") -> (";
+      WriteResultTypes(region.results, out, value_names, values, symbols);
+      out += ") {\n";
+      region.before.Write(out, depth + 1, value_names, values, symbols);
+      out += indent + "} do(";
+      Join(region.arguments, out, [&](const LoopArgument &arg) {
+        write(arg.value + ": " + arg.type);
+      });
+      out += ") {\n";
+      region.after.Write(out, depth + 1, value_names, values, symbols);
+      out += indent + "}\n";
     }
   }
 }
@@ -276,12 +299,21 @@ LoomBlock LoomBlock::Relocated(const SymbolAliases &symbols) const {
       if (region.otherwise)
         region.otherwise = region.otherwise->Relocated(symbols);
       result.Emit(std::move(region));
-    } else {
-      auto region = *std::get<std::shared_ptr<const ForRegion>>(entry);
+    } else if (const auto *loop =
+                   std::get_if<std::shared_ptr<const ForRegion>>(&entry)) {
+      auto region = **loop;
       for (auto &arg : region.arguments)
         arg.type = arg.type.Relocated(symbols);
       RelocateTypes(region.results, symbols);
       region.body = region.body.Relocated(symbols);
+      result.Emit(std::move(region));
+    } else {
+      auto region = *std::get<std::shared_ptr<const WhileRegion>>(entry);
+      for (auto &arg : region.arguments)
+        arg.type = arg.type.Relocated(symbols);
+      RelocateTypes(region.results, symbols);
+      region.before = region.before.Relocated(symbols);
+      region.after = region.after.Relocated(symbols);
       result.Emit(std::move(region));
     }
   }

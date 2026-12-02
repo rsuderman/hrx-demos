@@ -17,6 +17,29 @@ func.decl @jinja.format_binary64(%value: f64) -> (buffer)
 
 func.decl @jinja.is_numeric(%kind: i64) -> (i1)
 
+func.decl @jinja.add_integer(%a: i64, %b: i64) -> (i64)
+
+func.decl @jinja.remainder(%a: i64, %b: i64) -> (i64)
+
+func.decl @jinja.join(%a: buffer, %b: buffer) -> (buffer)
+
+func.decl @jinja.concat_arrays(%a: buffer, %b: buffer) -> (buffer)
+
+func.def @jinja.checked_subtract(%a: i64, %b: i64) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %false = scalar.constant false : i1
+  %difference = scalar.subi %a, %b : i64
+  %an = scalar.cmpi slt, %a, %zero : i64
+  %bn = scalar.cmpi slt, %b, %zero : i64
+  %dn = scalar.cmpi slt, %difference, %zero : i64
+  %opposite = scalar.xori %an, %bn : i1
+  %changed = scalar.xori %an, %dn : i1
+  %overflow = scalar.andi %opposite, %changed : i1
+  %valid = scalar.cmpi eq, %overflow, %false : i1
+  func.call @jinja.check(%valid) : (i1)
+  func.return %difference : i64
+}
+
 func.def @jinja.checked_multiply(%a: i64, %b: i64) -> (i64) {
   %zero = scalar.constant 0 : i64
   %minimum = scalar.constant -9223372036854775808 : i64
@@ -95,7 +118,7 @@ func.def @jinja.checked_power_integer(%base: i64, %exponent: i64) -> (i64) {
   func.return %result : i64
 }
 
-func.def @jinja.arithmetic_float(%value: buffer, %kind: i64, %integer: i1) -> (f64) {
+func.def inline @jinja.arithmetic_float(%value: buffer, %kind: i64, %integer: i1) -> (f64) {
   %parsed = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
   %zero = scalar.constant 0.0 : f64
   // JSON integer -0 decodes as Python integer 0, while float -0.0 keeps its sign.
@@ -141,6 +164,49 @@ func.def @jinja.floor_float(%a: f64, %b: f64) -> (f64) {
   func.return %result : f64
 }
 
+func.def @jinja.float_remainder(%a: f64, %b: f64) -> (f64) {
+  %zero = scalar.constant 0.0 : f64
+  %one = scalar.constant 1.0 : f64
+  %nonzero = scalar.cmpf one, %b, %zero : f64
+  func.call @jinja.check(%nonzero) : (i1)
+  %divisor = scf.select %nonzero, %b, %one : f64
+  %remainder = scalar.remf %a, %divisor : f64
+  %has_remainder = scalar.cmpf one, %remainder, %zero : f64
+  %rn = scalar.cmpf olt, %remainder, %zero : f64
+  %bn = scalar.cmpf olt, %divisor, %zero : f64
+  %opposite = scalar.xori %rn, %bn : i1
+  %add_divisor = scalar.andi %has_remainder, %opposite : i1
+  %adjusted = scalar.addf %remainder, %divisor : f64
+  %ordinary = scf.select %add_divisor, %adjusted, %remainder : f64
+  %sign_mask = scalar.constant -9223372036854775808 : i64
+  %divisor_bits = scalar.bitcast %divisor : f64 to i64
+  %sign = scalar.andi %divisor_bits, %sign_mask : i64
+  %divisor_zero = scalar.bitcast %sign : i64 to f64
+  %result = scf.select %has_remainder, %ordinary, %divisor_zero : f64
+  func.return %result : f64
+}
+
+func.def @jinja.add_subtract_float(%a: f64, %b: f64, %operation: i64) -> (f64) {
+  %four = scalar.constant 4 : i64
+  %five = scalar.constant 5 : i64
+  %add = scalar.cmpi eq, %operation, %four : i64
+  %subtract = scalar.cmpi eq, %operation, %five : i64
+  %result = scf.if %add -> (f64) {
+    %sum = scalar.addf %a, %b : f64
+    scf.yield %sum : f64
+  } else {
+    %value = scf.if %subtract -> (f64) {
+      %difference = scalar.subf %a, %b : f64
+      scf.yield %difference : f64
+    } else {
+      %modulo = func.call @jinja.float_remainder(%a, %b) : (f64, f64) -> (f64)
+      scf.yield %modulo : f64
+    }
+    scf.yield %value : f64
+  }
+  func.return %result : f64
+}
+
 func.def @jinja.compute_float(%left: buffer, %lk: i64, %li: i1, %right: buffer, %rk: i64, %ri: i1, %operation: i64) -> (buffer) {
   %a = func.call @jinja.arithmetic_float(%left, %lk, %li) : (buffer, i64, i1) -> (f64)
   %b = func.call @jinja.arithmetic_float(%right, %rk, %ri) : (buffer, i64, i1) -> (f64)
@@ -153,49 +219,81 @@ func.def @jinja.compute_float(%left: buffer, %lk: i64, %li: i1, %right: buffer, 
   %divide = scalar.cmpi eq, %operation, %one : i64
   %floor = scalar.cmpi eq, %operation, %two : i64
   %power = scalar.cmpi eq, %operation, %three : i64
-  %result = scf.if %multiply -> (f64) {
-    %product = scalar.mulf %a, %b : f64
-    scf.yield %product : f64
+  %extended = scalar.cmpi sgt, %operation, %three : i64
+  %result = scf.if %extended -> (f64) {
+    %value = func.call @jinja.add_subtract_float(%a, %b, %operation) : (f64, f64, i64) -> (f64)
+    scf.yield %value : f64
   } else {
-    %value = scf.if %power -> (f64) {
-      %base_nonzero = scalar.cmpf one, %a, %zero : f64
-      %exponent_nonnegative = scalar.cmpf oge, %b, %zero : f64
-      %defined = scalar.ori %base_nonzero, %exponent_nonnegative : i1
-      func.call @jinja.check(%defined) : (i1)
-      // A negative base with a fractional exponent would produce a complex value.
-      %base_nonnegative = scalar.cmpf oge, %a, %zero : f64
-      %truncated = scalar.truncf %b : f64
-      %exponent_integer = scalar.cmpf oeq, %b, %truncated : f64
-      %real = scalar.ori %base_nonnegative, %exponent_integer : i1
-      func.call @jinja.check(%real) : (i1)
-      %raised = scalar.powf %a, %b : f64
-      scf.yield %raised : f64
+    %legacy = scf.if %multiply -> (f64) {
+      %product = scalar.mulf %a, %b : f64
+      scf.yield %product : f64
     } else {
-      %quotient = scalar.ori %divide, %floor : i1
-      %divisor_nonzero = scalar.cmpf one, %b, %zero : f64
-      %valid = scalar.andi %quotient, %divisor_nonzero : i1
-      func.call @jinja.check(%valid) : (i1)
-      %value = scf.if %divide -> (f64) {
-        %divided = scalar.divf %a, %b : f64
-        scf.yield %divided : f64
+      %value = scf.if %power -> (f64) {
+        %base_nonzero = scalar.cmpf one, %a, %zero : f64
+        %exponent_nonnegative = scalar.cmpf oge, %b, %zero : f64
+        %defined = scalar.ori %base_nonzero, %exponent_nonnegative : i1
+        func.call @jinja.check(%defined) : (i1)
+        // A negative base with a fractional exponent would produce a complex value.
+        %base_nonnegative = scalar.cmpf oge, %a, %zero : f64
+        %truncated = scalar.truncf %b : f64
+        %exponent_integer = scalar.cmpf oeq, %b, %truncated : f64
+        %real = scalar.ori %base_nonnegative, %exponent_integer : i1
+        func.call @jinja.check(%real) : (i1)
+        %raised = scalar.powf %a, %b : f64
+        scf.yield %raised : f64
       } else {
-        %floored = func.call @jinja.floor_float(%a, %b) : (f64, f64) -> (f64)
-        scf.yield %floored : f64
+        %quotient = scalar.ori %divide, %floor : i1
+        %divisor_nonzero = scalar.cmpf one, %b, %zero : f64
+        %valid = scalar.andi %quotient, %divisor_nonzero : i1
+        func.call @jinja.check(%valid) : (i1)
+        %value = scf.if %divide -> (f64) {
+          %divided = scalar.divf %a, %b : f64
+          scf.yield %divided : f64
+        } else {
+          %floored = func.call @jinja.floor_float(%a, %b) : (f64, f64) -> (f64)
+          scf.yield %floored : f64
+        }
+        scf.yield %value : f64
       }
       scf.yield %value : f64
     }
-    scf.yield %value : f64
+    scf.yield %legacy : f64
   }
   %text = func.call @jinja.format_binary64(%result) : (f64) -> (buffer)
   func.return %text : buffer
 }
 
-// Operation is a compiler-selected mode: multiply, divide, floor divide, power.
+func.def @jinja.add_subtract_integer(%a: i64, %b: i64, %operation: i64) -> (i64) {
+  %four = scalar.constant 4 : i64
+  %five = scalar.constant 5 : i64
+  %add = scalar.cmpi eq, %operation, %four : i64
+  %subtract = scalar.cmpi eq, %operation, %five : i64
+  %result = scf.if %add -> (i64) {
+    %sum = func.call @jinja.add_integer(%a, %b) : (i64, i64) -> (i64)
+    scf.yield %sum : i64
+  } else {
+    %value = scf.if %subtract -> (i64) {
+      %difference = func.call @jinja.checked_subtract(%a, %b) : (i64, i64) -> (i64)
+      scf.yield %difference : i64
+    } else {
+      %modulo = func.call @jinja.remainder(%a, %b) : (i64, i64) -> (i64)
+      scf.yield %modulo : i64
+    }
+    scf.yield %value : i64
+  }
+  func.return %result : i64
+}
+
+// Compiler-selected modes: multiply, divide, floor divide, power, add,
+// subtract and modulo.
 func.def public @jinja.binary_number(%left: buffer, %lk: i64, %right: buffer, %rk: i64, %operation: i64) -> (buffer) {
   %zero = scalar.constant 0 : i64
   %one = scalar.constant 1 : i64
   %two = scalar.constant 2 : i64
   %three = scalar.constant 3 : i64
+  %last_mode = scalar.constant 6 : i64
+  %known_mode = scalar.cmpi ule, %operation, %last_mode : i64
+  func.call @jinja.check(%known_mode) : (i1)
   %ln = func.call @jinja.is_numeric(%lk) : (i64) -> (i1)
   %rn = func.call @jinja.is_numeric(%rk) : (i64) -> (i1)
   %numeric = scalar.andi %ln, %rn : i1
@@ -227,9 +325,14 @@ func.def public @jinja.binary_number(%left: buffer, %lk: i64, %right: buffer, %r
           %quotient = func.call @jinja.checked_floor_integer(%a, %b) : (i64, i64) -> (i64)
           scf.yield %quotient : i64
         } else {
-          func.call @jinja.check(%power) : (i1)
-          %raised = func.call @jinja.checked_power_integer(%a, %b) : (i64, i64) -> (i64)
-          scf.yield %raised : i64
+          %value = scf.if %power -> (i64) {
+            %raised = func.call @jinja.checked_power_integer(%a, %b) : (i64, i64) -> (i64)
+            scf.yield %raised : i64
+          } else {
+            %extended = func.call @jinja.add_subtract_integer(%a, %b, %operation) : (i64, i64, i64) -> (i64)
+            scf.yield %extended : i64
+          }
+          scf.yield %value : i64
         }
         scf.yield %other : i64
       }
@@ -242,4 +345,153 @@ func.def public @jinja.binary_number(%left: buffer, %lk: i64, %right: buffer, %r
     scf.yield %text : buffer
   }
   func.return %result : buffer
+}
+
+func.def inline @jinja.sum_float(%a: buffer, %ak: i64, %af: i1, %b: buffer, %bk: i64, %bf: i1) -> (buffer) {
+  %false = scalar.constant false : i1
+  %left_integer = scalar.cmpi eq, %af, %false : i1
+  %right_integer = scalar.cmpi eq, %bf, %false : i1
+  %left = func.call @jinja.arithmetic_float(%a, %ak, %left_integer) : (buffer, i64, i1) -> (f64)
+  %right = func.call @jinja.arithmetic_float(%b, %bk, %right_integer) : (buffer, i64, i1) -> (f64)
+  %sum = scalar.addf %left, %right : f64
+  %text = func.call @jinja.format_binary64(%sum) : (f64) -> (buffer)
+  func.return %text : buffer
+}
+
+// Keep the core add provider linkable without the optional numeric files.
+// Generated dynamic addition uses one provider for every runtime value kind.
+func.def public @jinja.add_value(%a: buffer, %ak: i64, %b: buffer, %bk: i64) -> (buffer, i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %three = scalar.constant 3 : i64
+  %four = scalar.constant 4 : i64
+  %five = scalar.constant 5 : i64
+  %a_string = scalar.cmpi eq, %ak, %zero : i64
+  %b_string = scalar.cmpi eq, %bk, %zero : i64
+  %strings = scalar.andi %a_string, %b_string : i1
+  %result, %kind = scf.if %strings -> (buffer, i64) {
+    %joined = func.call @jinja.join(%a, %b) : (buffer, buffer) -> (buffer)
+    scf.yield %joined, %zero : buffer, i64
+  } else {
+    %a_array = scalar.cmpi eq, %ak, %three : i64
+    %b_array = scalar.cmpi eq, %bk, %three : i64
+    %arrays = scalar.andi %a_array, %b_array : i1
+    %result, %result_kind = scf.if %arrays -> (buffer, i64) {
+      %joined = func.call @jinja.concat_arrays(%a, %b) : (buffer, buffer) -> (buffer)
+      scf.yield %joined, %three : buffer, i64
+    } else {
+      %a_number = scalar.cmpi eq, %ak, %one : i64
+      %a_true = scalar.cmpi eq, %ak, %four : i64
+      %a_false = scalar.cmpi eq, %ak, %five : i64
+      %a_boolean = scalar.ori %a_true, %a_false : i1
+      %a_numeric = scalar.ori %a_number, %a_boolean : i1
+      %b_number = scalar.cmpi eq, %bk, %one : i64
+      %b_true = scalar.cmpi eq, %bk, %four : i64
+      %b_false = scalar.cmpi eq, %bk, %five : i64
+      %b_boolean = scalar.ori %b_true, %b_false : i1
+      %b_numeric = scalar.ori %b_number, %b_boolean : i1
+      %numeric = scalar.andi %a_numeric, %b_numeric : i1
+      func.call @jinja.check(%numeric) : (i1)
+      %a_text = func.call @jinja.numeric_text(%a, %ak) : (buffer, i64) -> (buffer)
+      %b_text = func.call @jinja.numeric_text(%b, %bk) : (buffer, i64) -> (buffer)
+      %a_integer = func.call @jinja.is_integer(%a_text) : (buffer) -> (i1)
+      %b_integer = func.call @jinja.is_integer(%b_text) : (buffer) -> (i1)
+      %integers = scalar.andi %a_integer, %b_integer : i1
+      %text = scf.if %integers -> (buffer) {
+        %a_value = func.call @jinja.tointeger(%a_text, %one) : (buffer, i64) -> (i64)
+        %b_value = func.call @jinja.tointeger(%b_text, %one) : (buffer, i64) -> (i64)
+        %sum = func.call @jinja.add_integer(%a_value, %b_value) : (i64, i64) -> (i64)
+        %text = func.call @jinja.integer(%sum) : (i64) -> (buffer)
+        scf.yield %text : buffer
+      } else {
+        %false = scalar.constant false : i1
+        %af = scalar.cmpi eq, %a_integer, %false : i1
+        %bf = scalar.cmpi eq, %b_integer, %false : i1
+        %sum = func.call @jinja.sum_float(%a, %ak, %af, %b, %bk, %bf) : (buffer, i64, i1, buffer, i64, i1) -> (buffer)
+        scf.yield %sum : buffer
+      }
+      scf.yield %text, %one : buffer, i64
+    }
+    scf.yield %result, %result_kind : buffer, i64
+  }
+  func.return %result, %kind : buffer, i64
+}
+
+func.def public @jinja.unary_number(%value: buffer, %kind: i64, %negate: i1) -> (buffer) {
+  %valid = func.call @jinja.is_numeric(%kind) : (i64) -> (i1)
+  func.call @jinja.check(%valid) : (i1)
+  %text = func.call @jinja.numeric_text(%value, %kind) : (buffer, i64) -> (buffer)
+  %integer = func.call @jinja.is_integer(%text) : (buffer) -> (i1)
+  %result = scf.if %integer -> (buffer) {
+    %native = func.call @jinja.tointeger(%value, %kind) : (buffer, i64) -> (i64)
+    %minimum = scalar.constant -9223372036854775808 : i64
+    %limit = scalar.cmpi eq, %native, %minimum : i64
+    %overflow = scalar.andi %negate, %limit : i1
+    %false = scalar.constant false : i1
+    %fits = scalar.cmpi eq, %overflow, %false : i1
+    func.call @jinja.check(%fits) : (i1)
+    %zero = scalar.constant 0 : i64
+    %negative = scalar.subi %zero, %native : i64
+    %signed = scf.select %negate, %negative, %native : i64
+    %text = func.call @jinja.integer(%signed) : (i64) -> (buffer)
+    scf.yield %text : buffer
+  } else {
+    %floating = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
+    %bits = scalar.bitcast %floating : f64 to i64
+    %sign_mask = scalar.constant -9223372036854775808 : i64
+    %negative = scalar.xori %bits, %sign_mask : i64
+    %signed = scf.select %negate, %negative, %bits : i64
+    %native = scalar.bitcast %signed : i64 to f64
+    %text = func.call @jinja.format_binary64(%native) : (f64) -> (buffer)
+    scf.yield %text : buffer
+  }
+  func.return %result : buffer
+}
+
+func.def public @jinja.number_parity(%value: buffer, %kind: i64, %odd: i1) -> (i1) {
+  %valid = func.call @jinja.is_numeric(%kind) : (i64) -> (i1)
+  func.call @jinja.check(%valid) : (i1)
+  %text = func.call @jinja.numeric_text(%value, %kind) : (buffer, i64) -> (buffer)
+  %integer = func.call @jinja.is_integer(%text) : (buffer) -> (i1)
+  %matches = scf.if %integer -> (i1) {
+    // Integer parity needs only the final decimal digit, even outside i64.
+    %length = buffer.length %text
+    %one = index.constant 1 : offset
+    %last = index.sub %length, %one : offset
+    %digit = buffer.load.i8.u %text[%last]
+    %bit = scalar.extui %odd : i1 to i32
+    %mask = scalar.constant 1 : i32
+    %parity = scalar.andi %digit, %mask : i32
+    %match = scalar.cmpi eq, %parity, %bit : i32
+    scf.yield %match : i1
+  } else {
+    %floating = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
+    %two = scalar.constant 2.0 : f64
+    %one = scalar.constant 1.0 : f64
+    %zero = scalar.constant 0.0 : f64
+    %remainder = func.call @jinja.float_remainder(%floating, %two) : (f64, f64) -> (f64)
+    %expected = scf.select %odd, %one, %zero : f64
+    %match = scalar.cmpf oeq, %remainder, %expected : f64
+    scf.yield %match : i1
+  }
+  func.return %matches : i1
+}
+
+func.def public @jinja.divisible(%value: buffer, %kind: i64, %divisor: buffer, %divisor_kind: i64) -> (i1) {
+  %modulo = scalar.constant 6 : i64
+  %number = scalar.constant 1 : i64
+  %remainder = func.call @jinja.binary_number(%value, %kind, %divisor, %divisor_kind, %modulo) : (buffer, i64, buffer, i64, i64) -> (buffer)
+  %integer = func.call @jinja.is_integer(%remainder) : (buffer) -> (i1)
+  %matches = scf.if %integer -> (i1) {
+    %native = func.call @jinja.tointeger(%remainder, %number) : (buffer, i64) -> (i64)
+    %zero = scalar.constant 0 : i64
+    %matches = scalar.cmpi eq, %native, %zero : i64
+    scf.yield %matches : i1
+  } else {
+    %native = func.call @jinja.checked_floating(%remainder, %number) : (buffer, i64) -> (f64)
+    %zero = scalar.constant 0.0 : f64
+    %matches = scalar.cmpf oeq, %native, %zero : f64
+    scf.yield %matches : i1
+  }
+  func.return %matches : i1
 }

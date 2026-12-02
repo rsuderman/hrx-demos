@@ -40,6 +40,58 @@ TEST(JinjaParserTest, PreservesPinnedJinjaOperatorPrecedence) {
   expect_child(5, Kind::Binary, "+", 1, Kind::Unary, "not");
 }
 
+TEST(JinjaParserTest, ChainedComparisonsKeepOperandBoundaries) {
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate("{{ not a < b <= c }}"
+                            "{{ (a < b) < c < d }}{{ a < (b < c < d) }}"
+                            "{{ a in next_value() not in c == d }}"
+                            "{{ a < b is odd }}{{ a < b is not odd <= c }}",
+                            &ast, &diagnostic))
+      << diagnostic.message;
+  ASSERT_EQ(ast.body.size(), 6u);
+  using Kind = Expr::Kind;
+  const auto &negated = ast.body[0].expression;
+  ASSERT_EQ(negated.kind, Kind::Unary);
+  ASSERT_EQ(negated.args.size(), 1u);
+  EXPECT_EQ(negated.text, "not");
+  EXPECT_EQ(negated.args[0].kind, Kind::CompareChain);
+  EXPECT_EQ(negated.args[0].comparison_operators,
+            (std::vector<std::string>{"<", "<="}));
+
+  const auto &left_parenthesized = ast.body[1].expression;
+  ASSERT_EQ(left_parenthesized.kind, Kind::CompareChain);
+  ASSERT_EQ(left_parenthesized.args.size(), 3u);
+  EXPECT_EQ(left_parenthesized.args[0].kind, Kind::Binary);
+  EXPECT_EQ(left_parenthesized.args[0].text, "<");
+  const auto &right_parenthesized = ast.body[2].expression;
+  ASSERT_EQ(right_parenthesized.kind, Kind::Binary);
+  ASSERT_EQ(right_parenthesized.args.size(), 2u);
+  EXPECT_EQ(right_parenthesized.args[1].kind, Kind::CompareChain);
+
+  const auto &mixed = ast.body[3].expression;
+  ASSERT_EQ(mixed.kind, Kind::CompareChain);
+  ASSERT_EQ(mixed.args.size(), 4u);
+  EXPECT_EQ(mixed.comparison_operators,
+            (std::vector<std::string>{"in", "not in", "=="}));
+  EXPECT_EQ(mixed.args[1].kind, Kind::Call);
+  ASSERT_EQ(mixed.args[1].args.size(), 1u);
+  EXPECT_EQ(mixed.args[1].args[0].text, "next_value");
+
+  const auto &tested = ast.body[4].expression;
+  ASSERT_EQ(tested.kind, Kind::Binary);
+  ASSERT_EQ(tested.args.size(), 2u);
+  EXPECT_EQ(tested.args[1].kind, Kind::Test);
+  EXPECT_EQ(tested.args[1].text, "odd");
+  const auto &negated_test = ast.body[5].expression;
+  ASSERT_EQ(negated_test.kind, Kind::CompareChain);
+  ASSERT_EQ(negated_test.args.size(), 3u);
+  ASSERT_EQ(negated_test.args[1].kind, Kind::Unary);
+  ASSERT_EQ(negated_test.args[1].args.size(), 1u);
+  EXPECT_EQ(negated_test.args[1].args[0].kind, Kind::Test);
+  EXPECT_FALSE(ParseTemplate("{{ a not 'in' b }}", &ast, &diagnostic));
+}
+
 TEST(JinjaParserTest, ReportsBracketAndQuoteOffsets) {
   Template ast;
   Diagnostic diagnostic;
@@ -55,6 +107,53 @@ TEST(JinjaParserTest, ReportsBracketAndQuoteOffsets) {
   EXPECT_FALSE(ParseTemplate("prefix{% raw %}{{ x }}", &ast, &diagnostic));
   EXPECT_EQ(diagnostic.offset, 6u);
   EXPECT_EQ(diagnostic.message, "missing endraw");
+}
+
+TEST(JinjaParserTest, BareTestArgumentsLeaveComparisonsOutside) {
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate("{{ value is equalto target.answer == expected }}",
+                            &ast, &diagnostic))
+      << diagnostic.message;
+  const auto &expression = ast.body.front().expression;
+  ASSERT_EQ(expression.kind, Expr::Kind::Binary);
+  ASSERT_EQ(expression.args.size(), 2u);
+  EXPECT_EQ(expression.text, "==");
+  const auto &test = expression.args.front();
+  ASSERT_EQ(test.kind, Expr::Kind::Test);
+  ASSERT_EQ(test.args.size(), 2u);
+  EXPECT_EQ(test.args[1].kind, Expr::Kind::GetAttr);
+  EXPECT_EQ(test.args[1].text, "answer");
+
+  EXPECT_FALSE(
+      ParseTemplate("{{ value is integer is even }}", &ast, &diagnostic));
+  EXPECT_EQ(diagnostic.message, "cannot chain tests with is");
+  ASSERT_TRUE(
+      ParseTemplate("{{ value is integer() is even }}", &ast, &diagnostic))
+      << diagnostic.message;
+  const auto &chained = ast.body.front().expression;
+  EXPECT_EQ(chained.kind, Expr::Kind::Test);
+  EXPECT_EQ(chained.text, "even");
+  ASSERT_EQ(chained.args.size(), 1u);
+  EXPECT_EQ(chained.args.front().kind, Expr::Kind::Test);
+  EXPECT_EQ(chained.args.front().text, "integer");
+
+  ASSERT_TRUE(ParseTemplate("{{ value is integer in [2] }}", &ast, &diagnostic))
+      << diagnostic.message;
+  const auto &bare = ast.body.front().expression;
+  ASSERT_EQ(bare.kind, Expr::Kind::Test);
+  ASSERT_EQ(bare.args.size(), 2u);
+  const auto &argument = bare.args[1];
+  EXPECT_EQ(argument.kind, Expr::Kind::GetItem);
+  ASSERT_EQ(argument.args.size(), 2u);
+  EXPECT_EQ(argument.args.front().kind, Expr::Kind::Name);
+  EXPECT_EQ(argument.args.front().text, "in");
+  ASSERT_TRUE(
+      ParseTemplate("{{ value is integer() in [2] }}", &ast, &diagnostic))
+      << diagnostic.message;
+  const auto &membership = ast.body.front().expression;
+  EXPECT_EQ(membership.kind, Expr::Kind::Binary);
+  EXPECT_EQ(membership.text, "in");
 }
 
 TEST(JinjaParserTest, BoundsStructuralDepthOfFlatElifChains) {
@@ -138,6 +237,18 @@ TEST(AstToolsTest, EqualityIgnoresLocationsAndOmittedPositionalKeywordSlots) {
   generated.keywords.clear();
   generated.args[1].text = "other";
   EXPECT_FALSE(SameExpressionIgnoringLocations(parsed, generated));
+}
+
+TEST(AstToolsTest, ComparisonChainEqualityIncludesOperatorOrder) {
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      ParseTemplate("{{ a < b <= c }}{{ a <= b < c }}", &ast, &diagnostic))
+      << diagnostic.message;
+  ASSERT_EQ(ast.body.size(), 2u);
+  const auto &first = ast.body[0].expression;
+  EXPECT_TRUE(SameExpressionIgnoringLocations(first, first));
+  EXPECT_FALSE(SameExpressionIgnoringLocations(first, ast.body[1].expression));
 }
 } // namespace
 } // namespace hrx::jinja::testing

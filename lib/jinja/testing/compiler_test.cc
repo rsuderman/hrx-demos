@@ -861,7 +861,8 @@ TEST(JinjaCompilerTest, ProvenProducerTagsReachJsonConsumersDirectly) {
            {"(value|string)[1:]", "slice", 0},
            {"(value|string)[::-1]", "slice_checked", 0},
            {"(value|string|list)[1:]", "slice", 3},
-           {"(value is true) + (other is false)", "add", 1}}) {
+           {"[value] + other", "add_value", 3},
+           {"'prefix' + other", "add_value", 0}}) {
     SCOPED_TRACE(item.expression);
     GeneratedTemplate generated;
     Diagnostic diagnostic;
@@ -874,6 +875,7 @@ TEST(JinjaCompilerTest, ProvenProducerTagsReachJsonConsumersDirectly) {
         std::string(item.helper) + "\\(");
     std::smatch match;
     ASSERT_TRUE(std::regex_search(generated.source, match, call));
+    const auto returned_data = match[1].str();
     const auto returned_kind = match[2].str();
     size_t uses = 0;
     const std::regex token(R"(%[A-Za-z_0-9.$]+)");
@@ -882,9 +884,14 @@ TEST(JinjaCompilerTest, ProvenProducerTagsReachJsonConsumersDirectly) {
          it != std::sregex_iterator(); ++it)
       uses += it->str() == returned_kind;
     EXPECT_EQ(uses, 1u) << "helper tag must only occur in its retained call";
+    const auto consumer = generated.source.find("func.call @jinja.tojson(" +
+                                                returned_data + ", ");
+    ASSERT_NE(consumer, std::string::npos);
+    const auto arguments = generated.source.substr(consumer);
     ASSERT_TRUE(std::regex_search(
-        generated.source, match,
-        std::regex(R"(func.call @jinja\.tojson\([^,]+, (%[A-Za-z_0-9.$]+),)")));
+        arguments, match,
+        std::regex(
+            R"(^func.call @jinja\.tojson\([^,]+, (%[A-Za-z_0-9.$]+),)")));
     EXPECT_NE(generated.source.find(match[1].str() + " = scalar.constant " +
                                     std::to_string(item.tag) + " : i64"),
               std::string::npos);
@@ -1002,21 +1009,21 @@ TEST_P(JinjaExecutionTest, KnownResultKindsKeepDynamicAndScopedSemantics) {
 TEST(JinjaCompilerTest, NativeScalarConsumersAvoidTextRoundtrip) {
   GeneratedTemplate output;
   Diagnostic diagnostic;
-  ASSERT_TRUE(CompileTemplate("{% set number = ((value - 1) + 2) - 1 %}"
+  ASSERT_TRUE(CompileTemplate("{% set number = ((values|length - 1) + 2) - 1 %}"
                               "{% if not (number > 4) %}yes{% endif %}",
                               "native-scalars.jinja", &output, &diagnostic))
       << diagnostic.message;
   for (const char *helper : {"@jinja.integer(", "@jinja.truth("})
     EXPECT_EQ(output.source.find(helper), std::string::npos) << helper;
   EXPECT_NE(output.source.find("@jinja.add_integer("), std::string::npos);
-  ASSERT_TRUE(CompileTemplate("{{ (value - 1) + 2 }}", "native-output.jinja",
-                              &output, &diagnostic))
+  ASSERT_TRUE(CompileTemplate("{{ (values|length - 1) + 2 }}",
+                              "native-output.jinja", &output, &diagnostic))
       << diagnostic.message;
   EXPECT_NE(output.source.find("func.call @jinja.integer("), std::string::npos);
   ASSERT_TRUE(CompileTemplate("{{ value - 1 }}", "dynamic-number.jinja",
                               &output, &diagnostic))
       << diagnostic.message;
-  EXPECT_NE(output.source.find("func.call @jinja.tointeger("),
+  EXPECT_NE(output.source.find("func.call @jinja.binary_number("),
             std::string::npos);
 }
 
@@ -1095,7 +1102,7 @@ TEST(JinjaCompilerTest, HoistsRequireOperandsAndReusesDominatingIntegerBoxes) {
   GeneratedTemplate generated;
   Diagnostic diagnostic;
   ASSERT_TRUE(CompileTemplate(
-      "{% set n = value - 1 %}{{ n|tojson }}{{ n|tojson }}"
+      "{% set n = values|length - 1 %}{{ n|tojson }}{{ n|tojson }}"
       "{% if flag %}{{ n|tojson }}{% else %}{{ n|tojson }}{% endif %}",
       "dominating-operands.jinja", &generated, &diagnostic))
       << diagnostic.message;
@@ -1112,7 +1119,7 @@ TEST(JinjaCompilerTest, HoistsRequireOperandsAndReusesDominatingIntegerBoxes) {
   }
 
   ASSERT_TRUE(CompileTemplate(
-      "{% set n = value - 1 %}"
+      "{% set n = values|length - 1 %}"
       "{% if flag %}{{ n|tojson }}{% else %}{{ n|tojson }}{% endif %}"
       "{{ n|tojson }}",
       "sibling-operands.jinja", &generated, &diagnostic))
@@ -1240,7 +1247,7 @@ TEST_P(JinjaExecutionTest, NativeScalarsRetainCheckedFailures) {
            "{{ -9223372036854775808-1 }}",
            "{{ 9223372036854775808-1 }}",
            "{{ value-1 }}",
-           "{{ floating+1 }}",
+           "{{ value + 1.0 }}",
            "{% for i in range(floating) %}x{% endfor %}",
            "{% for i in range(9223372036854775808) %}x{% endfor %}",
        }) {
@@ -3009,12 +3016,36 @@ TEST(JinjaCompilerTest, RejectsUnprovedMacroNamespaceShadowing) {
   }
 }
 
+TEST(JinjaCompilerTest, RejectsMalformedOwnedComparisonChains) {
+  constexpr std::string_view source = "{{ a < b < c }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  auto &chain = ast.body.front().expression;
+  GeneratedTemplate output;
+  output.source = "preserved";
+  chain.comparison_operators[1] = "is";
+  EXPECT_FALSE(CompileTemplateRenderer(source, "invalid-chain.jinja", ast,
+                                       &output, &diagnostic));
+  EXPECT_EQ(output.source, "preserved");
+  EXPECT_EQ(diagnostic.message, "malformed chained comparison");
+  chain.comparison_operators.pop_back();
+  EXPECT_FALSE(CompileTemplateRenderer(source, "invalid-chain.jinja", ast,
+                                       &output, &diagnostic));
+  EXPECT_EQ(output.source, "preserved");
+  EXPECT_EQ(diagnostic.message, "malformed chained comparison");
+}
+
 TEST(JinjaCompilerTest, RejectsUnsupportedSyntaxAndPreservesOutput) {
   for (
       const char *source :
       {"{% include 'external' %}",
        "{{ unknown_call() }}",
        "{% if false %}{{ unknown_call() }}{% endif %}",
+       "{{ 3 < 2 < unknown_call() }}",
+       "{{ value is eq(other=1) }}",
+       "{{ value is divisibleby(unknown=3) }}",
+       "{{ value is in(unknown=[1]) }}",
        "{{ 001 }}",
        "{% macro f(x) %}{{ x }}{% endmacro %}{{ f(1, 2) }}",
        "{% macro f(x) %}{{ x }}{% endmacro %}{{ f(unknown=1) }}",
@@ -3137,7 +3168,6 @@ TEST(JinjaCompilerTest, RangeValuesAndShadowingRemainUnsupported) {
            "{% for x in range() %}{{ x }}{% endfor %}",
            "{% for x in range(1,2,3,4) %}{{ x }}{% endfor %}",
            "{% for x in range(stop=3) %}{{ x }}{% endfor %}",
-           "{% for x in range(3) if x %}{{ loop.revindex }}{% endfor %}",
            "{% set range=3 %}",
            "{% set range %}x{% endset %}",
            "{% macro range() %}x{% endmacro %}",
@@ -3696,14 +3726,12 @@ TEST(JinjaCompilerTest, SourceLocationUsesOriginalTemplateBytes) {
   EXPECT_GT(diagnostic.column, 1u);
 }
 
-TEST(JinjaCompilerTest, FilteredMetadataAndMalformedCapturesDiagnose) {
+TEST(JinjaCompilerTest, FirstClassFilteredLoopsAndMalformedCapturesDiagnose) {
   for (
       const auto *source :
-      {"{% for x in values if x %}{{ loop.index }}{% endfor %}",
-       "{% for x in values if x %}{% set alias=loop %}{{ alias.index }}{% endfor %}",
-       "{% for x in values if x %}{% set captured %}{{ loop.last }}{% endset %}{% endfor %}",
+      {"{% for x in values if x %}{% set alias=loop %}{{ alias.index }}{% endfor %}",
        "{% macro read(value) %}{{ value.index }}{% endmacro %}{% for x in values if x %}{{ read(loop) }}{% endfor %}",
-       "{% for x in values if x %}{% for y in values if loop.first %}{{ y }}{% endfor %}{% endfor %}",
+       "{% for x in values if x %}{{ loop.cycle('a','b') }}{% endfor %}",
        "{% set captured %}missing endset",
        "{% set state.field %}text{% endset %}",
        "{% set captured|trim %}text{% endset %}",

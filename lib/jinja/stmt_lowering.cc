@@ -541,17 +541,19 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
       types.push_back("i64");
     }
   const auto changed = ChangedNamespaces(state, yes, no);
+  const auto advanced = ChangedLoopProgress(state, yes, no);
   auto merged =
       NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
+  const auto progress = LoopProgressResults(advanced, &outputs, &types);
   {
     ScopedValue current(body_, &yes_body);
     ScopedValue boxes(integer_boxes_, integer_boxes_);
-    Yield(yes, results, types, changed);
+    Yield(yes, results, types, changed, advanced);
   }
   {
     ScopedValue current(body_, &no_body);
     ScopedValue boxes(integer_boxes_, integer_boxes_);
-    Yield(no, results, types, changed);
+    Yield(no, results, types, changed, advanced);
   }
   body_->Emit(IfRegion{condition, Bindings(outputs, types), std::move(yes_body),
                        std::move(no_body)});
@@ -564,6 +566,7 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
   }
   state.bindings = yes.bindings;
   MergeNamespaces(state, std::move(merged), yes, no);
+  MergeLoopProgress(state, progress);
   for (auto &[name, result] : results) {
     if (!result.native_integer.empty())
       result = Integer(result.native_integer);
@@ -588,7 +591,8 @@ void Lowering::EmitIf(const Node &node, const std::vector<Node> &otherwise,
 
 void Lowering::Yield(State &state, const std::map<std::string, Value> &locals,
                      const std::vector<std::string> &types,
-                     const std::set<size_t> &changed) {
+                     const std::set<size_t> &changed,
+                     const std::set<size_t> &advanced) {
   FlushOutput(state);
   std::vector<ValueId> values;
   std::vector<std::string> output_types;
@@ -611,6 +615,7 @@ void Lowering::Yield(State &state, const std::map<std::string, Value> &locals,
   }
   std::vector<std::string> namespace_types;
   NamespaceValues(NamespaceSubset(state, changed), &values, &namespace_types);
+  LoopProgressValues(state.loop_progress, advanced, &values, &namespace_types);
   EmitYield(values, types);
 }
 
@@ -648,7 +653,195 @@ std::set<size_t> Lowering::LoopMutations(const Node &node,
       inspect_expression);
   if (node.predicate)
     VisitSyntax(*node.predicate, inspect_expression);
+  // Looking ahead on an enclosing filtered loop can run its predicate
+  // inside this loop, including effects in a nested predicate or else arm.
+  for (const auto &loop : frame_.loops)
+    if (loop.filter_scope)
+      VisitSyntax(*loop.filter_scope->node.predicate, inspect_expression);
   return mutations;
+}
+
+std::set<size_t> Lowering::ChangedLoopProgress(const State &incoming,
+                                               const State &yes,
+                                               const State &no) {
+  std::set<size_t> changed;
+  for (const auto &[id, value] : incoming.loop_progress)
+    if (!(value == yes.loop_progress.at(id)) ||
+        !(value == no.loop_progress.at(id)))
+      changed.insert(id);
+  return changed;
+}
+
+void Lowering::LoopProgressValues(const LoopProgressMap &progress,
+                                  const std::set<size_t> &ids,
+                                  std::vector<ValueId> *values,
+                                  std::vector<std::string> *types) {
+  for (const auto id : ids) {
+    const auto &entry = progress.at(id);
+    values->insert(values->end(), {entry.cursor, entry.pending.buffer,
+                                   entry.pending.used, entry.head});
+    types->insert(types->end(), {"i64", "buffer", "offset", "offset"});
+  }
+}
+
+LoopProgressMap Lowering::LoopProgressResults(const std::set<size_t> &ids,
+                                              std::vector<ValueId> *values,
+                                              std::vector<std::string> *types) {
+  LoopProgressMap result;
+  for (const auto id : ids)
+    result[id] = {Fresh(), {Fresh(), Fresh()}, Fresh()};
+  LoopProgressValues(result, ids, values, types);
+  return result;
+}
+
+void Lowering::MergeLoopProgress(State &state, const LoopProgressMap &results) {
+  for (const auto &[id, value] : results)
+    state.loop_progress.at(id) = value;
+}
+
+void Lowering::LoopProgressHeader(const LoopProgressMap &incoming,
+                                  const LoopProgressMap &initial,
+                                  const std::set<size_t> &carried,
+                                  std::vector<LoopArgument> *header) {
+  for (const auto &[id, value] : incoming) {
+    const auto &start = initial.at(id);
+    const bool keep = carried.count(id) != 0;
+    header->insert(
+        header->end(),
+        {{value.cursor, start.cursor, "i64", keep},
+         {value.pending.buffer, start.pending.buffer, "buffer", keep},
+         {value.pending.used, start.pending.used, "offset", keep},
+         {value.head, start.head, "offset", keep}});
+  }
+}
+
+ValueId Lowering::LoopHasPending(const LoopProgress &progress) {
+  const auto available = Fresh();
+  Line(available + " = index.cmp ult, " + progress.head + ", " +
+       progress.pending.used + " : offset");
+  return available;
+}
+
+ValueId Lowering::PendingOrdinal(const LoopProgress &progress) {
+  return Call("jinja.loop_queue_read", {progress.pending.buffer, progress.head},
+              {"buffer", "offset"}, "i64");
+}
+
+void Lowering::EnsureFilteredRows(const Loop &loop, State &state, bool all) {
+  const auto &scope = *loop.filter_scope;
+  State scan = state;
+  scan.locals = scope.lexical.locals;
+  scan.bindings = scope.lexical.bindings;
+  scan.module_frame = false;
+  scan.selector_output = false;
+  const auto mutations = LoopMutations(scope.node, state);
+  std::vector<ValueId> inputs, outputs;
+  std::vector<std::string> types, output_types;
+  std::vector<LoopArgument> header;
+  State substitutions =
+      NamespaceResults(NamespaceSubset(state, mutations), &inputs, &types);
+  auto merged = NamespaceResults(NamespaceSubset(state, mutations), &outputs,
+                                 &output_types);
+  std::vector<ValueId> initial;
+  std::vector<std::string> initial_types;
+  NamespaceValues(NamespaceSubset(state, mutations), &initial, &initial_types);
+  for (size_t i = 0; i < inputs.size(); ++i)
+    header.push_back({inputs[i], initial[i], types[i]});
+  for (const auto &[id, object] : substitutions.namespaces)
+    scan.namespaces.at(id) = object;
+  std::set<size_t> progress_ids;
+  for (const auto &[id, progress] : state.loop_progress)
+    progress_ids.insert(id);
+  auto progress_inputs = LoopProgressResults(progress_ids, &inputs, &types);
+  auto progress_outputs =
+      LoopProgressResults(progress_ids, &outputs, &output_types);
+  LoopProgressHeader(progress_inputs, state.loop_progress, progress_ids,
+                     &header);
+  MergeLoopProgress(scan, progress_inputs);
+  auto before = CaptureBranch([&] {
+    const auto &progress = scan.loop_progress.at(scope.progress_id);
+    auto condition = Compare("slt", progress.cursor, loop.count);
+    if (!all) {
+      const auto pending = LoopHasPending(progress);
+      const auto active = Fresh();
+      Line(active + " = scalar.andi " + condition + ", " + Not(pending) +
+           " : i1");
+      condition = active;
+    }
+    Line("scf.condition " + condition + ", " + Join(inputs) + " : i1, " +
+         Join(types));
+  });
+  auto after = CaptureBranch([&] {
+    const auto ordinal = scan.loop_progress.at(scope.progress_id).cursor;
+    auto source = loop;
+    source.sequence.tuple_data = scope.source_tuple;
+    BindLoopRow(scope.targets, scope.items_rows, LoopRow(source, ordinal),
+                scan);
+    // A filter predicate sees the surrounding loop, if one exists.
+    auto enclosing = frame_.loops;
+    if (!enclosing.empty() && enclosing.back().filter_scope == &scope)
+      enclosing.pop_back();
+    ScopedValue active(frame_.loops, std::move(enclosing));
+    const auto accepted = Condition(*scope.node.predicate, scan);
+    SelectBranches(
+        accepted, scan, {}, {},
+        [&](State &branch) {
+          auto &progress = branch.loop_progress.at(scope.progress_id);
+          progress.pending = BufferCall(
+              "jinja.loop_queue_push",
+              {progress.pending.buffer, progress.pending.used, ordinal},
+              {"buffer", "offset", "i64"});
+          return std::vector<ValueId>{};
+        },
+        [](State &) { return std::vector<ValueId>{}; });
+    const auto next = Fresh();
+    Line(next + " = scalar.addi " + ordinal + ", " + I64(1) + " : i64");
+    scan.loop_progress.at(scope.progress_id).cursor = next;
+    std::vector<ValueId> yielded;
+    std::vector<std::string> yield_types;
+    NamespaceValues(NamespaceSubset(scan, mutations), &yielded, &yield_types);
+    LoopProgressValues(scan.loop_progress, progress_ids, &yielded,
+                       &yield_types);
+    EmitYield(yielded, yield_types);
+  });
+  body_->Emit(WhileRegion{std::move(header), Bindings(outputs, output_types),
+                          std::move(before), std::move(after)});
+  MergeNamespaces(state, std::move(merged), state, scan);
+  MergeLoopProgress(state, progress_outputs);
+}
+
+void Lowering::BindLoopRow(const std::vector<std::string> &targets,
+                           bool items_rows, Value row, State &state) {
+  if (targets.size() == 1) {
+    row.tuple_data = row.tuple_data || items_rows;
+    state.bindings.erase(targets[0]);
+    state.locals[targets[0]] = row;
+  } else if (items_rows) {
+    Declare("jinja.next_member", {"buffer"},
+            {"buffer", "i64", "buffer", "i64"});
+    const Value first{Fresh(), Fresh()}, second{Fresh(), Fresh()};
+    Line(first.data + ", " + first.kind + ", " + second.data + ", " +
+         second.kind + " = func.call " + SymbolRef{"jinja.next_member"} + "(" +
+         Data(row) + ") : (buffer) -> (buffer, i64, buffer, i64)");
+    state.bindings.erase(targets[0]);
+    state.bindings.erase(targets[1]);
+    state.locals[targets[0]] = TupleResult(first, row);
+    state.locals[targets[1]] = TupleResult(second, row);
+  } else {
+    const auto view =
+        Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
+    const auto length =
+        Call("jinja.length", {Data(view), view.kind}, {"buffer", "i64"}, "i64");
+    Require(Compare("eq", length, I64(2)),
+            Literal("loop pair unpack requires exactly two values"));
+    for (size_t i = 0; i < 2; ++i) {
+      state.bindings.erase(targets[i]);
+      state.locals[targets[i]] =
+          TupleResult(Pair("jinja.index", {Data(view), view.kind, I64(i)},
+                           {"buffer", "i64", "i64"}),
+                      row);
+    }
+  }
 }
 
 void Lowering::EmitLoop(const Node &node, State &state) {
@@ -763,14 +956,51 @@ void Lowering::EmitLoop(const Node &node, State &state) {
   }
   std::map<size_t, std::vector<LoopArgument>> namespace_headers;
   const bool track_accepted = node.predicate && !node.otherwise.empty();
+  bool metadata = false, lookahead = false;
+  if (node.predicate) {
+    VisitSyntax(
+        node.body, [](const Node &) {},
+        [&](const Expr &expr) {
+          if (expr.kind != Expr::Kind::GetAttr || expr.args.empty() ||
+              expr.args[0].kind != Expr::Kind::Name ||
+              expr.args[0].text != "loop")
+            return;
+          metadata |= expr.text == "index" || expr.text == "index0" ||
+                      expr.text == "first" || expr.text == "previtem";
+          lookahead |= expr.text == "length" || expr.text == "revindex" ||
+                       expr.text == "revindex0" || expr.text == "last" ||
+                       expr.text == "nextitem";
+        });
+  }
+  metadata |= lookahead;
+  const FilterScope filter_scope{node,       state,
+                                 targets,    next_filter_scope_++,
+                                 items_rows, sequence.tuple_data};
   ValueId accepted, prior_accepted;
   if (track_accepted) {
     accepted = Fresh();
     prior_accepted = Fresh();
   }
+  ValueId prior_index, prior_previous;
+  if (metadata) {
+    prior_index = Fresh();
+    prior_previous = Fresh();
+  }
   State inner = state;
   inner.module_frame = false;
   inner.selector_output = false;
+  auto initial_progress = state.loop_progress;
+  if (lookahead) {
+    const auto empty = EmptyBuffer();
+    initial_progress[filter_scope.progress_id] = {I64(0), empty, empty.used};
+  }
+  std::set<size_t> progress_ids;
+  for (const auto &[id, progress] : initial_progress)
+    progress_ids.insert(id);
+  std::vector<ValueId> initial_unused;
+  std::vector<std::string> type_unused;
+  inner.loop_progress =
+      LoopProgressResults(progress_ids, &initial_unused, &type_unused);
   const auto mutations = LoopMutations(node, state);
   for (auto &[id, object] : inner.namespaces) {
     if (!mutations.count(id))
@@ -795,7 +1025,7 @@ void Lowering::EmitLoop(const Node &node, State &state) {
   // Compare against the complete provisional header, before iteration-local
   // constructor resets. Capturing once preserves lowering and side effects.
   const State incoming = inner;
-  std::set<size_t> changed;
+  std::set<size_t> changed, advanced;
   // Dominating immutable lookups are reusable. New entries belong to this
   // iteration and do not escape its body.
   auto loop_body = CaptureBranch([&] {
@@ -807,54 +1037,73 @@ void Lowering::EmitLoop(const Node &node, State &state) {
     ResetLoopNamespaces(node.body, inner);
     if (TextOutput(inner))
       SetOutput(inner, prior);
-    Loop iteration{sequence,    ordinal,    count,   false,
-                   range_start, range_step, members, is_list};
-    auto row = LoopRow(iteration, ordinal);
-    if (targets.size() == 1) {
-      row.tuple_data = row.tuple_data || items_rows;
-      inner.bindings.erase(targets[0]);
-      inner.locals[targets[0]] = row;
-    } else if (items_rows) {
-      Declare("jinja.next_member", {"buffer"},
-              {"buffer", "i64", "buffer", "i64"});
-      const Value first{Fresh(), Fresh()}, second{Fresh(), Fresh()};
-      Line(first.data + ", " + first.kind + ", " + second.data + ", " +
-           second.kind + " = func.call " + SymbolRef{"jinja.next_member"} +
-           "(" + Data(row) + ") : (buffer) -> (buffer, i64, buffer, i64)");
-      inner.bindings.erase(targets[0]);
-      inner.bindings.erase(targets[1]);
-      inner.locals[targets[0]] = TupleResult(first, row);
-      inner.locals[targets[1]] = TupleResult(second, row);
-    } else {
-      const auto view =
-          Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
-      const auto length = Call("jinja.length", {Data(view), view.kind},
-                               {"buffer", "i64"}, "i64");
-      Require(Compare("eq", length, I64(2)),
-              Literal("loop pair unpack requires exactly two values"));
-      for (size_t i = 0; i < 2; ++i) {
-        inner.bindings.erase(targets[i]);
-        inner.locals[targets[i]] =
-            TupleResult(Pair("jinja.index", {Data(view), view.kind, I64(i)},
-                             {"buffer", "i64", "i64"}),
-                        row);
+    Loop iteration{sequence,       metadata ? prior_index : ordinal,
+                   count,          node.predicate.has_value(),
+                   range_start,    range_step,
+                   members,        is_list,
+                   prior_previous, lookahead ? &filter_scope : nullptr};
+    auto visible_loop = iteration;
+    visible_loop.sequence.tuple_data |= items_rows;
+    ValueId condition, selected_raw = ordinal;
+    if (lookahead) {
+      EnsureFilteredRows(iteration, inner, false);
+      condition =
+          LoopHasPending(inner.loop_progress.at(filter_scope.progress_id));
+      selected_raw = Fresh();
+      std::vector<ValueId> results{selected_raw};
+      std::vector<std::string> result_types{"i64"};
+      BufferBuilder next;
+      if (TextOutput(inner)) {
+        next = {Fresh(), Fresh()};
+        results.insert(results.end(), {next.buffer, next.used});
+        result_types.insert(result_types.end(), {"buffer", "offset"});
       }
-    }
-    iteration.sequence.tuple_data = iteration.sequence.tuple_data || items_rows;
-    ValueId any_accepted;
-    if (node.predicate) {
-      const auto condition = Condition(*node.predicate, inner);
-      iteration.filtered = true;
-      LoopScope loop(frame_.loops, iteration);
-      EmitIf(node, {}, condition, inner);
-      if (track_accepted) {
-        any_accepted = Fresh();
-        Line(any_accepted + " = scalar.ori " + prior_accepted + ", " +
-             condition + " : i1");
-      }
+      SelectBranches(
+          condition, inner, std::move(results), result_types,
+          [&](State &branch) {
+            auto &progress = branch.loop_progress.at(filter_scope.progress_id);
+            const auto raw = PendingOrdinal(progress);
+            const auto word = Fresh(), head = Fresh(), remaining = Fresh();
+            Line(word + " = index.constant 8 : offset");
+            Line(head + " = index.add " + progress.head + ", " + word +
+                 " : offset");
+            Line(remaining + " = index.cmp ult, " + head + ", " +
+                 progress.pending.used + " : offset");
+            const auto zero = EmptyBuffer().used;
+            progress.head = Fresh();
+            const auto filled = progress.pending.used;
+            progress.pending.used = Fresh();
+            Line(progress.head + " = scf.select " + remaining + ", " + head +
+                 ", " + zero + " : offset");
+            Line(progress.pending.used + " = scf.select " + remaining + ", " +
+                 filled + ", " + zero + " : offset");
+            BindLoopRow(targets, items_rows, LoopRow(iteration, raw), branch);
+            LoopScope active(frame_.loops, visible_loop);
+            EmitNodes(node.body, branch);
+            FlushOutput(branch);
+            std::vector<ValueId> values{raw};
+            std::vector<std::string> types{"i64"};
+            OutputValues(branch, &values, &types);
+            return values;
+          },
+          [&](State &branch) {
+            std::vector<ValueId> values{I64(-1)};
+            std::vector<std::string> types{"i64"};
+            OutputValues(branch, &values, &types);
+            return values;
+          });
+      if (TextOutput(inner))
+        SetOutput(inner, next);
     } else {
-      LoopScope loop(frame_.loops, iteration);
-      EmitNodes(node.body, inner);
+      BindLoopRow(targets, items_rows, LoopRow(iteration, ordinal), inner);
+      if (node.predicate) {
+        condition = Condition(*node.predicate, inner);
+        LoopScope active(frame_.loops, visible_loop);
+        EmitIf(node, {}, condition, inner);
+      } else {
+        LoopScope active(frame_.loops, visible_loop);
+        EmitNodes(node.body, inner);
+      }
     }
     FlushOutput(inner);
     std::vector<ValueId> yields;
@@ -868,9 +1117,26 @@ void Lowering::EmitLoop(const Node &node, State &state) {
         return;
       }
     NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
+    advanced = ChangedLoopProgress(incoming, inner, inner);
+    LoopProgressValues(inner.loop_progress, advanced, &yields, &yield_types);
     if (track_accepted) {
+      const auto any_accepted = Fresh();
+      Line(any_accepted + " = scalar.ori " + prior_accepted + ", " + condition +
+           " : i1");
       yields.push_back(any_accepted);
       yield_types.push_back("i1");
+    }
+    if (metadata) {
+      const auto increment = Fresh(), next_index = Fresh(),
+                 previous_raw = Fresh();
+      Line(increment + " = scalar.addi " + prior_index + ", " + I64(1) +
+           " : i64");
+      Line(next_index + " = scf.select " + condition + ", " + increment + ", " +
+           prior_index + " : i64");
+      Line(previous_raw + " = scf.select " + condition + ", " + selected_raw +
+           ", " + prior_previous + " : i64");
+      yields.insert(yields.end(), {next_index, previous_raw});
+      yield_types.insert(yield_types.end(), {"i64", "i64"});
     }
     EmitYield(yields, yield_types);
   });
@@ -881,50 +1147,43 @@ void Lowering::EmitLoop(const Node &node, State &state) {
       argument.carried = changed.count(id);
       header.push_back(std::move(argument));
     }
+  auto progress = LoopProgressResults(advanced, &outputs, &types);
+  LoopProgressHeader(incoming.loop_progress, initial_progress, advanced,
+                     &header);
   if (track_accepted) {
     outputs.push_back(accepted);
     types.push_back("i1");
     header.push_back({prior_accepted, accepted_initial, "i1"});
+  }
+  if (metadata) {
+    outputs.insert(outputs.end(), {Fresh(), Fresh()});
+    types.insert(types.end(), {"i64", "i64"});
+    header.insert(header.end(), {{prior_index, I64(0), "i64"},
+                                 {prior_previous, I64(-1), "i64"}});
   }
   body_->Emit(ForRegion{position, zero, extent, one, std::move(header),
                         Bindings(outputs, types), std::move(loop_body)});
   if (TextOutput(state))
     SetOutput(state, output);
   MergeNamespaces(state, std::move(merged), state, inner);
+  if (lookahead)
+    progress.erase(filter_scope.progress_id);
+  MergeLoopProgress(state, progress);
   if (!node.otherwise.empty()) {
     const auto empty =
         track_accepted ? Not(accepted) : Compare("eq", count, I64(0));
     if (!TextOutput(state)) {
-      // Loop-else owns a local scope. Merge namespace effects, without the
-      // binding/local joins of a statement if: aliases created only here
-      // must not escape into the enclosing frame.
-      State branch = state;
-      branch.module_frame = false;
-      branch.selector_output = false;
-      auto yes_body = CaptureBranch([&] { EmitNodes(node.otherwise, branch); });
-      const auto changed = ChangedNamespaces(state, branch, state);
-      std::vector<ValueId> outputs;
-      std::vector<std::string> types;
-      auto merged =
-          NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
-      {
-        ScopedValue current(body_, &yes_body);
-        ScopedValue boxes(integer_boxes_, integer_boxes_);
-        std::vector<ValueId> values;
-        std::vector<std::string> value_types;
-        NamespaceValues(NamespaceSubset(branch, changed), &values,
-                        &value_types);
-        EmitYield(values, value_types);
-      }
-      auto no_body = CaptureBranch([&] {
-        std::vector<ValueId> values;
-        std::vector<std::string> value_types;
-        NamespaceValues(NamespaceSubset(state, changed), &values, &value_types);
-        EmitYield(values, value_types);
-      });
-      body_->Emit(IfRegion{empty, Bindings(outputs, types), std::move(yes_body),
-                           std::move(no_body)});
-      MergeNamespaces(state, std::move(merged), branch, state);
+      // As with text output, the else owns a local scope and publishes
+      // namespace and enclosing-lookahead effects.
+      SelectBranches(
+          empty, state, {}, {},
+          [&](State &branch) {
+            branch.module_frame = false;
+            branch.selector_output = false;
+            EmitNodes(node.otherwise, branch);
+            return std::vector<ValueId>{};
+          },
+          [](State &) { return std::vector<ValueId>{}; });
       return;
     }
     BufferBuilder otherwise_output{Fresh(), Fresh()};
@@ -1103,6 +1362,7 @@ void Lowering::EmitNodes(const std::vector<Node> &nodes, State &state) {
       inner.selector_output = false;
       EmitNodes(node.body, inner);
       state.namespaces = std::move(inner.namespaces);
+      state.loop_progress = std::move(inner.loop_progress);
       FlushOutput(inner);
       state.locals[node.text] = {FinishBuffer(inner.output),
                                  Tag(ValueTag::String), KnownKind::String};
@@ -1123,6 +1383,7 @@ void Lowering::EmitNodes(const std::vector<Node> &nodes, State &state) {
       state.pair_second = inner.pair_second;
       state.pair_count = inner.pair_count;
       state.namespaces = std::move(inner.namespaces);
+      state.loop_progress = std::move(inner.loop_progress);
       break;
     }
     case Node::Kind::If:
