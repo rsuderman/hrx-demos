@@ -60,7 +60,7 @@ struct Value {
   // results and macro/loop parameters intentionally drop this SSA provenance.
   ValueId native_integer;
   ValueId native_predicate;
-  // Exact immutable root storage only; fresh region/macro values drop facts.
+  // A validated environment table travels with its exact immutable source.
   ValueId parsed_members;
   ValueId parsed_count;
   // Optional direct call index: native scalar is usable only when present.
@@ -110,8 +110,17 @@ struct Loop {
   // Present only for an immediate range iterable, never a JSON range value.
   ValueId range_start;
   ValueId range_step;
-  // Parsed once for a proven immutable list, scoped to this loop invocation.
+  // Parsed once for a list, scoped to this loop invocation. A dynamic table
+  // is valid only on the is_list arm.
   ValueId members;
+  ValueId is_list;
+};
+
+struct MemberTable {
+  ValueId records;
+  ValueId count;
+  // If present, this condition guards use of a cached mapping's records.
+  ValueId is_mapping;
 };
 
 // Restores lowering state when leaving a function or captured region.
@@ -198,6 +207,7 @@ private:
     LoomBlock branch;
     ScopedValue body(body_, &branch);
     ScopedValue lookups(nested_lookups_, nested_lookups_);
+    ScopedValue member_tables(member_tables_, member_tables_);
     ScopedValue boxes(integer_boxes_, integer_boxes_);
     if (live || dormant_branch_) {
       emit();
@@ -209,6 +219,14 @@ private:
       emit();
     }
     return branch;
+  }
+  template <typename Yes, typename No>
+  void SelectOperands(ValueId condition, std::vector<ValueBinding> results,
+                      Yes yes_fn, No no_fn) {
+    auto yes = CaptureBranch(yes_fn);
+    auto no = CaptureBranch(no_fn);
+    body_->Emit(
+        IfRegion{condition, std::move(results), std::move(yes), std::move(no)});
   }
   void Fail(size_t offset, const std::string &message);
   void BeginFunctionOperands();
@@ -272,6 +290,9 @@ private:
   ValueId Not(ValueId condition);
   ValueId Or(ValueId left, ValueId right);
   Value Get(Value subject, ValueId key, bool used = true);
+  ValueId Contains(Value container, Value item);
+  MemberTable ReadMembers(ValueId data);
+  MemberTable MappingMembers(const Value &subject, ValueId data);
   static Value TupleResult(Value result, const Value &source);
   void Require(ValueId condition, ValueId diagnostic);
   static bool Reserved(const std::string &name);
@@ -518,6 +539,7 @@ private:
   std::map<ValueId, std::string> external_values_;
   const Expr *items_expression_ = nullptr;
   std::map<std::tuple<ValueId, ValueId, ValueId>, Value> nested_lookups_;
+  std::map<std::pair<ValueId, ValueId>, MemberTable> member_tables_;
   std::map<std::pair<ValueId, ValueId>, ValueId> integer_boxes_;
   struct FunctionOperands {
     ValueId require_true, require_false;

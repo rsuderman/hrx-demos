@@ -202,9 +202,9 @@ func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 
-func.decl @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1)
+func.decl @text.lookup_members_span(%json: buffer, %members: buffer, %count: i64, %key: buffer) -> (i64, i64, i64, i1)
 
-func.decl @text.lookup_members(%json: buffer, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64, i1)
+func.decl @text.decode_json_span(%source: buffer, %begin: i64, %length: i64) -> (buffer)
 
 func.decl @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buffer)
 
@@ -406,16 +406,6 @@ func.def inline @jinja.decode_member(%source: buffer, %begin: i64, %length: i64,
   func.return %value : buffer
 }
 
-// The caller keeps lookup admission, presence and result-kind facts inline.
-// Only the present-string buffer work crosses this acyclic private boundary.
-func.def @jinja.decode_lookup_string(%raw: buffer) -> (buffer) {
-  %zero = scalar.constant 0 : i64
-  %bytes = buffer.length %raw
-  %length = index.cast %bytes : offset to i64
-  %decoded = func.call @text.decode(%raw, %zero, %length) : (buffer, i64, i64) -> (buffer)
-  func.return %decoded : buffer
-}
-
 func.def public inline @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> (buffer, i64) {
   %undefined = scalar.constant 7 : i64
   %defined = scalar.cmpi ne, %kind, %undefined : i64
@@ -423,17 +413,8 @@ func.def public inline @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> 
   %object_kind = scalar.constant 2 : i64
   %object = scalar.cmpi eq, %kind, %object_kind : i64
   %value, %result_kind = scf.if %object -> (buffer, i64) {
-    %raw, %type, %present = func.call @text.lookup(%source, %key) : (buffer, buffer) -> (buffer, i64, i1)
-    %zero = scalar.constant 0 : i64
-    %string = scalar.cmpi eq, %type, %zero : i64
-    %decode = scalar.andi %present, %string : i1
-    %value = scf.if %decode -> (buffer) {
-      %decoded = func.call @jinja.decode_lookup_string(%raw) : (buffer) -> (buffer)
-      scf.yield %decoded : buffer
-    } else {
-      scf.yield %raw : buffer
-    }
-    %result_kind = scf.select %present, %type, %undefined : i64
+    %members, %type, %count = func.call @members(%source) : (buffer) -> (buffer, i32, i64)
+    %value, %result_kind = func.call @jinja.get_members(%source, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (buffer, i64)
     scf.yield %value, %result_kind : buffer, i64
   } else {
     %empty = global.load @jinja.empty : buffer
@@ -442,19 +423,38 @@ func.def public inline @jinja.get(%source: buffer, %kind: i64, %key: buffer) -> 
   func.return %value, %result_kind : buffer, i64
 }
 
-// The generated entrypoint already validated this immutable mapping and owns
-// its exact native member table. Keep lookup/decode/Undefined behavior identical.
+func.def public inline @jinja.get_cached(%source: buffer, %kind: i64, %is_mapping: i1, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64) {
+  %undefined = scalar.constant 7 : i64
+  %defined = scalar.cmpi ne, %kind, %undefined : i64
+  func.call @jinja.check(%defined) : (i1)
+  %value, %result_kind = scf.if %is_mapping -> (buffer, i64) {
+    %value, %result_kind = func.call @jinja.get_members(%source, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (buffer, i64)
+    scf.yield %value, %result_kind : buffer, i64
+  } else {
+    %empty = global.load @jinja.empty : buffer
+    scf.yield %empty, %undefined : buffer, i64
+  }
+  func.return %value, %result_kind : buffer, i64
+}
+
+// The caller established that this table belongs to the exact immutable source.
 func.def public inline @jinja.get_members(%source: buffer, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64) {
-  %raw, %type, %present = func.call @text.lookup_members(%source, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (buffer, i64, i1)
+  %begin, %length, %type, %present = func.call @text.lookup_members_span(%source, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (i64, i64, i64, i1)
   %zero = scalar.constant 0 : i64
   %undefined = scalar.constant 7 : i64
-  %string = scalar.cmpi eq, %type, %zero : i64
-  %decode = scalar.andi %present, %string : i1
-  %value = scf.if %decode -> (buffer) {
-    %decoded = func.call @jinja.decode_lookup_string(%raw) : (buffer) -> (buffer)
-    scf.yield %decoded : buffer
+  %value = scf.if %present -> (buffer) {
+    %string = scalar.cmpi eq, %type, %zero : i64
+    %result = scf.if %string -> (buffer) {
+      %decoded = func.call @text.decode_json_span(%source, %begin, %length) : (buffer, i64, i64) -> (buffer)
+      scf.yield %decoded : buffer
+    } else {
+      %raw = func.call @text.range(%source, %begin, %length) : (buffer, i64, i64) -> (buffer)
+      scf.yield %raw : buffer
+    }
+    scf.yield %result : buffer
   } else {
-    scf.yield %raw : buffer
+    %empty = global.load @jinja.empty : buffer
+    scf.yield %empty : buffer
   }
   %result_kind = scf.select %present, %type, %undefined : i64
   func.return %value, %result_kind : buffer, i64
@@ -497,25 +497,43 @@ func.def @jinja.utf8_offset(%text: buffer, %ordinal: i64) -> (offset) {
   func.return %position : offset
 }
 
-func.def public inline @jinja.length(%value: buffer, %kind: i64) -> (i64) {
+func.def public inline @jinja.string_length(%value: buffer) -> (i64) {
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
+  %zero = index.constant 0 : offset
+  %length = buffer.length %value
+  %position, %count = scf.while(%position = %zero : offset, %count = %zero64 : i64) -> (offset, i64) {
+    %active = index.cmp ult, %position, %length : offset
+    scf.condition %active, %position, %count : i1, offset, i64
+  } do(%position: offset, %count: i64) {
+    %width = func.call @jinja.utf8_width(%value, %position) : (buffer, offset) -> (offset)
+    %next = index.add %position, %width : offset
+    %next_count = scalar.addi %count, %one64 : i64
+    scf.yield %next, %next_count : offset, i64
+  }
+  func.return %count : i64
+}
+
+func.def public inline @jinja.iteration_string_length(%value: buffer, %kind: i64) -> (i64) {
+  %zero64 = scalar.constant 0 : i64
+  %string = scalar.cmpi eq, %kind, %zero64 : i64
+  %count = scf.if %string -> (i64) {
+    %length = func.call @jinja.string_length(%value) : (buffer) -> (i64)
+    scf.yield %length : i64
+  } else {
+    scf.yield %zero64 : i64
+  }
+  func.return %count : i64
+}
+
+func.def public inline @jinja.length(%value: buffer, %kind: i64) -> (i64) {
+  %zero64 = scalar.constant 0 : i64
   %two64 = scalar.constant 2 : i64
   %three64 = scalar.constant 3 : i64
   %seven64 = scalar.constant 7 : i64
   %string = scalar.cmpi eq, %kind, %zero64 : i64
   %result = scf.if %string -> (i64) {
-    %zero = index.constant 0 : offset
-    %length = buffer.length %value
-    %position, %count = scf.while(%position = %zero : offset, %count = %zero64 : i64) -> (offset, i64) {
-      %active = index.cmp ult, %position, %length : offset
-      scf.condition %active, %position, %count : i1, offset, i64
-    } do(%position: offset, %count: i64) {
-      %width = func.call @jinja.utf8_width(%value, %position) : (buffer, offset) -> (offset)
-      %next = index.add %position, %width : offset
-      %next_count = scalar.addi %count, %one64 : i64
-      scf.yield %next, %next_count : offset, i64
-    }
+    %count = func.call @jinja.string_length(%value) : (buffer) -> (i64)
     scf.yield %count : i64
   } else {
     %object = scalar.cmpi eq, %kind, %two64 : i64
@@ -627,6 +645,16 @@ func.def public @jinja.min(%value: buffer, %kind: i64) -> (buffer, i64) {
   func.return %result, %result_kind : buffer, i64
 }
 
+// The caller established that the ordinal is within the string extent.
+func.def public inline @jinja.string_at(%value: buffer, %ordinal: i64) -> (buffer) {
+  %begin = func.call @jinja.utf8_offset(%value, %ordinal) : (buffer, i64) -> (offset)
+  %width = func.call @jinja.utf8_width(%value, %begin) : (buffer, offset) -> (offset)
+  %begin64 = index.cast %begin : offset to i64
+  %length64 = index.cast %width : offset to i64
+  %text = func.call @text.range(%value, %begin64, %length64) : (buffer, i64, i64) -> (buffer)
+  func.return %text : buffer
+}
+
 func.def inline @jinja.index_sequence(%value: buffer, %kind: i64, %ordinal: i64) -> (buffer, i64) {
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
@@ -645,13 +673,7 @@ func.def inline @jinja.index_sequence(%value: buffer, %kind: i64, %ordinal: i64)
   %valid = scalar.andi %low, %high : i1
   %result, %result_kind = scf.if %valid -> (buffer, i64) {
     %result, %result_kind = scf.if %string -> (buffer, i64) {
-      %begin = func.call @jinja.utf8_offset(%value, %i) : (buffer, i64) -> (offset)
-      %next_i = scalar.addi %i, %one64 : i64
-      %end = func.call @jinja.utf8_offset(%value, %next_i) : (buffer, i64) -> (offset)
-      %length = index.sub %end, %begin : offset
-      %begin64 = index.cast %begin : offset to i64
-      %length64 = index.cast %length : offset to i64
-      %text = func.call @text.range(%value, %begin64, %length64) : (buffer, i64, i64) -> (buffer)
+      %text = func.call @jinja.string_at(%value, %i) : (buffer, i64) -> (buffer)
       scf.yield %text, %zero64 : buffer, i64
     } else {
       %members, %type, %n = func.call @members(%value) : (buffer) -> (buffer, i32, i64)
@@ -1564,6 +1586,19 @@ func.def public @jinja.string_contains(%text: buffer, %needle: buffer) -> (i1) {
   func.return %result : i1
 }
 
+func.def public inline @jinja.contains_members(%container: buffer, %members: buffer, %count: i64, %item: buffer, %item_kind: i64) -> (i1) {
+  %string_kind = scalar.constant 0 : i64
+  %string = scalar.cmpi eq, %item_kind, %string_kind : i64
+  %found = scf.if %string -> (i1) {
+    %begin, %length, %kind, %present = func.call @text.lookup_members_span(%container, %members, %count, %item) : (buffer, buffer, i64, buffer) -> (i64, i64, i64, i1)
+    scf.yield %present : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %found : i1
+}
+
 func.def public @jinja.contains(%container: buffer, %kind: i64, %item: buffer, %item_kind: i64) -> (i1) {
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
@@ -1581,7 +1616,8 @@ func.def public @jinja.contains(%container: buffer, %kind: i64, %item: buffer, %
   %found = scf.if %object -> (i1) {
     %key_valid = scalar.cmpi eq, %item_kind, %zero64 : i64
     %yes = scf.if %key_valid -> (i1) {
-      %value, %type, %found = func.call @text.lookup(%container, %item) : (buffer, buffer) -> (buffer, i64, i1)
+      %members, %type, %count = func.call @members(%container) : (buffer) -> (buffer, i32, i64)
+      %begin, %length, %kind, %found = func.call @text.lookup_members_span(%container, %members, %count, %item) : (buffer, buffer, i64, buffer) -> (i64, i64, i64, i1)
       scf.yield %found : i1
     } else {
       %false = scalar.constant false : i1

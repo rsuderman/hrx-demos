@@ -732,7 +732,10 @@ void Lowering::EmitMacro(const Node &macro) {
                                    InlineEffectfulMacro(macro.text) ? "inline"
                                                                     : "");
   ScopedValue function_scope(function_, &function_builder);
-  ScopedValue body_scope(body_, &function_builder.Body());
+  // A demanded environment parse may write the function prologue while the
+  // macro body is lowered. Pure hoisted operands still precede that call.
+  LoomBlock body;
+  ScopedValue body_scope(body_, &body);
   const auto environment =
       function_builder.AddArgument("environment", "buffer");
   std::vector<ValueId> provided;
@@ -815,6 +818,7 @@ void Lowering::EmitMacro(const Node &macro) {
   std::vector<std::string> types{"buffer"};
   NamespaceValues(NamespaceSubset(state, captures.effects), &values, &types);
   Line("func.return " + Join(values) + " : " + Join(types));
+  function_builder.Body().Append(std::move(body));
   macro_module_.Define(std::move(function_builder));
 }
 

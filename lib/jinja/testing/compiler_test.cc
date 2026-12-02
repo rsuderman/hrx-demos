@@ -2452,7 +2452,7 @@ TEST_P(JinjaExecutionTest,
   ASSERT_EQ(second.macro_fragments.size(), 1u);
   EXPECT_EQ(first.macro_fragments[0].source, second.macro_fragments[0].source);
   const auto &fragment = first.macro_fragments[0].source;
-  const std::string call = "func.call @jinja.get(";
+  const std::string call = "func.call @jinja.get_cached(";
   size_t count = 0, offset = 0;
   while ((offset = fragment.find(call, offset)) != std::string::npos) {
     ++count;
@@ -3074,6 +3074,7 @@ TEST(JinjaCompilerTest, ProvenListLoopAcquiresMembersBeforeTraversal) {
           std::string::npos);
   }
   for (const char *input : {"values", "messages", "tools", "'é界'"}) {
+    SCOPED_TRACE(input);
     GeneratedTemplate generated;
     Diagnostic diagnostic;
     ASSERT_TRUE(CompileTemplate("{% for x in " + std::string(input) +
@@ -3081,9 +3082,26 @@ TEST(JinjaCompilerTest, ProvenListLoopAcquiresMembersBeforeTraversal) {
                                 "dynamic-loop.jinja", &generated, &diagnostic));
     const auto environment = generated.source.find("func.call @members(");
     ASSERT_NE(environment, std::string::npos);
-    EXPECT_EQ(generated.source.find("func.call @members(", environment + 1),
+    const auto list_table =
+        generated.source.find("func.call @members(", environment + 1);
+    const auto traversal = generated.source.find(" = scf.for ");
+    ASSERT_NE(traversal, std::string::npos);
+    if (std::string_view(input).front() == '\'') {
+      EXPECT_EQ(list_table, std::string::npos);
+      EXPECT_NE(generated.source.find("func.call @jinja.string_length("),
+                std::string::npos);
+    } else {
+      ASSERT_NE(list_table, std::string::npos);
+      EXPECT_LT(list_table, traversal);
+      EXPECT_EQ(generated.source.find("func.call @members(", list_table + 1),
+                std::string::npos);
+      const auto member = generated.source.find("func.call @jinja.member(");
+      ASSERT_NE(member, std::string::npos);
+      EXPECT_GT(member, traversal);
+    }
+    EXPECT_NE(generated.source.find("func.call @jinja.string_at("),
               std::string::npos);
-    EXPECT_NE(generated.source.find("func.call @jinja.index("),
+    EXPECT_EQ(generated.source.find("func.call @jinja.index("),
               std::string::npos);
   }
 }
@@ -3152,7 +3170,7 @@ TEST_P(JinjaExecutionTest, ProvenListProducerErrorsPreserveOutputAndRecover) {
 }
 
 size_t NestedLookupCalls(std::string_view source) {
-  constexpr std::string_view call = "func.call @jinja.get(";
+  constexpr std::string_view call = "func.call @jinja.get_cached(";
   size_t count = 0, offset = 0;
   while ((offset = source.find(call, offset)) != std::string_view::npos) {
     ++count;
@@ -3173,7 +3191,7 @@ TEST(JinjaCompilerTest, NestedLookupReuseRespectsRegionsAndLoopFrames) {
             1},
            {"{% set m=data %}{{ m.value }}{% for i in items %}"
             "{{ m.value }}{{ m.value }}{% endfor %}{{ m.value }}",
-            2},
+            1},
            {"{% set m=data %}{% for i in items %}{{ m.value }}{{ m.value }}"
             "{% endfor %}{{ m.value }}",
             2},
@@ -3283,12 +3301,14 @@ TEST_P(JinjaExecutionTest, NestedReuseKeepsNamespaceRebindingAndLazyFailures) {
   EXPECT_EQ(output, "v");
 }
 
-TEST(JinjaCompilerTest, ReusesOnlyTheValidatedRootMemberTable) {
+TEST(JinjaCompilerTest, ReusesDominatingMemberTablesAndEnvironmentLookups) {
   GeneratedTemplate generated;
   Diagnostic diagnostic;
   ASSERT_TRUE(CompileTemplate(
-      "{{ value }}{{ value }}{{ nested.value }}"
-      "{% macro read(arg=outside) %}{{ arg.value }}{{ external }}{% endmacro %}"
+      "{{ messages is defined }}{{ messages is defined }}"
+      "{{ nested.value }}{{ nested.other }}{{ 'flag' in nested }}"
+      "{% macro read(arg=outside) %}{{ arg.value }}{{ arg.other }}"
+      "{{ external }}{{ external }}{% endmacro %}"
       "{{ read(nested) }}",
       "parsed-root.jinja", &generated, &diagnostic))
       << diagnostic.message;
@@ -3299,16 +3319,109 @@ TEST(JinjaCompilerTest, ReusesOnlyTheValidatedRootMemberTable) {
   const auto entry = generated.source.substr(root, end - root);
   const auto parse = entry.find("func.call @members(");
   ASSERT_NE(parse, std::string::npos);
-  EXPECT_EQ(entry.find("func.call @members(", parse + 1), std::string::npos);
-  EXPECT_NE(entry.find("func.call @jinja.get_members(%environment,"),
+  const auto nested_parse = entry.find("func.call @members(", parse + 1);
+  ASSERT_NE(nested_parse, std::string::npos);
+  EXPECT_EQ(entry.find("func.call @members(", nested_parse + 1),
             std::string::npos);
-  EXPECT_EQ(entry.find("func.call @jinja.get(%environment,"),
+  const auto lookup = entry.find("func.call @jinja.get_members(%environment,");
+  ASSERT_NE(lookup, std::string::npos);
+  const auto second =
+      entry.find("func.call @jinja.get_members(%environment,", lookup + 1);
+  ASSERT_NE(second, std::string::npos);
+  EXPECT_EQ(
+      entry.find("func.call @jinja.get_members(%environment,", second + 1),
+      std::string::npos);
+  EXPECT_EQ(NestedLookupCalls(entry), 2u);
+  EXPECT_NE(entry.find("func.call @jinja.contains_members("),
             std::string::npos);
-  EXPECT_NE(entry.find("func.call @jinja.get("), std::string::npos);
+
   const auto macros = generated.source.substr(end + 2);
-  EXPECT_EQ(macros.find("func.call @jinja.get_members("), std::string::npos);
-  EXPECT_NE(macros.find("func.call @jinja.get(%environment,"),
+  EXPECT_NE(macros.find("func.call @jinja.get_members(%environment,"),
             std::string::npos);
+  const auto environment_parse =
+      macros.find("func.call @members(%environment)");
+  ASSERT_NE(environment_parse, std::string::npos);
+  EXPECT_EQ(
+      macros.find("func.call @members(%environment)", environment_parse + 1),
+      std::string::npos);
+  const auto parameter_parse =
+      macros.find("func.call @members(", environment_parse + 1);
+  ASSERT_NE(parameter_parse, std::string::npos);
+  EXPECT_EQ(macros.find("func.call @members(", parameter_parse + 1),
+            std::string::npos);
+  EXPECT_EQ(NestedLookupCalls(macros), 2u);
+}
+
+TEST_P(JinjaExecutionTest, DynamicLoopRowsPreserveSequenceAndNeighbors) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      "{% for row in values %}{{ loop.index }}/{{ loop.length }}:"
+      "{{ loop.previtem|default('-') }}{{ row }}"
+      "{{ loop.nextitem|default('-') }};"
+      "{% else %}empty{% endfor %}",
+      GetParam(), 0));
+  for (const auto &[environment, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {R"({"values":["é","𐍈","界"]})", "1/3:-é𐍈;2/3:é𐍈界;3/3:𐍈界-;"},
+           {R"({"values":"é𐍈界"})", "1/3:-é𐍈;2/3:é𐍈界;3/3:𐍈界-;"},
+           {R"({"values":{"é":1,"界":2}})", "1/2:-é界;2/2:é界-;"},
+           {R"({"values":[]})", "empty"},
+           {R"({"values":""})", "empty"},
+           {"{}", "empty"}}) {
+    SCOPED_TRACE(environment);
+    std::string output;
+    ASSERT_TRUE(Ok(evaluator.Evaluate(environment, &output)));
+    EXPECT_EQ(output, expected);
+  }
+  std::string output = "preserved";
+  const auto status = evaluator.Evaluate(R"({"values":null})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved");
+}
+
+TEST_P(JinjaExecutionTest, TextLookupSpansKeepRawAndDecodedContracts) {
+  GeneratedTemplate generated;
+  generated.entrypoint = "lookup_boundary";
+  generated.helper_requirements = {"lib/text/common/strings.loom",
+                                   "lib/text/common/json.loom",
+                                   "lib/text/common/jinja.loom"};
+  generated.source = R"loom(
+func.decl @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1)
+func.decl @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
+func.decl @jinja.join(%a: buffer, %b: buffer) -> (buffer)
+global.rodata.def @lookup.key = utf8("value")
+global.rodata.def @lookup.separator = utf8("|")
+func.def public @lookup_boundary(%environment: buffer) -> (buffer) {
+  %key = global.load @lookup.key : buffer
+  %delimiter = global.load @lookup.separator : buffer
+  %raw, %type, %found = func.call @text.lookup(%environment, %key) : (buffer, buffer) -> (buffer, i64, i1)
+  %decoded, %present = func.call @text.string(%environment, %key) : (buffer, buffer) -> (buffer, i1)
+  %prefix = func.call @jinja.join(%raw, %delimiter) : (buffer, buffer) -> (buffer)
+  %output = func.call @jinja.join(%prefix, %decoded) : (buffer, buffer) -> (buffer)
+  func.return %output : buffer
+}
+)loom";
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"json({"value":"bad","\u0076alue":"é\n\"\\\u0000","unrelated":false})json",
+      &output)));
+  EXPECT_EQ(output, R"(é\n\"\\\u0000|)" + std::string("é\n\"\\\0", 6));
+
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"value":false})", &output)));
+  EXPECT_EQ(output, "false|");
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"other":"\uD800"})", &output)));
+  EXPECT_EQ(output, "|");
+  output = "preserved";
+  auto status =
+      evaluator.Evaluate(R"({"\uD800":0,"value":"ok","\uDC00":1})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  EXPECT_NE(StatusText(iree_status_clone(status)).find("high surrogate"),
+            std::string::npos);
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "preserved");
 }
 
 TEST_P(JinjaExecutionTest, LookupBoundaryAdmissionAndDecodedBytes) {

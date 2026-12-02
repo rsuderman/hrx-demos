@@ -430,6 +430,7 @@ void Lowering::Fail(size_t offset, const std::string &message) {
 void Lowering::BeginFunctionOperands() {
   external_values_.clear();
   nested_lookups_.clear();
+  member_tables_.clear();
   integer_boxes_.clear();
   function_operands_ = {};
 }

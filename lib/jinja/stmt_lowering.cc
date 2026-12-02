@@ -606,7 +606,7 @@ void Lowering::EmitLoop(const Node &node, State &state) {
                      iterable.args[0].kind == Expr::Kind::Name &&
                      iterable.args[0].text == "range";
   Value sequence;
-  ValueId count, range_start, range_step, members;
+  ValueId count, range_start, range_step, members, is_list;
   if (range) {
     if (iterable.args.size() < 2 || iterable.args.size() > 4 ||
         std::any_of(iterable.keywords.begin(), iterable.keywords.end(),
@@ -636,24 +636,32 @@ void Lowering::EmitLoop(const Node &node, State &state) {
       return Expression(node.expression, state);
     }();
     if (input.known == KnownKind::List) {
-      // Typed producers already establish array storage. Reuse its member
-      // table for every row instead of generic indexing reparsing the array.
       sequence = input;
-      members = Fresh();
-      const auto type = Fresh();
-      count = Fresh();
-      module_.Declare(
-          {"members"},
-          {{"buffer"}, {"buffer", "i32", "i64"}, {"value"}, "json"});
-      Line(members + ", " + type + ", " + count + " = func.call " +
-           SymbolRef{"members"} + "(" + Data(sequence) +
-           ") : (buffer) -> (buffer, i32, i64)");
+      const auto table = ReadMembers(Data(sequence));
+      members = table.records;
+      count = table.count;
+    } else if (input.known == KnownKind::String) {
+      sequence = input;
+      count = Call("jinja.string_length", {Data(input)}, {"buffer"}, "i64");
     } else {
       sequence = TupleResult(
           Pair("jinja.iteration", {Data(input), input.kind}, {"buffer", "i64"}),
           input);
-      count = Call("jinja.length", {Data(sequence), sequence.kind},
-                   {"buffer", "i64"}, "i64");
+      is_list = Compare("eq", sequence.kind, Tag(ValueTag::List));
+      members = Fresh();
+      count = Fresh();
+      SelectOperands(
+          is_list, {{members, "buffer"}, {count, "i64"}},
+          [&] {
+            const auto table = ReadMembers(Data(sequence));
+            EmitYield({table.records, table.count}, {"buffer", "i64"});
+          },
+          [&] {
+            const auto length =
+                Call("jinja.iteration_string_length",
+                     {Data(sequence), sequence.kind}, {"buffer", "i64"}, "i64");
+            EmitYield({Literal(""), length}, {"buffer", "i64"});
+          });
     }
   }
   const auto nonnegative = Compare("sge", count, I64(0));
@@ -713,81 +721,78 @@ void Lowering::EmitLoop(const Node &node, State &state) {
   // constructor resets. Capturing once preserves lowering and side effects.
   const State incoming = inner;
   std::set<size_t> changed;
-  // Loop lookups belong to one runtime iteration, even for an outer subject.
-  auto loop_body = [&] {
-    ScopedValue iteration_lookups(nested_lookups_);
-    return CaptureBranch([&] {
-      const auto ordinal = Fresh();
-      Line(ordinal + " = index.cast " + position + " : index to i64");
-      // A loop has a fresh local frame each iteration. A conditionally untaken
-      // constructor must not retain the previous iteration's namespace
-      // presence.
-      ResetLoopNamespaces(node.body, inner);
-      if (TextOutput(inner))
-        SetOutput(inner, prior);
-      Loop iteration{sequence,    ordinal,    count,  false,
-                     range_start, range_step, members};
-      auto row = LoopRow(iteration, ordinal);
-      if (targets.size() == 1) {
-        row.tuple_data = row.tuple_data || items_rows;
-        inner.bindings.erase(targets[0]);
-        inner.locals[targets[0]] = row;
-      } else if (items_rows) {
-        Declare("jinja.next_member", {"buffer"},
-                {"buffer", "i64", "buffer", "i64"});
-        const Value first{Fresh(), Fresh()}, second{Fresh(), Fresh()};
-        Line(first.data + ", " + first.kind + ", " + second.data + ", " +
-             second.kind + " = func.call " + SymbolRef{"jinja.next_member"} +
-             "(" + Data(row) + ") : (buffer) -> (buffer, i64, buffer, i64)");
-        inner.bindings.erase(targets[0]);
-        inner.bindings.erase(targets[1]);
-        inner.locals[targets[0]] = TupleResult(first, row);
-        inner.locals[targets[1]] = TupleResult(second, row);
-      } else {
-        const auto view =
-            Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
-        const auto length = Call("jinja.length", {Data(view), view.kind},
-                                 {"buffer", "i64"}, "i64");
-        Require(Compare("eq", length, I64(2)),
-                Literal("loop pair unpack requires exactly two values"));
-        for (size_t i = 0; i < 2; ++i) {
-          inner.bindings.erase(targets[i]);
-          inner.locals[targets[i]] =
-              TupleResult(Pair("jinja.index", {Data(view), view.kind, I64(i)},
-                               {"buffer", "i64", "i64"}),
-                          row);
-        }
+  // Dominating immutable lookups are reusable. New entries belong to this
+  // iteration and do not escape its body.
+  auto loop_body = CaptureBranch([&] {
+    const auto ordinal = Fresh();
+    Line(ordinal + " = index.cast " + position + " : index to i64");
+    // A loop has a fresh local frame each iteration. A conditionally untaken
+    // constructor must not retain the previous iteration's namespace
+    // presence.
+    ResetLoopNamespaces(node.body, inner);
+    if (TextOutput(inner))
+      SetOutput(inner, prior);
+    Loop iteration{sequence,    ordinal,    count,   false,
+                   range_start, range_step, members, is_list};
+    auto row = LoopRow(iteration, ordinal);
+    if (targets.size() == 1) {
+      row.tuple_data = row.tuple_data || items_rows;
+      inner.bindings.erase(targets[0]);
+      inner.locals[targets[0]] = row;
+    } else if (items_rows) {
+      Declare("jinja.next_member", {"buffer"},
+              {"buffer", "i64", "buffer", "i64"});
+      const Value first{Fresh(), Fresh()}, second{Fresh(), Fresh()};
+      Line(first.data + ", " + first.kind + ", " + second.data + ", " +
+           second.kind + " = func.call " + SymbolRef{"jinja.next_member"} +
+           "(" + Data(row) + ") : (buffer) -> (buffer, i64, buffer, i64)");
+      inner.bindings.erase(targets[0]);
+      inner.bindings.erase(targets[1]);
+      inner.locals[targets[0]] = TupleResult(first, row);
+      inner.locals[targets[1]] = TupleResult(second, row);
+    } else {
+      const auto view =
+          Pair("jinja.iteration", {Data(row), row.kind}, {"buffer", "i64"});
+      const auto length = Call("jinja.length", {Data(view), view.kind},
+                               {"buffer", "i64"}, "i64");
+      Require(Compare("eq", length, I64(2)),
+              Literal("loop pair unpack requires exactly two values"));
+      for (size_t i = 0; i < 2; ++i) {
+        inner.bindings.erase(targets[i]);
+        inner.locals[targets[i]] =
+            TupleResult(Pair("jinja.index", {Data(view), view.kind, I64(i)},
+                             {"buffer", "i64", "i64"}),
+                        row);
       }
-      iteration.sequence.tuple_data =
-          iteration.sequence.tuple_data || items_rows;
-      ValueId any_accepted;
-      if (node.predicate) {
-        const auto condition = Condition(*node.predicate, inner);
-        iteration.filtered = true;
-        LoopScope loop(frame_.loops, iteration);
-        EmitIf(node, {}, condition, inner);
-        if (track_accepted) {
-          any_accepted = Fresh();
-          Line(any_accepted + " = scalar.ori " + prior_accepted + ", " +
-               condition + " : i1");
-        }
-      } else {
-        LoopScope loop(frame_.loops, iteration);
-        EmitNodes(node.body, inner);
-      }
-      FlushOutput(inner);
-      std::vector<ValueId> yields;
-      std::vector<std::string> yield_types;
-      OutputValues(inner, &yields, &yield_types);
-      changed = ChangedNamespaces(incoming, inner, inner);
-      NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
+    }
+    iteration.sequence.tuple_data = iteration.sequence.tuple_data || items_rows;
+    ValueId any_accepted;
+    if (node.predicate) {
+      const auto condition = Condition(*node.predicate, inner);
+      iteration.filtered = true;
+      LoopScope loop(frame_.loops, iteration);
+      EmitIf(node, {}, condition, inner);
       if (track_accepted) {
-        yields.push_back(any_accepted);
-        yield_types.push_back("i1");
+        any_accepted = Fresh();
+        Line(any_accepted + " = scalar.ori " + prior_accepted + ", " +
+             condition + " : i1");
       }
-      EmitYield(yields, yield_types);
-    });
-  }();
+    } else {
+      LoopScope loop(frame_.loops, iteration);
+      EmitNodes(node.body, inner);
+    }
+    FlushOutput(inner);
+    std::vector<ValueId> yields;
+    std::vector<std::string> yield_types;
+    OutputValues(inner, &yields, &yield_types);
+    changed = ChangedNamespaces(incoming, inner, inner);
+    NamespaceValues(NamespaceSubset(inner, changed), &yields, &yield_types);
+    if (track_accepted) {
+      yields.push_back(any_accepted);
+      yield_types.push_back("i1");
+    }
+    EmitYield(yields, yield_types);
+  });
   auto merged =
       NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
   for (auto &[id, entries] : namespace_headers)

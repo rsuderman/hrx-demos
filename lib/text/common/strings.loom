@@ -110,35 +110,142 @@ func.def public inline @text.decode(%source: buffer, %begin: i64, %length: i64) 
   func.return %result : buffer
 }
 
+// Native JSON member spans exclude quotes and retain escape bytes.
+func.def inline @text.has_escape(%source: buffer, %begin: offset, %size: offset) -> (i1) {
+  %end = index.add %begin, %size : offset
+  %one = index.constant 1 : offset
+  %false = scalar.constant false : i1
+  %slash = scalar.constant 92 : i32
+  %position, %escaped = scf.while(%position = %begin : offset, %escaped = %false : i1) -> (offset, i1) {
+    %in_span = index.cmp ult, %position, %end : offset
+    %ordinary = scalar.cmpi eq, %escaped, %false : i1
+    %more = scalar.andi %in_span, %ordinary : i1
+    scf.condition %more, %position, %escaped : i1, offset, i1
+  } do(%position: offset, %escaped: i1) {
+    %byte = buffer.load.i8.u %source[%position]
+    %escape = scalar.cmpi eq, %byte, %slash : i32
+    %next = index.add %position, %one : offset
+    scf.yield %next, %escape : offset, i1
+  }
+  func.return %escaped : i1
+}
+
+func.def public @text.decode_json_span(%source: buffer, %begin: i64, %length: i64) -> (buffer) {
+  %bounded_begin = scalar.assume %begin [range(%begin, 0, 9223372036854775807)] : i64
+  %bounded_length = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
+  %start = index.cast %bounded_begin : i64 to offset
+  %size = index.cast %bounded_length : i64 to offset
+  %escaped = func.call @text.has_escape(%source, %start, %size) : (buffer, offset, offset) -> (i1)
+  %result = scf.if %escaped -> (buffer) {
+    %decoded = func.call @text.decode(%source, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    scf.yield %decoded : buffer
+  } else {
+    %raw = func.call @text.range(%source, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    scf.yield %raw : buffer
+  }
+  func.return %result : buffer
+}
+
+// json.members admits syntactic Unicode escapes. Check escaped names in
+// source order so even an unmatched lone surrogate still fails as before.
+func.def @text.validate_lookup_keys(%json: buffer, %members: buffer, %count_value: i64) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero64 = scalar.constant 0 : i64
+  %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
+  %count = index.cast %bounded : i64 to index
+  %records = buffer.view %members[%origin] : buffer -> view<[%count]x5xi64>
+  scf.for %i = [%zero to %count step %one] {
+    %begin = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
+    %length = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
+    %bounded_begin = scalar.assume %begin [range(%begin, 0, 9223372036854775807)] : i64
+    %bounded_length = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
+    %start = index.cast %bounded_begin : i64 to offset
+    %size = index.cast %bounded_length : i64 to offset
+    %escaped = func.call @text.has_escape(%json, %start, %size) : (buffer, offset, offset) -> (i1)
+    scf.if %escaped {
+      %storage = buffer.alloca<private> align(1) %size : buffer
+      %used = func.call @unescape(%json, %begin, %length, %storage, %zero64) : (buffer, i64, i64, buffer, i64) -> (i64)
+    }
+  }
+  func.return
+}
+
+func.def inline @text.lookup_key_equal(%json: buffer, %begin: i64, %length: i64, %key: buffer) -> (i1) {
+  %bounded_begin = scalar.assume %begin [range(%begin, 0, 9223372036854775807)] : i64
+  %bounded_length = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
+  %start = index.cast %bounded_begin : i64 to offset
+  %size = index.cast %bounded_length : i64 to offset
+  %escaped = func.call @text.has_escape(%json, %start, %size) : (buffer, offset, offset) -> (i1)
+  %matches = scf.if %escaped -> (i1) {
+    %decoded = func.call @text.decode(%json, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    %equal = func.call @text.equal(%decoded, %key) : (buffer, buffer) -> (i1)
+    scf.yield %equal : i1
+  } else {
+    %key_size = buffer.length %key
+    %same_size = index.cmp eq, %size, %key_size : offset
+    %equal = scf.if %same_size -> (i1) {
+      %origin = index.constant 0 : offset
+      %cmp = buffer.compare %json[%start], %key[%origin], %size
+      %zero32 = scalar.constant 0 : i32
+      %same = scalar.cmpi eq, %cmp, %zero32 : i32
+      scf.yield %same : i1
+    } else {
+      %false = scalar.constant false : i1
+      scf.yield %false : i1
+    }
+    scf.yield %equal : i1
+  }
+  func.return %matches : i1
+}
+
 // The caller retains the exact immutable source and its native member table.
-func.def public inline @text.lookup_members(%json: buffer, %members: buffer, %count_value: i64, %key: buffer) -> (buffer, i64, i1) {
+func.def public inline @text.lookup_members_span(%json: buffer, %members: buffer, %count_value: i64, %key: buffer) -> (i64, i64, i64, i1) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %zero64 = scalar.constant 0 : i64
   %false = scalar.constant false : i1
-  %true = scalar.constant true : i1
-  %empty = global.load @text.empty : buffer
   %bounded = scalar.assume %count_value [range(%count_value, 0, 2147483647)] : i64
   %count = index.cast %bounded : i64 to index
   %records = buffer.view %members[%origin] : buffer -> view<[%count]x5xi64>
-  %result, %kind, %found = scf.for %i = [%zero to %count step %one](%prior = %empty : buffer, %prior_kind = %zero64 : i64, %prior_found = %false : i1) -> (buffer, i64, i1) {
-    %begin = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
-    %length = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
-    %name = func.call @text.decode(%json, %begin, %length) : (buffer, i64, i64) -> (buffer)
-    %equal = func.call @text.equal(%name, %key) : (buffer, buffer) -> (i1)
-    %value, %value_kind, %value_found = scf.if %equal -> (buffer, i64, i1) {
-      %vb = view.load %records[%i, 2] : view<[%count]x5xi64> -> i64
-      %vl = view.load %records[%i, 3] : view<[%count]x5xi64> -> i64
-      %vt = view.load %records[%i, 4] : view<[%count]x5xi64> -> i64
-      %text = func.call @text.range(%json, %vb, %vl) : (buffer, i64, i64) -> (buffer)
-      scf.yield %text, %vt, %true : buffer, i64, i1
-    } else {
-      scf.yield %prior, %prior_kind, %prior_found : buffer, i64, i1
-    }
-    scf.yield %value, %value_kind, %value_found : buffer, i64, i1
+  func.call @text.validate_lookup_keys(%json, %members, %count_value) : (buffer, buffer, i64)
+  %row, %found = scf.while(%remaining = %count : index, %found = %false : i1) -> (index, i1) {
+    %available = index.cmp ugt, %remaining, %zero : index
+    %absent = scalar.cmpi eq, %found, %false : i1
+    %more = scalar.andi %available, %absent : i1
+    scf.condition %more, %remaining, %found : i1, index, i1
+  } do(%remaining: index, %found: i1) {
+    %row = index.sub %remaining, %one : index
+    %i = index.assume %row [range(%row, 0, 2147483646), lt(%row, %count)] : index
+    %kb = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
+    %kl = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
+    %matches = func.call @text.lookup_key_equal(%json, %kb, %kl, %key) : (buffer, i64, i64, buffer) -> (i1)
+    scf.yield %row, %matches : index, i1
   }
-  func.return %result, %kind, %found : buffer, i64, i1
+  %begin, %length, %kind = scf.if %found -> (i64, i64, i64) {
+    %i = index.assume %row [range(%row, 0, 2147483646), lt(%row, %count)] : index
+    %value_begin = view.load %records[%i, 2] : view<[%count]x5xi64> -> i64
+    %value_length = view.load %records[%i, 3] : view<[%count]x5xi64> -> i64
+    %value_kind = view.load %records[%i, 4] : view<[%count]x5xi64> -> i64
+    scf.yield %value_begin, %value_length, %value_kind : i64, i64, i64
+  } else {
+    scf.yield %zero64, %zero64, %zero64 : i64, i64, i64
+  }
+  func.return %begin, %length, %kind, %found : i64, i64, i64, i1
+}
+
+func.def public inline @text.lookup_members(%json: buffer, %members: buffer, %count: i64, %key: buffer) -> (buffer, i64, i1) {
+  %begin, %length, %kind, %found = func.call @text.lookup_members_span(%json, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (i64, i64, i64, i1)
+  %raw = scf.if %found -> (buffer) {
+    %value = func.call @text.range(%json, %begin, %length) : (buffer, i64, i64) -> (buffer)
+    scf.yield %value : buffer
+  } else {
+    %empty = global.load @text.empty : buffer
+    scf.yield %empty : buffer
+  }
+  func.return %raw, %kind, %found : buffer, i64, i1
 }
 
 func.def public inline @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1) {
@@ -148,14 +255,13 @@ func.def public inline @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64
 }
 
 func.def public inline @text.string(%json: buffer, %key: buffer) -> (buffer, i1) {
-  %value, %type, %found = func.call @text.lookup(%json, %key) : (buffer, buffer) -> (buffer, i64, i1)
+  %members, %type, %count = func.call @members(%json) : (buffer) -> (buffer, i32, i64)
+  %begin, %length, %kind, %found = func.call @text.lookup_members_span(%json, %members, %count, %key) : (buffer, buffer, i64, buffer) -> (i64, i64, i64, i1)
   %zero64 = scalar.constant 0 : i64
-  %string = scalar.cmpi eq, %type, %zero64 : i64
+  %string = scalar.cmpi eq, %kind, %zero64 : i64
   %present = scalar.andi %found, %string : i1
   %result = scf.if %present -> (buffer) {
-    %size = buffer.length %value
-    %length = index.cast %size : offset to i64
-    %decoded = func.call @text.decode(%value, %zero64, %length) : (buffer, i64, i64) -> (buffer)
+    %decoded = func.call @text.decode_json_span(%json, %begin, %length) : (buffer, i64, i64) -> (buffer)
     scf.yield %decoded : buffer
   } else {
     %empty = global.load @text.empty : buffer

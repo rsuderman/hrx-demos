@@ -200,23 +200,110 @@ std::optional<std::string> EncodeAttribute(const Expr &attribute,
 Value Lowering::Get(Value subject, ValueId key, bool used) {
   if (used)
     UseExternal(subject);
-  if (!subject.parsed_members.empty())
-    return TupleResult(
-        Pair("jinja.get_members",
-             {Data(subject), subject.parsed_members, subject.parsed_count, key},
-             {"buffer", "buffer", "i64", "buffer"}),
-        subject);
   const auto data = Data(subject);
   const auto identity = std::make_tuple(data, subject.kind, key);
   const auto found = nested_lookups_.find(identity);
   if (found != nested_lookups_.end())
     return TupleResult(found->second, subject);
-  // Buffers/tags are immutable SSA values. Keep the first checked lookup in
-  // place and reuse only its decoded pair in this dominating region.
-  const auto result =
-      Pair("jinja.get", {data, subject.kind, key}, {"buffer", "i64", "buffer"});
+  if (frame_.macro && data == frame_.environment.data &&
+      subject.kind == frame_.environment.kind && !dormant_branch_) {
+    // The entrypoint already validated this environment. Materialize one
+    // table only in macros that read it, and keep the existing macro ABI.
+    auto &environment = frame_.environment;
+    if (environment.parsed_members.empty()) {
+      ScopedValue prologue(body_, &function_->Body());
+      const auto table = ReadMembers(data);
+      environment.parsed_members = table.records;
+      environment.parsed_count = table.count;
+    }
+    subject.parsed_members = environment.parsed_members;
+    subject.parsed_count = environment.parsed_count;
+  }
+  Value result;
+  if (!subject.parsed_members.empty()) {
+    result = Pair("jinja.get_members",
+                  {data, subject.parsed_members, subject.parsed_count, key},
+                  {"buffer", "buffer", "i64", "buffer"});
+  } else {
+    const auto table = MappingMembers(subject, data);
+    result = Pair(
+        "jinja.get_cached",
+        {data, subject.kind, table.is_mapping, table.records, table.count, key},
+        {"buffer", "i64", "i1", "buffer", "i64", "buffer"});
+  }
   nested_lookups_.emplace(identity, result);
   return TupleResult(result, subject);
+}
+
+MemberTable Lowering::ReadMembers(ValueId data) {
+  const MemberTable table{Fresh(), Fresh(), {}};
+  const auto type = Fresh();
+  module_.Declare({"members"},
+                  {{"buffer"}, {"buffer", "i32", "i64"}, {"value"}, "json"});
+  Line(table.records + ", " + type + ", " + table.count + " = func.call " +
+       SymbolRef{"members"} + "(" + data +
+       ") : (buffer) -> (buffer, i32, i64)");
+  return table;
+}
+
+MemberTable Lowering::MappingMembers(const Value &subject, ValueId data) {
+  if (!subject.parsed_members.empty())
+    return {subject.parsed_members, subject.parsed_count, Bool(true)};
+  const auto key = std::make_pair(data, subject.kind);
+  if (const auto found = member_tables_.find(key);
+      found != member_tables_.end())
+    return found->second;
+  const auto is_mapping = Compare("eq", subject.kind, Tag(ValueTag::Mapping));
+  MemberTable table;
+  if (const auto known = ConstantBool(is_mapping)) {
+    table = *known ? ReadMembers(data) : MemberTable{Literal(""), I64(0), {}};
+    table.is_mapping = is_mapping;
+  } else {
+    table = {Fresh(), Fresh(), is_mapping};
+    SelectOperands(
+        is_mapping, {{table.records, "buffer"}, {table.count, "i64"}},
+        [&] {
+          const auto parsed = ReadMembers(data);
+          EmitYield({parsed.records, parsed.count}, {"buffer", "i64"});
+        },
+        [&] { EmitYield({Literal(""), I64(0)}, {"buffer", "i64"}); });
+  }
+  member_tables_.emplace(key, table);
+  return table;
+}
+
+ValueId Lowering::Contains(Value container, Value item) {
+  const auto data = Data(container);
+  const auto key = Data(item);
+  const auto restricted = container.tuple_data || item.tuple_data;
+  const auto mapping_path = [&](const MemberTable &table) {
+    return Call("jinja.contains_members",
+                {data, table.records, table.count, key, item.kind},
+                {"buffer", "buffer", "i64", "buffer", "i64"}, "i1");
+  };
+  if (container.known == KnownKind::Mapping &&
+      (item.known == KnownKind::String || !container.parsed_members.empty() ||
+       member_tables_.count({data, container.kind})))
+    return mapping_path(MappingMembers(container, data));
+  const auto fallback = [&] {
+    if (restricted)
+      return Call("jinja.contains_with_policy",
+                  {data, container.kind, key, item.kind, Bool(false)},
+                  {"buffer", "i64", "buffer", "i64", "i1"}, "i1");
+    return Call("jinja.contains", {data, container.kind, key, item.kind},
+                {"buffer", "i64", "buffer", "i64"}, "i1");
+  };
+  if (container.known != KnownKind::Unknown ||
+      (item.known != KnownKind::String &&
+       !member_tables_.count({data, container.kind})))
+    return fallback();
+  const auto table = MappingMembers(container, data);
+  const auto present = Fresh();
+  SelectOperands(
+      table.is_mapping, {{present, "i1"}},
+      [&] { EmitYield({mapping_path(table)}, {"i1"}); },
+      [&] { EmitYield({fallback()}, {"i1"}); });
+  return present;
 }
 
 Value Lowering::TupleResult(Value result, const Value &source) {
@@ -568,15 +655,8 @@ Value Lowering::Expression(const Expr &expr, State &state) {
         else
           contains = Call("jinja.string_contains", {right.data, left.data},
                           {"buffer", "buffer"}, "i1");
-      } else if (left.tuple_data || right.tuple_data) {
-        contains =
-            Call("jinja.contains_with_policy",
-                 {Data(right), right.kind, Data(left), left.kind, Bool(false)},
-                 {"buffer", "i64", "buffer", "i64", "i1"}, "i1");
       } else {
-        contains = Call("jinja.contains",
-                        {Data(right), right.kind, Data(left), left.kind},
-                        {"buffer", "i64", "buffer", "i64"}, "i1");
+        contains = Contains(right, left);
       }
       return Boolean(expr.text == "not in" ? Not(contains) : contains);
     }
@@ -730,16 +810,33 @@ Value Lowering::LoopRow(const Loop &loop, ValueId ordinal) {
     return Integer(Call("jinja.range_at",
                         {loop.range_start, loop.range_step, ordinal},
                         {"i64", "i64", "i64"}, "i64"));
-  if (!loop.members.empty())
+  if (!loop.members.empty() && loop.is_list.empty())
     return TupleResult(
         Pair("jinja.member",
-             {loop.sequence.data, loop.members, loop.count, ordinal},
+             {Data(loop.sequence), loop.members, loop.count, ordinal},
              {"buffer", "buffer", "i64", "i64"}),
         loop.sequence);
-  return TupleResult(Pair("jinja.index",
-                          {Data(loop.sequence), loop.sequence.kind, ordinal},
-                          {"buffer", "i64", "i64"}),
-                     loop.sequence);
+  const auto data = Data(loop.sequence);
+  const auto string_row = [&] {
+    return Call("jinja.string_at", {data, ordinal}, {"buffer", "i64"},
+                "buffer");
+  };
+  if (loop.members.empty())
+    return TupleResult({string_row(), Tag(ValueTag::String), KnownKind::String},
+                       loop.sequence);
+  const Value result{Fresh(), Fresh()};
+  SelectOperands(
+      loop.is_list, {{result.data, "buffer"}, {result.kind, "i64"}},
+      [&] {
+        const auto row =
+            Pair("jinja.member", {data, loop.members, loop.count, ordinal},
+                 {"buffer", "buffer", "i64", "i64"});
+        EmitYield({row.data, row.kind}, {"buffer", "i64"});
+      },
+      [&] {
+        EmitYield({string_row(), Tag(ValueTag::String)}, {"buffer", "i64"});
+      });
+  return TupleResult(result, loop.sequence);
 }
 
 Value Lowering::LoopAttribute(const Expr &expr, State &) {
