@@ -4,8 +4,15 @@ load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:model_assembly.bzl", "custom_shape_products")
 
 package(default_visibility = ["//visibility:public"])
+
+custom_shape_products(
+    capacity_symbol = "loomify.serving.token_capacity",
+    epoch_command = "loomify.qwen.epoch",
+    family = "qwen",
+)
 
 exports_files([
     "model.loom",
@@ -59,6 +66,7 @@ filegroup(
     srcs = [
         "epoch.loom",
         "model.loom",
+        ":shape_epoch_sources",
         ":numerical_sources",
     ],
 )
@@ -77,7 +85,20 @@ loom_merge(
 
 loom_merge(
     name = "prepare_library",
-    srcs = ["prepare.loom"],
+    srcs = [
+        "prepare.loom",
+        ":shape_prepare_source",
+    ],
+)
+
+loom_merge(
+    name = "prepare_library_text",
+    testonly = True,
+    srcs = [
+        "prepare.loom",
+        ":shape_prepare_source",
+    ],
+    output_format = "text",
 )
 
 cc_test(
@@ -86,8 +107,8 @@ cc_test(
     srcs = ["//lib/architectures/qwen35/testing:prepare_test.cc"],
     copts = ["-std=c++17"],
     data = [
-        "prepare.loom",
         ":prepare_library",
+        ":prepare_library_text",
     ],
     linkstatic = True,
     deps = [
@@ -137,6 +158,7 @@ loom_merge(
     name = "execution",
     srcs = [
         "control_core.loom",
+        ":shape_control_source",
         "//lib/serving:ordinary_plan.loom",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
     ],

@@ -450,9 +450,8 @@ protected:
   }
   iree_status_t Issue(std::array<int32_t, 10> controls, int32_t capacity = 8) {
     std::vector<int32_t> state{101, 102, capacity};
-    if (GetParam().family != Family::kQwen)
-      for (int32_t bucket = 2, id = 203; bucket < 512; bucket *= 2, id += 17)
-        state.push_back(bucket < capacity ? id : 101);
+    for (int32_t bucket = 2, id = 203; bucket < 512; bucket *= 2, id += 17)
+      state.push_back(bucket < capacity ? id : 101);
     const auto original_state = state;
     Arguments args;
     if (!args.Buffer(types_, state))
@@ -572,15 +571,13 @@ TEST_P(EpochControlTest, ActualRequireEnforcesOrdinaryHostContract) {
   EXPECT_EQ(runner_.length, 4);
   for (const auto &[workload, stage] :
        std::array<std::pair<int32_t, int32_t>, 3>{
-           {{1, 102}, {3, 101}, {8, 101}}}) {
+           {{1, 102}, {3, 220}, {8, 101}}}) {
     auto active = issue;
     active[0] = workload;
     runner_.Reset(true, true);
     ASSERT_TRUE(Ok(Issue(active)));
     EXPECT_EQ(runner_.executes, 1);
-    EXPECT_EQ(runner_.stage, GetParam().family != Family::kQwen && workload == 3
-                                 ? 220
-                                 : stage);
+    EXPECT_EQ(runner_.stage, stage);
     EXPECT_EQ(runner_.feedbacks, 1);
   }
   runner_.Reset(true, false);
@@ -609,7 +606,7 @@ TEST_P(EpochControlTest, ActualRequireEnforcesOrdinaryHostContract) {
   }
   runner_.Reset();
   Reject(Step());
-  if (GetParam().family != Family::kQwen) {
+  {
     // Independent expected IDs: the recording runner need not return ordinals.
     struct ShapeCase {
       int32_t capacity, live, stage;

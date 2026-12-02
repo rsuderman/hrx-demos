@@ -51,7 +51,7 @@ global.rodata.def @empty = bytes("")
 // Ordinary Qwen0.8B requires the exact generated capacities, one row/span and no draft/options.
 global.rodata.def @unsupported_options = bytes("4f7264696e617279205177656e302e3842207265717569726573207468652067656e65726174656420636170616369746965732c206f6e6520726f772f7370616e20616e64206e6f2064726166742f6f7074696f6e73")
 
-func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer, %pool: i64) -> (i32) {
+func.def @ordinary_declare_stage(%root: buffer, %tag: i64, %weights: buffer, %pool: i64) -> (i32) {
   %entry = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
   %key = global.load @pool_key : buffer
   func.call @config_i64(%entry, %key, %pool) : (i32, buffer, i64)
@@ -237,6 +237,10 @@ func.def @storage(%context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1
 // No C struct layout crosses this boundary.
 // Commands, specialization and their shared checkpoint identity are source
 // policy. Returned state is interpreted only by control.loom.
+func.decl @ordinary.state_bytes() -> (offset)
+
+func.decl @ordinary.prepare_shapes(%state: buffer, %capacity: i64, %fallback: i32, %weights: buffer, %pool: i64) -> (i32)
+
 // This checkpoint has no MTP tensors. Empty native MTP storage rejects explicit
 // MTP requests at construction; the selected Python adapter supplies the capability
 // diagnostic. The request argument remains in the native preparation ABI.
@@ -293,16 +297,18 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %specialization = config.get @runner.qwen38.specialized_decode : index
   %specialized = index.cmp ne, %specialization, %zero : index
   %decode_root = scf.select %specialized, %decode_candidate, %epoch_root : buffer
-  %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
-  %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
-  %shared = scalar.constant 2 : i32
-  %state_bytes = index.constant 12 : offset
+  %prefill_stage = func.call @ordinary_declare_stage(%epoch_root, %prefill, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
+  %decode_stage = func.call @ordinary_declare_stage(%decode_root, %one64, %weights, %pool) : (buffer, i64, buffer, i64) -> (i32)
+  %base_count = scalar.constant 2 : i32
+  %state_bytes = func.call @ordinary.state_bytes() : () -> (offset)
   %state = buffer.alloca<private> align(4) %state_bytes : buffer
-  %state_view = buffer.view %state[%origin] : buffer -> view<3xi32>
-  view.store %prefill_stage, %state_view[0] : i32, view<3xi32>
-  view.store %decode_stage, %state_view[1] : i32, view<3xi32>
+  %state_view = buffer.view %state[%origin] : buffer -> view<11xi32>
+  view.store %prefill_stage, %state_view[0] : i32, view<11xi32>
+  view.store %decode_stage, %state_view[1] : i32, view<11xi32>
   %capacity32 = scalar.trunci %prefill : i64 to i32
-  view.store %capacity32, %state_view[2] : i32, view<3xi32>
+  view.store %capacity32, %state_view[2] : i32, view<11xi32>
+  %extra_count = func.call @ordinary.prepare_shapes(%state, %prefill, %prefill_stage, %weights, %pool) : (buffer, i64, i32, buffer, i64) -> (i32)
+  %shared = scalar.addi %base_count, %extra_count : i32
   %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
   %packed = scalar.cmpi ne, %span_capacity, %zero64 : i64
   %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage(%context, %pool, %rows, %pins, %packed) : (i64, i64, i64, i64, i1) -> (buffer, buffer, buffer, buffer, buffer)

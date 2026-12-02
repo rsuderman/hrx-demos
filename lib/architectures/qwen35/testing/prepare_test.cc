@@ -116,7 +116,7 @@ protected:
   }
   Module Product(bool bytecode) {
     if (!bytecode)
-      return Parse(Text("prepare.loom"));
+      return Parse(Text("prepare_library_text.loom"));
     loomc_module_t *m = nullptr;
     loomc_result_t *r = nullptr;
     auto path = Path("prepare_library.loombc");
@@ -239,12 +239,23 @@ protected:
         (std::vector<int64_t>{64, 2048, 0, 384, 256, B, S, 1, 1, B, planes,
                               P * plane_token_bytes, 64 * plane_token_bytes}));
     EXPECT_EQ(out.effective_prefill, request.prefill);
-    EXPECT_EQ(out.shared, 2);
-    EXPECT_EQ(Words32(out.buffers[0]),
-              (std::vector<int32_t>{101, 102, int32_t(request.prefill)}));
+    const auto stage_id = [&](size_t i) {
+      return 101 + int32_t(i) * request.stage_id_stride;
+    };
+    std::vector<int64_t> tags = {request.prefill, 1};
+    std::vector<int32_t> state{stage_id(0), stage_id(1),
+                               int32_t(request.prefill)};
+    for (int64_t rows : {2, 4, 8, 16, 32, 64, 128, 256}) {
+      state.push_back(rows < request.prefill ? stage_id(tags.size())
+                                             : stage_id(0));
+      if (rows < request.prefill)
+        tags.push_back(rows);
+    }
+    EXPECT_EQ(out.shared, tags.size());
+    EXPECT_EQ(Words32(out.buffers[0]), state);
     EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
               "<|im_end|>");
-    ASSERT_EQ(out.stages.size(), 2u);
+    ASSERT_EQ(out.stages.size(), tags.size());
     ASSERT_EQ(out.configurations.size(), out.stages.size());
     for (size_t i = 0; i < out.stages.size(); ++i) {
       EXPECT_EQ(out.configurations[i].stage, out.stages[i].id);
@@ -252,14 +263,16 @@ protected:
       EXPECT_EQ(out.configurations[i].value, request.pool);
     }
     ASSERT_EQ(out.parameters.size(), out.stages.size());
-    std::vector<int64_t> tags = {request.prefill, 1};
     for (size_t i = 0; i < tags.size(); ++i) {
       const bool eligible = request.prefill > 1;
       const bool decode = eligible && i != 0 && tags[i] == 1;
-      EXPECT_EQ(out.stages[i].root, decode ? "generated.qwen_decode_epoch"
-                                           : "generated.qwen_epoch");
+      const auto root =
+          i >= 2   ? "generated.qwen_t" + std::to_string(tags[i]) + "_epoch"
+          : decode ? "generated.qwen_decode_epoch"
+                   : "generated.qwen_epoch";
+      EXPECT_EQ(out.stages[i].root, root);
       EXPECT_EQ(out.stages[i].tag, tags[i]);
-      EXPECT_EQ(out.stages[i].id, 101 + i);
+      EXPECT_EQ(out.stages[i].id, stage_id(i));
       const auto &p = out.parameters[i];
       EXPECT_EQ(p.stage, out.stages[i].id);
       EXPECT_EQ(p.binding, 0);
@@ -280,7 +293,7 @@ protected:
 };
 TEST_F(QwenPrepareTest, CompleteRecordsAndRegistrationsFromSourceAndBytecode) {
   for (bool bc : {false, true})
-    for (uint64_t T : {1, 128, 129, 512})
+    for (uint64_t T : {1, 2, 3, 64, 96, 128, 129, 256, 512})
       for (bool elastic : {false, true}) {
         for (uint64_t C : {std::max<uint64_t>(T, 64), std::max<uint64_t>(T, 65),
                            uint64_t(513), uint64_t(262144)}) {
@@ -294,6 +307,7 @@ TEST_F(QwenPrepareTest, CompleteRecordsAndRegistrationsFromSourceAndBytecode) {
           request.pool = elastic ? std::max<uint64_t>(74880, (C + 63) / 64 * 64)
                                  : (C + 63) / 64 * 64;
           request.span_capacity = 1;
+          request.stage_id_stride = 17;
           request.weights = "external immutable fixture.gguf";
           PreparationObservation observed;
           std::string error;
@@ -343,7 +357,7 @@ TEST_F(QwenPrepareTest, DeclaredPrefillIsIndependentOfSpanBudget) {
     Records(request, observed);
   }
 }
-TEST_F(QwenPrepareTest, NativeSpanBudgetKeepsTwoReturnedStages) {
+TEST_F(QwenPrepareTest, NativeSpanBudgetKeepsDeclaredBucketStages) {
   for (bool bytecode : {false, true})
     for (int64_t span_budget : {1, 2, 8}) {
       SCOPED_TRACE(bytecode);

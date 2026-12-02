@@ -354,6 +354,7 @@ cc_binary(
         "//lib/architectures/flint:implementation",
         "//lib/architectures/llama:implementation",
         "//lib/architectures/qwen35:implementation",
+        "//lib/architectures/qwen35moe:implementation",
         "//lib/architectures/qwen3:implementation",
         "//lib/architectures/phi3:implementation",
         "//lib/architectures/smollm3:implementation",
@@ -364,6 +365,9 @@ cc_binary(
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
     ],
     deps = [
         "//lib/loomify:gguf_model_builder",

@@ -253,17 +253,41 @@ protected:
     ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
     loomc_result_release(result);
-    const auto *epoch = Definition(view.module, root_symbol);
-    ASSERT_TRUE(epoch && loom_command_def_isa(epoch));
-    const auto *epoch_body =
-        loom_region_const_entry_block(loom_command_def_body(epoch));
-    ASSERT_EQ(epoch_body->arg_count, 7u);
+    const auto *root = Definition(view.module, root_symbol);
+    ASSERT_TRUE(root && loom_command_def_isa(root));
+    const auto *root_body =
+        loom_region_const_entry_block(loom_command_def_body(root));
+    ASSERT_EQ(root_body->arg_count, 7u);
     std::vector<const loom_op_t *> boundary;
-    Walk(loom_command_def_body(epoch), [&](const loom_op_t *op) {
+    auto collect_boundary = [&](const loom_op_t *op) {
       if (loom_buffer_alloca_isa(op) || loom_command_launch_isa(op) ||
           loom_kernel_launch_isa(op) || loom_scf_for_isa(op))
         boundary.push_back(op);
-    });
+    };
+    Walk(loom_command_def_body(root), collect_boundary);
+    ASSERT_EQ(boundary.size(), 1u);
+    ASSERT_TRUE(loom_command_launch_isa(boundary[0]));
+    EXPECT_EQ(
+        Text(view.module,
+             view.module->symbols
+                 .entries[loom_command_launch_callee(boundary[0]).symbol_id]
+                 .name_id),
+        "loomify.qwen.epoch");
+    const auto root_rows = loom_command_launch_specializations(boundary[0]);
+    ASSERT_EQ(root_rows.count, 1u);
+    EXPECT_EQ(Constant(view.module, root_rows.values[0]), tokens);
+    const auto root_args = loom_command_launch_bindings(boundary[0]);
+    ASSERT_EQ(root_args.count, 7u);
+    for (size_t i = 0; i < 7; ++i)
+      EXPECT_EQ(root_args.values[i], root_body->arg_ids[i]);
+
+    const auto *epoch = Definition(view.module, "loomify.qwen.epoch");
+    ASSERT_TRUE(epoch && loom_command_def_isa(epoch));
+    const auto *epoch_body =
+        loom_region_const_entry_block(loom_command_def_body(epoch));
+    ASSERT_EQ(epoch_body->arg_count, 8u);
+    boundary.clear();
+    Walk(loom_command_def_body(epoch), collect_boundary);
     ASSERT_EQ(boundary.size(), 3u);
     ASSERT_TRUE(loom_buffer_alloca_isa(boundary[0]));
     EXPECT_EQ(
@@ -280,11 +304,11 @@ protected:
         "loomify.qwen.model");
     const auto model_rows = loom_command_launch_specializations(boundary[1]);
     ASSERT_EQ(model_rows.count, 1u);
-    EXPECT_EQ(Constant(view.module, model_rows.values[0]), tokens);
+    EXPECT_EQ(model_rows.values[0], epoch_body->arg_ids[0]);
     const auto model_args = loom_command_launch_bindings(boundary[1]);
     ASSERT_EQ(model_args.count, 7u);
     for (size_t i = 0; i < 6; ++i)
-      EXPECT_EQ(model_args.values[i], epoch_body->arg_ids[i]);
+      EXPECT_EQ(model_args.values[i], epoch_body->arg_ids[i + 1]);
     EXPECT_EQ(model_args.values[6], selected_ids);
     ASSERT_TRUE(loom_kernel_launch_isa(boundary[2]));
     EXPECT_EQ(
@@ -295,9 +319,9 @@ protected:
         "qwen08_publish_selected_ids");
     const auto publication_args = loom_kernel_launch_arguments(boundary[2]);
     ASSERT_EQ(publication_args.count, 3u);
-    EXPECT_EQ(publication_args.values[0], epoch_body->arg_ids[2]);
+    EXPECT_EQ(publication_args.values[0], epoch_body->arg_ids[3]);
     EXPECT_EQ(publication_args.values[1], selected_ids);
-    EXPECT_EQ(publication_args.values[2], epoch_body->arg_ids[6]);
+    EXPECT_EQ(publication_args.values[2], epoch_body->arg_ids[7]);
     const auto *head_def = Definition(view.module, "loomify.qwen.head");
     ASSERT_TRUE(head_def && loom_command_def_isa(head_def));
     const auto *head_body =

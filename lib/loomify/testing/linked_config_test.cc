@@ -1920,9 +1920,14 @@ TEST(ArchitectureRegistry, GatedDeltaRetainsCustomHostManagedStateBoundary) {
   for (const char *family : {"qwen35", "qwen35moe"}) {
     const auto *entry = SelectArchitecture(family);
     ASSERT_NE(entry, nullptr);
-    ASSERT_EQ(entry->roots.size(), 2u);
+    ASSERT_EQ(entry->roots.size(), 10u);
     EXPECT_STREQ(entry->roots[0], "generated.qwen_epoch");
     EXPECT_STREQ(entry->roots[1], "generated.qwen_decode_epoch");
+    for (size_t i = 0, rows = 2; i < 8; ++i, rows *= 2) {
+      const auto expected =
+          "generated.qwen_t" + std::to_string(rows) + "_epoch";
+      EXPECT_STREQ(entry->roots[i + 2], expected.c_str());
+    }
     EXPECT_STREQ(entry->decode_root, entry->roots[1]);
     EXPECT_EQ(entry->publication_layout, PublicationLayout::kHostManaged);
     ASSERT_EQ(entry->runtime_pool_keys.size(), 1u);

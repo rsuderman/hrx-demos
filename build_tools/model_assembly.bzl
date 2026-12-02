@@ -19,6 +19,10 @@ _SHAPE_ROWS = [2, 4, 8, 16, 32, 64, 128, 256]
 def _shape_root(family, rows):
     return "generated." + family + "_t" + str(rows) + "_epoch"
 
+def shape_roots(family):
+    """Return the shared bucket roots for one execution namespace."""
+    return [_shape_root(family, rows) for rows in _SHAPE_ROWS]
+
 def _identifier(value):
     if not value or value[0] not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_":
         fail("invalid assembly identifier: " + value)
@@ -58,7 +62,7 @@ def ordinary_assembly(family, resource_stem, publication, context_limit, unsuppo
         unsupported = unsupported,
         publisher_symbol = publisher_symbol or ("loomify_publish_epoch_id" if runtime_pool_keys == ["loomify.attention.pool_capacity"] else family + "_publish_epoch_id"),
         source_facts_symbol = source_facts_symbol,
-        roots = ["generated." + family + "_epoch"] + (["generated." + family + "_decode_epoch"] if specialized_decode else []) + ([_shape_root(family, rows) for rows in _SHAPE_ROWS] if specialized_decode else []),
+        roots = ["generated." + family + "_epoch"] + (["generated." + family + "_decode_epoch"] if specialized_decode else []) + (shape_roots(family) if specialized_decode else []),
         decode_root = "generated." + family + "_decode_epoch" if specialized_decode else None,
         products = ["//lib/architectures/" + family + ":" + name for name in ["implementation", "prepare_library", "execution"]],
         ordinary = True,
@@ -302,6 +306,33 @@ def _shape_control(entry):
         source += "  %selected" + rows + " = scf.select %fits" + rows + ", %stage" + rows + ", " + previous + " : i32\n"
         previous = "%selected" + rows
     return source + "  func.return " + previous + " : i32\n}\n"
+
+def custom_shape_products(family, capacity_symbol, epoch_command):
+    """Share bucket policy around a custom complete row-parametric epoch."""
+    _identifier(family)
+    for symbol in [capacity_symbol, epoch_command]:
+        for part in symbol.split("."):
+            _identifier(part)
+    entry = struct(family = family, decode_root = "generated." + family + "_decode_epoch")
+    _write_loom(name = "shape_prepare_source", out = "generated_shape_prepare.loom", content = _shape_preparation(entry))
+    _write_loom(name = "shape_control_source", out = "generated_shape_control.loom", content = _shape_control(entry))
+    sources = []
+    for rows in _SHAPE_ROWS:
+        name = "shape_t" + str(rows) + "_epoch_source"
+        source = _BANNER + """config.decl @CAPACITY : index
+command.decl @EPOCH(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %output_ids: buffer)
+command.def public @ROOT() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %output_ids: buffer) {
+  %capacity = config.get @CAPACITY : index
+  %bucket = index.constant ROWS : index
+  %bounded = index.cmp ult, %bucket, %capacity : index
+  %rows = scf.select %bounded, %bucket, %capacity : index
+  command.launch @EPOCH[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %output_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+""".replace("CAPACITY", capacity_symbol).replace("EPOCH", epoch_command).replace("ROOT", _shape_root(family, rows)).replace("ROWS", str(rows))
+        _write_loom(name = name, out = "generated_t" + str(rows) + "_epoch.loom", content = source)
+        sources.append(":" + name)
+    native.filegroup(name = "shape_epoch_sources", srcs = sources)
 
 def _epoch(entry, decode = False):
     model = "@loomify." + _model_command_family(entry) + (".decode_model" if decode else ".model")

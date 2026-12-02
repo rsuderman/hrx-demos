@@ -649,20 +649,19 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
     ASSERT_NE(selected, nullptr);
     EXPECT_EQ(selected, SelectArchitecture(expected.family));
     const bool qwen = std::string(expected.family) == "qwen35";
-    const bool shapes = !qwen;
-    ASSERT_EQ(selected->roots.size(), shapes ? 10u : 2u);
+    ASSERT_EQ(selected->roots.size(), 10u);
     EXPECT_STREQ(selected->roots[0], expected.root);
     const auto decode =
         qwen ? std::string("generated.qwen_decode_epoch")
              : std::string("generated.") + expected.family + "_decode_epoch";
     EXPECT_STREQ(selected->decode_root, decode.c_str());
     EXPECT_STREQ(selected->roots[1], selected->decode_root);
-    if (shapes)
-      for (size_t i = 2, rows = 2; i < selected->roots.size(); ++i, rows *= 2) {
-        const auto root = std::string("generated.") + expected.family + "_t" +
-                          std::to_string(rows) + "_epoch";
-        EXPECT_STREQ(selected->roots[i], root.c_str());
-      }
+    for (size_t i = 2, rows = 2; i < selected->roots.size(); ++i, rows *= 2) {
+      const auto root = std::string("generated.") +
+                        (qwen ? "qwen" : expected.family) + "_t" +
+                        std::to_string(rows) + "_epoch";
+      EXPECT_STREQ(selected->roots[i], root.c_str());
+    }
     EXPECT_EQ(selected->context_capacity_limit, expected.limit);
     EXPECT_EQ(selected->publication_layout, expected.publication_layout);
     EXPECT_STREQ(selected->implementation, expected.implementation);

@@ -4,9 +4,9 @@
 func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
 
 // Consume the caller's tile mask and stage half probabilities for the following PV.
-template.decl @llm.attention.stage_online_softmax_h256(%score_stage_view: view<64x24xf32>, %probability_transposed_layout: encoding<layout>, %probability_stage_view: view<16x64xf16, %probability_transposed_layout>, %lane: index, %query_row0: index, %query_row1: index, %query_row2: index, %query_row3: index, %valid: vector<4xi1>, %current_max: vector<4xf32>, %current_sum: vector<4xf32>, %negative_f32x4: vector<4xf32>, %c0_f32x4: vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>)
+template.decl @llm.attention.stage_online_softmax_h256(%score_stage_view: view<64x24xf32>, %probability_transposed_layout: encoding<layout>, %probability_stage_view: view<16x64xf16, %probability_transposed_layout>, %lane: index, %query_row0: index, %query_row1: index, %query_row2: index, %query_row3: index, %key_token: index, %query_position0: index, %query_position1: index, %query_position2: index, %query_position3: index, %valid: vector<4xi1>, %current_max: vector<4xf32>, %current_sum: vector<4xf32>, %negative_f32x4: vector<4xf32>, %c0_f32x4: vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf16>)
 
-template.def<@llm.attention.stage_online_softmax_h256> device @llm_attention_stage_online_softmax_h256(%score_stage_view: view<64x24xf32>, %probability_transposed_layout: encoding<layout>, %probability_stage_view: view<16x64xf16, %probability_transposed_layout>, %lane: index, %query_row0: index, %query_row1: index, %query_row2: index, %query_row3: index, %valid: vector<4xi1>, %current_max: vector<4xf32>, %current_sum: vector<4xf32>, %negative_f32x4: vector<4xf32>, %c0_f32x4: vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+template.def<@llm.attention.stage_online_softmax_h256> device @llm_attention_stage_online_softmax_h256(%score_stage_view: view<64x24xf32>, %probability_transposed_layout: encoding<layout>, %probability_stage_view: view<16x64xf16, %probability_transposed_layout>, %lane: index, %query_row0: index, %query_row1: index, %query_row2: index, %query_row3: index, %key_token: index, %query_position0: index, %query_position1: index, %query_position2: index, %query_position3: index, %valid: vector<4xi1>, %current_max: vector<4xf32>, %current_sum: vector<4xf32>, %negative_f32x4: vector<4xf32>, %c0_f32x4: vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf16>) {
   %raw_score0 = view.load %score_stage_view[%lane, %query_row0] : view<64x24xf32> -> f32
   %raw_score1 = view.load %score_stage_view[%lane, %query_row1] : view<64x24xf32> -> f32
   %raw_score2 = view.load %score_stage_view[%lane, %query_row2] : view<64x24xf32> -> f32
@@ -24,15 +24,70 @@ template.def<@llm.attention.stage_online_softmax_h256> device @llm_attention_sta
   %scaled_current_sum = vector.mulf<reassoc|nnan|ninf|nsz|contract> %current_sum, %old_scale : vector<4xf32>
   %next_sum = vector.addf<reassoc|nnan|ninf|nsz> %scaled_current_sum, %block_sum : vector<4xf32>
   %probability_f16 = vector.fptrunc %probability : vector<4xf32> to vector<4xf16>
-  %probability0 = vector.extract %probability_f16[0] : vector<4xf16> -> f16
-  %probability1 = vector.extract %probability_f16[1] : vector<4xf16> -> f16
-  %probability2 = vector.extract %probability_f16[2] : vector<4xf16> -> f16
-  %probability3 = vector.extract %probability_f16[3] : vector<4xf16> -> f16
+  // Keep a partial causal pair out of WMMA: its zero-weight future V can
+  // affect F16 tie rounding. The owned final term is fused back afterward.
+  %pair_zero = index.constant 0 : index
+  %pair_two = index.constant 2 : index
+  %pair_zero_f16 = vector.splatf 0.0 : vector<4xf16>
+  %pair_last0 = index.cmp eq, %key_token, %query_position0 : index
+  %pair_parity0 = index.rem %query_position0, %pair_two : index
+  %pair_even0 = index.cmp eq, %pair_parity0, %pair_zero : index
+  %pair_partial0 = scalar.andi %pair_last0, %pair_even0 : i1
+  %pair_last1 = index.cmp eq, %key_token, %query_position1 : index
+  %pair_parity1 = index.rem %query_position1, %pair_two : index
+  %pair_even1 = index.cmp eq, %pair_parity1, %pair_zero : index
+  %pair_partial1 = scalar.andi %pair_last1, %pair_even1 : i1
+  %pair_last2 = index.cmp eq, %key_token, %query_position2 : index
+  %pair_parity2 = index.rem %query_position2, %pair_two : index
+  %pair_even2 = index.cmp eq, %pair_parity2, %pair_zero : index
+  %pair_partial2 = scalar.andi %pair_last2, %pair_even2 : i1
+  %pair_last3 = index.cmp eq, %key_token, %query_position3 : index
+  %pair_parity3 = index.rem %query_position3, %pair_two : index
+  %pair_even3 = index.cmp eq, %pair_parity3, %pair_zero : index
+  %pair_partial3 = scalar.andi %pair_last3, %pair_even3 : i1
+  %pair_partial = vector.from_elements %pair_partial0, %pair_partial1, %pair_partial2, %pair_partial3 : vector<4xi1>
+  %pair_probability = vector.select %pair_partial, %pair_zero_f16, %probability_f16 : vector<4xf16>
+  %probability0 = vector.extract %pair_probability[0] : vector<4xf16> -> f16
+  %probability1 = vector.extract %pair_probability[1] : vector<4xf16> -> f16
+  %probability2 = vector.extract %pair_probability[2] : vector<4xf16> -> f16
+  %probability3 = vector.extract %pair_probability[3] : vector<4xf16> -> f16
   view.store %probability0, %probability_stage_view[%query_row0, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
   view.store %probability1, %probability_stage_view[%query_row1, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
   view.store %probability2, %probability_stage_view[%query_row2, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
   view.store %probability3, %probability_stage_view[%query_row3, %lane] : f16, view<16x64xf16, %probability_transposed_layout>
-  template.return %next_max, %next_sum, %old_scale : vector<4xf32>, vector<4xf32>, vector<4xf32>
+  template.return %next_max, %next_sum, %old_scale, %probability_f16 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf16>
+}
+
+// Restore the single owned term of a partial causal pair with one F16 FMA.
+// Complete pairs retain WMMA's F16 accumulation and all online rounds stay put.
+template.decl @llm.attention.restore_partial_pair_h256(%rows: index, %width: index, %values: view<[%rows]x[%width]xf16>, %query_valid: i1, %query_position: index, %key_origin: index, %key_count: index, %physical_origin: index, %channel: index, %probability: f16, %product: vector<4xf16>) -> (vector<4xf16>)
+
+template.def<@llm.attention.restore_partial_pair_h256> device @llm_attention_restore_partial_pair_h256(%rows: index, %width: index, %values: view<[%rows]x[%width]xf16>, %query_valid: i1, %query_position: index, %key_origin: index, %key_count: index, %physical_origin: index, %channel: index, %probability: f16, %product: vector<4xf16>) -> (vector<4xf16>) {
+  %zero = index.constant 0 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %parity = index.rem %query_position, %two : index
+  %even = index.cmp eq, %parity, %zero : index
+  %key_end = index.add %key_origin, %key_count : index
+  %after_begin = index.cmp uge, %query_position, %key_origin : index
+  %before_end = index.cmp ult, %query_position, %key_end : index
+  %in_block = scalar.andi %after_begin, %before_end : i1
+  %live_even = scalar.andi %query_valid, %even : i1
+  %partial = scalar.andi %live_even, %in_block : i1
+  %result = scf.if %partial -> (vector<4xf16>) {
+    %relative = index.sub %query_position, %key_origin : index
+    %physical0 = index.add %physical_origin, %relative : index
+    %physical = index.assume %physical0 [lt(%physical0, %rows)] : index
+    %last_channel = index.sub %width, %four : index
+    %bounded_channel = index.assume %channel [le(%channel, %last_channel), multiple_of(%channel, 4)] : index
+    %value = vector.load %values[%physical, %bounded_channel] : view<[%rows]x[%width]xf16> -> vector<4xf16>
+    %coefficient = vector.splat %probability : vector<4xf16>
+    %restored = vector.fmaf %coefficient, %value, %product : vector<4xf16>
+    scf.yield %restored : vector<4xf16>
+  } else {
+    scf.yield %product : vector<4xf16>
+  }
+  template.return %result : vector<4xf16>
 }
 
 template.decl @llm.attention.prefill_wmma_h256(%shape_kv_size: index, %shape_attention_width: index, %query_heads: index, %key_heads: index, %c256: index, %attention_scale: f32, %logical_capacity: index, %query_tile: index, %query_head: index, %workitem: index, %subgroup: index, %lane: index, %control: buffer, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %control_origin: offset, %token_begin: index, %key_cache_origin: offset, %value_cache_origin: offset, %map: buffer, %map_origin: offset, %pool_capacity: index)
@@ -188,9 +243,25 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
     %valid2 = scalar.andi %query_valid2, %causal2 : i1
     %valid3 = scalar.andi %query_valid3, %causal3 : i1
     %valid = vector.from_elements %valid0, %valid1, %valid2, %valid3 : vector<4xi1>
-    %next_max, %next_sum, %old_scale = template.apply<@llm.attention.stage_online_softmax_h256>(%score_stage_view, %probability_transposed_layout, %probability_stage_view, %lane, %query_row0, %query_row1, %query_row2, %query_row3, %valid, %current_max, %current_sum, %negative_f32x4, %c0_f32x4) : (view<64x24xf32>, encoding<layout>, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, index, vector<4xi1>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>)
+    %next_max, %next_sum, %old_scale, %original_probability = template.apply<@llm.attention.stage_online_softmax_h256>(%score_stage_view, %probability_transposed_layout, %probability_stage_view, %lane, %query_row0, %query_row1, %query_row2, %query_row3, %key_token, %query_position0, %query_position1, %query_position2, %query_position3, %valid, %current_max, %current_sum, %negative_f32x4, %c0_f32x4) : (view<64x24xf32>, encoding<layout>, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, index, index, index, index, index, index, vector<4xi1>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf16>)
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
 
+    %pair_source0 = index.rem %query_position0, %c64 : index
+    %pair_lane0 = index.cast %pair_source0 : index to i32
+    %pair_original0 = vector.extract %original_probability[0] : vector<4xf16> -> f16
+    %pair_probability0 = kernel.subgroup.broadcast %pair_original0 from %pair_lane0 : f16, i32
+    %pair_source1 = index.rem %query_position1, %c64 : index
+    %pair_lane1 = index.cast %pair_source1 : index to i32
+    %pair_original1 = vector.extract %original_probability[1] : vector<4xf16> -> f16
+    %pair_probability1 = kernel.subgroup.broadcast %pair_original1 from %pair_lane1 : f16, i32
+    %pair_source2 = index.rem %query_position2, %c64 : index
+    %pair_lane2 = index.cast %pair_source2 : index to i32
+    %pair_original2 = vector.extract %original_probability[2] : vector<4xf16> -> f16
+    %pair_probability2 = kernel.subgroup.broadcast %pair_original2 from %pair_lane2 : f16, i32
+    %pair_source3 = index.rem %query_position3, %c64 : index
+    %pair_lane3 = index.cast %pair_source3 : index to i32
+    %pair_original3 = vector.extract %original_probability[3] : vector<4xf16> -> f16
+    %pair_probability3 = kernel.subgroup.broadcast %pair_original3 from %pair_lane3 : f16, i32
     %old_scale_f16 = vector.fptrunc %old_scale : vector<4xf32> to vector<4xf16>
     %old_scale0_scalar = vector.extract %old_scale_f16[0] : vector<4xf16> -> f16
     %old_scale1_scalar = vector.extract %old_scale_f16[1] : vector<4xf16> -> f16
@@ -225,10 +296,15 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
         %block_output1 = vector.load %product_stage_view[%query_row1, %lane_product_channel] : view<16x64xf16> -> vector<4xf16>
         %block_output2 = vector.load %product_stage_view[%query_row2, %lane_product_channel] : view<16x64xf16> -> vector<4xf16>
         %block_output3 = vector.load %product_stage_view[%query_row3, %lane_product_channel] : view<16x64xf16> -> vector<4xf16>
-        %updated_tile_output0 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output0, %block_output0 : vector<4xf16>
-        %updated_tile_output1 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output1, %block_output1 : vector<4xf16>
-        %updated_tile_output2 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output2, %block_output2 : vector<4xf16>
-        %updated_tile_output3 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output3, %block_output3 : vector<4xf16>
+        %pair_channel = index.add %value_channel0, %lane_product_channel : index
+        %paired_output0 = template.apply<@llm.attention.restore_partial_pair_h256>(%physical_capacity, %shape_kv_size, %value_view, %query_valid0, %query_position0, %key_origin, %c64, %physical_key_origin, %pair_channel, %pair_probability0, %block_output0) : (index, index, view<[%physical_capacity]x[%shape_kv_size]xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %paired_output1 = template.apply<@llm.attention.restore_partial_pair_h256>(%physical_capacity, %shape_kv_size, %value_view, %query_valid1, %query_position1, %key_origin, %c64, %physical_key_origin, %pair_channel, %pair_probability1, %block_output1) : (index, index, view<[%physical_capacity]x[%shape_kv_size]xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %paired_output2 = template.apply<@llm.attention.restore_partial_pair_h256>(%physical_capacity, %shape_kv_size, %value_view, %query_valid2, %query_position2, %key_origin, %c64, %physical_key_origin, %pair_channel, %pair_probability2, %block_output2) : (index, index, view<[%physical_capacity]x[%shape_kv_size]xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %paired_output3 = template.apply<@llm.attention.restore_partial_pair_h256>(%physical_capacity, %shape_kv_size, %value_view, %query_valid3, %query_position3, %key_origin, %c64, %physical_key_origin, %pair_channel, %pair_probability3, %block_output3) : (index, index, view<[%physical_capacity]x[%shape_kv_size]xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %updated_tile_output0 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output0, %paired_output0 : vector<4xf16>
+        %updated_tile_output1 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output1, %paired_output1 : vector<4xf16>
+        %updated_tile_output2 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output2, %paired_output2 : vector<4xf16>
+        %updated_tile_output3 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output3, %paired_output3 : vector<4xf16>
         scf.yield %updated_tile_output0, %updated_tile_output1, %updated_tile_output2, %updated_tile_output3 : vector<4xf16>, vector<4xf16>, vector<4xf16>, vector<4xf16>
       } else {
         scf.yield %tile_output0, %tile_output1, %tile_output2, %tile_output3 : vector<4xf16>, vector<4xf16>, vector<4xf16>, vector<4xf16>
@@ -289,7 +365,7 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
     %tail_valid2 = scalar.andi %tail_lane_valid, %tail_valid_query2 : i1
     %tail_valid3 = scalar.andi %tail_lane_valid, %tail_valid_query3 : i1
     %tail_valid = vector.from_elements %tail_valid0, %tail_valid1, %tail_valid2, %tail_valid3 : vector<4xi1>
-    %next_max, %next_sum, %old_scale = template.apply<@llm.attention.stage_online_softmax_h256>(%score_stage_view, %probability_transposed_layout, %probability_stage_view, %lane, %query_row0, %query_row1, %query_row2, %query_row3, %tail_valid, %current_max, %current_sum, %negative_f32x4, %c0_f32x4) : (view<64x24xf32>, encoding<layout>, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, index, vector<4xi1>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>)
+    %next_max, %next_sum, %old_scale, %original_probability = template.apply<@llm.attention.stage_online_softmax_h256>(%score_stage_view, %probability_transposed_layout, %probability_stage_view, %lane, %query_row0, %query_row1, %query_row2, %query_row3, %tail_key_token, %query_position0, %query_position1, %query_position2, %query_position3, %tail_valid, %current_max, %current_sum, %negative_f32x4, %c0_f32x4) : (view<64x24xf32>, encoding<layout>, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, index, index, index, index, index, index, vector<4xi1>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf16>)
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
 
     scf.for %load_iteration = [%c0 to %c16 step %c1] unroll {
@@ -310,6 +386,22 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
     }
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
 
+    %pair_source0 = index.rem %query_position0, %c16 : index
+    %pair_lane0 = index.cast %pair_source0 : index to i32
+    %pair_original0 = vector.extract %original_probability[0] : vector<4xf16> -> f16
+    %pair_probability0 = kernel.subgroup.broadcast %pair_original0 from %pair_lane0 : f16, i32
+    %pair_source1 = index.rem %query_position1, %c16 : index
+    %pair_lane1 = index.cast %pair_source1 : index to i32
+    %pair_original1 = vector.extract %original_probability[1] : vector<4xf16> -> f16
+    %pair_probability1 = kernel.subgroup.broadcast %pair_original1 from %pair_lane1 : f16, i32
+    %pair_source2 = index.rem %query_position2, %c16 : index
+    %pair_lane2 = index.cast %pair_source2 : index to i32
+    %pair_original2 = vector.extract %original_probability[2] : vector<4xf16> -> f16
+    %pair_probability2 = kernel.subgroup.broadcast %pair_original2 from %pair_lane2 : f16, i32
+    %pair_source3 = index.rem %query_position3, %c16 : index
+    %pair_lane3 = index.cast %pair_source3 : index to i32
+    %pair_original3 = vector.extract %original_probability[3] : vector<4xf16> -> f16
+    %pair_probability3 = kernel.subgroup.broadcast %pair_original3 from %pair_lane3 : f16, i32
     %old_scale_f16 = vector.fptrunc %old_scale : vector<4xf32> to vector<4xf16>
     %old_scale0_scalar = vector.extract %old_scale_f16[0] : vector<4xf16> -> f16
     %old_scale1_scalar = vector.extract %old_scale_f16[1] : vector<4xf16> -> f16
@@ -341,10 +433,15 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
         %block_output1 = vector.load %product_stage_view[%query_row1, %lane_product_channel] : view<16x64xf16> -> vector<4xf16>
         %block_output2 = vector.load %product_stage_view[%query_row2, %lane_product_channel] : view<16x64xf16> -> vector<4xf16>
         %block_output3 = vector.load %product_stage_view[%query_row3, %lane_product_channel] : view<16x64xf16> -> vector<4xf16>
-        %updated_tile_output0 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output0, %block_output0 : vector<4xf16>
-        %updated_tile_output1 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output1, %block_output1 : vector<4xf16>
-        %updated_tile_output2 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output2, %block_output2 : vector<4xf16>
-        %updated_tile_output3 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output3, %block_output3 : vector<4xf16>
+        %pair_channel = index.add %output_tile_channel, %lane_product_channel : index
+        %paired_output0 = template.apply<@llm.attention.restore_partial_pair_h256>(%c16, %c256, %tail_key_value_stage_view, %query_valid0, %query_position0, %tail_key_origin, %tail_key_count, %c0, %pair_channel, %pair_probability0, %block_output0) : (index, index, view<16x256xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %paired_output1 = template.apply<@llm.attention.restore_partial_pair_h256>(%c16, %c256, %tail_key_value_stage_view, %query_valid1, %query_position1, %tail_key_origin, %tail_key_count, %c0, %pair_channel, %pair_probability1, %block_output1) : (index, index, view<16x256xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %paired_output2 = template.apply<@llm.attention.restore_partial_pair_h256>(%c16, %c256, %tail_key_value_stage_view, %query_valid2, %query_position2, %tail_key_origin, %tail_key_count, %c0, %pair_channel, %pair_probability2, %block_output2) : (index, index, view<16x256xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %paired_output3 = template.apply<@llm.attention.restore_partial_pair_h256>(%c16, %c256, %tail_key_value_stage_view, %query_valid3, %query_position3, %tail_key_origin, %tail_key_count, %c0, %pair_channel, %pair_probability3, %block_output3) : (index, index, view<16x256xf16>, i1, index, index, index, index, index, f16, vector<4xf16>) -> (vector<4xf16>)
+        %updated_tile_output0 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output0, %paired_output0 : vector<4xf16>
+        %updated_tile_output1 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output1, %paired_output1 : vector<4xf16>
+        %updated_tile_output2 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output2, %paired_output2 : vector<4xf16>
+        %updated_tile_output3 = vector.addf<reassoc|nnan|ninf|nsz> %tile_output3, %paired_output3 : vector<4xf16>
         scf.yield %updated_tile_output0, %updated_tile_output1, %updated_tile_output2, %updated_tile_output3 : vector<4xf16>, vector<4xf16>, vector<4xf16>, vector<4xf16>
       } else {
         scf.yield %tile_output0, %tile_output1, %tile_output2, %tile_output3 : vector<4xf16>, vector<4xf16>, vector<4xf16>, vector<4xf16>

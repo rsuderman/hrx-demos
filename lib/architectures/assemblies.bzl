@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Finite model assembly membership; semantic readers and Loom sequences stay authored."""
 
-load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly", "validate_assemblies")
+load("//build_tools:model_assembly.bzl", "custom_assembly", "ordinary_assembly", "shape_roots", "validate_assemblies")
 
 ASSEMBLIES = [
     ordinary_assembly(
@@ -465,7 +465,7 @@ ASSEMBLIES = [
         resource_stem = "Qwen",
         publication = None,
         context_limit = None,
-        roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"],
+        roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"] + shape_roots("qwen"),
         decode_root = "generated.qwen_decode_epoch",
         products = [
             "//lib/architectures/qwen35:implementation",
@@ -479,7 +479,7 @@ ASSEMBLIES = [
         resource_stem = "Qwen35Moe",
         publication = None,
         context_limit = None,
-        roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"],
+        roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"] + shape_roots("qwen"),
         decode_root = "generated.qwen_decode_epoch",
         products = [
             "//lib/architectures/qwen35moe:implementation",

@@ -108,6 +108,30 @@ def state_digest(state):
     return state.digest() if isinstance(state, MappedState) else h.digest(state)
 
 
+def state_differences(actual, expected, storage):
+    """Describe typed differences without defining an acceptance tolerance."""
+    assert storage in ("f32", "f16") and len(actual) == len(expected)
+    width = 4 if storage == "f32" else 2
+    assert len(actual) % width == 0
+    if storage == "f32":
+        a, b = h.floats(actual), h.floats(expected)
+    else:
+        a = [x[0] for x in struct.iter_unpack("<e", actual)]
+        b = [x[0] for x in struct.iter_unpack("<e", expected)]
+    error = math.sqrt(math.fsum((x - y) ** 2 for x, y in zip(a, b)))
+    norm = math.sqrt(math.fsum(y * y for y in b))
+    return {
+        "storage": storage,
+        "exact": actual == expected,
+        "changed_values": sum(x != y for x, y in zip(a, b)),
+        "total_values": len(a),
+        "max_absolute_difference": max(abs(x - y) for x, y in zip(a, b)),
+        "relative_l2_difference": error / norm if norm else None,
+        "absolute_l2_difference": error,
+        "reference_l2_norm": norm,
+    }
+
+
 def gemma_window_witness(module, windows):
     """Follow each generated layer's actual window operand to shared evaluators."""
     text = module.read_text()
@@ -240,6 +264,26 @@ def main():
         help="run the shared shape sequence through original prefill/decode roots",
     )
     parser.add_argument(
+        "--stateful-shapes-preflight",
+        action="store_true",
+        help="bounded paired short/maxT persistent-state checkpoint before wider stateful qualification",
+    )
+    parser.add_argument(
+        "--stateful-regime-diagnostic",
+        action="store_true",
+        help="bounded same-arithmetic bucket pairs and chronological decode witness",
+    )
+    parser.add_argument(
+        "--stateful-regime-validation",
+        action="store_true",
+        help="remaining same-regime split/history/reset and inactive-state witnesses",
+    )
+    parser.add_argument(
+        "--ordinary-short-benchmarks-only",
+        action="store_true",
+        help="time only the existing N3/9/33 complete epoch cases after qualification",
+    )
+    parser.add_argument(
         "--benchmark-tool",
         type=Path,
         help="optional pinned loom-benchmark for qualified short-row comparisons",
@@ -290,6 +334,28 @@ def main():
         args.ordinary_shapes and not args.ordinary_shapes_reference
     )
     assert not args.ordinary_shapes_reference or args.ordinary_shapes
+    assert not args.stateful_shapes_preflight or (
+        args.ordinary_shapes and not args.ordinary_shapes_reference
+    )
+    assert not args.stateful_regime_diagnostic or (
+        args.ordinary_shapes
+        and not args.ordinary_shapes_reference
+        and not args.stateful_shapes_preflight
+        and not args.benchmark_tool
+    )
+    assert not args.stateful_regime_validation or (
+        args.ordinary_shapes
+        and not args.ordinary_shapes_reference
+        and not args.stateful_shapes_preflight
+        and not args.stateful_regime_diagnostic
+        and not args.benchmark_tool
+    )
+    assert not args.ordinary_short_benchmarks_only or (
+        args.benchmark_tool
+        and not args.stateful_regime_diagnostic
+        and not args.stateful_regime_validation
+        and not args.stateful_shapes_preflight
+    )
     assert not args.phi_preflight or args.phi_late_history
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert sys.byteorder == "little"
@@ -309,6 +375,7 @@ def validate(args):
     assert family in (
         "llama",
         "qwen35",
+        "qwen35moe",
         "gemma3",
         "gemma4",
         "qwen3",
@@ -325,7 +392,8 @@ def validate(args):
         "smollm3",
         "spark2_5",
     )
-    qwen = family == "qwen35"
+    qwen = family in ("qwen35", "qwen35moe")
+    shape_family = "qwen" if qwen else family
     gemma = family == "gemma3"
     routed_window = family in ("mellum", "laguna", "muse-glimmer", "spark2_5")
     flint = family == "flint"
@@ -358,7 +426,7 @@ def validate(args):
         assert (
             qwen
             if args.specialized_qwen
-            else family in ("qwen2", "qwen3", "llama", "gemma3")
+            else qwen or family in ("qwen2", "qwen3", "llama", "gemma3")
         )
         assert tokens_capacity == 128
         assert context == (local_window + 64 if gemma else 512)
@@ -381,7 +449,11 @@ def validate(args):
         )
         assert not args.decode_root or args.decode_root == layout["decode_root"]
     hidden = layout["hidden"]
-    assert not args.ordinary_shapes or (not qwen and args.decode_root)
+    assert not args.ordinary_shapes or args.decode_root
+    assert not args.stateful_shapes_preflight or (qwen and tokens_capacity == 128)
+    assert not (args.stateful_regime_diagnostic or args.stateful_regime_validation) or (
+        qwen and tokens_capacity == 128
+    )
     facts = {
         key: int(value)
         for key, value in re.findall(
@@ -707,7 +779,7 @@ def validate(args):
         other_roots = [("decode", args.decode_root)] if args.decode_root else []
         if args.ordinary_shapes and not args.ordinary_shapes_reference:
             other_roots += [
-                (f"shape-{bucket}", f"generated.{family}_t{bucket}_epoch")
+                (f"shape-{bucket}", f"generated.{shape_family}_t{bucket}_epoch")
                 for bucket in (2, 4, 8, 16, 32, 64, 128, 256)
                 if bucket < tokens_capacity
             ]
@@ -733,6 +805,7 @@ def validate(args):
             assert reflected_roots == roots, (form, other_root)
         observations = {}
         last_residual = {}
+        preflight_active = {}
 
         def run(
             name,
@@ -744,6 +817,12 @@ def validate(args):
             selected=True,
             poison_word=0x7FC50001,
             rejected=False,
+            force_prefill=False,
+            force_rows=None,
+            gdn_read_origin=None,
+            expected_proof=None,
+            residual_seed=None,
+            benchmark_reference_fixture=None,
         ):
             case = work / name
             case.mkdir(exist_ok=True)
@@ -775,21 +854,37 @@ def validate(args):
             residual = struct.pack("<f", -31.0) * (residual_bytes // 4 + 64)
             case_root = (
                 args.decode_root
-                if args.decode_root and begin == 0 and len(tokens) == 1
+                if not force_prefill
+                and args.decode_root
+                and begin == 0
+                and len(tokens) == 1
                 else root
             )
             execution_rows = 1 if case_root != root else tokens_capacity
             if (
                 args.ordinary_shapes
                 and not args.ordinary_shapes_reference
+                and not force_prefill
                 and case_root == root
             ):
                 bucket = 2
                 while bucket < begin + len(tokens):
                     bucket *= 2
                 if bucket < tokens_capacity:
-                    case_root = f"generated.{family}_t{bucket}_epoch"
+                    case_root = f"generated.{shape_family}_t{bucket}_epoch"
                     execution_rows = bucket
+            if force_rows is not None:
+                assert (
+                    args.stateful_regime_diagnostic or args.stateful_regime_validation
+                ) and not force_prefill
+                assert force_rows in (4, 8, 16, 32, 64, tokens_capacity)
+                assert begin + len(tokens) <= force_rows
+                case_root = (
+                    root
+                    if force_rows == tokens_capacity
+                    else f"generated.{shape_family}_t{force_rows}_epoch"
+                )
+                execution_rows = force_rows
             specialized = execution_rows < tokens_capacity
             if specialized:
                 # Only the candidate's forbidden-read suffix is poisoned. The
@@ -800,10 +895,39 @@ def validate(args):
                     * (residual_bytes // 4 - execution_rows * hidden)
                     + residual[residual_bytes:]
                 )
+            if residual_seed is not None:
+                assert args.ordinary_short_benchmarks_only
+                assert isinstance(residual_seed, bytes)
+                assert len(residual_seed) == len(residual)
+                residual = residual_seed
+            if (
+                args.benchmark_tool
+                and qwen
+                and gdn_read_origin is None
+                and name in ("small_shape_3", "small_shape_9", "small_shape_33")
+            ):
+                gdn_read_origin = len(state)
+                state = state + bytes(gdn_end - state_begin)
+            case_rows = bytearray(rows)
+            if gdn_read_origin is not None:
+                assert (
+                    (args.stateful_regime_validation or args.benchmark_tool)
+                    and qwen
+                    and position == 0
+                )
+                assert gdn_read_origin >= state_bytes + 256
+                assert gdn_read_origin % 256 == 0
+                assert gdn_read_origin + gdn_end - state_begin <= len(state)
+                assert state[
+                    gdn_read_origin : gdn_read_origin + gdn_end - state_begin
+                ] == bytes(gdn_end - state_begin)
+                # The public row ABI reads an immutable fork anchor, then writes
+                # its separate destination. P0 alone is not a reset operation.
+                struct.pack_into("<q", case_rows, 0, gdn_read_origin)
             buffers = [
                 residual,
                 bytes(epoch),
-                bytes(rows),
+                bytes(case_rows),
                 state,
                 input_ids,
                 output_ids,
@@ -864,7 +988,7 @@ def validate(args):
             assert actual[4][state_bytes:] == state[state_bytes:]
             if rejected:
                 assert actual[4] == state, (form, name, "rejected packet mutated state")
-            else:
+            elif expected_proof is None:
                 assert actual[4] != state, (
                     form,
                     name,
@@ -931,6 +1055,15 @@ def validate(args):
                 name,
                 "nonfinite active residual",
             )
+            if (
+                args.stateful_shapes_preflight
+                or args.stateful_regime_diagnostic
+                or args.stateful_regime_validation
+                or args.ordinary_short_benchmarks_only
+            ):
+                preflight_active[name] = active
+                h.save(case / "active.npy", active)
+                h.save(case / "post-state.npy", actual[4])
             if rejected:
                 execution_bytes = execution_rows * hidden * 4
                 assert actual[1][:execution_bytes] == bytes(execution_bytes), (
@@ -987,6 +1120,9 @@ def validate(args):
                 state_digest(actual[4]),
                 selected_id.hex() if selected_id else None,
             )
+            if expected_proof is not None:
+                assert proof == expected_proof, (form, name, "fixed-point timing input")
+                assert actual[4] == state, (form, name, "timing replay advanced state")
             if windowed or args.phi_late_history or args.singleton_late_history:
                 observations[name] = (
                     h.digest(active),
@@ -1034,6 +1170,79 @@ def validate(args):
                 "full_state_sha256": proof[1],
                 "selected_i32_bytes": proof[2],
             }
+            if benchmark_reference_fixture is not None:
+                assert args.ordinary_short_benchmarks_only
+                assert expected_proof is not None
+                assert benchmark_reference_fixture.parent.parent == work
+                reference_text = benchmark_reference_fixture.read_text()
+                assert f"check.compare<@{root},@noop>" in reference_text
+                assert f'path("/proc/self/fd/{fd}")' in reference_text
+                shared_inputs = {}
+                for index in (1, 2, 3, 5, 6):
+                    current = h.load(case / f"arg{index}.npy")
+                    reference = h.load(
+                        benchmark_reference_fixture.parent / f"arg{index}.npy"
+                    )
+                    assert current == reference, (form, name, "timing read inputs")
+                    shared_inputs[str(index)] = h.digest(current)
+                reference_state = h.load(
+                    benchmark_reference_fixture.parent / "arg4.npy"
+                )
+                assert len(state) == len(reference_state)
+                # Reuse the exact write ranges already checked above. Both
+                # fixed writer seeds came from the same read state; every
+                # immutable byte, including the fork anchor, must still match.
+                cursor = 0
+                for low, high in sorted(permitted):
+                    assert state[cursor:low] == reference_state[cursor:low], (
+                        form,
+                        name,
+                        "timing state outside owned writes",
+                    )
+                    cursor = high
+                assert state[cursor:] == reference_state[cursor:], (
+                    form,
+                    name,
+                    "timing state immutable tail/anchor",
+                )
+                comparison["benchmark_pair_preflight"] = {
+                    "reference_case": benchmark_reference_fixture.parent.name,
+                    "reference_fixture_sha256": h.digest(
+                        benchmark_reference_fixture.read_bytes()
+                    ),
+                    "candidate_state_sha256": state_digest(state),
+                    "reference_state_sha256": h.digest(reference_state),
+                    "shared_input_sha256": shared_inputs,
+                    "parameter_bank": "same independently reflected per-form bank",
+                    "permitted_state_difference_ranges": permitted,
+                }
+            if (
+                args.stateful_regime_diagnostic
+                or args.stateful_regime_validation
+                or args.ordinary_short_benchmarks_only
+            ):
+                comparison["input_sha256"] = {
+                    "persistent_state": state_digest(state),
+                    "epoch": h.digest(buffers[1]),
+                    "rows": h.digest(buffers[2]),
+                    "input_ids": h.digest(buffers[4]),
+                    "active_residual_seed": h.digest(
+                        residual[
+                            begin * hidden * 4 : (begin + len(tokens)) * hidden * 4
+                        ]
+                    ),
+                }
+            if gdn_read_origin is not None:
+                comparison["gdn_fork_binding"] = {
+                    "read_origin": gdn_read_origin,
+                    "write_origin": state_begin,
+                    "fork_position": 0,
+                    "zero_anchor_bytes": gdn_end - state_begin,
+                    "zero_anchor_sha256": h.digest(
+                        state[gdn_read_origin : gdn_read_origin + gdn_end - state_begin]
+                    ),
+                    "fixed_point_preflight_required": expected_proof is not None,
+                }
             if windowed or args.phi_late_history or args.singleton_late_history:
                 comparison["input_state_sha256"] = state_digest(state)
                 comparison["written_kv_sha256"] = observations[name][2]
@@ -1044,17 +1253,48 @@ def validate(args):
                 and form == "loombc"
                 and name in ("small_shape_3", "small_shape_9", "small_shape_33")
             ):
-                # The correctness invocation above has completed. Both timing
-                # arms read identical initial state; the complete authored epoch,
+                # Short-only comparisons use identical read inputs and each
+                # arm's own proven writer seed. The complete authored epoch,
                 # including packing and publication, is the measured operation.
-                reference = (
-                    fixture.replace("@actual_epoch", "@reference_epoch")
-                    .replace("@noop", "@reference_noop")
-                    .replace("@" + case_root, "@" + root)
-                )
+                if benchmark_reference_fixture is not None:
+                    # Use exactly the full-root fixture whose own writer state
+                    # and outputs passed replay; only scenario names differ.
+                    reference = (
+                        benchmark_reference_fixture.read_text()
+                        .replace("@actual_epoch", "@reference_epoch")
+                        .replace("@noop", "@reference_noop")
+                    )
+                else:
+                    reference = (
+                        fixture.replace("@actual_epoch", "@reference_epoch")
+                        .replace("@noop", "@reference_noop")
+                        .replace("@" + case_root, "@" + root)
+                    )
+                native_fixture = fixture
+                if benchmark_reference_fixture is not None:
+                    # Both arms start with the exact common preflight seed.
+                    # Native warmup then reaches each proven writer fixed point.
+                    common_seed = work / f"{name}_preflight" / "arg4.npy"
+                    full_seed = work / f"{name}_full_preflight" / "arg4.npy"
+                    assert h.load(common_seed) == h.load(full_seed)
+                    old_candidate = f'path("{case / "arg4.npy"}")'
+                    old_reference = (
+                        f'path("{benchmark_reference_fixture.parent / "arg4.npy"}")'
+                    )
+                    new_seed = f'path("{common_seed}")'
+                    assert native_fixture.count(old_candidate) == 1
+                    assert reference.count(old_reference) == 1
+                    native_fixture = native_fixture.replace(old_candidate, new_seed)
+                    reference = reference.replace(old_reference, new_seed)
+                    comparison["benchmark_pair_preflight"].update(
+                        native_initial_state_sha256=h.digest(h.load(common_seed)),
+                        native_initial_state_fixture=str(common_seed),
+                        native_warmup="common seed to per-arm proven fixed point before scoring",
+                    )
+                    publish()
                 benchmark_source = case / "benchmark.loom"
                 benchmark_source.write_text(
-                    fixture
+                    native_fixture
                     + reference
                     + "\ncheck.benchmark<@reference_epoch> @baseline\ncheck.benchmark<@reference_epoch> @control\ncheck.benchmark<@actual_epoch> @candidate\n"
                 )
@@ -1118,8 +1358,306 @@ def validate(args):
             for path in captures.glob("*.npy"):
                 path.unlink()
             for path in case.glob("arg*.npy"):
-                path.unlink()
+                if not (
+                    args.stateful_regime_diagnostic
+                    or args.stateful_regime_validation
+                    or args.ordinary_short_benchmarks_only
+                ):
+                    path.unlink()
             return proof, actual[4]
+
+        if args.stateful_regime_diagnostic or args.stateful_regime_validation:
+
+            def compare(
+                label,
+                active,
+                other_active,
+                state,
+                other_state,
+                selected,
+                other_selected,
+                owned_positions=None,
+            ):
+                def kv_bytes(value):
+                    if owned_positions is None:
+                        return value[kv_begin:state_bytes]
+                    return b"".join(
+                        value[
+                            kv_begin
+                            + (plane * pool_capacity + physical_position(position))
+                            * plane_token_bytes : kv_begin
+                            + (plane * pool_capacity + physical_position(position) + 1)
+                            * plane_token_bytes
+                        ]
+                        for plane in range(plane_count)
+                        for position in owned_positions
+                    )
+
+                left_kv, right_kv = kv_bytes(state), kv_bytes(other_state)
+                paired = {
+                    "form": form,
+                    "comparison": label,
+                    "persistent_exact": (
+                        (state == other_state)
+                        if owned_positions is None
+                        else (
+                            state[state_begin:gdn_end]
+                            == other_state[state_begin:gdn_end]
+                            and left_kv == right_kv
+                        )
+                    ),
+                    "persistent_scope": (
+                        "entire state"
+                        if owned_positions is None
+                        else "complete GDN plus newly written KV; original per-run outside-write guards retained"
+                    ),
+                    "owned_positions": owned_positions,
+                    "selected_exact": selected == other_selected,
+                    "selected_i32_bytes": selected,
+                    "reference_selected_i32_bytes": other_selected,
+                    "active_residual": state_differences(active, other_active, "f32"),
+                    "gdn": state_differences(
+                        state[state_begin:gdn_end],
+                        other_state[state_begin:gdn_end],
+                        "f32",
+                    ),
+                    "kv": state_differences(
+                        left_kv,
+                        right_kv,
+                        "f16",
+                    ),
+                    "interpretation": "Exact diagnostic witness; differences define no accuracy tolerance",
+                }
+                paired["exact"] = (
+                    paired["persistent_exact"]
+                    and paired["selected_exact"]
+                    and paired["active_residual"]["exact"]
+                )
+                record.setdefault("stateful_regime", []).append(paired)
+                publish()
+                return paired["exact"]
+
+            if args.stateful_regime_validation:
+
+                def observe(
+                    name,
+                    position,
+                    tokens,
+                    state,
+                    rows,
+                    selected=True,
+                    begin=0,
+                    slot=0,
+                    **kwargs,
+                ):
+                    proof, post = run(
+                        name,
+                        begin,
+                        slot,
+                        position,
+                        tokens,
+                        state,
+                        selected=selected,
+                        force_rows=rows,
+                        **kwargs,
+                    )
+                    return preflight_active[name], post, proof[2]
+
+                def pair(label, left, right, **kwargs):
+                    return compare(
+                        label,
+                        left[0],
+                        right[0],
+                        left[1],
+                        right[1],
+                        left[2],
+                        right[2],
+                        **kwargs,
+                    )
+
+                def joined(first, last):
+                    return first[0] + last[0], last[1], last[2]
+
+                history = observe(
+                    "history_prefix63",
+                    0,
+                    list(range(100, 163)),
+                    initial_state,
+                    64,
+                    selected=False,
+                )[1]
+                tokens9 = list(range(100, 109))
+                whole9 = observe("small_n9_t16", 0, tokens9, initial_state, 16)
+                first3 = observe(
+                    "small_n9_first3", 0, tokens9[:3], initial_state, 4, selected=False
+                )
+                last6 = observe("small_n9_append6", 3, tokens9[3:], first3[1], 8)
+                assert pair("small_n9_split3_append6", whole9, joined(first3, last6))
+                poison9 = observe(
+                    "small_n9_dirty_suffix",
+                    0,
+                    tokens9,
+                    initial_state,
+                    16,
+                    poison_word=0x7FC60002,
+                )
+                assert pair("small_n9_inactive_suffix_invariance", whole9, poison9)
+
+                tokens33 = list(range(200, 233))
+                whole33 = observe("large_n33_p63_t64", 63, tokens33, history, 64)
+                max33 = observe("large_n33_p63_t128", 63, tokens33, history, 128)
+                assert pair("large_n33_t64_vs_t128_nonzero_history", whole33, max33)
+                first17 = observe(
+                    "large_n33_first17", 63, tokens33[:17], history, 32, selected=False
+                )
+                last16 = observe(
+                    "large_n33_append16_forced32", 80, tokens33[17:], first17[1], 32
+                )
+                assert pair(
+                    "large_n33_split17_append16_same_arithmetic",
+                    whole33,
+                    joined(first17, last16),
+                )
+
+                tokens3 = [100, 200, 300]
+                cross4 = observe("small_p63_t4", 63, tokens3, history, 4)
+                cross8 = observe("small_p63_t8", 63, tokens3, history, 8)
+                assert pair("small_n3_cross_page_nonzero_history", cross4, cross8)
+                offset8 = observe(
+                    "small_p63_b2_s7_t8", 63, tokens3, history, 8, begin=2, slot=7
+                )
+                assert pair("small_n3_offset_input_and_output", cross4, offset8)
+                anchor_origin = len(initial_state)
+                zero_anchor = bytes(gdn_end - state_begin)
+                fresh = observe(
+                    "small_n3_fresh_reset",
+                    0,
+                    tokens3,
+                    initial_state + zero_anchor,
+                    4,
+                    gdn_read_origin=anchor_origin,
+                )
+                dirty = observe(
+                    "small_n3_dirty_reset",
+                    0,
+                    tokens3,
+                    whole33[1] + zero_anchor,
+                    4,
+                    gdn_read_origin=anchor_origin,
+                )
+                assert pair(
+                    "small_n3_dirty_reset_active_and_written_state",
+                    fresh,
+                    dirty,
+                    owned_positions=[0, 1, 2],
+                )
+                os.close(fd)
+                continue
+
+            observations_by_rows = {}
+            for execution_rows in (4, 8, 32, 128):
+                name = f"regime_n3_t{execution_rows}"
+                proof, state = run(
+                    name,
+                    0,
+                    0,
+                    0,
+                    [100, 200, 300],
+                    initial_state,
+                    force_rows=execution_rows,
+                )
+                observations_by_rows[execution_rows] = (
+                    preflight_active[name],
+                    state,
+                    proof[2],
+                )
+            small_exact = compare(
+                "small_4_vs_8_n3",
+                *(
+                    observations_by_rows[4][0],
+                    observations_by_rows[8][0],
+                    observations_by_rows[4][1],
+                    observations_by_rows[8][1],
+                    observations_by_rows[4][2],
+                    observations_by_rows[8][2],
+                ),
+            )
+            large_exact = compare(
+                "large_32_vs_128_n3",
+                *(
+                    observations_by_rows[32][0],
+                    observations_by_rows[128][0],
+                    observations_by_rows[32][1],
+                    observations_by_rows[128][1],
+                    observations_by_rows[32][2],
+                    observations_by_rows[128][2],
+                ),
+            )
+            if small_exact and large_exact:
+                state = initial_state
+                sequential_active = []
+                for position, token in enumerate((100, 200, 300)):
+                    name = f"regime_decode_p{position}"
+                    proof, state = run(
+                        name, 0, 0, position, [token], state, selected=position == 2
+                    )
+                    sequential_active.append(preflight_active[name])
+                compare(
+                    "small_4_vs_sequential_decode_n3",
+                    observations_by_rows[4][0],
+                    b"".join(sequential_active),
+                    observations_by_rows[4][1],
+                    state,
+                    observations_by_rows[4][2],
+                    proof[2],
+                )
+            os.close(fd)
+            continue
+
+        if args.stateful_shapes_preflight:
+            candidate, candidate_state = run(
+                "stateful_bucket3", 0, 0, 0, [100, 200, 300], initial_state
+            )
+            reference, reference_state = run(
+                "stateful_maxT3",
+                0,
+                0,
+                0,
+                [100, 200, 300],
+                initial_state,
+                force_prefill=True,
+            )
+
+            paired = {
+                "form": form,
+                "live_rows": 3,
+                "bucket_rows": 4,
+                "maxT": tokens_capacity,
+                "persistent_exact": candidate_state == reference_state,
+                "selected_exact": candidate[2] == reference[2],
+                "candidate_selected_i32": candidate[2],
+                "reference_selected_i32": reference[2],
+                "active_residual": state_differences(
+                    preflight_active["stateful_bucket3"],
+                    preflight_active["stateful_maxT3"],
+                    "f32",
+                ),
+                "gdn": state_differences(
+                    candidate_state[state_begin:gdn_end],
+                    reference_state[state_begin:gdn_end],
+                    "f32",
+                ),
+                "kv": state_differences(
+                    candidate_state[kv_begin:state_bytes],
+                    reference_state[kv_begin:state_bytes],
+                    "f16",
+                ),
+                "interpretation": "Differences are diagnostics, not a numerical tolerance or fidelity oracle",
+            }
+            record.setdefault("stateful_preflight", []).append(paired)
+            publish()
+            os.close(fd)
+            continue
 
         if args.ordinary_offsets_only:
             canonical, _ = run(
@@ -1344,6 +1882,68 @@ def validate(args):
                 }
             )
             publish()
+            os.close(fd)
+            continue
+
+        if args.ordinary_short_benchmarks_only:
+            for live in (3, 9, 33):
+                seed_state = initial_state
+                anchor = None
+                if qwen:
+                    anchor = len(seed_state)
+                    seed_state = seed_state + bytes(gdn_end - state_begin)
+                tokens = [100 + i for i in range(live)]
+                fixed_proof, fixed_state = run(
+                    f"small_shape_{live}_preflight",
+                    0,
+                    0,
+                    0,
+                    tokens,
+                    seed_state,
+                    gdn_read_origin=anchor,
+                )
+                # Prove the full root independently. Across arithmetic
+                # regimes its overwritten writer bytes may legitimately differ
+                # from the bucket, but its read anchor and other inputs do not.
+                common_residual = h.load(
+                    work / f"small_shape_{live}_preflight" / "arg1.npy"
+                )
+                full_proof, full_state = run(
+                    f"small_shape_{live}_full_preflight",
+                    0,
+                    0,
+                    0,
+                    tokens,
+                    seed_state,
+                    force_prefill=True,
+                    gdn_read_origin=anchor,
+                    residual_seed=common_residual,
+                )
+                full_case = work / f"small_shape_{live}_full_fixed"
+                run(
+                    full_case.name,
+                    0,
+                    0,
+                    0,
+                    tokens,
+                    full_state,
+                    force_prefill=True,
+                    gdn_read_origin=anchor,
+                    expected_proof=full_proof,
+                    residual_seed=common_residual,
+                )
+                run(
+                    f"small_shape_{live}",
+                    0,
+                    0,
+                    0,
+                    tokens,
+                    fixed_state,
+                    gdn_read_origin=anchor,
+                    expected_proof=fixed_proof,
+                    residual_seed=common_residual,
+                    benchmark_reference_fixture=full_case / "check.loom",
+                )
             os.close(fd)
             continue
 
@@ -1653,8 +2253,35 @@ def validate(args):
                     == observations["dirty_reset_after_window"]
                 ), (form, "dirty reset affected active output/new KV")
         os.close(fd)
-    record["passed"] = True
+    record["passed"] = not args.stateful_shapes_preflight or all(
+        item["persistent_exact"]
+        and item["selected_exact"]
+        and item["active_residual"]["exact"]
+        for item in record["stateful_preflight"]
+    )
+    if args.stateful_regime_diagnostic or args.stateful_regime_validation:
+        pairs = record["stateful_regime"]
+        expected_pairs = 14 if args.stateful_regime_validation else 6
+        record["passed"] = len(pairs) == expected_pairs and all(
+            item["exact"] for item in pairs
+        )
+        record["verdict"] = (
+            "PASS"
+            if record["passed"]
+            else (
+                "FAIL"
+                if any(
+                    not item["exact"]
+                    for item in pairs
+                    if "sequential" not in item["comparison"]
+                )
+                else "INCONCLUSIVE"
+            )
+        )
     publish()
+    assert record[
+        "passed"
+    ], "Paired full-model post-state differs; no accumulated-state numerical tolerance is supplied"
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ filegroup(
         "//lib/architectures/qwen35:backbone_sources",
         "//lib/architectures/qwen35:epoch.loom",
         "//lib/architectures/qwen35:model.loom",
+        "//lib/architectures/qwen35:shape_epoch_sources",
         "//lib/programs/qwen35moe:implementation_sources",
     ],
 )
@@ -30,13 +31,17 @@ loom_merge(
 
 loom_merge(
     name = "prepare_library",
-    srcs = ["//lib/architectures/qwen35:prepare.loom"],
+    srcs = [
+        "//lib/architectures/qwen35:prepare.loom",
+        "//lib/architectures/qwen35:shape_prepare_source",
+    ],
 )
 
 loom_merge(
     name = "execution",
     srcs = [
         "//lib/architectures/qwen35:control_core.loom",
+        "//lib/architectures/qwen35:shape_control_source",
         "//lib/serving:ordinary_plan.loom",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
     ],
@@ -78,5 +83,6 @@ loom_merge(
         "//lib/architectures/qwen35:backbone_sources",
         "//lib/architectures/qwen35:epoch.loom",
         "//lib/architectures/qwen35:model.loom",
+        "//lib/architectures/qwen35:shape_epoch_sources",
     ],
 )
