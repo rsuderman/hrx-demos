@@ -373,11 +373,12 @@ TEST(TextFormatAnalysisTest, NativeSelectorOmitsMainTextControlState) {
   ASSERT_TRUE(CompileTemplateSelector(source, "native-output.jinja", ast,
                                       &generated, &diagnostic))
       << diagnostic.message;
-  EXPECT_EQ(generated.source.find("@jinja.output_join8("), std::string::npos);
+  EXPECT_EQ(generated.source.find("@jinja.buf_append8("), std::string::npos);
+  EXPECT_EQ(generated.source.find("@jinja.buf_finish("), std::string::npos);
   EXPECT_EQ(generated.source.find("@jinja.concat_extent("), std::string::npos);
   EXPECT_NE(generated.source.find(") -> () {"), std::string::npos);
   EXPECT_NE(generated.source.find("-> (i64, i64, i64) {"), std::string::npos);
-  EXPECT_EQ(generated.source.find("-> (buffer, i64, i64, i64) {"),
+  EXPECT_EQ(generated.source.find("-> (buffer, offset, i64, i64, i64) {"),
             std::string::npos);
   for (bool bytecode : {false, true}) {
     auto prepared = PrepareProduct(generated, bytecode);

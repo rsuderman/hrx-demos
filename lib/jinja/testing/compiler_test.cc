@@ -520,7 +520,7 @@ TEST_P(JinjaExecutionTest, BatchedOutputKeepsForcedFlushAndUnicodeBytes) {
   ASSERT_TRUE(
       CompileTemplate(source, "batch-output.jinja", &generated, &diagnostic))
       << diagnostic.message;
-  const std::regex batch(R"(func.call @jinja.output_join8\()");
+  const std::regex batch(R"(func.call @jinja.buf_append8\()");
   EXPECT_EQ(std::distance(std::sregex_iterator(generated.source.begin(),
                                                generated.source.end(), batch),
                           std::sregex_iterator()),
@@ -580,6 +580,47 @@ TEST_P(JinjaExecutionTest, BatchedLoopElseAndLaterErrorsKeepOutputAndReuse) {
   ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"x":"!","items":[0,1,2],"fail":false})",
                                     &output)));
   EXPECT_EQ(output, "A!B1C!B2C!F!ok");
+}
+
+TEST(JinjaCompilerTest, LiteralCollectionsUseCanonicalWireBytesInRodata) {
+  const std::string source =
+      R"jinja({{ [none, true, false, -0, -0.0, 1e3, -9223372036854775809,)jinja"
+      R"jinja( {'key': ('é<&/\"', '\b\t\n\v\f\r\x00')}]|length }})jinja";
+  const std::string expected =
+      R"json([null, true, false, 0, -0.0, 1000.0, -9223372036854775809, )json"
+      R"json({"key": ["é<&/\"", "\b\t\n\u000b\f\r\u0000"]}])json";
+  GeneratedTemplate generated;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplate(source, "literal-collection.jinja", &generated,
+                              &diagnostic))
+      << diagnostic.message;
+  EXPECT_TRUE(std::any_of(
+      generated.literals.begin(), generated.literals.end(),
+      [&](const auto &literal) { return literal.bytes == expected; }));
+  for (const char *helper :
+       {"@jinja.tojson(", "@jinja.join(", "@jinja.buf_append("})
+    EXPECT_EQ(generated.source.find(helper), std::string::npos);
+  EXPECT_FALSE(CompileTemplate("{{ ([('x',)] + [])|length }}",
+                               "literal-collection.jinja", &generated,
+                               &diagnostic));
+  EXPECT_NE(diagnostic.message.find("tuple-derived addition"),
+            std::string::npos);
+}
+
+TEST_P(JinjaExecutionTest, DynamicCollectionsKeepExactLengthAndRecovery) {
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.Init(
+      R"jinja({{ [first, {'inner': middle}, last]|tojson }})jinja", GetParam(),
+      0));
+  std::string output = "sentinel";
+  const auto status = evaluator.Evaluate(R"({"first":"ok","last":3})", &output);
+  EXPECT_FALSE(iree_status_is_ok(status));
+  iree_status_ignore(status);
+  EXPECT_EQ(output, "sentinel");
+  const std::string large(514, 'p');
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"first":")" + large + R"(","middle":"é\n","last":-0.0})", &output)));
+  EXPECT_EQ(output, R"([")" + large + R"(", {"inner": "é\n"}, -0.0])");
 }
 
 TEST_P(JinjaExecutionTest,
@@ -1200,7 +1241,7 @@ TEST_P(JinjaExecutionTest, ReadOnlyLoopOmitsAllNamespaceTransport) {
   ASSERT_TRUE(
       std::regex_search(generated.source, match,
                         std::regex(R"(= scf.for [^\n]* -> \(([^)]*)\))")));
-  EXPECT_EQ(match[1].str(), "buffer");
+  EXPECT_EQ(match[1].str(), "buffer, offset");
   Evaluator evaluator;
   ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
   std::string output;
@@ -1226,7 +1267,7 @@ TEST_P(JinjaExecutionTest, LoopCarriesTransitiveAliasDefaultMacroWrites) {
   ASSERT_TRUE(
       std::regex_search(generated.source, match,
                         std::regex(R"(= scf.for [^\n]* -> \(([^)]*)\))")));
-  EXPECT_EQ(match[1].str(), "buffer, i1, buffer, i64");
+  EXPECT_EQ(match[1].str(), "buffer, offset, i1, buffer, i64");
   Evaluator evaluator;
   ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
   std::string output;
@@ -1471,7 +1512,7 @@ TEST_P(JinjaExecutionTest, StatementRegionCarriesOnlyChangedNamespaceIdentity) {
       std::regex_search(generated.source, match,
                         std::regex(R"(= scf.if [^\n]* -> \(([^)]*)\))")));
   // Text output plus only left's presence/data/kind; right stays incoming SSA.
-  EXPECT_EQ(match[1].str(), "buffer, i1, buffer, i64");
+  EXPECT_EQ(match[1].str(), "buffer, offset, i1, buffer, i64");
   Evaluator evaluator;
   ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
   std::string output;
@@ -1747,6 +1788,31 @@ TEST_P(JinjaExecutionTest, LiteralSharingKeepsUnequalBinaryAndEmptyValues) {
   std::string output;
   ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &output)));
   EXPECT_EQ(output, bytes + bytes + other);
+}
+
+TEST_P(JinjaExecutionTest, InvalidOwnedLiteralRetainsEarlyJsonValidation) {
+  const std::string source =
+      "{% set unused = ['placeholder'] %}{{ raise_exception('later failure') }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  auto &value = ast.body.front().expression.args.front();
+  const auto check = [&] {
+    const auto generated = MacroRecipe(source, "_invalid", &ast);
+    EXPECT_NE(generated.source.find("@jinja.tojson("), std::string::npos);
+    Evaluator evaluator;
+    ASSERT_TRUE(evaluator.InitProduct(generated, GetParam()));
+    std::string output = "sentinel";
+    auto status = evaluator.Evaluate("{}", &output);
+    EXPECT_FALSE(iree_status_is_ok(status));
+    EXPECT_EQ(StatusText(status).find("later failure"), std::string::npos);
+    EXPECT_EQ(output, "sentinel");
+  };
+  value.text.assign(1, static_cast<char>(0xff));
+  check();
+  value.kind = Expr::Kind::Integer;
+  value.text = "invalid";
+  check();
 }
 
 TEST_P(JinjaExecutionTest, LiteralSharingExcludesWrappersAndQuotedLookalikes) {

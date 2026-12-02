@@ -754,13 +754,9 @@ public:
   TemplateParser(std::string_view source, Diagnostic *diagnostic)
       : source_(source), diagnostic_(diagnostic) {}
   bool Parse(Template *out) {
-    for (size_t i = 0; i < source_.size();) {
-      uint32_t cp;
-      size_t n = CodePoint(source_, i, &cp);
-      if (!n)
-        return Error(i, "template source is not valid UTF-8");
-      i += n;
-    }
+    const size_t valid = internal::Utf8PrefixLength(source_);
+    if (valid != source_.size())
+      return Error(valid, "template source is not valid UTF-8");
     if (!Scan())
       return false;
     Template parsed;
@@ -1119,6 +1115,18 @@ private:
   size_t position_ = 0;
 };
 } // namespace
+
+size_t internal::Utf8PrefixLength(std::string_view text) {
+  size_t cursor = 0;
+  while (cursor < text.size()) {
+    uint32_t code_point;
+    const size_t length = CodePoint(text, cursor, &code_point);
+    if (!length)
+      break;
+    cursor += length;
+  }
+  return cursor;
+}
 
 bool ParseTemplate(std::string_view source, Template *out,
                    Diagnostic *diagnostic) {

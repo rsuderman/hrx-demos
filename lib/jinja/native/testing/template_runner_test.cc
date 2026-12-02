@@ -164,6 +164,59 @@ TEST_P(TemplateProbeRunnerTest,
   EXPECT_EQ(mode, 2);
 }
 
+TEST_P(TemplateProbeRunnerTest, EmptyAppendKeepsReadOnlyInitialBuffer) {
+  GeneratedTemplate generated;
+  generated.entrypoint = "runner.empty_append";
+  generated.helper_requirements = {"lib/text/common/strings.loom",
+                                   "lib/text/common/json.loom",
+                                   "lib/text/common/jinja.loom"};
+  generated.source = R"loom(
+func.decl @jinja.buf_append(%buf: buffer, %used: offset, %chunk: buffer) -> (buffer, offset)
+func.decl @jinja.buf_finish(%buf: buffer, %used: offset) -> (buffer)
+global.rodata.def @runner.empty = utf8("")
+func.def public @runner.empty_append(%input: buffer) -> (buffer) {
+  %empty = global.load @runner.empty : buffer
+  %zero = index.constant 0 : offset
+  %buf, %used = func.call @jinja.buf_append(%empty, %zero, %empty) : (buffer, offset, buffer) -> (buffer, offset)
+  %result = func.call @jinja.buf_finish(%buf, %used) : (buffer, offset) -> (buffer)
+  func.return %result : buffer
+}
+)loom";
+  std::unique_ptr<PreparedTemplate> prepared;
+  std::string error;
+  ASSERT_TRUE(Prepare(generated, &prepared, &error)) << error;
+  std::string output = "sentinel";
+  ASSERT_TRUE(prepared->Render("{}", &output, &error)) << error;
+  EXPECT_TRUE(output.empty());
+}
+
+TEST_P(TemplateProbeRunnerTest, RenderBuffersDoNotExposeCapacityOrReuse) {
+  GeneratedTemplate generated;
+  std::string error;
+  ASSERT_TRUE(Compile(
+      "{% set saved %}{{ payload }}{% endset %}"
+      "{% macro repeat() %}{{ payload }}{% endmacro %}"
+      "{% for unused in range(count) %}{{ saved }}{% else %}{{ repeat() }}"
+      "{% endfor %}{{ repeat() }}{{ saved }}",
+      &generated, &error))
+      << error;
+  std::unique_ptr<PreparedTemplate> prepared;
+  ASSERT_TRUE(Prepare(generated, &prepared, &error)) << error;
+  for (const size_t size : {0, 255, 256, 257, 512}) {
+    for (const size_t count : {0, 25, 100}) {
+      SCOPED_TRACE(size);
+      SCOPED_TRACE(count);
+      const std::string payload(size, 'x');
+      const std::string environment = R"({"payload":")" + payload +
+                                      R"(","count":)" + std::to_string(count) +
+                                      "}";
+      std::string output;
+      ASSERT_TRUE(prepared->Render(environment, &output, &error)) << error;
+      EXPECT_EQ(output, std::string(size * (count ? count + 2 : 3), 'x'));
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(SerializedForms, TemplateProbeRunnerTest,
                          ::testing::Bool());
 

@@ -14,6 +14,11 @@
 
 namespace hrx::jinja {
 
+namespace internal {
+// The first invalid UTF-8 byte sequence, or text.size() for valid text.
+size_t Utf8PrefixLength(std::string_view text);
+} // namespace internal
+
 // Parses a complete template with HF chat whitespace settings. Failure leaves
 // output unchanged and records a source byte offset/message in diagnostic.
 bool ParseTemplate(std::string_view source, Template *out,

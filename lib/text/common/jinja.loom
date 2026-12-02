@@ -130,8 +130,6 @@ func.def @jinja.tojson_sorted(%value: buffer, %kind: i64, %indent: i64) -> (buff
 
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
-func.decl @text.join8_extent(%size: offset, %a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer)
-
 func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 
 func.decl @text.lookup(%json: buffer, %key: buffer) -> (buffer, i64, i1)
@@ -226,13 +224,102 @@ func.def inline @jinja.delimited_prefix(%prior: buffer, %delimiter: buffer, %fir
   func.return %result : buffer
 }
 
-// Internal renderer contract: each component and each prefix sum was checked
-// before this call. Immutable buffers still have those same lengths. Use the
-// checked total as the shared join8 materializer's allocation extent.
-func.def public inline @jinja.output_join8(%total: i64, %a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer, %h: buffer) -> (buffer) {
+// The caller owns the writable prefix. Only initialized bytes move when it
+// outgrows its current capacity. Near the signed limit grow to the checked
+// requirement instead of doubling.
+func.def inline @jinja.buf_reserve(%buf: buffer, %used: offset, %needed: offset) -> (buffer) {
+  %cap = buffer.length %buf
+  %fits = index.cmp ule, %needed, %cap : offset
+  %result = scf.if %fits -> (buffer) {
+    scf.yield %buf : buffer
+  } else {
+    %half_max = index.constant 4611686018427387903 : offset
+    %can_double = index.cmp ule, %cap, %half_max : offset
+    %grown = scf.if %can_double -> (offset) {
+      %double = index.add %cap, %cap : offset
+      %initial = index.constant 256 : offset
+      %small = index.cmp ult, %double, %initial : offset
+      %geometric = scf.select %small, %initial, %double : offset
+      scf.yield %geometric : offset
+    } else {
+      scf.yield %needed : offset
+    }
+    %enough = index.cmp uge, %grown, %needed : offset
+    %capacity = scf.select %enough, %grown, %needed : offset
+    %replacement = buffer.alloca<private> align(1) %capacity : buffer
+    %zero = index.constant 0 : offset
+    %has_prefix = index.cmp ne, %used, %zero : offset
+    scf.if %has_prefix {
+      buffer.copy %buf[%zero], %replacement[%zero], %used
+    }
+    scf.yield %replacement : buffer
+  }
+  func.return %result : buffer
+}
+
+func.def inline @jinja.buf_copy_chunk(%chunk: buffer, %buf: buffer, %start: offset) -> (offset) {
+  %zero = index.constant 0 : offset
+  %size = buffer.length %chunk
+  buffer.copy %chunk[%zero], %buf[%start], %size
+  %next = index.add %start, %size : offset
+  func.return %next : offset
+}
+
+func.def public inline @jinja.buf_append(%buf: buffer, %used: offset, %chunk: buffer) -> (buffer, offset) {
+  %size = buffer.length %chunk
+  %zero = index.constant 0 : offset
+  %empty = index.cmp eq, %size, %zero : offset
+  %result, %end = scf.if %empty -> (buffer, offset) {
+    // Even a zero-length write to the initial read-only literal would trap.
+    scf.yield %buf, %used : buffer, offset
+  } else {
+    %prior = index.cast %used : offset to i64
+    %length = index.cast %size : offset to i64
+    %total = func.call @jinja.concat_extent(%prior, %length) : (i64, i64) -> (i64)
+    %bounded = scalar.assume %total [range(%total, 0, 9223372036854775807)] : i64
+    %next = index.cast %bounded : i64 to offset
+    %storage = func.call @jinja.buf_reserve(%buf, %used, %next) : (buffer, offset, offset) -> (buffer)
+    buffer.copy %chunk[%zero], %storage[%used], %size
+    scf.yield %storage, %next : buffer, offset
+  }
+  func.return %result, %end : buffer, offset
+}
+
+// Generated renderer contract: each piece is immutable, and the caller
+// checked the combined extent before evaluating the next piece.
+func.def public inline @jinja.buf_append8(%buf: buffer, %used: offset, %total: i64, %a: buffer, %b: buffer, %c: buffer, %d: buffer, %e: buffer, %f: buffer, %g: buffer) -> (buffer, offset) {
   %bounded = scalar.assume %total [range(%total, 0, 9223372036854775807)] : i64
-  %length = index.cast %bounded : i64 to offset
-  %result = func.call @text.join8_extent(%length, %a, %b, %c, %d, %e, %f, %g, %h) : (offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %next = index.cast %bounded : i64 to offset
+  %empty = index.cmp eq, %next, %used : offset
+  %result = scf.if %empty -> (buffer) {
+    scf.yield %buf : buffer
+  } else {
+    %storage = func.call @jinja.buf_reserve(%buf, %used, %next) : (buffer, offset, offset) -> (buffer)
+    %a_end = func.call @jinja.buf_copy_chunk(%a, %storage, %used) : (buffer, buffer, offset) -> (offset)
+    %b_end = func.call @jinja.buf_copy_chunk(%b, %storage, %a_end) : (buffer, buffer, offset) -> (offset)
+    %c_end = func.call @jinja.buf_copy_chunk(%c, %storage, %b_end) : (buffer, buffer, offset) -> (offset)
+    %d_end = func.call @jinja.buf_copy_chunk(%d, %storage, %c_end) : (buffer, buffer, offset) -> (offset)
+    %e_end = func.call @jinja.buf_copy_chunk(%e, %storage, %d_end) : (buffer, buffer, offset) -> (offset)
+    %f_end = func.call @jinja.buf_copy_chunk(%f, %storage, %e_end) : (buffer, buffer, offset) -> (offset)
+    %g_end = func.call @jinja.buf_copy_chunk(%g, %storage, %f_end) : (buffer, buffer, offset) -> (offset)
+    scf.yield %storage : buffer
+  }
+  func.return %result, %next : buffer, offset
+}
+
+// Only a terminal consumer calls finish. If the whole buffer is already
+// initialized, returning it transfers ownership without a second copy.
+func.def public inline @jinja.buf_finish(%buf: buffer, %used: offset) -> (buffer) {
+  %cap = buffer.length %buf
+  %exact = index.cmp eq, %used, %cap : offset
+  %result = scf.if %exact -> (buffer) {
+    scf.yield %buf : buffer
+  } else {
+    %zero = index.constant 0 : offset
+    %copy = buffer.alloca<private> align(1) %used : buffer
+    buffer.copy %buf[%zero], %copy[%zero], %used
+    scf.yield %copy : buffer
+  }
   func.return %result : buffer
 }
 

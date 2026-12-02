@@ -3,6 +3,7 @@
 #include "lib/jinja/compiler.h"
 #include "lib/jinja/emission.h"
 #include "lib/jinja/ast_tools.h"
+#include "lib/jinja/parser.h"
 #include "lib/jinja/source_template.h"
 
 #include <algorithm>
@@ -99,6 +100,10 @@ KnownKind MergeKind(const Value &a, const Value &b) {
 }
 enum class OutputRole { Text, Native };
 
+struct BufferBuilder {
+  std::string buffer, used;
+};
+
 struct State {
   OutputRole output_role = OutputRole::Text;
   std::map<std::string, Value> locals;
@@ -119,10 +124,10 @@ struct State {
   };
   std::map<std::string, size_t> bindings;
   std::map<size_t, Namespace> namespaces;
-  std::string output;
-  // Immutable pieces and their already checked base-plus-piece extent.
+  BufferBuilder output;
+  // Immutable pieces and the already checked logical extent including them.
   std::vector<std::string> output_pieces;
-  std::string output_length;
+  std::string queued_extent;
   // Selector results travel as scalars; captured and macro output stays text.
   std::string pair_first, pair_second, pair_count;
 };
@@ -329,7 +334,7 @@ public:
            " : i64, i64");
     } else {
       FlushOutput(state);
-      Line("func.return " + state.output + " : buffer");
+      Line("func.return " + FinishBuffer(state.output) + " : buffer");
     }
     --indent_;
     Line("}");
@@ -688,13 +693,13 @@ private:
     return {Literal(text), I64(1), known, false,
             known == KnownKind::Integer ? I64(scalar) : std::string{}};
   }
-  Value FloatingLiteral(std::string_view text, size_t offset) {
+  std::string FloatingSpelling(std::string_view text, size_t offset) {
     double value = 0;
     const auto parsed =
         std::from_chars(text.data(), text.data() + text.size(), value);
     if (parsed.ec != std::errc{} || !std::isfinite(value)) {
       Fail(offset, "floating literal must be finite binary64");
-      return Undefined();
+      return {};
     }
     // Python repr uses fixed notation in [1e-4,1e16), and always retains
     // floating identity for integral values, including signed zero.
@@ -707,11 +712,17 @@ private:
         std::to_chars(bytes, bytes + sizeof(bytes), value, style);
     if (formatted.ec != std::errc{}) {
       Fail(offset, "cannot format finite floating literal");
-      return Undefined();
+      return {};
     }
     std::string spelling(bytes, formatted.ptr);
     if (spelling.find_first_of(".eE") == std::string::npos)
       spelling += ".0";
+    return spelling;
+  }
+  Value FloatingLiteral(std::string_view text, size_t offset) {
+    const auto spelling = FloatingSpelling(text, offset);
+    if (spelling.empty())
+      return Undefined();
     return {Literal(spelling), I64(1), KnownKind::Floating};
   }
   std::string Call(const std::string &name,
@@ -888,8 +899,10 @@ private:
   void OutputValues(const State &state, std::vector<std::string> *values,
                     std::vector<std::string> *types) {
     if (TextOutput(state)) {
-      values->push_back(state.output);
+      values->push_back(state.output.buffer);
+      values->push_back(state.output.used);
       types->push_back("buffer");
+      types->push_back("offset");
     }
   }
   void EmitYield(const std::vector<std::string> &values,
@@ -897,43 +910,69 @@ private:
     Line(values.empty() ? "scf.yield"
                         : "scf.yield " + Join(values) + " : " + Join(types));
   }
-  void SetOutput(State &state, const std::string &output) {
-    state.output = output;
+  void SetOutput(State &state, BufferBuilder output) {
+    state.output = std::move(output);
     state.output_pieces.clear();
-    state.output_length.clear();
+    state.queued_extent.clear();
+  }
+  BufferBuilder EmptyBuffer() {
+    const auto zero = Fresh();
+    Line(zero + " = index.constant 0 : offset");
+    return {Literal(""), zero};
   }
   void StartOutput(State &state) {
     state.output_role = OutputRole::Text;
-    SetOutput(state, Literal(""));
-    state.output_length = I64(0);
+    SetOutput(state, EmptyBuffer());
+  }
+  std::string OffsetAsI64(const std::string &offset) {
+    const auto result = Fresh();
+    Line(result + " = index.cast " + offset + " : offset to i64");
+    return result;
   }
   std::string BufferLength(const std::string &buffer) {
-    const auto length = Fresh(), result = Fresh();
+    const auto length = Fresh();
     Line(length + " = buffer.length " + buffer);
-    Line(result + " = index.cast " + length + " : offset to i64");
+    return OffsetAsI64(length);
+  }
+  BufferBuilder BufferCall(const std::string &name,
+                           const std::vector<std::string> &arguments,
+                           const std::vector<std::string> &types) {
+    Declare(name, types, {"buffer", "offset"});
+    BufferBuilder result{Fresh(), Fresh()};
+    Line(result.buffer + ", " + result.used + " = func.call @" + name + "(" +
+         Join(arguments) + ") : (" + Join(types) + ") -> (buffer, offset)");
     return result;
+  }
+  BufferBuilder AppendBuffer(const BufferBuilder &output,
+                             const std::string &piece) {
+    return BufferCall("jinja.buf_append", {output.buffer, output.used, piece},
+                      {"buffer", "offset", "buffer"});
+  }
+  std::string FinishBuffer(const BufferBuilder &output) {
+    return Call("jinja.buf_finish", {output.buffer, output.used},
+                {"buffer", "offset"}, "buffer");
   }
   void FlushOutput(State &state) {
     if (state.output_pieces.empty())
       return;
-    std::vector<std::string> arguments{state.output_length, state.output};
+    std::vector<std::string> arguments{state.output.buffer, state.output.used,
+                                       state.queued_extent};
     arguments.insert(arguments.end(), state.output_pieces.begin(),
                      state.output_pieces.end());
-    while (arguments.size() < 9)
+    while (arguments.size() < 10)
       arguments.push_back(Literal(""));
-    // Every prefix sum was checked at append time; buffers are immutable.
-    // The materializer uses that proven total for its one allocation/copy.
-    state.output = Call("jinja.output_join8", arguments,
-                        {"i64", "buffer", "buffer", "buffer", "buffer",
-                         "buffer", "buffer", "buffer", "buffer"},
-                        "buffer");
-    state.output_pieces.clear();
+    SetOutput(state,
+              BufferCall("jinja.buf_append8", arguments,
+                         {"buffer", "offset", "i64", "buffer", "buffer",
+                          "buffer", "buffer", "buffer", "buffer", "buffer"}));
   }
   void AppendOutput(State &state, const std::string &piece) {
-    if (state.output_length.empty())
-      state.output_length = BufferLength(state.output);
-    state.output_length =
-        Call("jinja.concat_extent", {state.output_length, BufferLength(piece)},
+    if (state.output_pieces.empty())
+      state.queued_extent = OffsetAsI64(state.output.used);
+    // The extent of each addition must be checked before evaluating the next
+    // source expression, including text that a selector eventually discards.
+    state.queued_extent =
+        Call("jinja.concat_extent", {state.queued_extent, BufferLength(piece)},
              {"i64", "i64"}, "i64");
     state.output_pieces.push_back(piece);
     if (state.output_pieces.size() == 7)
@@ -2697,7 +2736,8 @@ private:
     }
     EmitNodes(macro.body, state);
     FlushOutput(state);
-    std::vector<std::string> values{state.output}, types{"buffer"};
+    std::vector<std::string> values{FinishBuffer(state.output)},
+        types{"buffer"};
     NamespaceValues(NamespaceSubset(state, captures.effects), &values, &types);
     Line("func.return " + Join(values) + " : " + Join(types));
     --indent_;
@@ -2836,29 +2876,112 @@ private:
     return Undefined();
   }
 
+  static bool AppendIntegerJson(std::string_view text, bool negate,
+                                std::string &json) {
+    const bool negative = !text.empty() && text.front() == '-';
+    if (negative)
+      text.remove_prefix(1);
+    // Owned ASTs can be supplied without the source parser. Keep the runtime
+    // serializer for tokens it would need to reject or normalize.
+    if (text.empty() || (text.size() > 1 && text.front() == '0') ||
+        (negative && negate) ||
+        !std::all_of(text.begin(), text.end(),
+                     [](char c) { return c >= '0' && c <= '9'; }))
+      return false;
+    if ((negative || negate) && text != "0")
+      json += '-';
+    json += text;
+    return true;
+  }
+  bool AppendLiteralJson(const Expr &expr, std::string &json,
+                         bool &tuple_data) {
+    using Kind = Expr::Kind;
+    switch (expr.kind) {
+    case Kind::String:
+      if (internal::Utf8PrefixLength(expr.text) != expr.text.size())
+        return false;
+      json += internal::QuoteJsonString(expr.text, /*short_controls=*/true);
+      return true;
+    case Kind::Integer:
+      return AppendIntegerJson(expr.text, false, json);
+    case Kind::Floating: {
+      const auto spelling = FloatingSpelling(expr.text, expr.offset);
+      json += spelling;
+      return !spelling.empty();
+    }
+    case Kind::Boolean:
+      json += expr.text == "true" || expr.text == "True" ? "true" : "false";
+      return true;
+    case Kind::None:
+      json += "null";
+      return true;
+    case Kind::Unary: {
+      if (expr.args.size() != 1 || (expr.text != "-" && expr.text != "+"))
+        return false;
+      const auto &arg = expr.args.front();
+      if (arg.kind == Kind::Integer)
+        return AppendIntegerJson(arg.text, expr.text == "-", json);
+      if (arg.kind != Kind::Floating)
+        return false;
+      const auto spelling = FloatingSpelling(
+          expr.text == "-" ? "-" + arg.text : arg.text, arg.offset);
+      json += spelling;
+      return !spelling.empty();
+    }
+    case Kind::List:
+    case Kind::Tuple:
+    case Kind::Dict: {
+      const bool mapping = expr.kind == Kind::Dict;
+      tuple_data |= expr.kind == Kind::Tuple;
+      json += mapping ? '{' : '[';
+      for (size_t i = 0; i < expr.args.size(); ++i) {
+        if (mapping && i % 2 == 0 && expr.args[i].kind != Kind::String)
+          return false;
+        if (i > 0)
+          json += mapping && i % 2 ? ": " : ", ";
+        if (!AppendLiteralJson(expr.args[i], json, tuple_data))
+          return false;
+      }
+      json += mapping ? '}' : ']';
+      return true;
+    }
+    default:
+      return false;
+    }
+  }
+
   Value Collection(const Expr &expr, State &state) {
     const bool mapping = expr.kind == Expr::Kind::Dict;
+    const auto kind = mapping                          ? KnownKind::Mapping
+                      : expr.kind == Expr::Kind::Tuple ? KnownKind::Tuple
+                                                       : KnownKind::List;
     bool tuple_data = expr.kind == Expr::Kind::Tuple;
-    auto json = Literal(mapping ? "{" : "[");
+    // Decision captures can specialize an otherwise literal child.
+    if (decision_facts_.empty()) {
+      std::string literal;
+      if (AppendLiteralJson(expr, literal, tuple_data))
+        return {Literal(literal), I64(mapping ? 2 : 3), kind, tuple_data};
+      if (failed_)
+        return Undefined();
+      tuple_data = expr.kind == Expr::Kind::Tuple;
+    }
+    auto json = AppendBuffer(EmptyBuffer(), Literal(mapping ? "{" : "["));
     for (size_t i = 0; i < expr.args.size(); ++i) {
       if (mapping && i % 2 == 0 && expr.args[i].kind != Expr::Kind::String) {
         Fail(expr.args[i].offset, "mapping literals require string keys");
         return Undefined();
       }
       if (i > 0)
-        json = Concat(json, Literal(mapping && i % 2 ? ": " : ", "));
+        json = AppendBuffer(json, Literal(mapping && i % 2 ? ": " : ", "));
       const auto value = Expression(expr.args[i], state);
       tuple_data = tuple_data || value.tuple_data;
       const auto serialized =
           Call("jinja.tojson", {Data(value), value.kind, I64(-1)},
                {"buffer", "i64", "i64"}, "buffer");
-      json = Concat(json, serialized);
+      json = AppendBuffer(json, serialized);
     }
-    return {Concat(json, Literal(mapping ? "}" : "]")), I64(mapping ? 2 : 3),
-            mapping                          ? KnownKind::Mapping
-            : expr.kind == Expr::Kind::Tuple ? KnownKind::Tuple
-                                             : KnownKind::List,
-            tuple_data};
+    json = AppendBuffer(json, Literal(mapping ? "}" : "]"));
+    return {FinishBuffer(json), I64(mapping ? 2 : 3), kind, tuple_data};
   }
 
   static void Assigned(const std::vector<Node> &nodes,
@@ -2898,7 +3021,9 @@ private:
     std::vector<std::string> outputs, types;
     if (TextOutput(state)) {
       outputs.push_back(Fresh());
+      outputs.push_back(Fresh());
       types.push_back("buffer");
+      types.push_back("offset");
     }
     std::map<std::string, Value> results;
     for (const auto &name : names) {
@@ -2934,7 +3059,7 @@ private:
     --indent_;
     Line("}");
     if (TextOutput(state))
-      SetOutput(state, outputs[0]);
+      SetOutput(state, {outputs[0], outputs[1]});
     if (pair_output) {
       state.pair_first = outputs[pair_begin];
       state.pair_second = outputs[pair_begin + 1];
@@ -3087,14 +3212,15 @@ private:
     Line(one + " = index.constant 1 : index");
     FlushOutput(state);
     const auto position = Fresh();
-    std::string prior, output;
+    BufferBuilder prior, output;
     std::vector<std::string> outputs, types, header;
     if (TextOutput(state)) {
-      prior = Fresh();
-      output = Fresh();
-      outputs.push_back(output);
-      types.push_back("buffer");
-      header.push_back(prior + " = " + state.output + " : buffer");
+      prior = {Fresh(), Fresh()};
+      output = {Fresh(), Fresh()};
+      outputs = {output.buffer, output.used};
+      types = {"buffer", "offset"};
+      header = {prior.buffer + " = " + state.output.buffer + " : buffer",
+                prior.used + " = " + state.output.used + " : offset"};
     }
     std::map<size_t, std::vector<std::string>> namespace_headers;
     std::map<size_t, std::vector<std::pair<std::string, std::string>>> operands;
@@ -3262,21 +3388,23 @@ private:
         MergeNamespaces(state, std::move(merged), branch, state);
         return;
       }
-      const auto otherwise_output =
-          SelectValue(
-              empty, state,
-              [&](State &branch) {
-                branch.module_frame = false;
-                branch.selector_output = false;
-                EmitNodes(node.otherwise, branch);
-                FlushOutput(branch);
-                return Value{branch.output, I64(0), KnownKind::String};
-              },
-              [&](State &branch) {
-                return Value{branch.output, I64(0), KnownKind::String};
-              })
-              .data;
-      SetOutput(state, otherwise_output);
+      BufferBuilder otherwise_output{Fresh(), Fresh()};
+      SelectBranches(
+          empty, state, {otherwise_output.buffer, otherwise_output.used},
+          {"buffer", "offset"},
+          [&](State &branch) {
+            branch.module_frame = false;
+            branch.selector_output = false;
+            EmitNodes(node.otherwise, branch);
+            FlushOutput(branch);
+            return std::vector<std::string>{branch.output.buffer,
+                                            branch.output.used};
+          },
+          [](State &branch) {
+            return std::vector<std::string>{branch.output.buffer,
+                                            branch.output.used};
+          });
+      SetOutput(state, std::move(otherwise_output));
     }
   }
 
@@ -3421,7 +3549,8 @@ private:
         EmitNodes(node.body, inner);
         state.namespaces = std::move(inner.namespaces);
         FlushOutput(inner);
-        state.locals[node.text] = {inner.output, I64(0), KnownKind::String};
+        state.locals[node.text] = {FinishBuffer(inner.output), I64(0),
+                                   KnownKind::String};
         if (state.module_frame)
           state.module_locals[node.text] = state.locals.at(node.text);
         break;
@@ -3434,9 +3563,7 @@ private:
         inner.module_frame = false;
         EmitNodes(node.body, inner);
         FlushOutput(inner);
-        state.output = inner.output;
-        state.output_length = inner.output_length;
-        state.output_pieces = std::move(inner.output_pieces);
+        SetOutput(state, std::move(inner.output));
         state.pair_first = inner.pair_first;
         state.pair_second = inner.pair_second;
         state.pair_count = inner.pair_count;
