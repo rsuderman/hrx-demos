@@ -37,6 +37,8 @@ kernel.decl @qwen38_greedy_argmax_reduce_rows_f32(%token_count0$49: index, %outp
 
 kernel.decl @ggml_quantize_q8_1_x4_f32(%rows$56: index, %width$57: index) launch(%rows$58: index, %width$59: index, %input: buffer, %output: buffer)
 
+kernel.decl @qwen38_output_normalize_q8() launch(%epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+
 kernel.decl @qwen38_output_normalize_spans(%output_capacity: index) launch(%epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
 // One private row retains the selected ordinal and canonical per-format arithmetic.
@@ -54,7 +56,6 @@ command.def @loomify.qwen.head(%token_capacity: index, %output_capacity: index) 
   %q8_bytes = index.cast %q8_row : index to offset
   %logit_bytes = index.cast %logits_row : index to offset
   %partial_bytes = index.cast %partial_row : index to offset
-  %normalized = buffer.alloca<global> align(256) %norm_bytes : buffer
   %q8 = buffer.alloca<global> align(256) %q8_bytes : buffer
   %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
   %partial_logits = buffer.alloca<global> align(256) %partial_bytes : buffer
@@ -72,10 +73,21 @@ command.def @loomify.qwen.head(%token_capacity: index, %output_capacity: index) 
     %separate = command.parameter %parameters, "output.weight" : view<[%output_bytes]xi8>
     scf.yield %separate : view<[%output_bytes]xi8>
   }
-  kernel.launch @qwen38_output_normalize_spans[%one](%epoch, %epsilon, %residual, %gamma, %normalized) : [index](buffer, f32, buffer, view<[%hidden]xf32>, buffer)
   %canonical = index.constant 1 : index
   %fixed_count = scalar.constant 1 : i32
-  template.apply<@llm.projection.pack_input>(%canonical, %one, %one, %hidden, %zero, %fixed_count, %origin, %epoch, %normalized, %q8) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  %limit = index.constant 8192 : index
+  %block = index.constant 128 : index
+  %remainder = index.rem %hidden, %block : index
+  %aligned = index.cmp eq, %remainder, %zero : index
+  %bounded = index.cmp ule, %hidden, %limit : index
+  %fused = scalar.andi %aligned, %bounded : i1
+  scf.if %fused {
+    kernel.launch @qwen38_output_normalize_q8(%epoch, %epsilon, %residual, %gamma, %q8) : (buffer, f32, buffer, view<[%hidden]xf32>, buffer)
+  } else {
+    %normalized = buffer.alloca<global> align(256) %norm_bytes : buffer
+    kernel.launch @qwen38_output_normalize_spans[%one](%epoch, %epsilon, %residual, %gamma, %normalized) : [index](buffer, f32, buffer, view<[%hidden]xf32>, buffer)
+    template.apply<@llm.projection.pack_input>(%canonical, %one, %one, %hidden, %zero, %fixed_count, %origin, %epoch, %normalized, %q8) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+  }
   %output_tag = config.get @qwen.model.output_storage_type : index
   template.apply<@llm.projection.project_packed>(%canonical, %output_tag, %one, %one, %hidden, %vocab, %output_bytes, %zero, %fixed_count, %origin, %epoch, %q8, %weight, %logits) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%output_bytes]xi8>, buffer)
   kernel.launch @qwen38_greedy_argmax_partial_rows_f32[%one, %vocab](%one, %vocab, %logits, %partial_logits, %partial_ids) : [index, index](index, index, buffer, buffer, buffer)

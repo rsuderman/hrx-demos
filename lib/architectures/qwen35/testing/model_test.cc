@@ -12,6 +12,7 @@
 #include "loom/ir/context.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/kernel/ops.h"
+#include "loom/ops/template/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loomc/compile.h"
 #include "loomc/interop.h"
@@ -304,8 +305,16 @@ protected:
     // Native program bodies include two specialization arguments before
     // buffers.
     ASSERT_EQ(head_body->arg_count, 6u);
-    size_t reduce_calls = 0;
+    size_t reduce_calls = 0, packed_norm_calls = 0, norm_calls = 0,
+           pack_calls = 0;
     Walk(loom_command_def_body(head_def), [&](const loom_op_t *op) {
+      if (loom_template_apply_isa(op)) {
+        const auto family = loom_template_apply_family(op);
+        pack_calls +=
+            Text(view.module,
+                 view.module->symbols.entries[family.symbol_id].name_id) ==
+            "llm.projection.pack_input";
+      }
       if (!loom_kernel_launch_isa(op))
         return;
       const auto name = Text(
@@ -313,6 +322,9 @@ protected:
           view.module->symbols.entries[loom_kernel_launch_callee(op).symbol_id]
               .name_id);
       EXPECT_NE(name, "qwen08_publish_selected_ids");
+      packed_norm_calls += name == "qwen38_output_normalize_q8";
+      norm_calls += name == "qwen38_output_normalize_spans";
+      pack_calls += name == "ggml_quantize_q8_1_x4_f32";
       if (name != "qwen38_greedy_argmax_reduce_rows_f32")
         return;
       ++reduce_calls;
@@ -321,6 +333,13 @@ protected:
       EXPECT_EQ(args.values[4], head_body->arg_ids[5]);
     });
     EXPECT_EQ(reduce_calls, 1u);
+    const bool packed_norm =
+        facts.embedding_width <= 8192 && facts.embedding_width % 128 == 0;
+    EXPECT_EQ(packed_norm_calls, packed_norm ? 1u : 0u);
+    EXPECT_EQ(norm_calls, packed_norm ? 0u : 1u);
+    // Count either phase: a pending preparation template or its expanded
+    // kernel.
+    EXPECT_EQ(pack_calls, packed_norm ? 0u : 1u);
     const auto *def = Definition(view.module, "loomify.qwen.model");
     ASSERT_TRUE(def && loom_command_def_isa(def));
     const auto *body =
@@ -711,6 +730,9 @@ protected:
       } else if (kernel == "ggml_quantize_q8_1_x4_f32") {
         ASSERT_EQ(args.count, 4u);
         packed_inputs.emplace(args.values[3], args.values[2]);
+      } else if (kernel == "qwen38_output_normalize_q8") {
+        ASSERT_EQ(args.count, 5u);
+        packed_inputs.emplace(args.values[4], args.values[2]);
       } else if (kernel == "qwen38_gdn_norm_gate_q8_prefill") {
         ASSERT_EQ(args.count, 6u);
         // Fused preparation consumes the recurrent readout directly.
@@ -816,6 +838,25 @@ TEST_F(QwenModelTest, NormalAndDecodeRootsShareOneModelBody) {
       InspectCalls(module.get(), facts, tokens, "generated.qwen_epoch");
       InspectCalls(module.get(), facts, 1, "generated.qwen_decode_epoch");
     }
+  }
+}
+TEST_F(QwenModelTest, WideHeadKeepsSeparateNormalizationAndPacking) {
+  const auto facts = testing::QwenModelFacts(false, 8448);
+  ConfigurationFacts configuration;
+  std::string error;
+  ASSERT_TRUE(DeriveConfiguration(facts, "wide-head fixture", {8, 128},
+                                  &configuration, &error))
+      << error;
+  for (const char *form :
+       {"implementation.loombc", "implementation_text.loom"}) {
+    auto config = Parse(configuration.source + testing::StopFacts({}));
+    auto implementation = Load(root + "/lib/architectures/qwen35/" + form);
+    ASSERT_TRUE(config && implementation);
+    auto module = Link(config.get(), implementation.get(), true, true);
+    ASSERT_TRUE(module);
+    UnrollCommands(module.get());
+    InspectCalls(module.get(), facts, 8, "generated.qwen_epoch");
+    InspectCalls(module.get(), facts, 1, "generated.qwen_decode_epoch");
   }
 }
 TEST_F(QwenModelTest, CompleteSequenceSurvivesBothProviderEncodings) {

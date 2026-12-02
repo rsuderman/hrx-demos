@@ -31,15 +31,11 @@ template.decl @qwen38.rmsnorm_f32.row(%input_row_count: index, %input_row: index
 
 target.decl @llm.platform.normalization.output_spans.wave32
 
-kernel.def target(@llm.platform.normalization.output_spans.wave32) export("qwen38_output_normalize_spans") @qwen38_output_normalize_spans(%output_capacity: index) {
-  %outputs = index.assume %output_capacity [range(%output_capacity, 1, 64)] : index
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%outputs, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer) {
+template.decl @qwen38.output.normalize_span(%ordinal_value: index, %epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+
+template.def<@qwen38.output.normalize_span> device @qwen38_output_normalize_span(%ordinal_value: index, %epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer) {
   %shape_hidden_row_bytes = config.get @qwen.model.hidden_row_bytes : index
   %shape_hidden_size = config.get @qwen.model.hidden_size : index
-  %ordinal_value = kernel.workgroup.id<x> : index
   %ordinal = index.assume %ordinal_value [range(%ordinal_value, 0, 63)] : index
   %zero_origin = index.constant 0 : offset
   %selection_origin = index.constant 1292 : offset
@@ -67,6 +63,17 @@ kernel.def target(@llm.platform.normalization.output_spans.wave32) export("qwen3
       view.store %zero, %row[%element] : f32, view<[%shape_hidden_size]xf32>
     }
   }
+  template.return
+}
+
+kernel.def target(@llm.platform.normalization.output_spans.wave32) export("qwen38_output_normalize_spans") @qwen38_output_normalize_spans(%output_capacity: index) {
+  %outputs = index.assume %output_capacity [range(%output_capacity, 1, 64)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%outputs, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer) {
+  %ordinal = kernel.workgroup.id<x> : index
+  template.apply<@qwen38.output.normalize_span>(%ordinal, %epoch, %epsilon, %input, %weight, %output) : (index, buffer, f32, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -77,3 +84,24 @@ kernel.decl @qwen38_greedy_argmax_reduce_rows_f32(%token_count0$82: index, %outp
 kernel.decl @ggml_quantize_q8_1_x4_f32(%rows$89: index, %width$90: index) launch(%rows$91: index, %width$92: index, %input: buffer, %output: buffer)
 
 kernel.decl @qwen08_publish_selected_ids(%output_capacity: index) launch(%epoch: buffer, %private_ids: buffer, %output: buffer)
+
+template.decl @ggml.quantize_q8_1_x4.local_row(%width: index, %input: buffer, %output: buffer)
+
+kernel.def target(@llm.platform.normalization.output_spans.wave32) export("qwen38_output_normalize_q8") @qwen38_output_normalize_q8() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %width0 = config.get @qwen.model.hidden_size : index
+  %width = index.assume %width0 [range(%width0, 128, 8192), multiple_of(%width0, 128)] : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer) {
+  %width0 = config.get @qwen.model.hidden_size : index
+  %width = index.assume %width0 [range(%width0, 128, 8192), multiple_of(%width0, 128)] : index
+  %zero = index.constant 0 : index
+  %word = index.constant 4 : offset
+  %bytes = index.scale %width, %word : index, offset -> offset
+  %normalized = buffer.alloca<workgroup> align(16) %bytes : buffer
+  template.apply<@qwen38.output.normalize_span>(%zero, %epoch, %epsilon, %input, %weight, %normalized) : (index, buffer, f32, buffer, buffer, buffer)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  template.apply<@ggml.quantize_q8_1_x4.local_row>(%width, %normalized, %output) : (index, buffer, buffer)
+  kernel.return
+}

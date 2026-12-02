@@ -153,13 +153,14 @@ inline model::ModelDescriptor LlamaPlainModelFacts() {
     place(l.tensors);
   return m;
 }
-inline model::ModelDescriptor QwenModelFacts(bool large = false) {
+inline model::ModelDescriptor QwenModelFacts(bool large = false,
+                                             uint64_t hidden = 0) {
   const size_t layers = large ? 64 : 24;
   constexpr bool small = false;
   model::ModelDescriptor f;
   f.family = "qwen35";
   f.name = "Qwen structural fixture";
-  f.embedding_width = large ? 5120 : 1024;
+  f.embedding_width = hidden ? hidden : (large ? 5120 : 1024);
   f.vocabulary_size = small ? 256 : 248320;
   f.training_context = 262144;
   f.key_head_width = f.value_head_width = small ? 64 : 256;
