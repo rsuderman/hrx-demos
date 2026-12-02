@@ -48,8 +48,15 @@ template.def<@laguna.matrix_attention> @laguna_matrix_attention(%layer: index, %
   %gate_bytes = index.scale %gate_elements, %word : index, offset -> offset
   %gate_logits = buffer.alloca<global> align(256) %gate_bytes : buffer
   template.apply<@llm.projection.canonical_rows>(%rows, %hidden, %qh, %gt, %gb, %count, %normalized, %gate_weight, %gate_logits) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
-  kernel.launch @laguna.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %gate_logits, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %kind = index.constant 1 : index
+  %head = index.constant 128 : index
+  %layer_qh, %layer_qwidth, %window, %local = func.call pure @loomify.config.layer_info(%layer) : (index) -> (index, index, index, index)
+  template.apply<@llm.attention.decode_gated_rows>(%kind, %head, %rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %gate_logits, %cache, %attended) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %projected, %residual) : [index, index](index, buffer, buffer, buffer)
   template.return
 }
+
+template.decl @llm.attention.decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
+
+func.decl pure @loomify.config.layer_info(%layer: index) -> (index, index, index, index)

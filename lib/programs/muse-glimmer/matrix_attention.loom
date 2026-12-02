@@ -50,7 +50,10 @@ template.def<@muse-glimmer.matrix_attention> @muse_glimmer_matrix_attention(%lay
   template.apply<@llm.projection.matrix_qkv>(%rows, %hidden, %qwidth, %kv, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normalized, %qw, %kw, %vw, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
   template.apply<@llm.decoder.prepare_qkv>(%layer, %rows, %control_origin, %capacity, %qwidth, %kv, %qh, %kh, %rope_step, %epsilon, %parameters, %q, %k, %v, %query, %key, %count, %epoch) : (index, index, offset, index, index, index, index, index, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @muse_glimmer.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %sigmoid, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %kind = index.constant 2 : index
+  %head = index.constant 128 : index
+  %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+  template.apply<@llm.attention.decode_gated_rows>(%kind, %head, %rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %sigmoid, %cache, %attended) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
   %post = buffer.alloca<global> align(256) %projected_bytes : buffer
   %postgamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
@@ -59,3 +62,7 @@ template.def<@muse-glimmer.matrix_attention> @muse_glimmer_matrix_attention(%lay
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
   template.return
 }
+
+template.decl @llm.attention.decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
+
+func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)

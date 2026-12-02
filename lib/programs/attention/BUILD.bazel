@@ -3,6 +3,7 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "decode_gated_scalar.loom",
     "decode_sink_scalar.loom",
     "decode_global.loom",
     "decode_scalar.loom",

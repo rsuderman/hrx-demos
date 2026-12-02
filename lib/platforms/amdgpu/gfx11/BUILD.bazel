@@ -65,6 +65,7 @@ loom_merge(
         "attention_decode.loom",
         "attention_decode_native.loom",
         "attention_decode_wide.loom",
+        "//lib/kernels/attention:decode_gate.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:descriptor.loom",
         "//lib/programs/attention:decode_global.loom",

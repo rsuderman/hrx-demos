@@ -151,3 +151,48 @@ template.def<@llm.attention.decode_sink_rows> priority(20) @llm_attention_decode
   }
   template.return
 }
+
+template.decl @llm.attention.decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
+
+template.decl @llm.attention.decode_gated_scalar_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
+
+kernel.decl @llm.attention.decode_gate_h64(%heads: index) launch(%kind: index, %capacity: index, %co: offset, %go: offset, %oo: offset, %control: buffer, %gate: buffer, %output: buffer)
+
+kernel.decl @llm.attention.decode_gate_h128(%heads: index) launch(%kind: index, %capacity: index, %co: offset, %go: offset, %oo: offset, %control: buffer, %gate: buffer, %output: buffer)
+
+// Gate policy stays outside partial state and runs once after normalization.
+template.def<@llm.attention.decode_gated_rows> priority(20) @llm_attention_decode_gated_native_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64), range(%kind, 0, 2)] {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %max_window = index.constant 262144 : index
+  %half = index.constant 2 : offset
+  %zero = index.constant 0 : offset
+  %no = scalar.constant false : i1
+  %kv = index.mul %kh, %H : index
+  %stride = index.scale %kv, %half : index, offset -> offset
+  %geometry = func.call pure @llm.attention.descriptor_cache_geometry(%rows, %qh, %kh, %H, %capacity, %pool, %stride) : (index, index, index, index, index, index, offset) -> (i1)
+  %single = index.cmp eq, %rows, %one : index
+  %bounded = index.cmp ule, %window, %max_window : index
+  %a = scalar.andi %geometry, %single : i1
+  %eligible = scalar.andi %a, %bounded : i1
+  scf.if %eligible {
+    %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
+    %key_plane = index.mul %layer, %two : index
+    %value_plane = index.add %key_plane, %one : index
+    %key_delta = index.scale %key_plane, %plane : index, offset -> offset
+    %value_delta = index.scale %value_plane, %plane : index, offset -> offset
+    %ko = index.add %cache_base, %key_delta : offset
+    %vo = index.add %cache_base, %value_delta : offset
+    template.apply<@llm.attention.decode_native_window>(%H, %qh, %kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %co, %mo, %zero, %zero, %no, %zero, %query, %control, %map, %cache, %query, %out) : (index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    %h64 = index.constant 64 : index
+    %small = index.cmp eq, %H, %h64 : index
+    scf.if %small {
+      kernel.launch @llm.attention.decode_gate_h64[%qh](%kind, %capacity, %co, %zero, %zero, %control, %gate, %out) : [index](index, index, offset, offset, offset, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm.attention.decode_gate_h128[%qh](%kind, %capacity, %co, %zero, %zero, %control, %gate, %out) : [index](index, index, offset, offset, offset, buffer, buffer, buffer)
+    }
+  } else {
+    template.apply<@llm.attention.decode_gated_scalar_rows>(%kind, %H, %rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}

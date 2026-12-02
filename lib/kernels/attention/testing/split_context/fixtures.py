@@ -294,13 +294,15 @@ def fixtures(
     model_adapters=False,
     native_windows=False,
     sink_callers=None,
+    gate_callers=None,
     sink_values=None,
     caller_window=None,
     caller_cases=None,
     caller_capacity=None,
     caller_pool=None,
 ):
-    native_windows = native_windows or bool(sink_callers)
+    native_windows = native_windows or bool(sink_callers) or bool(gate_callers)
+    region = region or bool(gate_callers)
     if sink_values is not None:
         sink_values = tuple(sink_values)
     partitions = partitions or native_windows
@@ -624,6 +626,63 @@ template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:i
         lines[
             3
         ] += f"kernel.decl @llm.attention.attend_sink_h{h}(%rows:index,%qh:index) launch(%rows:index,%qh:index,%kh:index,%C:index,%W:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%so:offset,%control:buffer,%map:buffer,%q:buffer,%cache:buffer,%sinks:buffer,%out:buffer)\n"
+    if gate_callers:
+        kind, kh, ratio, local_window = {
+            "lfm3": (0, 4, 4, 256),
+            "laguna": (1, 8, 6, 512),
+            "muse-glimmer": (2, 2, 16, 2048),
+        }[gate_callers]
+        cases = [
+            (f"gate_{tag}", C, pool, base, count, kh, dirty, ratio, 128, window, 0)
+            for tag, C, pool, base, count, dirty, window in [
+                ("one", 128, 0, 0, 1, False, 0),
+                ("short32", 128, 256, 31, 1, False, 0),
+                ("two33", 128, 256, 32, 1, False, 0),
+                ("rollover", 128, 256, 64, 1, False, 0),
+                ("global", 4096, 4096, 2048, 1, False, 0),
+                ("local", 4096, 8192, 2048, 1, False, local_window),
+                ("window_gt_C", 65, 128, 64, 1, False, local_window),
+                ("zero", 128, 256, 0, 0, False, 0),
+                ("negative_count", 128, 256, 0, -1, False, 0),
+                ("excess_count", 128, 256, 0, 2, False, 0),
+                ("negative_base", 128, 256, -1, 1, False, 0),
+                ("outside", 128, 256, 128, 1, False, 0),
+                ("dirty", 128, 256, 63, 1, True, local_window),
+            ]
+        ]
+        if gate_callers == "laguna":
+            cases = [
+                tuple(list(c[:7]) + [8 if c[9] else 6] + list(c[8:])) for c in cases
+            ]
+            lines.append(
+                f"""func.def public pure inline @loomify.config.layer_info(%layer:index) -> (index,index,index,index) {{
+  %zero = index.constant 0 : index
+  %global = index.cmp eq,%layer,%zero : index
+  %global_heads = index.constant 48 : index
+  %local_heads = index.constant 64 : index
+  %qh = scf.select %global,%global_heads,%local_heads : index
+  %h = index.constant 128 : index
+  %width = index.mul %qh,%h : index
+  %local_window = index.constant {local_window} : index
+  %window = scf.select %global,%zero,%local_window : index
+  func.return %qh,%width,%window,%zero : index,index,index,index
+}}
+"""
+            )
+        elif gate_callers == "muse-glimmer":
+            lines.append(
+                f"""func.def public pure inline @loomify.config.layer_window(%layer:index) -> (index,index) {{
+  %zero = index.constant 0 : index
+  %global = index.cmp eq,%layer,%zero : index
+  %local_window = index.constant {local_window} : index
+  %window = scf.select %global,%zero,%local_window : index
+  func.return %window,%zero : index,index
+}}
+"""
+            )
+        signature = "(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%capacity:index,%window:index,%pool:index,%scale:f32,%cache_base:offset,%co:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer)"
+        for family in ("decode_gated_rows", "decode_gated_scalar_rows"):
+            lines.append(f"template.decl @llm.attention.{family}{signature}\n")
     if model_adapters:
         cases = [
             ("model_qwen15_short32", 4096, 4096, 31, 1, 2, False, 6, 128, 0, 0),
@@ -655,11 +714,21 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
         width = qh * head_size
         query_size = width + (3 if decode_state and not region else 0)
         output_prefix = 3 if sink_callers else (7 if decode_state and not region else 0)
+        gate_elements = width if gate_callers == "muse-glimmer" else qh
+        gate_values = [
+            (
+                f32((i % 9 - 4) / 2)
+                if gate_callers != "muse-glimmer"
+                else f32((i % 11 + 1) / 16)
+            )
+            for i in range(gate_elements)
+        ]
         output_width = width + output_prefix
         kvwidth = kh * head_size
         physical = P or C
         mo = 2048
         cb = 1284
+        cache_layer = 0 if gate_callers and not window else 1
         row_halves = kvwidth + (8 if generalized and not region else 0)
         cachehalves = cb // 2 + 4 * physical * row_halves + 8
         maps = mo // 4 + (C + 63) // 64 + 4
@@ -733,6 +802,17 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
                 and 0 < length <= 256
             ):
                 out = half_probability_anchors(length, kh, gqa, head_size)
+            if gate_callers and length:
+
+                def factor(i):
+                    v = gate_values[i if kind == 2 else i // head_size]
+                    return (
+                        (1 / (1 + math.exp(-v)))
+                        if kind == 0
+                        else math.log1p(math.exp(v)) if kind == 1 else v
+                    )
+
+                out = [f32(v * factor(i)) for i, v in enumerate(out)]
             for i, value in enumerate(work):
                 if not math.isnan(value):
                     carried[i + (5 if decode_state else 0)] = value
@@ -802,8 +882,8 @@ func.def @{n}.fill_token(%logical:index,%cache:buffer) {{
   %H = index.constant {head_size} : index
   %KH = index.constant {kh} : index
   %p = func.call @{n}.physical(%logical) : (index) -> (index)
-  %ko = index.constant {cb+4*physical*row_halves} : offset
-  %vo = index.constant {cb+6*physical*row_halves} : offset
+  %ko = index.constant {cb+4*cache_layer*physical*row_halves} : offset
+  %vo = index.constant {cb+(4*cache_layer+2)*physical*row_halves} : offset
   %keys = buffer.view %cache[%ko] : buffer -> view<{physical}x{row_halves}xf16>
   %values = buffer.view %cache[%vo] : buffer -> view<{physical}x{row_halves}xf16>
   %three = index.constant 3 : index
@@ -941,15 +1021,15 @@ kernel.def @{n}.snapshot() {{
             lines.append(f"""func.def @{n}.sink_init(%sink:buffer) {{
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %heads = index.constant {qh} : index
+  %heads = index.constant {gate_elements} : index
   %origin = index.constant 0 : offset
-  %at = index.constant 12 : offset
+  %at = index.constant {0 if gate_callers else 12} : offset
   %bank = global.load @{n}.sinks : buffer
-  %src = buffer.view %bank[%origin] : buffer -> view<{qh}xf32>
-  %dst = buffer.view %sink[%at] : buffer -> view<{qh}xf32>
+  %src = buffer.view %bank[%origin] : buffer -> view<{gate_elements}xf32>
+  %dst = buffer.view %sink[%at] : buffer -> view<{gate_elements}xf32>
   scf.for %i = [%zero to %heads step %one] {{
-    %v = view.load %src[%i] : view<{qh}xf32> -> f32
-    view.store %v,%dst[%i] : f32,view<{qh}xf32>
+    %v = view.load %src[%i] : view<{gate_elements}xf32> -> f32
+    view.store %v,%dst[%i] : f32,view<{gate_elements}xf32>
   }}
   func.return
 }}
@@ -958,14 +1038,18 @@ kernel.def @{n}.snapshot() {{
         types = f"tensor<10xi32>,tensor<{maps}xi32>,tensor<{query_size}xf32>,tensor<{cachehalves}xf16>,tensor<{worksize}xf32>,tensor<{outsize}xf32>"
         if generalized:
             args += ",%sinks:buffer"
-            types += f",tensor<{qh+4}xf32>"
+            types += f",tensor<{gate_elements+4}xf32>"
             lines.append(
                 bank(
                     n + ".sinks",
                     (
-                        sink_values
-                        if sink_values is not None
-                        else [f32(sink_mode * 4 + h / 32) for h in range(qh)]
+                        gate_values
+                        if gate_callers
+                        else (
+                            sink_values
+                            if sink_values is not None
+                            else [f32(sink_mode * 4 + h / 32) for h in range(qh)]
+                        )
                     ),
                 )
             )
@@ -977,15 +1061,18 @@ kernel.def @{n}.snapshot() {{
         )
         if native_windows:
             arms.append("complete")
-        if sink_callers:
+        if sink_callers or gate_callers:
             arms = ["baseline", "selected"]
-        if (native_windows and not sink_callers and not dirty) or (
-            partitions
-            and not sink_callers
-            and not dirty
-            and count == 1
-            and position >= 32
-            and maximum_parts > 1
+        if not gate_callers and (
+            (native_windows and not sink_callers and not dirty)
+            or (
+                partitions
+                and not sink_callers
+                and not dirty
+                and count == 1
+                and position >= 32
+                and maximum_parts > 1
+            )
         ):
             arms.append("producer")
         if adaptive:
@@ -1005,7 +1092,7 @@ kernel.def @{n}.snapshot() {{
   %KH = index.constant {kh} : index
   %C = index.constant {C} : index
   %P = index.constant {P} : index
-  %layer = index.constant 1 : index
+  %layer = index.constant {0 if gate_callers and not window else 1} : index
   %layers = index.constant 2 : index
   %cb = index.constant {cb} : offset
   %co = index.constant 12 : offset
@@ -1020,14 +1107,26 @@ kernel.def @{n}.snapshot() {{
                     lines.append(
                         f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty', 'adaptive_c512_dirty') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
-                if native_windows:
+                if gate_callers:
+                    family = (
+                        "decode_gated_scalar_rows"
+                        if arm == "baseline"
+                        else "decode_gated_rows"
+                    )
+                    lines.append(
+                        f"  %kind{stage} = index.constant {kind} : index\n"
+                        f"  %H{stage} = index.constant {head_size} : index\n"
+                        f"  %window{stage} = index.constant {window} : index\n"
+                        f"  template.apply<@llm.attention.{family}>(%kind{stage},%H{stage},%R,%QH,%KH,%layer,%layers,%C,%window{stage},%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%sinks,%cache,%out) : (index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                    )
+                elif native_windows:
                     lines.append(
                         f"  %H{stage} = index.constant {head_size} : index\n"
                         f"  %window{stage} = index.constant {window} : index\n"
                         f"  %S{stage} = index.constant {maximum_parts} : index\n"
                         f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
-                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
-                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*cache_layer*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+(4*cache_layer+2)*physical*row_halves} : offset\n"
                         f"  %qo{stage} = index.constant 12 : offset\n"
                         f"  %so{stage} = index.constant 20 : offset\n"
                         f"  %oo{stage} = index.constant {12 if sink_callers else 28} : offset\n"
@@ -1068,8 +1167,8 @@ kernel.def @{n}.snapshot() {{
                         f"  %window{stage} = index.constant 0 : index\n"
                         f"  %S{stage} = index.constant {maximum_parts} : index\n"
                         f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
-                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
-                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*cache_layer*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+(4*cache_layer+2)*physical*row_halves} : offset\n"
                         f"  %qo{stage} = index.constant 12 : offset\n"
                         f"  %so{stage} = index.constant 20 : offset\n"
                         f"  %oo{stage} = index.constant 28 : offset\n"
@@ -1084,8 +1183,8 @@ kernel.def @{n}.snapshot() {{
                 elif projection:
                     lines.append(
                         f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
-                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
-                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*cache_layer*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+(4*cache_layer+2)*physical*row_halves} : offset\n"
                         f"  %qo{stage} = index.constant 12 : offset\n"
                         f"  %so{stage} = index.constant 20 : offset\n"
                         f"  %oo{stage} = index.constant 28 : offset\n"
@@ -1137,8 +1236,8 @@ kernel.def @{n}.snapshot() {{
                         f"  %window{stage} = index.constant {window} : index\n"
                         f"  %S{stage} = index.constant {maximum_parts} : index\n"
                         f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
-                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
-                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*cache_layer*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+(4*cache_layer+2)*physical*row_halves} : offset\n"
                         f"  %qo{stage} = index.constant {0 if region else 12} : offset\n  %so{stage} = index.constant {0 if region else 20} : offset\n  %oo{stage} = index.constant {0 if region else 28} : offset\n"
                         f"  %has_sink{stage} = scalar.constant {'true' if sink_mode else 'false'} : i1\n"
                         f"  %sink_origin{stage} = index.constant 12 : offset\n"
@@ -1249,11 +1348,11 @@ kernel.def @{n}.snapshot() {{
 """)
             if generalized:
                 lines.append(
-                    f"    %sinks = check.generate.fill value(nan) : tensor<{qh+4}xf32>\n"
+                    f"    %sinks = check.generate.fill value(nan) : tensor<{gate_elements+4}xf32>\n"
                 )
-                if sink_mode and count == 1 and 0 <= position < C:
+                if (sink_mode or gate_callers) and count == 1 and 0 <= position < C:
                     lines.append(
-                        f"    check.generate<@{n}.sink_init>(%sinks) : (tensor<{qh+4}xf32>) -> ()\n"
+                        f"    check.generate<@{n}.sink_init>(%sinks) : (tensor<{gate_elements+4}xf32>) -> ()\n"
                     )
             for bank_id, (base, active) in enumerate(ordered):
                 if not (active == 1 and 0 <= base < C):
@@ -1301,7 +1400,7 @@ kernel.def @{n}.snapshot() {{
                         )
             if generalized:
                 lines.append(
-                    f"      check.expect.bitwise actual(%sinks) expected(%sinks) : tensor<{qh+4}xf32>\n"
+                    f"      check.expect.bitwise actual(%sinks) expected(%sinks) : tensor<{gate_elements+4}xf32>\n"
                 )
             lines.append("    }\n  }\n  check.return\n}\n")
             if region and not shared_native:
@@ -1665,9 +1764,110 @@ check.scenario @{name}.adaptive_counts.case {{
     return "".join(lines)
 
 
+def gate_epilogue_fixtures():
+    """Gate math/origins independently of attention and its partition schedule."""
+    lines = []
+    for h in (64, 128):
+        lines.append(
+            f"kernel.decl @llm.attention.decode_gate_h{h}(%heads:index) launch(%kind:index,%C:index,%co:offset,%go:offset,%oo:offset,%control:buffer,%gate:buffer,%out:buffer)\n"
+        )
+        for kind in range(3):
+            for count, base in ((1, 31), (0, 0), (2, 0), (1, -1), (1, 128)):
+                valid = count == 1 and 0 <= base < 128
+                n = f"gate_h{h}_k{kind}_n{count}_b{base+1}"
+                qh, width = 3, 3 * h
+                # Invalid work gets a one-element gate allocation: any policy
+                # load at nonzero origin is an access-sanitizer failure.
+                gs = (width if kind == 2 else qh) + 6 if valid else 1
+                gates = [
+                    f32((i % 9 - 4) / 2) if kind != 2 else f32((i % 7 + 1) / 8)
+                    for i in range(width if kind == 2 else qh)
+                ]
+                initial = [f32((i % 13 - 6) / 8) for i in range(width)]
+                expected = []
+                for i, value in enumerate(initial):
+                    gate = gates[i if kind == 2 else i // h]
+                    factor = (
+                        1 / (1 + math.exp(-gate))
+                        if kind == 0
+                        else math.log1p(math.exp(gate)) if kind == 1 else gate
+                    )
+                    expected.append(f32(value * factor) if valid else 0.0)
+                lines += [
+                    bank(n + ".initial_values", [-991.0] * 5 + initial + [-991.0] * 5),
+                    bank(
+                        n + ".expected_values", [-991.0] * 5 + expected + [-991.0] * 5
+                    ),
+                    bank(n + ".gates", [-991.0] * 3 + gates + [-991.0] * 3),
+                ]
+                args = "%control:buffer,%gate:buffer,%out:buffer"
+                types = f"tensor<6xi32>,tensor<{gs}xf32>,tensor<{width+10}xf32>"
+                for suffix in ("initial", "expected"):
+                    lines.append(f"""func.def @{n}.{suffix}({args}) {{
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %size = index.constant {width+10} : index
+  %bank = global.load @{n}.{suffix}_values : buffer
+  %src = buffer.view %bank[%origin] : buffer -> view<{width+10}xf32>
+  %dst = buffer.view %out[%origin] : buffer -> view<{width+10}xf32>
+  scf.for %i = [%zero to %size step %one] {{
+    %value = view.load %src[%i] : view<{width+10}xf32> -> f32
+    view.store %value,%dst[%i] : f32,view<{width+10}xf32>
+  }}
+""")
+                    if suffix == "initial":
+                        lines.append(f"""  %co = index.constant 4 : offset
+  %packet = buffer.view %control[%co] : buffer -> view<2xi32>
+  %count = scalar.constant {count} : i32
+  %base = scalar.constant {base} : i32
+  view.store %count,%packet[0] : i32,view<2xi32>
+  view.store %base,%packet[1] : i32,view<2xi32>
+""")
+                        if valid:
+                            lines.append(f"""  %gsize = index.constant {gs} : index
+  %gbank = global.load @{n}.gates : buffer
+  %gsrc = buffer.view %gbank[%origin] : buffer -> view<{gs}xf32>
+  %gdst = buffer.view %gate[%origin] : buffer -> view<{gs}xf32>
+  scf.for %i = [%zero to %gsize step %one] {{
+    %value = view.load %gsrc[%i] : view<{gs}xf32> -> f32
+    view.store %value,%gdst[%i] : f32,view<{gs}xf32>
+  }}
+""")
+                    lines.append("  func.return\n}\n")
+                lines.append(f"""command.def @{n}.actual() launch({args}) {{
+  %qh = index.constant {qh} : index
+  %kind = index.constant {kind} : index
+  %C = index.constant 128 : index
+  %co = index.constant 4 : offset
+  %go = index.constant 12 : offset
+  %oo = index.constant 20 : offset
+  kernel.launch @llm.attention.decode_gate_h{h}[%qh](%kind,%C,%co,%go,%oo,%control,%gate,%out) : [index](index,index,offset,offset,offset,buffer,buffer,buffer)
+  command.return
+}}
+check.scenario @{n}.case {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %control = check.generate.fill value(-77) : tensor<6xi32>
+    %gate = check.generate.fill value(nan) : tensor<{gs}xf32>
+    %out = check.generate.fill value(nan) : tensor<{width+10}xf32>
+    check.generate<@{n}.initial>(%control,%gate,%out) : ({types}) -> ()
+    check.compare<@{n}.actual,@{n}.expected>(%control,%gate,%out) : ({types}) -> () {{
+      check.expect.approximate actual(%out) expected(%out) atol(0.000001) rtol(0.000001) nan(same) : tensor<{width+10}xf32>,tensor<{width+10}xf32>
+      check.expect.bitwise actual(%control) expected(%control) : tensor<6xi32>
+      check.expect.bitwise actual(%gate) expected(%gate) : tensor<{gs}xf32>
+    }}
+  }}
+  check.return
+}}
+""")
+    return "".join(lines)
+
+
 if __name__ == "__main__":
     Path(sys.argv[1]).write_text(
-        fixtures(
+        gate_epilogue_fixtures()
+        if "--gate-epilogues" in sys.argv[2:]
+        else fixtures(
             decode_state="--decode-state" in sys.argv[2:],
             generalized="--generalized-decode" in sys.argv[2:],
             region="--region-benchmarks" in sys.argv[2:],
@@ -1684,6 +1884,14 @@ if __name__ == "__main__":
             shared_native=any(x.startswith("--shared-native-") for x in sys.argv[2:]),
             model_adapters="--model-adapters" in sys.argv[2:],
             native_windows="--native-windows" in sys.argv[2:],
+            gate_callers=next(
+                (
+                    x.split("=", 1)[1]
+                    for x in sys.argv[2:]
+                    if x.startswith("--gate-callers=")
+                ),
+                None,
+            ),
             sink_callers=next(
                 (
                     x.split("=", 1)[1]

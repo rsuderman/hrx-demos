@@ -26,6 +26,7 @@ package(default_visibility = ["//visibility:public"])
         "//lib/kernels/attention:padded_rows.loom",
         "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
         "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_gate.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:descriptor.loom",
         "//lib/kernels/decoder:implementation_sources",
@@ -87,6 +88,7 @@ genrule(
         ":native_window_fixtures",
         "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
         "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_gate.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:descriptor.loom",
         "//lib/kernels/decoder:implementation_sources",
@@ -128,6 +130,7 @@ genrule(
         "//lib/programs/attention:decode_scalar.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
         "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_gate.loom",
         "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
         "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
@@ -209,6 +212,7 @@ genrule(
         ":shared_native_adapter_fixtures",
         "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
         "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_gate.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:descriptor.loom",
         "//lib/kernels/decoder:implementation_sources",
@@ -286,6 +290,7 @@ genrule(
         ":native_adapter_fixtures",
         "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
         "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_gate.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:descriptor.loom",
         "//lib/kernels/decoder:implementation_sources",
@@ -543,6 +548,94 @@ genrule(
     # The complete matrix has 468 scenarios per form, including short contexts.
     size = "medium",
     srcs = [":module_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+# Actual gated caller policies share only singleton evaluation/finalization.
+[genrule(
+    name = family + "_gate_fixtures",
+    srcs = ["fixtures.py"],
+    outs = [family + "_gate_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gate-callers=" + family,
+) for family in [
+    "lfm3",
+    "laguna",
+    "muse-glimmer",
+]]
+
+[loom_merge(
+    name = family + "_gate_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + family + "_gate_fixtures",
+        "//lib/programs/" + family + ":decode.loom",
+        "//lib/programs/attention:decode_gated_scalar.loom",
+        "//lib/kernels/attention:decode_gate.loom",
+        "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/decoder:implementation_sources",
+    ] + (["//lib/kernels/attention:factored_rows_sources"] if family == "lfm3" else ["//lib/programs/" + family + ":window.loom"]),
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for family in [
+    "lfm3",
+    "laguna",
+    "muse-glimmer",
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = family + "_gate_" + form + "_test",
+    size = "medium",
+    srcs = [":" + family + "_gate_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for family in [
+    "lfm3",
+    "laguna",
+    "muse-glimmer",
+] for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "gate_epilogue_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["gate_epilogue_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gate-epilogues",
+)
+
+[loom_merge(
+    name = "gate_epilogue_module_" + form,
+    testonly = True,
+    srcs = [
+        ":gate_epilogue_fixtures",
+        "//lib/kernels/attention:decode_gate.loom",
+        "//lib/kernels/attention:descriptor.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "gate_epilogue_" + form + "_test",
+    size = "medium",
+    srcs = [":gate_epilogue_module_" + form],
+    args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 ) for form in [

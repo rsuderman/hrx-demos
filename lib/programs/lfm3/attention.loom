@@ -50,7 +50,8 @@ command.def @loomify.lfm3.attention(%layer: index, %ordinal: index, %window: ind
   kernel.launch @llm.attention.prepare_qk_factored_h128[%rows, %qh](%capacity, %rms_epsilon, %rope_step, %global, %control_origin, %epoch, %q, %qnorm, %factors, %query) : [index, index](index, f32, f32, i1, offset, buffer, buffer, view<[%head]xf32>, view<64xf32>, buffer)
   kernel.launch @llm.attention.prepare_qk_factored_h128[%rows, %kh](%capacity, %rms_epsilon, %rope_step, %global, %control_origin, %epoch, %k, %knorm, %factors, %key) : [index, index](index, f32, f32, i1, offset, buffer, buffer, view<[%head]xf32>, view<64xf32>, buffer)
   kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%ordinal, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @llm.attention.gated_window_rows_h128[%rows, %qh, %kh](%kh, %ordinal, %layers, %capacity, %pool, %attention_scale, %window, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %gate, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %kind = index.constant 0 : index
+  template.apply<@llm.attention.decode_gated_rows>(%kind, %head, %rows, %qh, %kh, %ordinal, %layers, %capacity, %window, %pool, %attention_scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %gate, %cache, %attended) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   %out_regular = func.call pure @llm.projection.regular_eligible(%rows, %qwidth, %hidden, %ot) : (index, index, index, index) -> (i1)
   scf.if %out_regular {
     template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
@@ -59,3 +60,5 @@ command.def @loomify.lfm3.attention(%layer: index, %ordinal: index, %window: ind
   }
   command.return
 }
+
+template.decl @llm.attention.decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)

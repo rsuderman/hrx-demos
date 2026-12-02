@@ -191,6 +191,22 @@ checkpoint quality or complete the remaining gated-family/GQA-sharing work.
 The common descriptor separates pure cache/shape facts from its unchanged
 global/nongated/nonsink admission.
 
+LFM3, Laguna and Muse-Glimmer H128 singleton callers use the same native window
+composition with one [post-normalization gate](../kernels/attention/decode_gate.loom).
+LFM3 supplies a sigmoid head logit and its attention cache ordinal; Laguna supplies
+a softplus head logit with the actual per-layer head count/window; Muse supplies
+its already computed elementwise sigmoid factor. The gate runs once after either
+one-part normalization or final combination, with each owner's original multiply
+flags. Invalid control writes positive zero without reading gate or prior output.
+Multirow and unsupported cache/window domains keep each model's original scalar
+kernel through [architecture-owned defaults](../programs/attention/decode_gated_scalar.loom).
+Preparation, gate projection/activation and cache publication remain model-owned.
+Maintained [SOURCE/bytecode fixtures](../kernels/attention/testing/split_context/BUILD.bazel)
+cover independent anchors and old scalar parity, real caller geometries/windows,
+dirty reset, paged/dense storage, and a separate H64/H128 gate epilogue with shifted
+origins and inaccessible invalid gate extents. These bindings do not qualify wider
+gated heads, complete model accuracy, GQA KV sharing or physical combine suppression.
+
 Actual Qwen2.5-0.5B H64 and Qwen2.5-1.5B H128 generated SOURCE/BC roots have bounded
 state/reset and known-answer/Serve evidence. At Q12/K2/H128/C4096/P4096, the complete
 prepared operation improves short32 by12.7%, long4096 hot by1.404x and streaming

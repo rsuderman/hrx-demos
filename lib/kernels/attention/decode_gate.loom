@@ -1,0 +1,83 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Post-normalization policy:0 head sigmoid logit,1 head softplus logit,
+// 2 elementwise factor (already prepared by its owner). Never gates raw state.
+func.decl @llm.attention.descriptor_position(%row: index, %rows: index, %capacity: index, %co: offset, %control: buffer) -> (i1, index)
+
+template.decl @llm.attention.decode_gate_element(%H: index, %heads0: index, %head0: index, %lane0: index, %kind0: index, %capacity: index, %co: offset, %go: offset, %oo: offset, %control: buffer, %gate: buffer, %output: buffer)
+
+template.def<@llm.attention.decode_gate_element> device @llm_attention_decode_gate_element(%H: index, %heads0: index, %head0: index, %lane0: index, %kind0: index, %capacity: index, %co: offset, %go: offset, %oo: offset, %control: buffer, %gate: buffer, %output: buffer) {
+  %kind = index.assume %kind0 [range(%kind0, 0, 2)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127), lt(%lane0, %H)] : index
+  %width = index.mul %heads, %H : index
+  %base = index.mul %head, %H : index
+  %element0 = index.add %base, %lane : index
+  %element = index.assume %element0 [range(%element0, 0, 16383), lt(%element0, %width)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %valid, %position = func.call @llm.attention.descriptor_position(%zero, %one, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  %out = buffer.view %output[%oo] : buffer -> view<[%width]xf32>
+  scf.if %valid {
+    %plain = view.load %out[%element] : view<[%width]xf32> -> f32
+    %elementwise = index.cmp eq, %kind, %two : index
+    %value = scf.if %elementwise -> (f32) {
+      %factors = buffer.view %gate[%go] : buffer -> view<[%width]xf32>
+      %factor = view.load %factors[%element] : view<[%width]xf32> -> f32
+      %gated = scalar.mulf<nnan|ninf|nsz> %plain, %factor : f32
+      scf.yield %gated : f32
+    } else {
+      %logits = buffer.view %gate[%go] : buffer -> view<[%heads]xf32>
+      %logit = view.load %logits[%head] : view<[%heads]xf32> -> f32
+      %softplus = index.cmp eq, %kind, %one : index
+      %factor = scf.if %softplus -> (f32) {
+        %value = scalar.softplusf<afn> %logit : f32
+        scf.yield %value : f32
+      } else {
+        %negative = scalar.negf %logit : f32
+        %exponential = scalar.expf<afn> %negative : f32
+        %unit = scalar.constant 1.0 : f32
+        %denominator = scalar.addf %unit, %exponential : f32
+        %value = scalar.divf %unit, %denominator : f32
+        scf.yield %value : f32
+      }
+      %gated = scalar.mulf %plain, %factor : f32
+      scf.yield %gated : f32
+    }
+    view.store %value, %out[%element] : f32, view<[%width]xf32>
+  } else {
+    %zero_value = scalar.constant 0.0 : f32
+    view.store %zero_value, %out[%element] : f32, view<[%width]xf32>
+  }
+  template.return
+}
+
+kernel.def @llm.attention.decode_gate_h64(%heads0: index) {
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %H = index.constant 64 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%H, %one, %one) : index
+} launch(%kind: index, %capacity: index, %co: offset, %go: offset, %oo: offset, %control: buffer, %gate: buffer, %output: buffer) {
+  %H = index.constant 64 : index
+  %heads = kernel.workgroup.count<x> : index
+  %head = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  template.apply<@llm.attention.decode_gate_element>(%H, %heads, %head, %lane, %kind, %capacity, %co, %go, %oo, %control, %gate, %output) : (index, index, index, index, index, index, offset, offset, offset, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.attention.decode_gate_h128(%heads0: index) {
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %H = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%H, %one, %one) : index
+} launch(%kind: index, %capacity: index, %co: offset, %go: offset, %oo: offset, %control: buffer, %gate: buffer, %output: buffer) {
+  %H = index.constant 128 : index
+  %heads = kernel.workgroup.count<x> : index
+  %head = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  template.apply<@llm.attention.decode_gate_element>(%H, %heads, %head, %lane, %kind, %capacity, %co, %go, %oo, %control, %gate, %output) : (index, index, index, index, index, index, offset, offset, offset, buffer, buffer, buffer)
+  kernel.return
+}

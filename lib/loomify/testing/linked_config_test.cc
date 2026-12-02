@@ -838,6 +838,70 @@ TEST_P(LinkedConfigTest, AttentionActualDenseAndSpanRequests) {
               rows == 17, {uint32_t((rows + 15) / 16), 8u, 1u});
     }
 }
+TEST_P(LinkedConfigTest, GatedSingletonSelectionKeepsModelScalarPolicies) {
+  for (const std::string family : {"lfm3", "laguna", "muse-glimmer"}) {
+    const int kind = family == "lfm3" ? 0 : family == "laguna" ? 1 : 2;
+    const int qh = kind == 0 ? 16 : kind == 1 ? 48 : 32;
+    const int kh = kind == 0 ? 4 : kind == 1 ? 8 : 2;
+    const int window = kind == 0 ? 256 : kind == 1 ? 512 : 2048;
+    const std::string scalar = kind == 0
+                                   ? "llm.attention.gated_window_rows_h128"
+                               : kind == 1 ? "laguna.attention_rows_h128"
+                                           : "muse_glimmer.attention_rows_h128";
+    for (const int rows : {1, 17})
+      for (const bool selected : {false, true}) {
+        SCOPED_TRACE(family + "/" + std::to_string(rows) +
+                     (selected ? "/selected" : "/default"));
+        std::ostringstream source;
+        source
+            << "template.decl @llm.attention.decode_gated_rows(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%W:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n";
+        if (kind == 1)
+          source
+              << "func.def public pure inline @loomify.config.layer_info(%layer:index)->(index,index,index,index){ %qh=index.constant "
+              << qh << ":index\n %width=index.constant " << qh * 128
+              << ":index\n %W=index.constant " << window
+              << ":index\n %local=index.constant 1:index\n func.return %qh,%width,%W,%local:index,index,index,index }\n";
+        if (kind == 2)
+          source
+              << "func.def public pure inline @loomify.config.layer_window(%layer:index)->(index,index){ %W=index.constant "
+              << window
+              << ":index\n %local=index.constant 1:index\n func.return %W,%local:index,index }\n";
+        source
+            << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer){\n"
+            << "%kind=index.constant " << kind << ":index\n"
+            << "%H=index.constant 128:index\n%rows=index.constant " << rows
+            << ":index\n"
+            << "%qh=index.constant " << qh << ":index\n%kh=index.constant "
+            << kh << ":index\n"
+            << "%layer=index.constant 1:index\n%layers=index.constant 2:index\n%C=index.constant 4096:index\n%P=index.constant 8192:index\n"
+            << "%W=index.constant " << window
+            << ":index\n%scale=scalar.constant 0.0883883461356163:f32\n%cb=index.constant 256:offset\n%co=index.constant 12:offset\n%mo=index.constant 2048:offset\n"
+            << "template.apply<@llm.attention.decode_gated_rows>(%kind,%H,%rows,%qh,%kh,%layer,%layers,%C,%W,%P,%scale,%cb,%co,%mo,%epoch,%map,%query,%gate,%cache,%out):(index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\ncommand.return\n}\n";
+        std::vector<std::string> products{
+            Fragment(("lib/architectures/" + family).c_str(), "implementation"),
+            Product("lib/platforms/amdgpu/gfx11/targets.loombc")};
+        if (selected)
+          products.push_back(Product(
+              "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"));
+        auto module = Link(source.str(), products);
+        ASSERT_NE(module, nullptr);
+        const auto text = Text(module.get());
+        const bool native = selected && rows == 1;
+        for (const std::string launch :
+             {"llm.platform.attention.native_window_partition_h128",
+              "llm.platform.attention.combine_decode_state",
+              "llm.attention.decode_gate_h128"})
+          EXPECT_EQ(text.find("kernel.launch @" + launch + "[") !=
+                        std::string::npos,
+                    native)
+              << launch;
+        EXPECT_EQ(text.find("kernel.launch @" + scalar + "[") !=
+                      std::string::npos,
+                  !native);
+      }
+  }
+}
+
 TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
   const std::string generic = "kernel.launch @llm.decoder.attention_rows_h128[";
   const std::string wave =
