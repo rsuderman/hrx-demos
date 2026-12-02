@@ -86,8 +86,8 @@ std::string Config(int64_t T, int64_t C) {
 #else
   const int64_t recurrent = 115642624, qsa = 12 * (2112 * C + 768);
   std::ostringstream out;
-  out << "config.def @qwen4exp.model.token_capacity = " << T << " : index\n"
-      << "config.def @qwen4exp.model.context_capacity = " << C << " : index\n";
+  out << "config.def @loomify.model.token_capacity = " << T << " : index\n"
+      << "config.def @loomify.model.context_capacity = " << C << " : index\n";
   for (auto [name, n] : std::map<std::string, int64_t>{
            {"hidden_capacity_bytes", T * 20480},
            {"private_row_stride", 256 + recurrent + qsa + 2048 + 256},

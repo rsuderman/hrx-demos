@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Ordinary full-F32 coefficient policy; no matrix/predictor conversion.
-config.decl @qwen4exp.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
 
 amdgpu.target<gfx11-generic> @qwen4exp_coefficient_wave32 {subgroup_size = 32}
 
@@ -14,7 +14,7 @@ kernel.def target(@qwen4exp_coefficient_wave32) @qwen4exp_gdn_coefficients(%acti
   kernel.launch.config workgroups(%rows, %active_rows, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%span_arg: buffer, %input_arg: buffer, %alpha_weight_arg: buffer, %beta_weight_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer) {
   %span, %input, %alpha_weight, %beta_weight, %alpha, %beta = buffer.assume.noalias %span_arg, %input_arg, %alpha_weight_arg, %beta_weight_arg, %alpha_arg, %beta_arg : buffer, buffer, buffer, buffer, buffer, buffer
-  %tokens = config.get @qwen4exp.model.token_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %tokens) : (buffer, index) -> (index)
   %token = kernel.workgroup.id<y> : index
   %active = index.cmp ult, %token, %end : index

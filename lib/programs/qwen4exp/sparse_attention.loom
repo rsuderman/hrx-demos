@@ -1,9 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Ordinary contiguous QSA, independent of hyperconnection and expert FFN.
-config.decl @qwen4exp.model.token_capacity : %T: index where [range(%T, 1, 32768)]
+config.decl @loomify.model.token_capacity : %T: index where [range(%T, 1, 32768)]
 
-config.decl @qwen4exp.model.context_capacity : %C: index where [range(%C, 64, 262144), multiple_of(%C, 64)]
+config.decl @loomify.model.context_capacity : %C: index where [range(%C, 64, 262144), multiple_of(%C, 64)]
 
 func.decl pure @qwen4exp_qsa_score_layout(%tokens: index, %capacity: index) -> (index, offset, offset)
 
@@ -30,8 +30,8 @@ kernel.decl @qwen4exp_qsa_attention_partial(%query_count: index) launch(%key_ori
 kernel.decl @qwen4exp_qsa_attention_merge(%query_count: index) launch(%span: buffer, %query_gate: buffer, %partial_buffer: buffer, %output: buffer)
 
 command.def public @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: view<128x2560xbf16>, %ikn: view<128xf32>, %iq: view<512x2560xbf16>, %iqn: view<128xf32>, %kw: view<512x80x34xi8>, %kn: view<256xf32>, %vw: view<512x80x34xi8>, %qw: view<12288x80x34xi8>, %qn: view<256xf32>, %ow: view<2560x192x34xi8>, %state: buffer, %output: buffer) {
-  %T = config.get @qwen4exp.model.token_capacity : index
-  %C = config.get @qwen4exp.model.context_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
+  %C = config.get @loomify.model.context_capacity : index
   %yes = scalar.constant true : i1
   %zero = index.constant 0 : index
   %one = index.constant 1 : index

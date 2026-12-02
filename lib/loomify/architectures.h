@@ -8,10 +8,6 @@
 #include <cstdio>
 #include <vector>
 namespace hrx::loomify_gguf {
-using ConfigurationEmitter = bool (*)(const model::ModelDescriptor &,
-                                      const std::string &,
-                                      const ConfigurationSettings &,
-                                      ConfigurationFacts *, std::string *);
 // Borrowed source FILE; commit consumed payload facts only after complete
 // validation. The builder owns and closes the file on success and failure.
 using SourceFactsReader = bool (*)(FILE *, uint64_t, model::ModelDescriptor *,
@@ -25,7 +21,6 @@ struct ArchitectureFiles {
   const char *weights;
   const char *package_name;
   std::vector<const char *> roots;
-  ConfigurationEmitter emit_configuration = nullptr;
   PublicationLayout publication_layout = PublicationLayout::kUnspecified;
   uint64_t context_capacity_limit = 0;
   // Optional numerical implementation; configuration decides whether it is

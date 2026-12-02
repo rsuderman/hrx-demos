@@ -1,7 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "tools/model/model_descriptor_internal.h"
-#include "tools/model/architectures.h"
 #include <algorithm>
 #include <unordered_set>
 namespace hrx::model::internal {
@@ -43,14 +42,27 @@ void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
                  : "D1 requires declared noncausal attention");
   } else if (causality == DecoderCausality::kNoncausal)
     l.Fail("D1 requires declared noncausal attention");
-  auto layers = l.Int("block_count");
-  if (layers > 512)
+  ReadDecoderShape(l, m, allow_zero_kv, auxiliary, ffn_key,
+                   allow_unequal_head_widths);
+  m.rope.width = l.Int("rope.dimension_count", m.key_head_width);
+  if (m.rope.width > m.key_head_width || m.rope.width % 2)
+    l.Fail("invalid RoPE width");
+}
+void ReadModelDimensions(const Loader &l, ModelDescriptor &m) {
+  m.stored_layer_count = l.Int("block_count");
+  if (m.stored_layer_count > 512)
     l.Fail("block_count exceeds structural layer limit512");
-  if (auxiliary >= layers)
-    l.Fail("nextn_predict_layers must leave at least one ordinary layer");
-  m.stored_layer_count = layers;
   m.embedding_width = l.Int("embedding_length");
   m.training_context = l.Int("context_length");
+  m.rms_epsilon = l.Real("attention.layer_norm_rms_epsilon");
+}
+void ReadDecoderShape(const Loader &l, ModelDescriptor &m, bool allow_zero_kv,
+                      uint64_t auxiliary, const char *ffn_key,
+                      bool allow_unequal_head_widths) {
+  ReadModelDimensions(l, m);
+  const auto layers = m.stored_layer_count;
+  if (auxiliary >= layers)
+    l.Fail("nextn_predict_layers must leave at least one ordinary layer");
   auto ff = l.Dimensions(ffn_key, layers);
   auto heads = l.Dimensions("attention.head_count", layers);
   auto kv =
@@ -65,10 +77,6 @@ void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
       l.Int("attention.value_length", m.embedding_width / heads.front());
   if (!allow_unequal_head_widths && m.key_head_width != m.value_head_width)
     l.Fail("unsupported unequal key/value head widths");
-  m.rms_epsilon = l.Real("attention.layer_norm_rms_epsilon");
-  m.rope.width = l.Int("rope.dimension_count", m.key_head_width);
-  if (m.rope.width > m.key_head_width || m.rope.width % 2)
-    l.Fail("invalid RoPE width");
   if (l.Field("vocab_size"))
     m.vocabulary_size = l.Int("vocab_size");
   else {
@@ -218,12 +226,12 @@ void ReadRope(const Loader &l, ModelDescriptor &m, double base) {
   for (auto &d : m.layers)
     d.rope_base = base;
 }
-void BindGlobals(const Loader &l, ModelDescriptor &m) {
+void BindGlobals(const Loader &l, ModelDescriptor &m, uint64_t physical_vocab) {
+  const auto V = physical_vocab ? physical_vocab : m.vocabulary_size;
   m.output_tied_to_embedding = !FindTensor(l.catalog, "output.weight");
-  l.Bind(m, m.globals, "token_embedding",
-         {m.embedding_width, m.vocabulary_size});
+  l.Bind(m, m.globals, "token_embedding", {m.embedding_width, V});
   l.Bind(m, m.globals, "output_norm", {m.embedding_width});
-  l.Bind(m, m.globals, "output", {m.embedding_width, m.vocabulary_size});
+  l.Bind(m, m.globals, "output", {m.embedding_width, V});
 }
 void BindFeedForward(const Loader &l, const ModelDescriptor &m,
                      LayerDescriptor &d) {
@@ -289,20 +297,16 @@ const char *HeadNormTensorSuffix(std::string_view role) {
 namespace hrx::model {
 bool ExpectedTensorName(const ModelDescriptor &m, std::string_view role,
                         std::optional<uint32_t> layer, std::string *name) {
-  const auto *architecture = internal::SelectModelArchitecture(m.family);
   const auto *spec = FindArchitectureSpec(m.family);
-  if (spec && !spec->declarative)
-    spec = nullptr;
-  if (!name || (!architecture && !spec))
+  if (!name || !spec)
     return false;
   const char *suffix = nullptr;
   if (!layer) {
     if (role == "token_embedding")
       suffix = "token_embd.weight";
     else if (role == "output_norm") {
-      suffix = spec ? internal::DecoderTensorSuffix(role, false,
-                                                    spec->attention, spec)
-                    : architecture->extra_tensor_name(role, false);
+      suffix =
+          internal::DecoderTensorSuffix(role, false, spec->attention, spec);
       if (!suffix)
         suffix = "output_norm.weight";
     } else if (role == "output")
@@ -327,9 +331,8 @@ bool ExpectedTensorName(const ModelDescriptor &m, std::string_view role,
       suffix = "attn_output.weight";
   }
   if (!suffix)
-    suffix = spec ? internal::DecoderTensorSuffix(role, layer.has_value(),
-                                                  spec->attention, spec)
-                  : architecture->extra_tensor_name(role, layer.has_value());
+    suffix = internal::DecoderTensorSuffix(role, layer.has_value(),
+                                           spec->attention, spec);
   if (!suffix)
     return false;
   *name = layer ? "blk." + std::to_string(*layer) + "." + suffix : suffix;
@@ -348,12 +351,8 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
     ModelDescriptor m;
     m.family = catalog.architecture;
     m.name = catalog.name;
-    const auto *architecture = internal::SelectModelArchitecture(m.family);
-    if (const auto *spec = FindArchitectureSpec(m.family);
-        spec && spec->declarative)
+    if (const auto *spec = FindArchitectureSpec(m.family))
       internal::ReadArchitecture(l, m, *spec);
-    else if (architecture)
-      architecture->load(l, m);
     else
       l.Fail("unsupported architecture: " + m.family);
     // Optional tensors with graph effects must not silently become unbound

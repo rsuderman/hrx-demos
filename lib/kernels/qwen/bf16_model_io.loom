@@ -1,9 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Ordinary Q8 model endpoints. Logical IDs are distinct from stored rows.
-config.decl @qwen4exp.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
 
-config.decl @qwen4exp.model.logical_vocabulary_size : %v: index where [range(%v, 256, 248320)]
+config.decl @loomify.model.vocabulary_size : %v: index where [range(%v, 256, 248320)]
 
 amdgpu.target<gfx11-generic> @qwen4exp_io_wave32 {subgroup_size = 32}
 
@@ -18,13 +18,13 @@ template.decl @qwen38.greedy_argmax_f32.row(%rows: index, %row: index, %columns:
 // Producer must reject nonlogical IDs. Defensively publish zeros for such an
 // active row rather than consuming padding or reading outside the source table.
 kernel.def @qwen4exp_embedding() {
-  %T = config.get @qwen4exp.model.token_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
   %threads = index.constant 128 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%T, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%epoch_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
   %epoch, %ids, %weight, %output = buffer.assume.noalias %epoch_arg, %ids_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
-  %T = config.get @qwen4exp.model.token_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%epoch, %T) : (buffer, index) -> (index)
   %token = kernel.workgroup.id<x> : index
   %block = kernel.workitem.id<x> : index
@@ -37,7 +37,7 @@ kernel.def @qwen4exp_embedding() {
     %iv = buffer.view %ids[%o] : buffer -> view<[%T]xi32>
     %raw = view.load %iv[%token] : view<[%T]xi32> -> i32
     %value = index.cast %raw : i32 to index
-    %logical = config.get @qwen4exp.model.logical_vocabulary_size : index
+    %logical = config.get @loomify.model.vocabulary_size : index
     %zero32 = scalar.constant 0 : i32
     %positive = scalar.cmpi sge, %raw, %zero32 : i32
     %inside = index.cmp ult, %value, %logical : index
@@ -74,7 +74,7 @@ kernel.def @qwen4exp_select_head_row() {
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%epoch_arg: buffer, %residual_arg: buffer, %count_arg: buffer, %selected_arg: buffer) {
   %epoch, %residual, %count, %selected = buffer.assume.noalias %epoch_arg, %residual_arg, %count_arg, %selected_arg : buffer, buffer, buffer, buffer
-  %T = config.get @qwen4exp.model.token_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
   %n = func.call @qwen4exp_token_count(%epoch, %T) : (buffer, index) -> (index)
   %o = index.constant 0 : offset
   %e = buffer.view %epoch[%o] : buffer -> view<3xi32>
@@ -111,7 +111,7 @@ kernel.def @qwen4exp_select_head_row() {
 }
 
 kernel.def target(@qwen4exp_io_wave32) @qwen4exp_vocabulary() {
-  %V = config.get @qwen4exp.model.logical_vocabulary_size : index
+  %V = config.get @loomify.model.vocabulary_size : index
   %four = index.constant 4 : index
   %tail = index.constant 3 : index
   %padded = index.add %V, %tail : index
@@ -126,7 +126,7 @@ kernel.def target(@qwen4exp_io_wave32) @qwen4exp_vocabulary() {
   %word = view.load %header[0] : view<3xi32> -> i32
   %zero32 = scalar.constant 0 : i32
   %active = scalar.cmpi sgt, %word, %zero32 : i32
-  %V = config.get @qwen4exp.model.logical_vocabulary_size : index
+  %V = config.get @loomify.model.vocabulary_size : index
   %group = kernel.workgroup.id<x> : index
   %wave = kernel.subgroup.id : index
   %four = index.constant 4 : index
@@ -164,7 +164,7 @@ kernel.def target(@qwen4exp_io_wave32) @qwen4exp_greedy() {
   %zero32 = scalar.constant 0 : i32
   %active = scalar.cmpi sgt, %word, %zero32 : i32
   scf.if %active {
-    %V = config.get @qwen4exp.model.logical_vocabulary_size : index
+    %V = config.get @loomify.model.vocabulary_size : index
     %one = index.constant 1 : index
     %zero = index.constant 0 : index
     %thread = kernel.workitem.id<x> : index

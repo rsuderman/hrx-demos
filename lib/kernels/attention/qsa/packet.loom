@@ -3,7 +3,7 @@
 // Ordinary one-request adapter: same numerical packet as the GDN component.
 // Producer admits active==length, begin0, one span (or none when empty),
 // position+length<=context. Cachebase is independent of retained tail roots.
-config.decl @qwen4exp.model.context_capacity : %v: index where [range(%v, 64, 262144), multiple_of(%v, 64)]
+config.decl @loomify.model.context_capacity : %v: index where [range(%v, 64, 262144), multiple_of(%v, 64)]
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -49,7 +49,7 @@ func.def public readonly inline @qwen4exp_qsa_token_binding(%epoch: buffer, %tok
   %row = index.cast %r : i32 to index
   %relative = index.sub %token, %begin : index
   %position_value = index.add %first, %relative : index
-  %C = config.get @qwen4exp.model.context_capacity : index
+  %C = config.get @loomify.model.context_capacity : index
   %one = index.constant 1 : index
   %last = index.sub %C, %one : index
   %position = index.assume %position_value [range(%position_value, 0, %last)] : index
@@ -71,7 +71,7 @@ func.def public pure inline @qwen4exp_qsa_group_coordinate(%mixed: index, %remap
 }
 
 func.def public pure inline @qwen4exp_qsa_physical_token(%rows: buffer, %row: index, %position: index) -> (index) {
-  %C = config.get @qwen4exp.model.context_capacity : index
+  %C = config.get @loomify.model.context_capacity : index
   %one = index.constant 1 : index
   %last = index.sub %C, %one : index
   %physical = index.assume %position [range(%position, 0, %last)] : index

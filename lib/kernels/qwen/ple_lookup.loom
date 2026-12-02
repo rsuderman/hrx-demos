@@ -4,7 +4,7 @@
 // the original packed table into BF16 rows selected by the checkpoint hash
 // IDs.
 
-config.decl @qwen4exp.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -20,7 +20,7 @@ func.decl pure @qwen4exp_ple_row_origin(%row: index) -> (offset)
 // valid row IDs; offset arithmetic preserves addresses throughout the table.
 // Only selected activations expand, with F32 scale application and BF16 output.
 kernel.def @qwen4exp_ple_lookup_iq4() {
-  %tokens = config.get @qwen4exp.model.token_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
   %c1 = index.constant 1 : index
   %units = target.execution.unit.count : index
   %workers = func.call pure @qwen4exp_token_workers(%tokens, %c1, %units) : (index, index, index) -> (index)
@@ -28,7 +28,7 @@ kernel.def @qwen4exp_ple_lookup_iq4() {
   kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%span_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
   %span, %ids, %weight, %output = buffer.assume.noalias %span_arg, %ids_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
-  %capacity = config.get @qwen4exp.model.token_capacity : index
+  %capacity = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %capacity) : (buffer, index) -> (index)
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index

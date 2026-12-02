@@ -22,17 +22,29 @@ bool BindCanonicalAttentionMatrices(
     const AttentionSizes &, ConfigRows &,
     std::initializer_list<uint32_t> formats = {},
     const char *encoding_error = "unsupported attention projection encoding");
+void EmitModelRootFacts(Producer &, const model::ModelDescriptor &,
+                        const ConfigurationSettings &, uint64_t, double);
 void EmitDecoderRootFacts(Producer &, const model::ModelDescriptor &,
+                          const ConfigurationSettings &,
                           const model::ArchitectureSpec &,
                           const OrdinaryEmbeddingFacts &);
+void EmitDecoderAttentionFacts(Producer &, const model::ModelDescriptor &,
+                               const model::ArchitectureSpec &, uint64_t,
+                               uint64_t);
 void EmitDecoderModelFacts(Producer &, const model::ModelDescriptor &,
+                           const ConfigurationSettings &,
                            const model::ArchitectureSpec &, uint64_t, uint64_t,
                            const OrdinaryEmbeddingFacts &);
 void EmitDecoderStateFacts(Producer &, const model::ModelDescriptor &,
                            const ConfigurationSettings &,
                            const OrdinaryLayout &, uint64_t, uint64_t, uint64_t,
                            uint64_t historybase = 256,
-                           uint64_t historybytes = 4);
+                           uint64_t historybytes = 4,
+                           uint64_t output_capacity = 0);
+bool EmitLoopFacts(Producer &, const model::ModelDescriptor &,
+                   const ConfigurationSettings &,
+                   const model::ArchitectureSpec &,
+                   const OrdinaryEmbeddingFacts &);
 bool EmitPaddedDecoderFacts(Producer &, const model::ModelDescriptor &,
                             const ConfigurationSettings &,
                             const model::ArchitectureSpec &,
@@ -44,9 +56,8 @@ bool EmitGatedDeltaFacts(Producer &, const model::ModelDescriptor &,
                          const model::ArchitectureSpec &,
                          const OrdinaryLayout &,
                          const OrdinaryEmbeddingFacts &);
-// Shared numerical backbone after the separate D1 policy has admitted its task.
-bool EmitDecisionBackbone(const model::ModelDescriptor &, const std::string &,
-                          const ConfigurationSettings &, ConfigurationFacts *,
-                          std::string *);
+bool AdmitDecisionFacts(const model::ModelDescriptor &, std::string *);
+bool EmitDecisionPacketFacts(Producer &, const model::ModelDescriptor &,
+                             const ConfigurationSettings &);
 } // namespace hrx::loomify_gguf::internal
 #endif

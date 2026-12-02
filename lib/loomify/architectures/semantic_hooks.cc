@@ -4,6 +4,7 @@
 #include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/padded_attention.h"
 #include "tools/model/architecture_spec.h"
+#include <set>
 #include "tools/model/architectures/qwen35moe_capabilities.h"
 namespace hrx::loomify_gguf::internal {
 bool ReadGemma4SourceFacts(FILE *file, uint64_t size, model::ModelDescriptor *m,
@@ -226,7 +227,7 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
     else if (!BuildFfnConfig(p, ffn_values, ffn))
       return false;
   }
-  EmitDecoderRootFacts(p, m, spec, embedding);
+  EmitDecoderRootFacts(p, m, s, spec, embedding);
   EmitDecoderStateFacts(p, m, s, layout, m.layers.size(), M, base);
   p.Real("loomify.model.embedding_scale", float(std::sqrt(double(E))));
   for (const auto &fact : std::vector<std::pair<const char *, uint64_t>>{
@@ -479,7 +480,7 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
   for (auto width : {E, F, W, QKV, query_gate_width, kv_width, V})
     if (!Product(width, 512 * 4, &capacity_bytes))
       return Fail(error, "overflowing Qwen scratch allocation");
-  EmitDecoderModelFacts(p, m, spec, attention_width, kv_width, embedding);
+  EmitDecoderModelFacts(p, m, o, spec, attention_width, kv_width, embedding);
   EmitDecoderStateFacts(p, m, o, layout, attention_count, kv_width,
                         private_stride, 256, state_bytes);
   p.Index("qwen.model.ffn_size", F);
@@ -572,6 +573,234 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
   } else {
     p.Lookup("loomify.config.layer_ffn", ffn);
   }
+  return true;
+}
+} // namespace hrx::loomify_gguf::internal
+
+namespace hrx::loomify_gguf::internal {
+bool EmitLoopFacts(Producer &p, const model::ModelDescriptor &m,
+                   const ConfigurationSettings &s,
+                   const model::ArchitectureSpec &spec,
+                   const OrdinaryEmbeddingFacts &embedding) {
+  auto *error = p.error;
+  if (m.family != "inkling2_loop" || !m.inkling2 || !m.routed_experts ||
+      m.layers.size() != 24 || m.stored_layer_count != 24 ||
+      m.embedding_width != 2304 || !m.vocabulary_size ||
+      m.key_head_width != 128 || m.value_head_width != 128 || m.rope.width ||
+      m.rope.scaling_kind != "none" || !PositiveF32(m.rms_epsilon) || m.ssm ||
+      m.short_convolution || m.low_rank_attention || m.vision_language ||
+      m.decision || m.output_tied_to_embedding || !s.token_capacity ||
+      s.token_capacity > 512 || s.context_capacity < s.token_capacity ||
+      s.context_capacity > 4096)
+    return Fail(error, "unsupported Inkling numerical profile or capacities");
+  const auto &f = *m.inkling2;
+  const auto &e = *m.routed_experts;
+  if (f.padded_vocabulary_size < 256 ||
+      f.padded_vocabulary_size < m.vocabulary_size ||
+      f.padded_vocabulary_size > 262144 || f.relative_width != 16 ||
+      f.relative_extent != 1024 || f.convolution_taps != 4 ||
+      f.residual_block_layers != 6 || f.loop_start != 6 || f.loop_end != 18 ||
+      f.loop_passes != 3 || f.loop_gate_rank != 64 ||
+      f.log_scale_floor != 8192 ||
+      float(f.qk_clip) != float(22.627416610717773) || f.relative_clip != 8 ||
+      float(f.log_scale_alpha) != float(.1) || f.expert_weights_scale != 8 ||
+      f.situ_beta != 4 || f.situ_linear_beta != 25 ||
+      f.final_logit_softcap != 30 || e.expert_count != 128 ||
+      e.experts_per_token != 8 || e.feed_forward_width != 1152 ||
+      e.shared_expert_count || e.shared_feed_forward_width ||
+      e.leading_dense_layers)
+    return Fail(error, "unsupported Inkling loop, attention or expert facts");
+  const auto V = f.padded_vocabulary_size;
+  if (m.globals.size() != 5 || embedding.storage_tag != 8 ||
+      Role(m.globals, "output")->storage_type != 8 ||
+      !p.TensorShape(m.globals, "embedding_norm", {2304}, {0}) ||
+      !p.TensorShape(m.globals, "output_residual_query", {2304}, {0}))
+    return Fail(error, "unsupported Inkling global bindings");
+  using Shape = std::vector<uint64_t>;
+  std::map<std::string, Shape> common = {
+      {"attention_gate", {2304, 3072}},
+      {"query_clip", {128, 24}},
+      {"relative_projection", {2304, 384}},
+      {"relative_table", {16, 1024}},
+      {"relative_clip", {16, 24}},
+      {"sink_projection", {2304, 24}},
+      {"key_convolution", {4, 1024}},
+      {"value_convolution", {4, 1024}},
+      {"attention_post_convolution", {4, 2304}},
+      {"ffn_post_convolution", {4, 2304}},
+      {"ffn_norm", {2304}},
+      {"ffn_residual_query", {2304}},
+      {"expert_router", {2304, 128}},
+      {"expert_correction_bias", {128}},
+      {"expert_gate_up", {2304, 2304, 128}},
+      {"expert_down", {1152, 2304, 128}}};
+  const std::set<std::string> quantized = {
+      "query",          "key",
+      "value",          "attention_output",
+      "attention_gate", "relative_projection"};
+  std::map<std::string, ConfigRows> projections;
+  ConfigRows attention;
+  for (uint32_t i = 0; i < 24; ++i) {
+    const auto &l = m.layers[i];
+    const bool local = i % 6 != 5;
+    if (l.index != i || l.kind != model::LayerKind::kAttention ||
+        l.attention_ordinal != i || l.recurrent_ordinal ||
+        l.convolution_ordinal || l.query_heads != 24 || l.kv_heads != 8 ||
+        l.feed_forward_width != 1152 ||
+        l.attention_window != (local ? 1024u : 0u) || l.rope_enabled ||
+        l.rope_width)
+      return Fail(error, "unsupported Inkling physical layer facts");
+    auto shapes = common;
+    if (local) {
+      shapes["input_norm"] = {2304};
+      if (i)
+        shapes["attention_residual_query"] = {2304};
+    } else {
+      for (const auto *role :
+           {"query_input_norm", "key_input_norm", "value_input_norm"})
+        shapes[role] = {2304};
+      shapes["attention_residual_query"] = {2304, 3};
+      shapes["key_dynamic_convolution"] = {2304, 32};
+      shapes["value_dynamic_convolution"] = {2304, 32};
+    }
+    const auto *gate = Role(l.tensors, "expert_gate_up");
+    const auto *down = Role(l.tensors, "expert_down");
+    if (!gate || !down || gate->storage_type != down->storage_type ||
+        (gate->storage_type != 8 && gate->storage_type != 40))
+      return Fail(error, "Inkling requires paired NV40 or Q8 expert weights");
+    if (gate->storage_type == 40) {
+      shapes["expert_gate_up_scale"] = {128};
+      shapes["expert_down_scale"] = {128};
+    }
+    if (i >= 6 && i < 18) {
+      shapes["loop_message_query"] = {2304, 4};
+      for (const auto *kind : {"q", "k", "v", "ffn"}) {
+        const auto prefix = std::string("loop_") + kind;
+        shapes[prefix + "_down"] = {4608, 64};
+        shapes[prefix + "_gain"] = {64, 2304};
+        shapes[prefix + "_forget"] = {64, 2304};
+      }
+    }
+    if (l.tensors.size() != shapes.size() + 4)
+      return Fail(error, "Inkling requires exact physical layer roles");
+    if (!BindCanonicalAttentionMatrices(p, l, 2304, {3072, 1024, 1024, 3072},
+                                        attention, {8}))
+      return false;
+    for (const auto &entry : shapes) {
+      const auto &role = entry.first;
+      const auto &shape = entry.second;
+      const auto *t = Role(l.tensors, role);
+      const uint32_t tag = quantized.count(role) ? 8
+                           : role == "sink_projection" ||
+                                   role == "key_dynamic_convolution" ||
+                                   role == "value_dynamic_convolution"
+                               ? 30
+                           : role == "expert_gate_up" || role == "expert_down"
+                               ? gate->storage_type
+                               : 0;
+      // TensorShape takes an initializer list; keep original rank explicit.
+      const auto bind = [&]() {
+        if (shape.size() == 1)
+          return p.TensorShape(l.tensors, role, {shape[0]}, {tag}, i);
+        if (shape.size() == 2)
+          return p.TensorShape(l.tensors, role, {shape[0], shape[1]}, {tag}, i);
+        return p.TensorShape(l.tensors, role, {shape[0], shape[1], shape[2]},
+                             {tag}, i);
+      };
+      if (!t || !bind())
+        return false;
+      if (shape.size() == 2) {
+        projections[role].resize(24, {0, 0});
+        projections[role][i] = {tag, t->byte_size};
+        if (tag == 8 || tag == 30)
+          p.Projection(*t, shape[0], shape[1]);
+      }
+      if (role == "expert_gate_up" || role == "expert_down") {
+        projections[role].resize(24, {0, 0});
+        projections[role][i] = {tag, t->byte_size};
+      }
+    }
+  }
+  EmitDecoderRootFacts(p, m, s, spec, embedding);
+  p.Index("inkling2.model.padded_vocabulary_size", V);
+  p.Index("inkling2.model.logical_layer_count", 48);
+  EmitDecoderAttentionFacts(p, m, spec, 3072, 1024);
+  OrdinaryLayout layout;
+  if (!ComputeOrdinaryLayout(s.token_capacity, s.context_capacity, &layout,
+                             error))
+    return false;
+  // Native storage keeps row-private views and recurrent slots in one private
+  // interval. Put convolution history before paged KV, as in other recurrent
+  // ordinary families, so that interval never encloses cache planes.
+  const auto history_origin = (layout.cache_base + 255) / 256 * 256;
+  const auto base = history_origin + 3833856;
+  p.Index("inkling2.convolution.history_base", history_origin, "offset");
+  p.Index("inkling2.convolution.slot_bytes", 79872, "offset");
+  EmitDecoderStateFacts(p, m, s, layout, 48, 1024, base, history_origin,
+                        3833856, V);
+  p.Lookup("loomify.config.layer_attention", attention);
+  for (const auto &[role, rows] : projections)
+    p.Lookup("loomify.config.inkling2_" + role, rows);
+  return true;
+}
+} // namespace hrx::loomify_gguf::internal
+
+namespace hrx::loomify_gguf::internal {
+bool AdmitDecisionFacts(const model::ModelDescriptor &m, std::string *error) {
+  if (m.family != "lfm3-d1" || !m.decision || m.decision->type != "lfm3-d1" ||
+      m.embedding_width != 2048 || m.vocabulary_size != 128000 ||
+      m.layers.size() != 24 || m.key_head_width != 128 ||
+      m.value_head_width != 128 || !m.output_tied_to_embedding ||
+      m.rope.base != 1e6)
+    return Fail(error, "unsupported finite D1 task or backbone geometry");
+  const auto &d = *m.decision;
+  if (!PositiveF32(d.noul_temperature) || !PositiveF32(d.choice_temperature) ||
+      !PositiveF32(d.score_temperature) ||
+      float(d.noul_temperature) != float(d.choice_temperature) ||
+      float(d.noul_temperature) != float(d.score_temperature))
+    return Fail(error,
+                "finite D1 requires equal positive F32 task temperatures");
+  const auto *embedding = Role(m.globals, "token_embedding");
+  const auto *output = Role(m.globals, "output");
+  if (!embedding || !output || embedding->storage_type != 14 ||
+      !SameTensor(*embedding, *output))
+    return Fail(error, "finite D1 requires the tied Q6 embedding/output table");
+  for (const auto &l : m.layers) {
+    const bool attention = l.index >= 2 && l.index % 2 == 0;
+    const uint64_t window = attention && l.index % 4 == 0 ? 256 : 0;
+    if (l.feed_forward_width != 7680 || l.query_heads != 16 ||
+        l.kind != (attention ? model::LayerKind::kAttention
+                             : model::LayerKind::kShortConvolution) ||
+        l.kv_heads != (attention ? 4u : 0u) || l.attention_window != window ||
+        (attention && l.rope_base != (window ? 1e4 : 1e6)))
+      return Fail(error, "unsupported finite D1 layer order or geometry");
+  }
+  return true;
+}
+bool EmitDecisionPacketFacts(Producer &p, const model::ModelDescriptor &m,
+                             const ConfigurationSettings &s) {
+  auto *error = p.error;
+  uint64_t ids_bytes, ranges_bytes, ranges_origin, questions_origin,
+      groups_origin, labels_origin, input_bytes;
+  if (!Product(s.context_capacity, 4, &ids_bytes) ||
+      !Product(s.context_capacity, 12, &ranges_bytes) ||
+      !Sum(16, ids_bytes, &ranges_origin) ||
+      !Sum(ranges_origin, ranges_bytes, &questions_origin) ||
+      !Sum(questions_origin, 32 * 12, &groups_origin) ||
+      !Sum(groups_origin, 256 * 8, &labels_origin) ||
+      !Sum(labels_origin, 2048 * 8, &input_bytes))
+    return Fail(error, "D1 packet extent overflow");
+  p.Index("d1.model.question_capacity", 32);
+  p.Index("d1.model.group_capacity", 256);
+  p.Index("d1.model.label_capacity", 2048);
+  p.Real("d1.model.temperature", float(m.decision->noul_temperature));
+  p.Index("d1.packet.ids_origin", 16, "offset");
+  p.Index("d1.packet.token_ranges_origin", ranges_origin, "offset");
+  p.Index("d1.packet.question_ranges_origin", questions_origin, "offset");
+  p.Index("d1.packet.group_ranges_origin", groups_origin, "offset");
+  p.Index("d1.packet.label_records_origin", labels_origin, "offset");
+  p.Index("d1.packet.input_bytes", input_bytes, "offset");
+  p.Index("d1.packet.output_bytes", 256 * 4, "offset");
   return true;
 }
 } // namespace hrx::loomify_gguf::internal

@@ -2,26 +2,22 @@
 // SPDX-License-Identifier: MIT
 #include "tools/model/architecture_spec.h"
 #include "tools/model/model_descriptor_internal.h"
-#include "tools/model/assembly_registry.h"
 #include "tools/model/architectures/qwen35moe_capabilities.h"
 namespace hrx::model {
 namespace {
-// Still-imperative entries expose only shared feature eligibility here. Their
-// reader/emitter continues to own every custom policy until its atomic
-// migration.
-constexpr ArchitectureSpec
-Custom(const char *family, FeedForward ffn = FeedForward::kDense,
-       DecoderAttention attention = DecoderAttention::kPlain) {
-  return {family,
-          family,
-          attention,
-          DecoderRotary::kPlain,
-          TextVision::kNone,
-          0,
-          SourcePublication::kEos,
-          0,
-          ffn,
-          false};
+constexpr ArchitectureSpec LoopDecoder() {
+  ArchitectureSpec s{"inkling2_loop",          "inkling2_loop",
+                     DecoderAttention::kPlain, DecoderRotary::kPlain,
+                     TextVision::kNone,        std::nullopt};
+  s.publication = SourcePublication::kEos;
+  s.context_limit = 4096;
+  s.ffn = FeedForward::kRouted;
+  s.output.arithmetic = ArithmeticMode::kCanonicalQ8;
+  s.mixer.repeated_loop = true;
+  s.normalization_epsilon = 1e-6;
+  s.mixer.require_all_tensors = true;
+  s.raw_publication = true;
+  return s;
 }
 constexpr ArchitectureSpec
 ShortConvDecoder(const char *family, const char *backbone, uint32_t taps,
@@ -52,6 +48,11 @@ ShortConvDecoder(const char *family, const char *backbone, uint32_t taps,
     s.routing = DecoderRouting::kCorrectedSigmoidTop4;
     s.expert_correction_role = "expert_correction_bias";
   }
+  return s;
+}
+constexpr ArchitectureSpec DecisionDecoder() {
+  auto s = ShortConvDecoder("lfm3-d1", "lfm3-d1", 7, 512);
+  s.publication = SourcePublication::kHostManaged;
   return s;
 }
 constexpr ArchitectureSpec RawPublication(ArchitectureSpec s) {
@@ -99,10 +100,10 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        TextVision::kNone, 10000},
       {"qwen2vl", "qwen2", DecoderAttention::kBiased, DecoderRotary::kPlain,
        TextVision::kSections, 10000},
-      Custom("inkling2_loop", FeedForward::kRouted),
+      LoopDecoder(),
       {"smollm3", "smollm3", DecoderAttention::kPlain, DecoderRotary::kPlain,
        TextVision::kNone, 10000, SourcePublication::kEos, 131072,
-       FeedForward::kDense, true, 4, true},
+       FeedForward::kDense, 4, true},
       PaddedDecoder(),
       {"gpt-oss",
        "gpt-oss",
@@ -113,7 +114,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kThreeStops,
        131072,
        FeedForward::kRouted,
-       true,
        2,
        false,
        {nullptr, false, AttentionGate::kNone, false, false,
@@ -136,7 +136,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
                       SourcePublication::kEos,
                       32768,
                       FeedForward::kDense,
-                      true,
                       0,
                       true,
                       {},
@@ -151,7 +150,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kTextAndTurn,
        131072,
        FeedForward::kDense,
-       true,
        4,
        false,
        {nullptr, false, AttentionGate::kPerChannel, true},
@@ -167,7 +165,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kEos,
        262144,
        FeedForward::kRouted,
-       true,
        0,
        false,
        {nullptr, false, AttentionGate::kNone, false, false, "ffn_norm.weight",
@@ -190,7 +187,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kTextAndTurn,
        131072,
        FeedForward::kRouted,
-       true,
        0,
        false,
        {},
@@ -213,7 +209,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kTextAndTurn,
        262144,
        FeedForward::kRouted,
-       true,
        4,
        false,
        {nullptr, false, AttentionGate::kPerHead},
@@ -237,7 +232,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kTextAndTurn,
        131072,
        FeedForward::kDense,
-       true,
        0,
        true,
        {"qkv", true},
@@ -253,7 +247,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kEos,
        262144,
        FeedForward::kDense,
-       true,
        0,
        false,
        {"query_key_value", false, AttentionGate::kPerHead, false, true},
@@ -270,7 +263,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kTextAndTurn,
        262144,
        FeedForward::kRouted,
-       true,
        0,
        false,
        {},
@@ -289,7 +281,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kThreeStops,
        131072,
        FeedForward::kDense,
-       true,
        0,
        false,
        {},
@@ -304,7 +295,6 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kEosAndTurn,
        262144,
        FeedForward::kDense,
-       true,
        6,
        true,
        {nullptr, false, AttentionGate::kNone, true},
@@ -317,7 +307,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        true},
       GatedDeltaDecoder("qwen35", false),
       GatedDeltaDecoder("qwen35moe", true),
-      Custom("lfm3-d1"),
+      DecisionDecoder(),
       {"qwen3", "qwen3", DecoderAttention::kHeadNorm, DecoderRotary::kYarn,
        TextVision::kNone, 10000},
       {"mistral3", "mistral3", DecoderAttention::kPlain,
@@ -336,6 +326,8 @@ namespace hrx::model::internal {
 const char *DecoderTensorSuffix(std::string_view role, bool layer,
                                 DecoderAttention attention,
                                 const ArchitectureSpec *spec) {
+  if (spec && spec->mixer.repeated_loop)
+    return LoopTensorSuffix(role, layer);
   if (spec && spec->attention == DecoderAttention::kMixedWidth)
     if (const auto *suffix = PaddedTensorSuffix(role, layer))
       return suffix;
@@ -623,9 +615,17 @@ void BindDecoderExperts(const Loader &l, const ModelDescriptor &m,
 void ReadArchitecture(const Loader &l, ModelDescriptor &m,
                       const ArchitectureSpec &spec,
                       DecoderCausality causality) {
+  if (spec.mixer.repeated_loop) {
+    ReadDecoderShape(l, m);
+    ReadLoopFacts(l, m);
+    return;
+  }
   if (spec.mixer.decision_policy && causality == DecoderCausality::kCausal &&
-      l.Field("decision.type")) {
-    kD1Architecture.load(l, m);
+      (spec.publication == SourcePublication::kHostManaged ||
+       l.Field("decision.type"))) {
+    ReadDecisionFacts(l, m);
+    ReadArchitecture(l, m, *FindArchitectureSpec("lfm3-d1"),
+                     DecoderCausality::kNoncausal);
     return;
   }
   const auto taps = spec.mixer.shortconv_taps;

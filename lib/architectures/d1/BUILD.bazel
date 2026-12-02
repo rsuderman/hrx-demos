@@ -36,6 +36,7 @@ loom_merge(
 loom_merge(
     name = "prepare_library",
     srcs = ["prepare.loom"],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 loom_merge(

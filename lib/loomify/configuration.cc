@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures.h"
+#include "lib/loomify/architectures/ordinary_decoder.h"
 #include "tools/model/architecture_spec.h"
 #include <sstream>
 namespace hrx::loomify_gguf {
@@ -61,12 +62,10 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
   if (m.routed_experts && spec->ffn != model::FeedForward::kRouted)
     return Fail(error,
                 "unsupported routed experts for architecture operations");
-  if (spec->declarative &&
-      (!architecture->execution_backbone ||
-       std::string_view(architecture->execution_backbone) != spec->backbone))
+  if (!architecture->execution_backbone ||
+      std::string_view(architecture->execution_backbone) != spec->backbone)
     return Fail(error, "architecture spec and execution backbone disagree");
-  const auto limit = spec->declarative ? spec->context_limit
-                                       : architecture->context_capacity_limit;
+  const auto limit = spec->context_limit;
   if (!s.token_capacity || s.token_capacity > 512 ||
       s.context_capacity < s.token_capacity || s.context_capacity > limit)
     return Fail(error, "unsupported configuration token/context capacities");
@@ -79,7 +78,7 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
                   "runtime pool keys do not match architecture provider");
   }
   ConfigurationFacts facts;
-  if (!architecture->emit_configuration(m, asset, s, &facts, error))
+  if (!internal::EmitArchitecture(m, asset, s, &facts, error))
     return false;
   std::vector<std::string> provider_keys;
   for (const auto *key : architecture->runtime_pool_keys)

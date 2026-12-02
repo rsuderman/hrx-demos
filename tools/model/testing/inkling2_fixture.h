@@ -8,7 +8,9 @@
 namespace hrx::model::testing {
 // Geometry and tensor directory of the selected Unsloth Mainline_Support file.
 // Synthetic offsets only; neither weights nor tokenizer content are embedded.
-inline GgufCatalog Inkling2Catalog() {
+inline GgufCatalog Inkling2Catalog(uint64_t logical_vocab = 200058,
+                                   uint64_t padded_vocab = 201024,
+                                   uint32_t nv_layers = 20) {
   GgufCatalog c;
   c.architecture = "inkling2_loop";
   c.name = "Inkling 2 Mini constructed directory";
@@ -17,8 +19,8 @@ inline GgufCatalog Inkling2Catalog() {
            {"block_count", 24},
            {"embedding_length", 2304},
            {"context_length", 1048576},
-           {"vocab_size", 201024},
-           {"vocab_size_unpadded", 200058},
+           {"vocab_size", padded_vocab},
+           {"vocab_size_unpadded", logical_vocab},
            {"feed_forward_length", 1152},
            {"expert_feed_forward_length", 1152},
            {"attention.head_count", 24},
@@ -81,9 +83,9 @@ inline GgufCatalog Inkling2Catalog() {
     next += (t.byte_size + 31) / 32 * 32;
     c.tensors.push_back(std::move(t));
   };
-  tensor("token_embd.weight", 8, {2304, 201024});
+  tensor("token_embd.weight", 8, {2304, padded_vocab});
   tensor("token_embd_norm.weight", 0, {2304});
-  tensor("output.weight", 8, {2304, 201024});
+  tensor("output.weight", 8, {2304, padded_vocab});
   tensor("output_norm.weight", 0, {2304});
   tensor("output_res_query.weight", 0, {2304});
   for (int i = 0; i < 24; ++i) {
@@ -118,9 +120,11 @@ inline GgufCatalog Inkling2Catalog() {
     tensor(p + "ffn_res_query.weight", 0, {2304});
     tensor(p + "ffn_gate_inp.weight", 0, {2304, 128});
     tensor(p + "exp_probs_b.bias", 0, {128});
-    tensor(p + "ffn_gate_up_exps.weight", i < 20 ? 40 : 8, {2304, 2304, 128});
-    tensor(p + "ffn_down_exps.weight", i < 20 ? 40 : 8, {1152, 2304, 128});
-    if (i < 20) {
+    tensor(p + "ffn_gate_up_exps.weight", uint32_t(i) < nv_layers ? 40 : 8,
+           {2304, 2304, 128});
+    tensor(p + "ffn_down_exps.weight", uint32_t(i) < nv_layers ? 40 : 8,
+           {1152, 2304, 128});
+    if (uint32_t(i) < nv_layers) {
       tensor(p + "ffn_gate_up_exps.scale", 0, {128});
       tensor(p + "ffn_down_exps.scale", 0, {128});
     }

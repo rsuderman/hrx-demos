@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @qwen4exp.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
 
 amdgpu.target<gfx11-generic> @qwen4exp_q8_wave32 {subgroup_size = 32}
 
@@ -15,7 +15,7 @@ kernel.def target(@qwen4exp_q8_wave32) @qwen4exp_q8_project(%columns: index) {
   %tail = index.constant 3 : index
   %padded = index.add %columns, %tail : index
   %groups = index.div %padded, %four : index
-  %T = config.get @qwen4exp.model.token_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
   %units = target.execution.unit.count : index
   %workers = func.call pure @qwen4exp_token_workers(%T, %groups, %units) : (index, index, index) -> (index)
   %threads = index.constant 128 : index
@@ -25,7 +25,7 @@ kernel.def target(@qwen4exp_q8_wave32) @qwen4exp_q8_project(%columns: index) {
   %count, %input, %weight, %output = buffer.assume.noalias %count_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
   %K = index.assume %width_arg [range(%width_arg, 32, 32768), multiple_of(%width_arg, 32)] : index
   %N = index.assume %columns_arg [range(%columns_arg, 1, 32768)] : index
-  %T = config.get @qwen4exp.model.token_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%count, %T) : (buffer, index) -> (index)
   %group = kernel.workgroup.id<x> : index
   %wave = kernel.subgroup.id : index

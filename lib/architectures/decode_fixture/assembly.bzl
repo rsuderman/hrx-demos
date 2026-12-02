@@ -7,8 +7,6 @@ load("//build_tools:model_assembly.bzl", "ordinary_assembly")
 DECODE_ENTRY = ordinary_assembly(
     runtime_pool_keys = [],  # Test-only count kernel has no attention.
     family = "decode_fixture",
-    reader_symbol = "ReadDecodeFixture",
-    emitter_symbol = "EmitDecodeFixture",
     resource_stem = "Qwen3",
     architecture_srcs = ["//lib/architectures/decode_fixture:model.loom"],
     implementation_srcs = [],
@@ -20,8 +18,6 @@ DECODE_ENTRY = ordinary_assembly(
 DEFAULT_ENTRY = ordinary_assembly(
     runtime_pool_keys = [],  # Test-only count kernel has no attention.
     family = "decode_fixture_default",
-    reader_symbol = "ReadDecodeFixtureDefault",
-    emitter_symbol = "EmitDecodeFixtureDefault",
     resource_stem = "Llama",
     architecture_srcs = [],
     implementation_srcs = [],

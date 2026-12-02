@@ -5,7 +5,7 @@
 // Reader/writer origins address F32 state followed by three BF16 convolution
 // rows. Ordinary nonempty spans publish only to their private writer.
 
-config.decl @qwen4exp.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
 amdgpu.target<gfx11-generic> @qwen4exp_gdn_wave32 {subgroup_size = 32}
 
@@ -269,7 +269,7 @@ kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_recur(%span_count: index) 
   %groups = index.min %work, %budget : index
   kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %norm_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %state_arg: buffer, %output_arg: buffer) {
-  %capacity = config.get @qwen4exp.model.token_capacity : index
+  %capacity = config.get @loomify.model.token_capacity : index
   template.apply<@qwen4exp.gdn_recur.body>(%capacity, %span_arg, %origins_arg, %layer_origin, %qkv_arg, %norm_arg, %alpha_arg, %beta_arg, %a_arg, %bias_arg, %state_arg, %output_arg) : (index, buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
@@ -280,7 +280,7 @@ kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_recur(%span_count: index) 
 // same input region without changing the per-row subgroup reduction.
 kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_gate(%live_rows: index) {
   %heads = index.constant 48 : index
-  %tokens = config.get @qwen4exp.model.token_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
   %wave_size = index.constant 32 : index
   %c1 = index.constant 1 : index
   %c8 = index.constant 8 : index
@@ -294,7 +294,7 @@ kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_gate(%live_rows: index) {
   kernel.launch.config workgroups(%heads, %workers, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%span_arg: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
   %span, %raw, %z, %weight, %output = buffer.assume.noalias %span_arg, %raw_arg, %z_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer, buffer
-  %capacity = config.get @qwen4exp.model.token_capacity : index
+  %capacity = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %capacity) : (buffer, index) -> (index)
   %worker = kernel.workgroup.id<y> : index
   %wave = kernel.subgroup.id : index

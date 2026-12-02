@@ -42,7 +42,6 @@ uint64_t TokenId(const Loader &l, const char *key, uint64_t physical) {
 }
 struct Binder {
   const Loader &l;
-  ModelDescriptor &model;
   std::unordered_set<std::string> seen;
   void Bind(std::vector<TensorBinding> &out, const char *role,
             const char *suffix, std::initializer_list<uint64_t> shape,
@@ -50,32 +49,9 @@ struct Binder {
             std::optional<uint32_t> layer = {}) {
     const std::string name =
         layer ? "blk." + std::to_string(*layer) + "." + suffix : suffix;
-    const auto *t = FindTensor(l.catalog, name);
-    if (!t || !seen.insert(name).second)
+    if (!seen.insert(name).second)
       l.Fail("missing or repeated tensor: " + name);
-    if (t->rank != shape.size())
-      l.Fail("tensor rank mismatch: " + name);
-    std::array<int64_t, 4> expected{1, 1, 1, 1};
-    size_t i = 0;
-    uint64_t rows = 1, input = 0;
-    for (auto n : shape) {
-      if (!n || n > internal::kDimensionLimit)
-        l.Fail("invalid tensor shape: " + name);
-      expected[i++] = n;
-      if (!input)
-        input = n;
-      else
-        rows = Product(rows, n);
-    }
-    if (t->normalized_extents != expected)
-      l.Fail("tensor shape mismatch: " + name);
-    if (std::find(tags.begin(), tags.end(), t->storage_type) == tags.end())
-      l.Fail("unsupported tensor storage for role: " + name);
-    uint64_t bytes = 0;
-    if (!EncodedTensorByteSize(t->storage_type, input, rows, &bytes) ||
-        bytes != t->byte_size)
-      l.Fail("tensor encoded extent mismatch: " + name);
-    out.push_back({role, *t});
+    l.BindNamed(out, role, name, shape, tags);
   }
 };
 ModelDescriptor Read(const GgufCatalog &catalog) {
@@ -85,16 +61,11 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
   ModelDescriptor m;
   m.family = catalog.architecture;
   m.name = catalog.name;
-  m.embedding_width = l.Int("embedding_length");
-  m.training_context = l.Int("context_length");
-  m.stored_layer_count = l.Int("block_count");
-  if (m.stored_layer_count > 512)
-    l.Fail("block_count exceeds structural limit512");
+  internal::ReadModelDimensions(l, m);
   m.key_head_width = l.Int("attention.key_length");
   m.value_head_width = l.Int("attention.value_length");
   if (m.key_head_width != m.value_head_width)
     l.Fail("unequal attention head widths");
-  m.rms_epsilon = l.Real("attention.layer_norm_rms_epsilon");
   for (const auto *key :
        {"nextn_predict_layers", "attention.sliding_window",
         "attention.logit_softcap", "attention.scale", "rope.scaling.type",
@@ -212,7 +183,7 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
   for (const auto &t : catalog.tensors)
     if (t.name.empty() || !names.insert(t.name).second)
       l.Fail("empty or duplicate tensor name");
-  Binder b{l, m, {}};
+  Binder b{l, {}};
   const auto E = m.embedding_width, R = Product(E, f.residual_streams),
              rank = f.hyperconnection_rank;
   b.Bind(m.globals, "token_embedding", "token_embd.weight",

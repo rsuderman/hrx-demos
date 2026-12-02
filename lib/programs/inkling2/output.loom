@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+config.decl @inkling2.model.padded_vocabulary_size : index
+
 kernel.decl @llm.decoder.output_norm_last(%T$0: index, %E$1: index) launch(%T$2: index, %E$3: index, %begin: index, %origin: offset, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
@@ -16,24 +18,27 @@ kernel.decl @qwen38_greedy_argmax_partial_rows_f32(%T$40: index, %N$41: index) l
 
 kernel.decl @qwen38_greedy_argmax_reduce_rows_f32(%T$47: index, %N$48: index) launch(%T$49: index, %N$50: index, %values: buffer, %ids: buffer, %output: buffer)
 
-config.decl @inkling2.model.output_weight_bytes : index
-
 command.def @loomify.inkling2.head(%T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %selected: buffer) {
   %one = index.constant 1 : index
   %zero = index.constant 0 : index
   %origin = index.constant 0 : offset
   %one32 = scalar.constant 1 : i32
   %E = index.constant 2304 : index
-  %V = index.constant 201024 : index
-  %tag = index.constant 8 : index
-  %policy = index.constant 1 : index
-  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
-  %B = config.get @inkling2.model.output_weight_bytes : index
+  %V = config.get @inkling2.model.padded_vocabulary_size : index
+  %tag = config.get @loomify.model.output_tag : index
+  %policy = config.get @loomify.model.output_arithmetic : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %B = config.get @loomify.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<2304xf32>
   %weight = command.parameter %parameters, "output.weight" : view<[%B]xi8>
   %normal_bytes = index.constant 9216 : offset
-  %logit_bytes = index.constant 804096 : offset
-  %partial_bytes = index.constant 200 : offset
+  %word = index.constant 4 : offset
+  %logit_bytes = index.scale %V, %word : index, offset -> offset
+  %tile = index.constant 4096 : index
+  %last = index.constant 4095 : index
+  %rounded = index.add %V, %last : index
+  %tiles = index.div %rounded, %tile : index
+  %partial_bytes = index.scale %tiles, %word : index, offset -> offset
   %group_bytes = index.constant 144 : offset
   %groups = func.call pure @ggml.q8_1_x4.groups_per_row(%E) : (index) -> (index)
   %packed_bytes = index.scale %groups, %group_bytes : index, offset -> offset

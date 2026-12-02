@@ -100,6 +100,17 @@ genrule(
     cmd = "$(LOOMIFY_PYTHON) $(location inkling_rows_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
 )
 
+genrule(
+    name = "inkling_small_rows_fixtures",
+    testonly = True,
+    srcs = [
+        "inkling_rows_fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["inkling_small_rows_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location inkling_rows_fixtures.py) --small-vocabulary $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
 [loom_merge(
     name = "inkling_rows_provider_" + format,
     testonly = True,
@@ -118,6 +129,13 @@ genrule(
 loom_checks(
     name = "inkling_rows",
     checks = [":inkling_rows_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "inkling_rows_provider",
+)
+
+loom_checks(
+    name = "inkling_small_rows",
+    checks = [":inkling_small_rows_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "inkling_rows_provider",
 )

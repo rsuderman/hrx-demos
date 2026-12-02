@@ -39,7 +39,7 @@ TEST(D1Configuration, EmitsActualRolesTagsAndOnlyFiniteTaskState) {
       DeriveConfiguration(m, "fixture.gguf", {128, 512}, &facts, &error))
       << error;
   EXPECT_FALSE(facts.specialized_decode);
-  EXPECT_NE(facts.source.find("@d1.model.token_capacity = 512 : index"),
+  EXPECT_NE(facts.source.find("@loomify.model.token_capacity = 512 : index"),
             std::string::npos);
   EXPECT_NE(facts.source.find("@d1.packet.input_bytes = 27024 : offset"),
             std::string::npos);
@@ -83,7 +83,7 @@ TEST(D1Configuration, BindsCompleteQuestionCapacityAndCheckedPacketOffsets) {
     EXPECT_NE(facts.source.find("@d1.packet.question_ranges_origin = " +
                                 std::to_string(16 + 16 * rows) + " : offset"),
               std::string::npos);
-    EXPECT_NE(facts.source.find("@d1.model.token_capacity = " +
+    EXPECT_NE(facts.source.find("@loomify.model.token_capacity = " +
                                 std::to_string(rows) + " : index"),
               std::string::npos);
   }

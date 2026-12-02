@@ -1,6 +1,7 @@
+func.decl pure @loomify.config.layer_attention(%p: index) -> (index, index, index, index, index, index, index, index)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-
 template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.decl @llm.projection.matrix(%T: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
@@ -37,61 +38,47 @@ template.decl @llm.ffn.direct_situ_experts(%nv: i1, %G: index, %D: index, %count
 
 template.decl @llm.ffn.scaled_situ_experts(%T: index, %nv: i1, %G: index, %D: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate_up: view<[%G]xi8>, %down: view<[%D]xi8>, %gs: buffer, %ds: buffer, %output: buffer)
 
-config.decl @inkling2.attention.cache_capacity : index
-
-config.decl @inkling2.attention.pool_capacity : index
-
-config.decl @inkling2.attention.cache_base : offset
-
 config.decl @inkling2.convolution.history_base : offset
 
 config.decl @inkling2.convolution.slot_bytes : offset
 
-func.decl pure @loomify.config.inkling2_query(%p: index) -> (index, index)
-
 command.def @loomify.inkling2.project_query(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
   %K = index.constant 2304 : index
   %N = index.constant 3072 : index
-  %tag, %B = func.call pure @loomify.config.inkling2_query(%p) : (index) -> (index, index)
-  %weight = command.parameter %parameters, "blk.{}.attn_q.weight"[%p] : view<[%B]xi8>
+  %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%p) : (index) -> (index, index, index, index, index, index, index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_q.weight"[%p] : view<[%qb]xi8>
   %arithmetic = index.constant 1 : index
-  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %qt, %qb, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
   command.return
 }
-
-func.decl pure @loomify.config.inkling2_key(%p: index) -> (index, index)
 
 command.def @loomify.inkling2.project_key(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
   %K = index.constant 2304 : index
   %N = index.constant 1024 : index
-  %tag, %B = func.call pure @loomify.config.inkling2_key(%p) : (index) -> (index, index)
-  %weight = command.parameter %parameters, "blk.{}.attn_k.weight"[%p] : view<[%B]xi8>
+  %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%p) : (index) -> (index, index, index, index, index, index, index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_k.weight"[%p] : view<[%kb]xi8>
   %arithmetic = index.constant 1 : index
-  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %kt, %kb, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%kb]xi8>, buffer)
   command.return
 }
-
-func.decl pure @loomify.config.inkling2_value(%p: index) -> (index, index)
 
 command.def @loomify.inkling2.project_value(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
   %K = index.constant 2304 : index
   %N = index.constant 1024 : index
-  %tag, %B = func.call pure @loomify.config.inkling2_value(%p) : (index) -> (index, index)
-  %weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%p] : view<[%B]xi8>
+  %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%p) : (index) -> (index, index, index, index, index, index, index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%p] : view<[%vb]xi8>
   %arithmetic = index.constant 1 : index
-  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %vt, %vb, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%vb]xi8>, buffer)
   command.return
 }
-
-func.decl pure @loomify.config.inkling2_attention_output(%p: index) -> (index, index)
 
 command.def @loomify.inkling2.project_attention_output(%p: index, %T: index) launch(%parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
   %K = index.constant 3072 : index
   %N = index.constant 2304 : index
-  %tag, %B = func.call pure @loomify.config.inkling2_attention_output(%p) : (index) -> (index, index)
-  %weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%p] : view<[%B]xi8>
+  %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%p) : (index) -> (index, index, index, index, index, index, index, index)
+  %weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%p] : view<[%ob]xi8>
   %arithmetic = index.constant 1 : index
-  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %tag, %B, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%arithmetic, %T, %K, %N, %ot, %ob, %count, %input, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
   command.return
 }
 
@@ -301,7 +288,7 @@ command.def @loomify.inkling2.layer(%p: index, %slot: index, %pass: index, %T: i
   %word = index.constant 4 : offset
   %no = scalar.constant false : i1
   %yes = scalar.constant true : i1
-  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %qk_limit = scalar.constant 22.627416610717773 : f32
   %relative_limit = scalar.constant 8.0 : f32
   %elements = index.mul %T, %E : index
@@ -486,9 +473,9 @@ command.def @loomify.inkling2.layer(%p: index, %slot: index, %pass: index, %T: i
   kernel.launch @llm.inkling2.prepare_heads[%T, %KH, %H](%T, %KH, %H, %two, %qk_limit, %count, %vconv, %vconv, %v) : [index, index, index](index, index, index, index, f32, buffer, buffer, buffer, buffer)
   kernel.launch @llm.inkling2.prepare_heads[%T, %QH, %RH](%T, %QH, %RH, %one, %relative_limit, %count, %rraw, %rgamma, %r) : [index, index, index](index, index, index, index, f32, buffer, buffer, view<24x16xf32>, buffer)
 
-  %capacity = config.get @inkling2.attention.cache_capacity : index
-  %pool = config.get @inkling2.attention.pool_capacity : index
-  %cache_base = config.get @inkling2.attention.cache_base : offset
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
   %plane_stride = index.constant 2048 : offset
   %plane_bytes = index.scale %pool, %plane_stride : index, offset -> offset
   %slot_planes = index.mul %slot, %two : index

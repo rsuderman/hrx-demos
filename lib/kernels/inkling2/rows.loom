@@ -1,5 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+config.decl @loomify.model.vocabulary_size : index
+
+config.decl @inkling2.model.padded_vocabulary_size : index
+
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
 // A chunk is accepted as a whole before any model state is touched. The
@@ -43,7 +47,8 @@ kernel.def @llm.inkling2.validate_chunk(%T: index, %capacity: index) {
   %valid = scf.if %valid_packet -> (i1) {
     %tokens = buffer.view %ids[%origin] : buffer -> view<[%T]xi32>
     %yes = scalar.constant true : i1
-    %vocab = scalar.constant 200058 : i32
+    %vocabulary = config.get @loomify.model.vocabulary_size : index
+    %vocab = index.cast %vocabulary : index to i32
     %all = scf.for %r = [%zero to %n step %one](%ok = %yes : i1) -> (i1) {
       %at = index.add %begin, %r : index
       %index = index.assume %at [lt(%at, %T)] : index
@@ -145,7 +150,11 @@ kernel.def @llm.inkling2.gate_attention(%T: index) {
 }
 
 kernel.def @llm.inkling2.softcap() {
-  %groups = index.constant 786 : index
+  %V = config.get @inkling2.model.padded_vocabulary_size : index
+  %tile = index.constant 256 : index
+  %last = index.constant 255 : index
+  %rounded = index.add %V, %last : index
+  %groups = index.div %rounded, %tile : index
   %threads = index.constant 256 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -154,16 +163,16 @@ kernel.def @llm.inkling2.softcap() {
   %lane = kernel.workitem.id<x> : index
   %stride = index.constant 256 : index
   %i0 = index.madd %group, %stride, %lane : index
-  %padded = index.constant 201024 : index
+  %padded = config.get @inkling2.model.padded_vocabulary_size : index
   %inside = index.cmp ult, %i0, %padded : index
   scf.if %inside {
-    %i = index.assume %i0 [range(%i0, 0, 201023)] : index
-    %logical = index.constant 200058 : index
+    %i = index.assume %i0 [lt(%i0, %padded)] : index
+    %logical = config.get @loomify.model.vocabulary_size : index
     %valid = index.cmp ult, %i, %logical : index
     %origin = index.constant 0 : offset
-    %values = buffer.view %logits[%origin] : buffer -> view<201024xf32>
+    %values = buffer.view %logits[%origin] : buffer -> view<[%padded]xf32>
     %value = scf.if %valid -> (f32) {
-      %x = view.load %values[%i] : view<201024xf32> -> f32
+      %x = view.load %values[%i] : view<[%padded]xf32> -> f32
       %cap = scalar.constant 30.0 : f32
       %small = scalar.divf %x, %cap : f32
       %bounded = scalar.tanhf<afn> %small : f32
@@ -173,7 +182,7 @@ kernel.def @llm.inkling2.softcap() {
       %suppressed = scalar.constant -3.4028234663852886e+38 : f32
       scf.yield %suppressed : f32
     }
-    view.store %value, %values[%i] : f32, view<201024xf32>
+    view.store %value, %values[%i] : f32, view<[%padded]xf32>
   }
   kernel.return
 }
@@ -190,7 +199,8 @@ kernel.def @llm.inkling2.finish_selected() {
   %positive = scalar.cmpi sgt, %n, %z : i32
   %out = buffer.view %selected[%origin] : buffer -> view<4xi32>
   %id = view.load %out[0] : view<4xi32> -> i32
-  %vocab = scalar.constant 200058 : i32
+  %vocabulary = config.get @loomify.model.vocabulary_size : index
+  %vocab = index.cast %vocabulary : index to i32
   %lower = scalar.cmpi sge, %id, %z : i32
   %upper = scalar.cmpi slt, %id, %vocab : i32
   %bounded = scalar.andi %lower, %upper : i1

@@ -17,19 +17,25 @@ def load(path, name):
 
 
 def main():
+    logical, padded = (
+        (1001, 1025) if "--small-vocabulary" in sys.argv else (200058, 201024)
+    )
     paths = {Path(p).name: p for p in sys.argv[1:-1]}
     h = load(paths["fixtures.py"], "row_helpers")
     raw = load(paths["real_weight_fixtures.py"], "row_wire")
     out = h.Emit()
     out.add(
-        """kernel.decl @llm.inkling2.validate_chunk(%T:index,%C:index) launch(%T:index,%C:index,%epoch:buffer,%ids:buffer,%count:buffer,%checked:buffer)
+        f"""kernel.decl @llm.inkling2.validate_chunk(%T:index,%C:index) launch(%T:index,%C:index,%epoch:buffer,%ids:buffer,%count:buffer,%checked:buffer)
 kernel.decl @llm.inkling2.softcap() launch(%logits:buffer)
 kernel.decl @qwen38_greedy_argmax_f32(%N:index) launch(%N:index,%logits:buffer,%token:buffer)
-config.def @qwen38.greedy_argmax.output_capacity=201024:index"""
+kernel.decl @llm.inkling2.finish_selected() launch(%count:buffer,%selected:buffer)
+config.def @loomify.model.vocabulary_size={logical}:index
+config.def @inkling2.model.padded_vocabulary_size={padded}:index
+config.def @qwen38.greedy_argmax.output_capacity={padded}:index"""
     )
     for i, (capacity, n, base, begin, token) in enumerate(
         [
-            (4, 2, 63, 0, 200057),
+            (4, 2, 63, 0, logical - 1),
             (4, 4, 124, 0, 0),
             (4, 0, 0, 0, -1),
             (4, -1, 0, 0, 0),
@@ -39,17 +45,17 @@ config.def @qwen38.greedy_argmax.output_capacity=201024:index"""
             (4, 1, 0, -1, 0),
             (4, 2, 0, 3, 0),
             (4, 1, 0, 0, -1),
-            (4, 1, 0, 0, 200058),
-            (4, 1, 0, 0, 201023),
-            (4, 2, 63, 1, 200057),
-            (4, 1, 63, 4, 200057),
-            (1, 1, 63, 0, 200057),
+            (4, 1, 0, 0, logical),
+            (4, 1, 0, 0, padded - 1),
+            (4, 2, 63, 1, logical - 1),
+            (4, 1, 63, 4, logical - 1),
+            (1, 1, 63, 0, logical - 1),
             (1, 1, 127, 0, 0),
-            (1, 1, 63, 1, 200057),
-            (1, 1, 63, -1, 200057),
+            (1, 1, 63, 1, logical - 1),
+            (1, 1, 63, -1, logical - 1),
             (1, 2, 63, 0, 0),
-            (4, 2, 63, 0, (0, 200058, 0, 0)),
-            (4, 1, 63, 0, (200057, 200058, -1, 201023)),
+            (4, 2, 63, 0, (0, logical, 0, 0)),
+            (4, 1, 63, 0, (logical - 1, logical, -1, padded - 1)),
         ]
     ):
         name = f"packet_{i}"
@@ -60,7 +66,7 @@ config.def @qwen38.greedy_argmax.output_capacity=201024:index"""
             and base >= 0
             and base + n <= 128
             and begin == 0
-            and all(0 <= value < 200058 for value in ids[:n])
+            and all(0 <= value < logical for value in ids[:n])
         )
         expected = epoch.copy()
         expected[3] = n if valid else 0
@@ -99,11 +105,11 @@ config.def @qwen38.greedy_argmax.output_capacity=201024:index"""
             ],
             ["count", "checked"],
         )
-    name, V = "softcap_rank", 201024
+    name, V = "softcap_rank", padded
     values = [h.F((i % 9 - 4) / 4) for i in range(V)]
-    values[10], values[11], values[200058] = 1000, 2000, 4000
+    values[10], values[11], values[logical] = 1000, 2000, 4000
     expected = [
-        h.F(30 * math.tanh(v / 30)) if i < 200058 else h.F(-3.4028234663852886e38)
+        h.F(30 * math.tanh(v / 30)) if i < logical else h.F(-3.4028234663852886e38)
         for i, v in enumerate(values)
     ]
     for key, blob in [
@@ -133,6 +139,45 @@ config.def @qwen38.greedy_argmax.output_capacity=201024:index"""
         ["logits", "token"],
         approx={"logits": (2e-5, 2e-5)},
     )
+    for i, (n, token) in enumerate(
+        [
+            (1, logical - 1),
+            (17, 1),
+            (0, 1),
+            (-1, 1),
+            (1, -1),
+            (1, logical),
+            (1, padded - 1),
+        ]
+    ):
+        name = f"finish_{i}"
+        args = ["count", "selected"]
+        for key, values in {
+            "counts": [n, 91, 92],
+            "input": [token, 99, 111, 222],
+            "reference": [token, int(n > 0 and 0 <= token < logical), 111, 222],
+        }.items():
+            raw.blob_initializer(
+                out,
+                name + "." + key,
+                [(0, struct.pack("<" + "i" * len(values), *values))],
+            )
+        out.func(name + ".init", args)
+        out.add(
+            f" func.call @{name}.counts(%count):(buffer)\n func.call @{name}.input(%selected):(buffer)"
+        )
+        out.end()
+        out.func(name + ".expected", args)
+        out.add(f" func.call @{name}.reference(%selected):(buffer)")
+        out.end()
+        out.command(
+            name + ".actual",
+            args,
+            " kernel.launch @llm.inkling2.finish_selected(%count,%selected):(buffer,buffer)",
+        )
+        out.scenario(
+            name, [("count", 3, "i32", 99), ("selected", 4, "i32", 99)], ["selected"]
+        )
     Path(sys.argv[-1]).write_text("".join(out.lines))
 
 

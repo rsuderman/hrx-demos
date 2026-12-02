@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/testing/platform_fixture.h"
-#include "lib/loomify/architectures/inkling2_loop.h"
+#include "lib/loomify/architectures/ordinary_decoder.h"
 #include "tools/model/testing/inkling2_fixture.h"
 #include "gtest/gtest.h"
 #include <cstdio>
@@ -9,6 +9,7 @@
 #include <set>
 #include <algorithm>
 #include <vector>
+#include <limits>
 
 namespace hrx::loomify_gguf::internal {
 namespace {
@@ -35,7 +36,7 @@ TEST(Inkling2Configuration, ActualHeaderAndAllBindings) {
   for (const ConfigurationSettings &settings :
        {ConfigurationSettings{128, 512}, ConfigurationSettings{512, 4096}}) {
     ConfigurationFacts facts;
-    ASSERT_TRUE(EmitInkling2Loop(descriptor, "immutable-input", settings,
+    ASSERT_TRUE(EmitArchitecture(descriptor, "immutable-input", settings,
                                  &facts, &error))
         << error;
     EXPECT_EQ(facts.parameters.size(), 744u);
@@ -57,7 +58,7 @@ TEST(Inkling2Configuration, ExactPhysicalBindingsAndChronologicalState) {
       << error;
   for (const auto t : {1u, 128u, 512u}) {
     ConfigurationFacts facts;
-    ASSERT_TRUE(EmitInkling2Loop(m, "synthetic", {t, 4096}, &facts, &error))
+    ASSERT_TRUE(EmitArchitecture(m, "synthetic", {t, 4096}, &facts, &error))
         << error;
     EXPECT_EQ(facts.specialized_decode, t > 1);
     EXPECT_EQ(facts.parameters.size(), 744u);
@@ -69,7 +70,7 @@ TEST(Inkling2Configuration, ExactPhysicalBindingsAndChronologicalState) {
              {"inkling2.convolution.history_base", history_origin},
              {"loomify.serving.recurrent_origin", history_origin},
              {"loomify.serving.recurrent_bytes", 3833856},
-             {"inkling2.attention.cache_base", cache_base},
+             {"loomify.attention.cache_base", cache_base},
              {"loomify.serving.cache_base", cache_base}}) {
       EXPECT_NE(facts.source.find(std::string("@") + key + " = " +
                                   std::to_string(value) + " : "),
@@ -93,7 +94,7 @@ TEST(Inkling2Configuration, ExactPhysicalBindingsAndChronologicalState) {
               std::string::npos);
     EXPECT_NE(facts.source.find("@loomify.serving.layer_count = 48"),
               std::string::npos);
-    EXPECT_NE(facts.source.find("@inkling2.model.vocabulary_size = 200058"),
+    EXPECT_NE(facts.source.find("@loomify.model.vocabulary_size = 200058"),
               std::string::npos);
     EXPECT_NE(
         facts.source.find("@inkling2.model.padded_vocabulary_size = 201024"),
@@ -168,11 +169,98 @@ TEST(Inkling2Configuration,
     }
     ConfigurationFacts result;
     result.source = "untouched";
-    EXPECT_FALSE(EmitInkling2Loop(m, "synthetic", settings, &result, &error))
+    EXPECT_FALSE(EmitArchitecture(m, "synthetic", settings, &result, &error))
         << mutation;
     EXPECT_FALSE(error.empty()) << mutation;
     EXPECT_EQ(result.source, "untouched") << mutation;
     EXPECT_TRUE(result.parameters.empty()) << mutation;
+  }
+}
+TEST(Inkling2Configuration, RawEpsilonRemainsAdmittedWithFixedNumericalPolicy) {
+  ConfigurationFacts baseline;
+  for (const auto epsilon : {1e-6, 1e-3, 1e-12}) {
+    auto catalog = model::testing::Inkling2Catalog();
+    for (auto &field : catalog.metadata)
+      if (field.key == "inkling2_loop.attention.layer_norm_rms_epsilon")
+        field.scalar = epsilon;
+    model::ModelDescriptor descriptor;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+        << error;
+    EXPECT_DOUBLE_EQ(descriptor.rms_epsilon, epsilon);
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        EmitArchitecture(descriptor, "fixture", {17, 512}, &facts, &error))
+        << error;
+    if (epsilon == 1e-6)
+      baseline = facts;
+    EXPECT_TRUE(facts.source == baseline.source);
+    EXPECT_DOUBLE_EQ(descriptor.rms_epsilon, epsilon);
+  }
+}
+
+TEST(Inkling2Configuration, VocabularyAndPairedExpertCodecsNeedNoSourceEdits) {
+  for (const auto V : {256u, 1025u, 262144u}) {
+    auto catalog =
+        model::testing::Inkling2Catalog(V - 1, V, V == 1025 ? 24 : 0);
+    model::ModelDescriptor m;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
+    ConfigurationFacts facts;
+    ASSERT_TRUE(EmitArchitecture(m, "variant", {17, 512}, &facts, &error))
+        << error;
+    EXPECT_EQ(m.vocabulary_size, V - 1);
+    EXPECT_EQ(facts.parameters.size(), V == 1025 ? 752u : 704u);
+    EXPECT_NE(facts.source.find("@loomify.model.vocabulary_size = " +
+                                std::to_string(V - 1)),
+              std::string::npos);
+    EXPECT_NE(facts.source.find("@qwen38.greedy_argmax.output_capacity = " +
+                                std::to_string(V)),
+              std::string::npos);
+  }
+}
+TEST(Inkling2Configuration, SelectedVocabularyAndCodecBoundsAreTransactional) {
+  for (int mutation = 0; mutation != 11; ++mutation) {
+    auto catalog = mutation == 2 ? model::testing::Inkling2Catalog(254, 255)
+                   : mutation == 3
+                       ? model::testing::Inkling2Catalog(262144, 262145)
+                       : model::testing::Inkling2Catalog();
+    model::ModelDescriptor m;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
+    if (mutation == 0)
+      m.vocabulary_size = 0;
+    if (mutation == 1)
+      m.vocabulary_size = 201025;
+    if (mutation == 2)
+      m.inkling2->padded_vocabulary_size = 255;
+    if (mutation == 3)
+      m.inkling2->padded_vocabulary_size = 262145;
+    if (mutation == 4)
+      m.rms_epsilon = std::numeric_limits<double>::infinity();
+    auto &bindings = m.layers[20].tensors;
+    auto down =
+        std::find_if(bindings.begin(), bindings.end(),
+                     [](const auto &b) { return b.role == "expert_down"; });
+    if (mutation == 5)
+      down->tensor.storage_type = 40;
+    if (mutation == 6)
+      down->tensor.storage_type = 12;
+    if (mutation == 7)
+      bindings.push_back(bindings.front());
+    if (mutation == 8)
+      m.globals[1].tensor.rank = 2;
+    if (mutation == 9)
+      m.layers[0].tensors.back().tensor.byte_size--;
+    if (mutation == 10)
+      m.inkling2.reset();
+    ConfigurationFacts facts;
+    facts.source = "unchanged";
+    EXPECT_FALSE(EmitArchitecture(m, "variant", {17, 512}, &facts, &error))
+        << mutation;
+    EXPECT_FALSE(error.empty()) << mutation;
+    EXPECT_EQ(facts.source, "unchanged") << mutation;
+    EXPECT_TRUE(facts.parameters.empty()) << mutation;
   }
 }
 } // namespace

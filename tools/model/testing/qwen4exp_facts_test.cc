@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "tools/model/architectures/qwen4exp.h"
+#include "tools/model/architecture_spec.h"
+#include "lib/loomify/architectures.h"
 #include "lib/loomify/architectures/qwen4exp.h"
 #include "gtest/gtest.h"
 #include <algorithm>
@@ -87,6 +89,8 @@ TEST(Qwen4ExpFacts, ExactAllMemberBindingsAndNewSourceFacts) {
   ASSERT_TRUE(m.ssm);
   ASSERT_TRUE(m.routed_experts);
   EXPECT_EQ(m.family, "qwen4exp");
+  EXPECT_EQ(FindArchitectureSpec("qwen4exp"), nullptr);
+  EXPECT_EQ(hrx::loomify_gguf::SelectArchitecture("qwen4exp"), nullptr);
   EXPECT_EQ(m.layers.size(), 48u);
   EXPECT_EQ(m.embedding_width, 2560u);
   EXPECT_EQ(m.vocabulary_size, 248320u);
@@ -282,7 +286,7 @@ TEST(Qwen4ExpFacts, ConfigurationRetainsAliasesFormatsAndLogicalRange) {
     EXPECT_EQ(result.parameters.size(), 1224u);
     for (const auto &p : result.parameters)
       EXPECT_EQ(p.source_asset, s.weight_members[p.tensor.source_member]);
-    EXPECT_NE(result.source.find("logical_vocabulary_size = 248077"),
+    EXPECT_NE(result.source.find("@loomify.model.vocabulary_size = 248077"),
               std::string::npos);
     EXPECT_NE(result.source.find("physical_vocabulary_size = 248320"),
               std::string::npos);

@@ -1,8 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // One stateless complete-question cohort. No causal cache or decode epoch.
-config.decl @d1.model.token_capacity : index
-
 config.decl @d1.model.question_capacity : index
 
 config.decl @d1.model.group_capacity : index
@@ -30,7 +28,7 @@ command.decl @loomify.d1.layer(%layer: index, %rows: index) launch(%parameters: 
 command.decl @loomify.d1.head(%rows: index) launch(%parameters: buffer, %residual: buffer, %tokens: buffer, %labels_count: buffer, %groups_count: buffer, %questions: buffer, %groups: buffer, %labels: buffer, %output: buffer)
 
 command.def @loomify.d1.model() launch(%parameters: buffer, %input: buffer, %output: buffer) {
-  %R = config.get @d1.model.token_capacity : index
+  %R = config.get @loomify.model.token_capacity : index
   %Q = config.get @d1.model.question_capacity : index
   %G = config.get @d1.model.group_capacity : index
   %L = config.get @d1.model.label_capacity : index

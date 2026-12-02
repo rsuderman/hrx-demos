@@ -1535,7 +1535,7 @@ TEST_P(LinkedConfigTest, InklingModelMaterializesNestedMmaProviders) {
                                     &error))
         << error;
     facts.source +=
-        "\nconfig.def @inkling2_loop.publication.eos_id = 200006 : i32\n"
+        "\nconfig.def @loomify.publication.raw_first = 200006 : i32\n"
         "config.def @loomify.publication.terminal_id = 200006 : i32\n";
     const std::string root_name = "generated.inkling2_loop_epoch";
     loomc_module_t *raw = nullptr;
@@ -1564,16 +1564,16 @@ TEST_P(LinkedConfigTest, InklingServingPoolRemainsLateForBothStageRoots) {
       hrx::model::testing::Inkling2Catalog(), &descriptor, &error))
       << error;
   ConfigurationSettings settings{128, 4096};
-  settings.runtime_pool_keys = {"inkling2.attention.pool_capacity"};
+  settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
   ConfigurationFacts facts;
   ASSERT_TRUE(
       DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
       << error;
   EXPECT_EQ(facts.runtime_pool_defaults,
             (hrx::loom::LateConfiguration{
-                {"inkling2.attention.pool_capacity", "4096"}}));
+                {"loomify.attention.pool_capacity", "4096"}}));
   facts.source +=
-      "\nconfig.def @inkling2_loop.publication.eos_id = 200006 : i32\n"
+      "\nconfig.def @loomify.publication.raw_first = 200006 : i32\n"
       "config.def @loomify.publication.terminal_id = 200006 : i32\n";
   for (const char *name : {"generated.inkling2_loop_epoch",
                            "generated.inkling2_loop_decode_epoch"}) {
@@ -1589,12 +1589,12 @@ TEST_P(LinkedConfigTest, InklingServingPoolRemainsLateForBothStageRoots) {
         << error;
     Module module(raw, loomc_module_release);
     EXPECT_NE(
-        Text(module.get()).find("config.get @inkling2.attention.pool_capacity"),
+        Text(module.get()).find("config.get @loomify.attention.pool_capacity"),
         std::string::npos);
     for (const auto *capacity : {"4096", "74880"})
       ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
           context.get(), workspace.get(), module.get(),
-          {{"inkling2.attention.pool_capacity", capacity}}, &error))
+          {{"loomify.attention.pool_capacity", capacity}}, &error))
           << error;
   }
 }
@@ -1612,7 +1612,7 @@ TEST_P(LinkedConfigTest, InklingDecodeRootMaterializesDirectExperts) {
         << error;
     EXPECT_EQ(facts.specialized_decode, rows > 1);
     facts.source +=
-        "\nconfig.def @inkling2_loop.publication.eos_id = 200006 : i32\n"
+        "\nconfig.def @loomify.publication.raw_first = 200006 : i32\n"
         "config.def @loomify.publication.terminal_id = 200006 : i32\n";
     const std::string root_name = rows == 1
                                       ? "generated.inkling2_loop_epoch"
@@ -1630,6 +1630,82 @@ TEST_P(LinkedConfigTest, InklingDecodeRootMaterializesDirectExperts) {
     EXPECT_EQ(Text(module.get()).find("template.apply"), std::string::npos);
     Observe(module.get(), "inkling-direct-decode-t" + std::to_string(rows),
             false, {}, root_name);
+  }
+}
+
+TEST_P(LinkedConfigTest,
+       InklingVocabularyAndCodecVariantsMaterializeBothRoots) {
+  for (const auto V : {256u, 1025u, 262144u}) {
+    hrx::model::ModelDescriptor descriptor;
+    std::string error;
+    ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+        hrx::model::testing::Inkling2Catalog(V - 1, V, V == 1025 ? 24 : 0),
+        &descriptor, &error))
+        << error;
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "variant", {17, 512}, &facts, &error))
+        << error;
+    facts.source += "config.def @loomify.publication.raw_first = 1 : i32\n"
+                    "config.def @loomify.publication.terminal_id = 1 : i32\n";
+    for (const char *root : {"generated.inkling2_loop_epoch",
+                             "generated.inkling2_loop_decode_epoch"}) {
+      loomc_module_t *raw = nullptr;
+      ASSERT_TRUE(LinkConfiguredProducts(
+          context.get(), workspace.get(), facts.source,
+          {Fragment("lib/architectures/inkling2_loop", "implementation"),
+           Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+           Product(
+               "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
+          {root}, true, &raw, &error))
+          << V << ": " << error;
+      Module module(raw, loomc_module_release);
+      EXPECT_EQ(Text(module.get()).find("template.apply"), std::string::npos);
+      Observe(module.get(), "inkling-v" + std::to_string(V), false, {}, root);
+    }
+  }
+}
+
+TEST_P(LinkedConfigTest, InklingRawEpsilonDoesNotChangeSelectedNormalization) {
+  std::string baseline;
+  for (const auto epsilon : {1e-6, 1e-3, 1e-12}) {
+    auto catalog = hrx::model::testing::Inkling2Catalog();
+    for (auto &field : catalog.metadata)
+      if (field.key == "inkling2_loop.attention.layer_norm_rms_epsilon")
+        field.scalar = epsilon;
+    hrx::model::ModelDescriptor descriptor;
+    std::string error;
+    ASSERT_TRUE(hrx::model::LoadModelDescriptor(catalog, &descriptor, &error))
+        << error;
+    ASSERT_DOUBLE_EQ(descriptor.rms_epsilon, epsilon);
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "fixture", {17, 512}, &facts, &error))
+        << error;
+    facts.source +=
+        "config.def @loomify.publication.raw_first = 200006 : i32\n"
+        "config.def @loomify.publication.terminal_id = 200006 : i32\n";
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source,
+        {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
+        {"generated.inkling2_loop_epoch",
+         "generated.inkling2_loop_decode_epoch"},
+        true, &raw, &error))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    EXPECT_NE(text.find("llm.decoder.rmsnorm_active"), std::string::npos);
+    EXPECT_NE(text.find("llm.decoder.output_norm_last"), std::string::npos);
+    if (epsilon == 1e-6)
+      baseline = text;
+    EXPECT_TRUE(text == baseline)
+        << "raw epsilon must not alter any selected operand";
+    Observe(module.get(), "inkling-epsilon-" + std::to_string(epsilon), false,
+            {}, "generated.inkling2_loop_epoch");
   }
 }
 

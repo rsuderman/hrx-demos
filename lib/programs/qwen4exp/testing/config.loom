@@ -1,1 +1,1 @@
-config.def @qwen4exp.model.token_capacity = 17 : index
+config.def @loomify.model.token_capacity = 17 : index

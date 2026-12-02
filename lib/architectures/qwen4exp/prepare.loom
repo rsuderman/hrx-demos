@@ -3,9 +3,9 @@
 // Current ordinary native ABI; numerical state geometry is emitted from GGUF.
 func.decl @loomify.tokens.terminal_marker() -> (buffer)
 
-config.decl @qwen4exp.model.token_capacity : index
+config.decl @loomify.model.token_capacity : index
 
-config.decl @qwen4exp.model.context_capacity : index
+config.decl @loomify.model.context_capacity : index
 
 config.decl @qwen4exp.model.hidden_capacity_bytes : i64
 
@@ -168,7 +168,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %one32 = scalar.constant 1 : i32
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
-  %capacity_index = config.get @qwen4exp.model.token_capacity : index
+  %capacity_index = config.get @loomify.model.token_capacity : index
   %capacity = index.cast %capacity_index : index to i64
   %fields, %options_type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
   %object_type = scalar.constant 2 : i32
@@ -180,7 +180,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %supported32 = scalar.extui %supported : i1 to i32
   %diagnostic = global.load @unsupported_options : buffer
   func.call @require(%supported32, %diagnostic) : (i32, buffer)
-  %expected_context_index = config.get @qwen4exp.model.context_capacity : index
+  %expected_context_index = config.get @loomify.model.context_capacity : index
   %expected_context = index.cast %expected_context_index : index to i64
   %context_matches = scalar.cmpi eq, %context, %expected_context : i64
   %prefill_matches = scalar.cmpi eq, %prefill, %capacity : i64

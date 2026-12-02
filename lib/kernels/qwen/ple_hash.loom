@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Two chronological actual token IDs; only the hash context is reset-masked.
-config.decl @qwen4exp.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
 
 config.decl @qwen4exp.model.ple_reset_id : %v: index where [range(%v, 0, 248319)]
 
@@ -87,7 +87,7 @@ kernel.def @qwen4exp_ple_hash(%span_capacity: index) {
   kernel.launch.config workgroups(%workers, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%history_origin: offset, %epoch_arg: buffer, %origins_arg: buffer, %tokens_arg: buffer, %history_arg: buffer, %output_arg: buffer) {
   %epoch, %origins, %tokens, %history, %output = buffer.assume.noalias %epoch_arg, %origins_arg, %tokens_arg, %history_arg, %output_arg : buffer, buffer, buffer, buffer, buffer
-  %capacity = config.get @qwen4exp.model.token_capacity : index
+  %capacity = config.get @loomify.model.token_capacity : index
   %count = func.call @qwen4exp_span_count(%epoch) : (buffer) -> (index)
   %first = kernel.workgroup.id<x> : index
   %stride = kernel.workgroup.count<x> : index

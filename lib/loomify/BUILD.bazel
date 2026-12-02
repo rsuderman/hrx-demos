@@ -1,7 +1,7 @@
 load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary", "iree_cc_library")
 load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("@hrx_system//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
-load("//build_tools:model_assembly.bzl", "native_registry", "native_sources")
+load("//build_tools:model_assembly.bzl", "native_registry")
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 
@@ -102,12 +102,11 @@ iree_cc_library(
         "architectures/ordinary_decoder.cc",
         "architectures/semantic_hooks.cc",
         "architectures/ordinary_decoder.h",
-        "architectures/inkling2_loop.h",
         "configuration_internal.h",
         "publication.cc",
         "token_conventions.cc",
         ":assembly_registry",
-    ] + native_sources(ASSEMBLIES),
+    ],
     hdrs = [
         "publication_internal.h",
         "token_conventions.h",
@@ -200,8 +199,6 @@ iree_cc_library(
 cc_test(
     name = "inkling2_configuration_test",
     srcs = [
-        "architectures/inkling2_loop.cc",
-        "architectures/inkling2_loop.h",
         "configuration_internal.h",
         "//lib/loomify/testing:inkling2_configuration_test.cc",
     ],
@@ -210,7 +207,7 @@ cc_test(
     deps = [
         "//lib/loomify/testing:platform_fixture",
         ":geometry",
-        ":architecture_types",
+        ":configuration",
         "//tools/model:gguf_catalog",
         "//tools/model:model_descriptor",
         "//tools/model/testing:inkling2_fixture",
@@ -221,8 +218,6 @@ cc_test(
 cc_test(
     name = "inkling2_real_assets_test",
     srcs = [
-        "architectures/inkling2_loop.cc",
-        "architectures/inkling2_loop.h",
         "configuration_internal.h",
         "//lib/loomify/testing:inkling2_configuration_test.cc",
     ],
@@ -233,7 +228,7 @@ cc_test(
     deps = [
         "//lib/loomify/testing:platform_fixture",
         ":geometry",
-        ":architecture_types",
+        ":configuration",
         "//tools/model:gguf_catalog",
         "//tools/model:model_descriptor",
         "//tools/model/testing:inkling2_fixture",

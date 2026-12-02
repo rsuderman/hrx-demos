@@ -664,7 +664,6 @@ TEST(ConfigurationFactsTest, SelectedArchitecturePreservesProductsAndLimits) {
         EXPECT_STREQ(selected->roots[i], root.c_str());
       }
     EXPECT_EQ(selected->context_capacity_limit, expected.limit);
-    EXPECT_NE(selected->emit_configuration, nullptr);
     EXPECT_EQ(selected->publication_layout, expected.publication_layout);
     EXPECT_STREQ(selected->implementation, expected.implementation);
     EXPECT_STREQ(selected->preparation, expected.preparation);

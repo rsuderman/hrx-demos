@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Four-stream BF16 E2560/rank320 hyperconnection, ordinary target path.
-config.decl @qwen4exp.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
 amdgpu.target<gfx11-generic> @qwen4exp_hc_wave32 {subgroup_size = 32}
 
@@ -128,7 +128,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_up_mix(%neural_enabled: i1, 
   %c1 = index.constant 1 : index
   %threads = index.constant 128 : index
   %batch_limit = index.constant 4 : index
-  %packed_capacity = config.get @qwen4exp.model.token_capacity : index
+  %packed_capacity = config.get @loomify.model.token_capacity : index
   %batch_size = index.min %packed_capacity, %batch_limit : index
   %tail = index.sub %batch_size, %c1 : index
   %padded = index.add %tokens, %tail : index
@@ -147,7 +147,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_up_mix(%neural_enabled: i1, 
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
   %batch_limit = index.constant 4 : index
-  %packed_capacity = config.get @qwen4exp.model.token_capacity : index
+  %packed_capacity = config.get @loomify.model.token_capacity : index
   %batch_size = index.min %packed_capacity, %batch_limit : index
   %end = func.call @qwen4exp_token_count(%span, %tokens) : (buffer, index) -> (index)
   %panel_step = index.constant 1 : index
@@ -225,7 +225,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_up_mix(%neural_enabled: i1, 
 
 kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_combine(%neural_enabled: i1) {
   %groups = index.constant 20 : index
-  %tokens = config.get @qwen4exp.model.token_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
   %units = target.execution.unit.count : index
   %groups_per_unit = index.constant 32 : index
   %budget = index.mul %units, %groups_per_unit : index
@@ -238,7 +238,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_combine(%neural_enabled: i1)
   kernel.launch.config workgroups(%active_groups, %rows, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %output_arg: buffer) {
   %span, %residual, %projected, %injection, %output = buffer.assume.noalias %span_arg, %residual_arg, %projected_arg, %injection_arg, %output_arg : buffer, buffer, buffer, buffer, buffer
-  %tokens = config.get @qwen4exp.model.token_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %tokens) : (buffer, index) -> (index)
   %first = kernel.workgroup.id<y> : index
   %rows = kernel.workgroup.count<y> : index
@@ -296,7 +296,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_inject(%active_rows: index) 
   kernel.launch.config workgroups(%four, %active_rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%span_arg: buffer, %normalized_arg: buffer, %injection_weight_arg: buffer, %injection_arg: buffer) {
   %span, %normalized, %injection_weight, %injection = buffer.assume.noalias %span_arg, %normalized_arg, %injection_weight_arg, %injection_arg : buffer, buffer, buffer, buffer
-  %capacity = config.get @qwen4exp.model.token_capacity : index
+  %capacity = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %capacity) : (buffer, index) -> (index)
   %token = kernel.workgroup.id<y> : index
   %row = kernel.workgroup.id<x> : index

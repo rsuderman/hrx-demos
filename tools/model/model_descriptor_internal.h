@@ -6,11 +6,13 @@
 #include "tools/model/architecture_spec.h"
 #include "tools/model/tensor_names.h"
 #include <cmath>
+#include <algorithm>
 #include <stdexcept>
 #include <string_view>
 namespace hrx::model::internal {
 // Logical structural bounds are separate from selected numerical support.
 constexpr uint64_t kDimensionLimit = 1ULL << 30;
+uint64_t Product(uint64_t a, uint64_t b);
 struct Loader {
   const GgufCatalog &catalog;
   std::string prefix;
@@ -88,17 +90,13 @@ struct Loader {
       out.push_back(Integer(v, key, !allow_zero));
     return out;
   }
-  void Bind(const ModelDescriptor &model, std::vector<TensorBinding> &out,
-            const std::string &role, std::initializer_list<uint64_t> shape,
-            std::optional<uint32_t> layer = std::nullopt,
-            bool optional = false) const {
-    std::string name;
-    if (!ExpectedTensorName(model, role, layer, &name))
-      Fail("unsupported tensor role/scope: " + role);
+  const TensorRecord *TensorShape(const std::string &name,
+                                  std::initializer_list<uint64_t> shape,
+                                  bool optional = false) const {
     const auto *t = FindTensor(catalog, name);
     if (!t) {
       if (optional)
-        return;
+        return nullptr;
       Fail("missing required tensor: " + name);
     }
     std::array<int64_t, 4> expected{1, 1, 1, 1};
@@ -110,6 +108,38 @@ struct Loader {
     }
     if (t->normalized_extents != expected)
       Fail("tensor logical shape mismatch: " + name);
+    return t;
+  }
+  void Bind(const ModelDescriptor &model, std::vector<TensorBinding> &out,
+            const std::string &role, std::initializer_list<uint64_t> shape,
+            std::optional<uint32_t> layer = std::nullopt,
+            bool optional = false) const {
+    std::string name;
+    if (!ExpectedTensorName(model, role, layer, &name))
+      Fail("unsupported tensor role/scope: " + role);
+    if (const auto *t = TensorShape(name, shape, optional))
+      out.push_back({role, *t});
+  }
+  // Standalone semantic roles supply names without joining public selection.
+  void BindNamed(std::vector<TensorBinding> &out, const std::string &role,
+                 const std::string &name, std::initializer_list<uint64_t> shape,
+                 std::initializer_list<uint32_t> tags) const {
+    uint64_t rows = 1;
+    size_t i = 0;
+    for (const auto n : shape) {
+      if (!n || n > kDimensionLimit)
+        Fail("invalid tensor shape: " + name);
+      if (i++)
+        rows = Product(rows, n);
+    }
+    const auto *t = TensorShape(name, shape);
+    if (t->rank != shape.size() ||
+        std::find(tags.begin(), tags.end(), t->storage_type) == tags.end())
+      Fail("unsupported tensor rank or storage for role: " + name);
+    uint64_t bytes = 0;
+    if (!EncodedTensorByteSize(t->storage_type, *shape.begin(), rows, &bytes) ||
+        bytes != t->byte_size)
+      Fail("tensor encoded extent mismatch: " + name);
     out.push_back({role, *t});
   }
   void Unsupported(const std::string &key) const {
@@ -139,7 +169,16 @@ void ReadDecoderGeometry(const Loader &, ModelDescriptor &,
                          bool allow_unequal_head_widths = false,
                          DecoderCausality = DecoderCausality::kCausal);
 void ReadRope(const Loader &, ModelDescriptor &, double base);
-void BindGlobals(const Loader &, ModelDescriptor &);
+void ReadModelDimensions(const Loader &, ModelDescriptor &);
+void ReadDecoderShape(const Loader &, ModelDescriptor &,
+                      bool allow_zero_kv = false, uint64_t auxiliary = 0,
+                      const char *ffn_key = "feed_forward_length",
+                      bool allow_unequal_head_widths = false);
+void ReadDecisionFacts(const Loader &, ModelDescriptor &);
+void ReadLoopFacts(const Loader &, ModelDescriptor &);
+const char *LoopTensorSuffix(std::string_view, bool);
+void BindGlobals(const Loader &, ModelDescriptor &,
+                 uint64_t physical_vocab = 0);
 void BindFeedForward(const Loader &, const ModelDescriptor &,
                      LayerDescriptor &);
 const char *RoutedExpertWeightSuffix(std::string_view role);

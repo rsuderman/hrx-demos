@@ -12,6 +12,7 @@ exports_files([
 filegroup(
     name = "implementation_sources",
     srcs = [
+        "//lib/serving:model_config.loom",
         "layer.loom",
         "output.loom",
         "slots.loom",

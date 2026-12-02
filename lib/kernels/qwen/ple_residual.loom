@@ -4,7 +4,7 @@
 // publications feed the residual composition, and reader/writer origins
 // preserve independent fork history.
 
-config.decl @qwen4exp.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -42,7 +42,7 @@ func.def public inline @qwen4exp_ple_gate(%dot: f32) -> (f32) {
 // in F32 and retire their shared scratch before the next row. GGUF has
 // already folded 1+gamma into each original F32 norm weight.
 kernel.def @qwen4exp_ple_gate_normalize() {
-  %tokens = config.get @qwen4exp.model.token_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
   %streams = index.constant 4 : index
   %threads = index.constant 320 : index
   %c1 = index.constant 1 : index
@@ -51,7 +51,7 @@ kernel.def @qwen4exp_ple_gate_normalize() {
   kernel.launch.config workgroups(%streams, %workers, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%span_arg: buffer, %key_arg: buffer, %value_arg: buffer, %residual_arg: buffer, %key_gamma_arg: buffer, %query_gamma_arg: buffer, %conv_gamma_arg: buffer, %gated_arg: buffer, %normalized_arg: buffer) {
   %span, %key, %value, %residual, %key_gamma, %query_gamma, %conv_gamma, %gated, %normalized = buffer.assume.noalias %span_arg, %key_arg, %value_arg, %residual_arg, %key_gamma_arg, %query_gamma_arg, %conv_gamma_arg, %gated_arg, %normalized_arg : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
-  %capacity = config.get @qwen4exp.model.token_capacity : index
+  %capacity = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %capacity) : (buffer, index) -> (index)
   %worker = kernel.workgroup.id<y> : index
   %workers = kernel.workgroup.count<y> : index
@@ -270,7 +270,7 @@ kernel.def @qwen4exp_ple_convolve() {
   %spans = func.call pure @qwen4exp_span_workers(%span_capacity) : (index) -> (index)
   kernel.launch.config workgroups(%groups, %spans, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%history_origin: offset, %origins: buffer, %span_arg: buffer, %gated_arg: buffer, %normalized_arg: buffer, %weight_arg: buffer, %history_arg: buffer, %residual_arg: buffer, %output_arg: buffer) {
-  %capacity = config.get @qwen4exp.model.token_capacity : index
+  %capacity = config.get @loomify.model.token_capacity : index
   template.apply<@qwen4exp.ple_convolve.body>(%capacity, %history_origin, %origins, %span_arg, %gated_arg, %normalized_arg, %weight_arg, %history_arg, %residual_arg, %output_arg) : (index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

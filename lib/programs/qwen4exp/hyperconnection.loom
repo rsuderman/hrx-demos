@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @qwen4exp.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
 kernel.decl @qwen4exp_hc_normalize(%enabled: i1, %rows: index) launch(%capacity: index, %count: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer)
 
@@ -13,7 +13,7 @@ kernel.decl @qwen4exp_hc_up_mix(%enabled: i1, %rows: index) launch(%capacity: in
 kernel.decl @qwen4exp_hc_combine(%enabled: i1) launch(%count: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer)
 
 command.def public @qwen4exp_hyperconnection() launch(%count: buffer, %residual: buffer, %gamma: view<4x2560xf32>, %down: view<320x320x34xi8>, %up: view<10240x10x34xi8>, %injection_weight: view<4x10240xf32>, %injection: buffer, %mixed: buffer) {
-  %T = config.get @qwen4exp.model.token_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
   %wide_bytes = index.constant 20480 : offset
   %rank_bytes = index.constant 640 : offset
   %wide_size = index.scale %T, %wide_bytes : index, offset -> offset

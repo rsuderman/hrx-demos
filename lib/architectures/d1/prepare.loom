@@ -13,8 +13,6 @@ func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
 
 func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
 
-config.decl @d1.model.token_capacity : index
-
 config.decl @d1.model.question_capacity : index
 
 config.decl @d1.model.group_capacity : index
@@ -45,7 +43,7 @@ func.def public @prepare(%directory: buffer, %options: buffer) -> (i64, i64, i64
   %valid32 = scalar.extui %valid : i1 to i32
   %diagnostic = buffer.constant utf8("D1 preparation expects empty options") : buffer
   func.call @require(%valid32, %diagnostic) : (i32, buffer)
-  %R = config.get @d1.model.token_capacity : index
+  %R = config.get @loomify.model.token_capacity : index
   %Q = config.get @d1.model.question_capacity : index
   %G = config.get @d1.model.group_capacity : index
   %L = config.get @d1.model.label_capacity : index
@@ -68,7 +66,7 @@ func.def public @prepare(%directory: buffer, %options: buffer) -> (i64, i64, i64
   %input64 = index.cast %input_bytes : offset to i64
   %output64 = index.cast %output_bytes : offset to i64
   %root = buffer.constant utf8("generated.d1_decide") : buffer
-  %key = buffer.constant utf8("d1.model.token_capacity") : buffer
+  %key = buffer.constant utf8("loomify.model.token_capacity") : buffer
   %stage = func.call @stage(%root, %r64) : (buffer, i64) -> (i32)
   func.call @config_i64(%stage, %key, %r64) : (i32, buffer, i64)
   %scope = buffer.constant utf8("model") : buffer

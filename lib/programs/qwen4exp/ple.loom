@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @qwen4exp.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
 
 kernel.decl @qwen4exp_ple_hash(%spans: index) launch(%origin: offset, %epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer)
 
@@ -13,7 +13,7 @@ kernel.decl @qwen4exp_ple_gate_normalize() launch(%epoch: buffer, %key: buffer, 
 kernel.decl @qwen4exp_ple_convolve() launch(%origin: offset, %rows: buffer, %epoch: buffer, %gated: buffer, %normalized: buffer, %weight: buffer, %state: buffer, %residual: buffer, %output: buffer)
 
 command.def public @qwen4exp_ple(%token_origin: offset, %conv_origin: offset) launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %table: buffer, %key_weight: view<10240x80x34xi8>, %value_weight: view<2560x80x34xi8>, %kg: view<4x2560xf32>, %qg: view<4x2560xf32>, %cg: view<4x2560xf32>, %conv_weight: view<10240x4xf32>, %residual: buffer, %output: buffer) {
-  %T = config.get @qwen4exp.model.token_capacity : index
+  %T = config.get @loomify.model.token_capacity : index
   %id_row = index.constant 64 : offset
   %embedding_row = index.constant 5120 : offset
   %wide_row = index.constant 20480 : offset

@@ -96,3 +96,7 @@ config.decl @loomify.shortconv.history_base : offset
 config.decl @loomify.model.key_head_size : index
 
 config.decl @loomify.model.value_head_size : index
+
+config.decl @loomify.model.token_capacity : index
+
+config.decl @loomify.model.context_capacity : index

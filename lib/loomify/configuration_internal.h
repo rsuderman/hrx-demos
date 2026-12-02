@@ -280,11 +280,9 @@ public:
     if (dimensions.size() == 0 || dimensions.size() > 3)
       return Fail(error, "unsupported tensor rank: " + key);
     std::array<int64_t, 4> expected{1, 1, 1, 1};
-    uint64_t rows = 1;
     size_t dimension = 0;
     for (uint64_t extent : dimensions) {
-      if (!extent || extent > uint64_t(INT64_MAX) ||
-          (dimension && !Product(rows, extent, &rows)))
+      if (!extent || extent > uint64_t(INT64_MAX))
         return Fail(error, "overflowing tensor geometry: " + key);
       expected[dimension++] = int64_t(extent);
     }
@@ -293,20 +291,38 @@ public:
         (tags.size() &&
          std::find(tags.begin(), tags.end(), t->storage_type) == tags.end()))
       return Fail(error, "unsupported tensor name, shape or encoding: " + key);
-    uint64_t bytes;
-    if (!model::EncodedTensorByteSize(t->storage_type, *dimensions.begin(),
+    return Parameter(*t, role, layer);
+  }
+  bool Parameter(const model::TensorRecord &t, const std::string &role,
+                 std::optional<uint32_t> layer,
+                 const std::string &source = {}) {
+    if (!t.rank || t.rank > 4 || t.normalized_extents[0] <= 0)
+      return Fail(error, "invalid parameter rank: " + t.name);
+    uint64_t rows = 1, bytes = 0, end = 0;
+    for (uint32_t i = 1; i < t.rank; ++i)
+      if (t.normalized_extents[i] <= 0 ||
+          !Product(rows, uint64_t(t.normalized_extents[i]), &rows))
+        return Fail(error, "invalid parameter shape: " + t.name);
+    if (!model::EncodedTensorByteSize(t.storage_type, t.normalized_extents[0],
                                       rows, &bytes) ||
-        bytes > uint64_t(INT64_MAX))
-      return Fail(error,
-                  "unsupported or overflowing encoded tensor extent: " + key);
-    uint64_t end;
-    if (bytes != t->byte_size || !Sum(t->absolute_offset, bytes, &end))
-      return Fail(error, "invalid encoded tensor byte range: " + key);
-    auto [existing, inserted] = identities.emplace(key, *t);
-    if (!inserted && !SameTensor(existing->second, *t))
-      return Fail(error, "inconsistent aliases for tensor: " + key);
+        bytes > uint64_t(INT64_MAX) || bytes != t.byte_size ||
+        !Sum(t.absolute_offset, bytes, &end))
+      return Fail(error, "invalid encoded tensor byte range: " + t.name);
+    auto [existing, inserted] = identities.emplace(t.name, t);
+    if (!inserted && !SameTensor(existing->second, t))
+      return Fail(error, "inconsistent aliases for tensor: " + t.name);
     facts.parameters.push_back(
-        {role, layer, t->source_asset.empty() ? asset : t->source_asset, *t});
+        {role, layer,
+         source.empty() ? (t.source_asset.empty() ? asset : t.source_asset)
+                        : source,
+         t});
+    return true;
+  }
+  bool Finish(ConfigurationFacts *out, std::string *error) {
+    facts.source = text.str();
+    *out = std::move(facts);
+    if (error)
+      error->clear();
     return true;
   }
   bool Tensor(const std::vector<model::TensorBinding> &bindings,

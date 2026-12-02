@@ -1,7 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @d1.model.token_capacity : index
-
 command.decl @loomify.d1.layer(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer)
 
 command.decl @loomify.d1.attention(%layer: index, %window: index, %rows: index) launch(%parameters: buffer, %normal: buffer, %count: buffer, %ranges: buffer, %output: buffer)
@@ -13,42 +11,42 @@ command.decl @loomify.lfm3.ffn(%layer: index, %rows: index) launch(%parameters: 
 command.decl @loomify.d1.head(%rows: index) launch(%parameters: buffer, %residual: buffer, %tokens: buffer, %label_count: buffer, %group_count: buffer, %questions: buffer, %groups: buffer, %labels: buffer, %output: buffer)
 
 command.def public @validated.d1.layer0() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 0 : index
   command.launch @loomify.d1.layer[%layer, %rows](%parameters, %residual, %count, %ranges) : [index, index](buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.layer2() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 2 : index
   command.launch @loomify.d1.layer[%layer, %rows](%parameters, %residual, %count, %ranges) : [index, index](buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.layer4() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 4 : index
   command.launch @loomify.d1.layer[%layer, %rows](%parameters, %residual, %count, %ranges) : [index, index](buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.layer22() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 22 : index
   command.launch @loomify.d1.layer[%layer, %rows](%parameters, %residual, %count, %ranges) : [index, index](buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.layer23() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 23 : index
   command.launch @loomify.d1.layer[%layer, %rows](%parameters, %residual, %count, %ranges) : [index, index](buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.attention2() launch(%parameters: buffer, %normal: buffer, %count: buffer, %ranges: buffer, %output: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 2 : index
   %window = index.constant 0 : index
   command.launch @loomify.d1.attention[%layer, %window, %rows](%parameters, %normal, %count, %ranges, %output) : [index, index, index](buffer, buffer, buffer, buffer, buffer)
@@ -56,7 +54,7 @@ command.def public @validated.d1.attention2() launch(%parameters: buffer, %norma
 }
 
 command.def public @validated.d1.attention4() launch(%parameters: buffer, %normal: buffer, %count: buffer, %ranges: buffer, %output: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 4 : index
   %window = index.constant 256 : index
   command.launch @loomify.d1.attention[%layer, %window, %rows](%parameters, %normal, %count, %ranges, %output) : [index, index, index](buffer, buffer, buffer, buffer, buffer)
@@ -64,21 +62,21 @@ command.def public @validated.d1.attention4() launch(%parameters: buffer, %norma
 }
 
 command.def public @validated.d1.conv0() launch(%parameters: buffer, %normal: buffer, %count: buffer, %ranges: buffer, %output: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 0 : index
   command.launch @loomify.d1.shortconv[%layer, %rows](%parameters, %normal, %count, %ranges, %output) : [index, index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.ffn0() launch(%parameters: buffer, %residual: buffer, %count: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 0 : index
   command.launch @loomify.lfm3.ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.head() launch(%parameters: buffer, %residual: buffer, %tokens: buffer, %label_count: buffer, %group_count: buffer, %questions: buffer, %groups: buffer, %labels: buffer, %output: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   command.launch @loomify.d1.head[%rows](%parameters, %residual, %tokens, %label_count, %group_count, %questions, %groups, %labels, %output) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
@@ -86,42 +84,42 @@ command.def public @validated.d1.head() launch(%parameters: buffer, %residual: b
 command.decl @loomify.d1.mixer_delta(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer, %post: buffer)
 
 command.def public @validated.d1.mixer0() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer, %post: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 0 : index
   command.launch @loomify.d1.mixer_delta[%layer, %rows](%parameters, %residual, %count, %ranges, %post) : [index, index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.mixer2() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer, %post: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 2 : index
   command.launch @loomify.d1.mixer_delta[%layer, %rows](%parameters, %residual, %count, %ranges, %post) : [index, index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.mixer4() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer, %post: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 4 : index
   command.launch @loomify.d1.mixer_delta[%layer, %rows](%parameters, %residual, %count, %ranges, %post) : [index, index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.mixer22() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer, %post: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 22 : index
   command.launch @loomify.d1.mixer_delta[%layer, %rows](%parameters, %residual, %count, %ranges, %post) : [index, index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.mixer23() launch(%parameters: buffer, %residual: buffer, %count: buffer, %ranges: buffer, %post: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 23 : index
   command.launch @loomify.d1.mixer_delta[%layer, %rows](%parameters, %residual, %count, %ranges, %post) : [index, index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @validated.d1.attention22() launch(%parameters: buffer, %normal: buffer, %count: buffer, %ranges: buffer, %output: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %layer = index.constant 22 : index
   %window = index.constant 0 : index
   command.launch @loomify.d1.attention[%layer, %window, %rows](%parameters, %normal, %count, %ranges, %output) : [index, index, index](buffer, buffer, buffer, buffer, buffer)
@@ -131,7 +129,7 @@ command.def public @validated.d1.attention22() launch(%parameters: buffer, %norm
 kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 command.def public @validated.d1.pre_norm22() launch(%parameters: buffer, %input: buffer, %count: buffer, %output: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %width = index.constant 2048 : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.22.attn_norm.weight" : view<2048xf32>
@@ -140,7 +138,7 @@ command.def public @validated.d1.pre_norm22() launch(%parameters: buffer, %input
 }
 
 command.def public @validated.d1.post_norm22() launch(%parameters: buffer, %input: buffer, %count: buffer, %output: buffer) {
-  %rows = config.get @d1.model.token_capacity : index
+  %rows = config.get @loomify.model.token_capacity : index
   %width = index.constant 2048 : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.22.post_attention_norm.weight" : view<2048xf32>

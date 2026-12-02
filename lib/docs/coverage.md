@@ -1258,9 +1258,25 @@ See [descriptor/configuration tests](../loomify/testing/lfm3_configuration_test.
 Mellum, Laguna and these ShortConv families share canonical model, attention,
 state and effective-stop publication facts. Their distinct authored numerical
 sequences remain separate. Any present LFM3 `decision.type` still dispatches to
-the separate [noncausal D1 policy](../../tools/model/architectures/lfm3-d1.cc);
+the separate [noncausal D1 policy](../../tools/model/semantic_hooks.cc);
 its finite task admission and packet geometry remain separate from ordinary
 causal preparation and publication, while numerical backbone binding is shared.
+
+All 25 selected families and aliases use the shared spec, reader, numerical
+configuration and finite assembly membership; no family reader/emitter callback
+registry remains. Numerical token/context capacities use plain canonical model
+facts, independently of ordinary serving-state declarations. Inkling retains
+24 physical weight layers and 48 chronological state slots, logical/padded
+vocabularies, relative/SITU/loop semantics, and its softcap/rank/finish-selected
+head. Its effective normalization epsilon remains fixed F32 `1e-6` even when
+positive finite source epsilon metadata differs. Vocabulary extents follow the
+selected gather/head bounds and paired NV40/Q8 expert codecs follow actual tags.
+
+Standalone Qwen4Exp shares basic metadata, parameter storage checks, canonical
+base facts and transactional emission without ordinary output-policy admission.
+Its split bindings, logical header-derived vocabulary, four streams and
+GDN/QSA/PLE/hash/state contracts remain separate semantic facts. This reuse does
+not add public assembly or Serve selection or qualify a complete model.
 
 | Reusable piece | Owner and contract | Proof entrypoint |
 |---|---|---|

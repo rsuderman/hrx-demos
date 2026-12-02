@@ -1,12 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+config.decl @inkling2.model.padded_vocabulary_size : index
+
 // Physical weights are shared. KV and convolution state use chronological slots.
-config.decl @runner.inkling2.prefill_token_count : index
-
-config.decl @inkling2.model.embedding_weight_bytes : index
-
-config.decl @inkling2.attention.cache_capacity : index
-
 kernel.decl @llm.inkling2.validate_chunk(%T$3: index, %C$4: index) launch(%T$5: index, %C$6: index, %epoch: buffer, %ids: buffer, %count: buffer, %checked_epoch: buffer)
 
 kernel.decl @llm.inkling2.reset_selected() launch(%selected: buffer)
@@ -36,15 +32,15 @@ command.def @loomify.inkling2_loop.execute(%T: index) launch(%parameters: buffer
   %twentyfour = index.constant 24 : index
   %fortytwo = index.constant 42 : index
   %E = index.constant 2304 : index
-  %V = index.constant 201024 : index
-  %tag = index.constant 8 : index
+  %V = config.get @inkling2.model.padded_vocabulary_size : index
+  %tag = config.get @loomify.model.embedding_tag : index
   %origin = index.constant 0 : offset
   %descriptor = index.constant 12 : offset
   %packet_bytes = index.constant 32 : offset
   %count_bytes = index.constant 12 : offset
   %word = index.constant 4 : offset
   %no = scalar.constant false : i1
-  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %elements = index.mul %T, %E : index
   %row_bytes = index.scale %elements, %word : index, offset -> offset
   %bank_bytes = index.scale %five, %row_bytes : index, offset -> offset
@@ -58,9 +54,9 @@ command.def @loomify.inkling2_loop.execute(%T: index) launch(%parameters: buffer
   %previous = buffer.alloca<global> align(256) %previous_bytes : buffer
   %mixed = buffer.alloca<global> align(256) %row_bytes : buffer
   kernel.launch @llm.inkling2.reset_selected(%selected) : (buffer)
-  %capacity = config.get @inkling2.attention.cache_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   kernel.launch @llm.inkling2.validate_chunk[%T, %capacity](%T, %capacity, %epoch, %input_ids, %count, %checked) : [index, index](index, index, buffer, buffer, buffer, buffer)
-  %B = config.get @inkling2.model.embedding_weight_bytes : index
+  %B = config.get @loomify.model.embedding_weight_bytes : index
   %weight = command.parameter %parameters, "token_embd.weight" : view<[%B]xi8>
   %gamma = command.parameter %parameters, "token_embd_norm.weight" : view<2304xf32>
   %emb = buffer.view %embedded[%origin] : buffer -> view<[%T]x[%E]xf32>
@@ -102,7 +98,7 @@ command.def @loomify.inkling2_loop.execute(%T: index) launch(%parameters: buffer
 }
 
 command.def @loomify.inkling2_loop.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected: buffer) {
-  %T = config.get @runner.inkling2.prefill_token_count : index
+  %T = config.get @loomify.serving.token_capacity : index
   command.launch @loomify.inkling2_loop.execute[%T](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

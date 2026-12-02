@@ -1,9 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Ordinary numerical closure adapted from Flash-Next donor279afe36.
-config.decl @qwen4exp.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
-config.decl @qwen4exp.model.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
+config.decl @loomify.model.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
 
 func.decl @qwen4exp_qsa_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -26,8 +26,8 @@ kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_partial(%q
   %splits = index.constant 8 : index
   kernel.launch.config workgroups(%heads, %query_count, %splits) workgroup_size(%threads, %c1, %c1) : index
 } launch(%key_origin: offset, %value_origin: offset, %span: buffer, %mapping: buffer, %rows: buffer, %queries: buffer, %query_gate: buffer, %arena: buffer, %selected_blocks: buffer, %output: buffer) {
-  %tokens = config.get @qwen4exp.model.token_capacity : index
-  %capacity = config.get @qwen4exp.model.context_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
+  %capacity = config.get @loomify.model.context_capacity : index
   %header_origin = index.constant 0 : offset
   %header = buffer.view %span[%header_origin] : buffer -> view<3xi32>
   %count_word = view.load %header[0] : view<3xi32> -> i32
@@ -57,7 +57,7 @@ kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_partial(%q
     %position, %row, %begin, %first = func.call @qwen4exp_qsa_token_binding(%mapping, %token) : (buffer, index) -> (index, index, index, index)
     %key_base = func.call @qwen4exp_qsa_cache_origin(%rows, %row, %key_origin) : (buffer, index, offset) -> (offset)
     %value_base = func.call @qwen4exp_qsa_cache_origin(%rows, %row, %value_origin) : (buffer, index, offset) -> (offset)
-    %pool = config.get @qwen4exp.model.context_capacity : index
+    %pool = config.get @loomify.model.context_capacity : index
     %visible_value = index.add %position, %c1 : index
     %visible = index.assume %visible_value [range(%visible_value, 1, %capacity)] : index
     %origin = index.constant 0 : offset
@@ -228,7 +228,7 @@ kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_merge(%que
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %query_count, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%span: buffer, %query_gate: buffer, %partial_buffer: buffer, %output: buffer) {
-  %tokens = config.get @qwen4exp.model.token_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_qsa_token_count(%span, %tokens) : (buffer, index) -> (index)
   %token = kernel.workgroup.id<y> : index
   %partial_rows = kernel.workgroup.count<y> : index

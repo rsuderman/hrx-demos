@@ -25,7 +25,7 @@ def main():
     h = load(paths["fixtures.py"], "publication_helpers")
     raw = load(paths["real_weight_fixtures.py"], "publication_raw")
     out = h.Emit()
-    out.add("""config.def @inkling2_loop.publication.eos_id = 200006 : i32
+    out.add("""config.def @loomify.publication.raw_first = 200006 : i32
 kernel.decl @inkling2_loop_publish_epoch_id() launch(%epoch:buffer,%selected:buffer,%output:buffer)
 kernel.decl @llm.inkling2.reset_selected() launch(%selected:buffer)
 func.decl pure @llm.inkling2.physical_layer(%slot:index) -> (index)

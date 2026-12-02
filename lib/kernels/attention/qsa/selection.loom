@@ -1,9 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Ordinary numerical closure adapted from Flash-Next donor279afe36.
-config.decl @qwen4exp.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
-config.decl @qwen4exp.model.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
+config.decl @loomify.model.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
 
 func.decl @qwen4exp_qsa_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -22,7 +22,7 @@ amdgpu.target<gfx11-generic> @qwen4exp_qsa_selection_wave32 {subgroup_size = 32}
 // Tile as many rows as the output can hold, with room for up to 512 rows even
 // at long contexts. The configured row limit can further subdivide the tile.
 func.def public pure inline @qwen4exp_qsa_score_layout(%tokens: index, %context: index) -> (index, offset, offset) where [range(%tokens, 1, 32768), range(%context, 64, 262144), multiple_of(%context, 64)] {
-  %limit = config.get @qwen4exp.model.token_capacity : index
+  %limit = config.get @loomify.model.token_capacity : index
   %output_row_bytes = index.constant 12288 : index
   %output_length = index.mul %tokens, %output_row_bytes : index
   %reusable_rows = index.div %output_length, %context : index
@@ -48,7 +48,7 @@ func.def public pure inline @qwen4exp_qsa_tile_rows(%end: index, %begin: index, 
 
 // Each wave visits its share of completed blocks through the resident page map.
 kernel.def target(@qwen4exp_qsa_selection_wave32) @qwen4exp_qsa_score_blocks(%tile_rows: index) {
-  %capacity = config.get @qwen4exp.model.context_capacity : index
+  %capacity = config.get @loomify.model.context_capacity : index
   %c4 = index.constant 4 : index
   %blocks = index.div %capacity, %c4 : index
   %threads = index.constant 32 : index
@@ -60,8 +60,8 @@ kernel.def target(@qwen4exp_qsa_selection_wave32) @qwen4exp_qsa_score_blocks(%ti
   %key_workers = func.call pure @qwen4exp_qsa_token_workers(%blocks, %owners, %units) : (index, index, index) -> (index)
   kernel.launch.config workgroups(%key_workers, %row_workers, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%query_begin_arg: index, %index_origin: offset, %span: buffer, %mapping: buffer, %rows: buffer, %queries: buffer, %arena: buffer, %scores: buffer) {
-  %tokens = config.get @qwen4exp.model.token_capacity : index
-  %capacity = config.get @qwen4exp.model.context_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
+  %capacity = config.get @loomify.model.context_capacity : index
   %query_capacity, %output_bytes, %workspace_bytes = func.call pure @qwen4exp_qsa_score_layout(%tokens, %capacity) : (index, index) -> (index, offset, offset)
   %end = func.call @qwen4exp_qsa_token_count(%span, %tokens) : (buffer, index) -> (index)
   %query_begin = index.assume %query_begin_arg [range(%query_begin_arg, 0, %tokens)] : index
@@ -94,7 +94,7 @@ kernel.def target(@qwen4exp_qsa_selection_wave32) @qwen4exp_qsa_score_blocks(%ti
       %physical_token = func.call @qwen4exp_qsa_physical_token(%rows, %resident_row, %logical) : (buffer, index, index) -> (index)
       %physical_block = index.div %physical_token, %c4 : index
       %cache_origin = func.call @qwen4exp_qsa_cache_origin(%rows, %resident_row, %index_origin) : (buffer, index, offset) -> (offset)
-      %pool = config.get @qwen4exp.model.context_capacity : index
+      %pool = config.get @loomify.model.context_capacity : index
       %physical_blocks = index.div %pool, %c4 : index
       %block_view = buffer.view %arena[%cache_origin] : buffer -> view<[%physical_blocks]x128xbf16>
       %score_view = buffer.view %scores[%origin] : buffer -> view<[%query_capacity]x[%block_capacity]xf32>
@@ -428,8 +428,8 @@ func.def pure inline @qwen4exp_qsa_first_set_bits(%mask: i32, %count: i32) -> (i
 // top-512 threshold; final compaction preserves logical order and earliest
 // ties. Bounded LDS candidates replace repeated full-row threshold scans.
 kernel.def target(@qwen4exp_qsa_selection_wave32) @qwen4exp_qsa_select_blocks(%tile_rows: index) {
-  %tokens = config.get @qwen4exp.model.token_capacity : index
-  %capacity = config.get @qwen4exp.model.context_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
+  %capacity = config.get @loomify.model.context_capacity : index
   %query_capacity, %output_bytes, %workspace_bytes = func.call pure @qwen4exp_qsa_score_layout(%tokens, %capacity) : (index, index) -> (index, offset, offset)
   %threads = func.call pure @qwen4exp_qsa_histogram_threads(%query_capacity) : (index) -> (index)
   %c1_index = index.constant 1 : index
@@ -439,8 +439,8 @@ kernel.def target(@qwen4exp_qsa_selection_wave32) @qwen4exp_qsa_select_blocks(%t
   %workers = func.call pure @qwen4exp_qsa_token_workers(%tile_rows, %waves, %units) : (index, index, index) -> (index)
   kernel.launch.config workgroups(%workers, %c1_index, %c1_index) workgroup_size(%threads, %c1_index, %c1_index) : index
 } launch(%query_begin_arg: index, %span: buffer, %mapping: buffer, %scores: buffer, %selected: buffer) {
-  %tokens = config.get @qwen4exp.model.token_capacity : index
-  %capacity = config.get @qwen4exp.model.context_capacity : index
+  %tokens = config.get @loomify.model.token_capacity : index
+  %capacity = config.get @loomify.model.context_capacity : index
   %query_capacity, %output_bytes, %workspace_bytes = func.call pure @qwen4exp_qsa_score_layout(%tokens, %capacity) : (index, index) -> (index, offset, offset)
   %threads = func.call pure @qwen4exp_qsa_histogram_threads(%query_capacity) : (index) -> (index)
   %end = func.call @qwen4exp_qsa_token_count(%span, %tokens) : (buffer, index) -> (index)

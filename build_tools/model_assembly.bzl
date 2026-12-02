@@ -42,13 +42,11 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
+def ordinary_assembly(family, resource_stem, publication, context_limit, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
         runtime_pool_keys = runtime_pool_keys,
-        reader_symbol = reader_symbol,
-        emitter_symbol = emitter_symbol,
         resource_stem = resource_stem,
         architecture_srcs = architecture_srcs,
         implementation_srcs = implementation_srcs,
@@ -66,13 +64,11 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publ
         ordinary = True,
     )
 
-def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, publication, context_limit, roots, products, runtime_pool_keys = [], decode_root = None):
+def custom_assembly(family, resource_stem, publication, context_limit, roots, products, runtime_pool_keys = [], decode_root = None):
     """Register real custom products without generating their host/numerical ABI."""
     return struct(
         family = family,
         runtime_pool_keys = runtime_pool_keys,
-        reader_symbol = reader_symbol,
-        emitter_symbol = emitter_symbol,
         resource_stem = resource_stem,
         publication = publication,
         context_limit = context_limit,
@@ -104,7 +100,6 @@ def _validate_reuse(entry, families):
 def validate_assemblies(entries):
     """Reject ambiguous finite membership before producing any generated source."""
     families = {}
-    symbols = {}
     products = {}
     stems = {}
     for entry in entries:
@@ -114,19 +109,16 @@ def validate_assemblies(entries):
         for key in entry.runtime_pool_keys:
             for part in key.split("."):
                 _loom_identity(part)
-        for value in [entry.reader_symbol, entry.emitter_symbol, entry.resource_stem]:
-            _identifier(value)
+        _identifier(entry.resource_stem)
         if entry.family in families:
             fail("duplicate assembly family: " + entry.family)
         families[entry.family] = entry
-        for symbol in ([] if _declarative(entry) else [entry.reader_symbol, entry.emitter_symbol]):
-            if symbol in symbols:
-                fail("duplicate assembly symbol: " + symbol)
-            symbols[symbol] = True
         if entry.resource_stem in stems:
             fail("duplicate assembly output identity: " + entry.resource_stem)
         stems[entry.resource_stem] = True
-        if (not _declarative(entry) and (entry.publication not in _PUBLICATIONS or entry.context_limit < 1)) or len(entry.products) != 3 or not entry.roots:
+        if _spec_policy(entry) != (entry.context_limit == None):
+            fail("incomplete assembly policy: " + entry.family)
+        if (not _spec_policy(entry) and (entry.publication not in _PUBLICATIONS or entry.context_limit < 1)) or len(entry.products) != 3 or not entry.roots:
             fail("invalid assembly policy/products: " + entry.family)
         if entry.decode_root and (entry.decode_root not in entry.roots or entry.decode_root == entry.roots[0]):
             fail("invalid assembly decode root: " + entry.family)
@@ -148,14 +140,8 @@ def validate_assemblies(entries):
         if entry.ordinary and (entry.execution_backbone != None or entry.model_command_family != None):
             _validate_reuse(entry, families)
 
-def _declarative(entry):
-    return entry.reader_symbol == "ReadArchitecture"
-
-def logical_sources(entries):
-    return ["//tools/model:architectures/" + entry.family + ".cc" for entry in entries if not _declarative(entry)]
-
-def native_sources(entries):
-    return ["//lib/loomify:architectures/" + entry.family + ".cc" for entry in entries if not _declarative(entry)]
+def _spec_policy(entry):
+    return entry.publication == None
 
 def assembly_products(entries):
     return {entry.products[i]: "k" + entry.resource_stem + suffix for entry in entries for i, suffix in enumerate(["Implementation", "Preparation", "Execution"])}
@@ -177,23 +163,10 @@ _write_sources = rule(
 
 _BANNER = "// Generated from finite assembly declarations; do not edit.\n"
 
-def logical_registry(name, entries):
-    """Project logical membership without resolving any native product labels."""
-    validate_assemblies(entries)
-    header = _BANNER + '#pragma once\n#include "tools/model/architectures.h"\nnamespace hrx::model::internal {\n'
-    header += "\n".join(["extern const ModelArchitecture " + e.reader_symbol + ";" for e in entries if not _declarative(e)]) + "\n}\n"
-    source = _BANNER + '#include "tools/model/assembly_registry.h"\nnamespace hrx::model::internal {\n'
-    source += "const ModelArchitecture *SelectModelArchitecture(std::string_view family) {\n  static const ModelArchitecture *const entries[] = {\n"
-    source += "\n".join(["    &" + e.reader_symbol + "," for e in entries if not _declarative(e)])
-    source += "\n  };\n  for (const auto *entry : entries)\n    if (family == entry->family) return entry;\n  return nullptr;\n}\n}\n"
-    _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
-
 def native_registry(name, entries):
     """Emit the existing ArchitectureFiles selector; paths stay resource-owned."""
     validate_assemblies(entries)
     header = _BANNER + '#pragma once\n#include "lib/loomify/configuration.h"\nnamespace hrx::loomify_gguf::internal {\n'
-    signature = "(const model::ModelDescriptor &, const std::string &, const ConfigurationSettings &, ConfigurationFacts *, std::string *);"
-    header += "\n".join(["bool " + symbol + signature for symbol in {e.emitter_symbol: True for e in entries}]) + "\n"
     header += "\n".join(["bool " + e.source_facts_symbol + "(FILE *, uint64_t, model::ModelDescriptor *, std::string *);" for e in entries if getattr(e, "source_facts_symbol", None)]) + "\n"
     header += "\n".join([
         "inline constexpr char k" + e.resource_stem + "ExecutionBackbone[] = " + json.encode(_model_command_family(e)) + ";"
@@ -209,7 +182,7 @@ def native_registry(name, entries):
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
         resources = ["resources::k" + e.resource_stem + suffix for suffix in ["Implementation", "Preparation", "Execution"]]
-        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "internal::" + e.emitter_symbol, ("internal::SpecPublicationLayout(" + json.encode(e.family) + ")") if _declarative(e) else "PublicationLayout::" + _PUBLICATIONS[e.publication], ("model::FindArchitectureSpec(" + json.encode(e.family) + ")->context_limit") if _declarative(e) else str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}", json.encode(_model_command_family(e))]) + "},\n"
+        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", ("internal::SpecPublicationLayout(" + json.encode(e.family) + ")") if _spec_policy(e) else "PublicationLayout::" + _PUBLICATIONS[e.publication], ("model::FindArchitectureSpec(" + json.encode(e.family) + ")->context_limit") if _spec_policy(e) else str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}", json.encode(_model_command_family(e))]) + "},\n"
     source += "  };\n  for (const auto &entry : entries)\n    if (family == entry.family) return &entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 

@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @inkling2_loop.publication.eos_id : i32
+config.decl @loomify.publication.raw_first : i32
 
 template.decl @llm.publication.epoch_one_stop(%stop: i32, %epoch: buffer, %selected: buffer, %output: buffer)
 
@@ -38,7 +38,7 @@ kernel.def @inkling2_loop_publish_epoch_id() {
   %work = scalar.andi %ready, %requested : i1
   %publish = scalar.andi %work, %valid_slot : i1
   scf.if %publish {
-    %stop = config.get @inkling2_loop.publication.eos_id : i32
+    %stop = config.get @loomify.publication.raw_first : i32
     template.apply<@llm.publication.epoch_one_stop>(%stop, %epoch, %selected_ids, %output_ids) : (i32, buffer, buffer, buffer)
   }
   kernel.return

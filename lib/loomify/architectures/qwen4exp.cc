@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures/qwen4exp.h"
 #include "lib/loomify/configuration_internal.h"
+#include "lib/loomify/architectures/ordinary_decoder.h"
 #include <set>
 
 namespace hrx::loomify_gguf {
@@ -69,17 +70,6 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
                        }) ||
           !local.insert(b.role).second || !names.insert(t.name).second)
         return Fail(error, "invalid/duplicate parameter identity");
-      uint64_t rows = 1, bytes = 0, end = 0;
-      if (!t.rank || t.rank > 4 || t.normalized_extents[0] <= 0)
-        return Fail(error, "invalid parameter rank");
-      for (uint32_t i = 1; i < t.rank; ++i)
-        if (t.normalized_extents[i] <= 0 ||
-            !Product(rows, uint64_t(t.normalized_extents[i]), &rows))
-          return Fail(error, "invalid parameter shape");
-      if (!model::EncodedTensorByteSize(t.storage_type, t.normalized_extents[0],
-                                        rows, &bytes) ||
-          bytes != t.byte_size || !Sum(t.absolute_offset, bytes, &end))
-        return Fail(error, "invalid parameter encoded extent");
       const auto count =
           settings.weight_members.empty() ? 1 : settings.weight_members.size();
       if (t.source_member >= count)
@@ -88,7 +78,8 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       const auto &source = settings.weight_members.empty()
                                ? asset
                                : settings.weight_members[t.source_member];
-      p.facts.parameters.push_back({b.role, layer, source, t});
+      if (!p.Parameter(t, b.role, layer, source))
+        return false;
       if (layer)
         roles.insert(b.role);
     }
@@ -156,19 +147,11 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
                                          f.residual_streams *
                                          m.embedding_width * 2}})
     p.Index(prefix + key, value, "i64");
+  EmitModelRootFacts(p, m, settings, f.logical_vocabulary_size, m.rms_epsilon);
   for (const auto &[key, value] : std::vector<std::pair<std::string, uint64_t>>{
-           {"hidden_size", m.embedding_width},
            {"physical_vocabulary_size", m.vocabulary_size},
-           {"logical_vocabulary_size", f.logical_vocabulary_size},
-           {"layer_count", m.layers.size()},
            {"residual_streams", f.residual_streams},
            {"hyperconnection_rank", f.hyperconnection_rank},
-           {"query_heads", m.layers.front().query_heads},
-           {"kv_heads", m.layers.front().kv_heads},
-           {"head_size", m.key_head_width},
-           {"rope_width", m.rope.width},
-           {"token_capacity", settings.token_capacity},
-           {"context_capacity", settings.context_capacity},
            {"expert_count", m.routed_experts->expert_count},
            {"experts_per_token", m.routed_experts->experts_per_token},
            {"expert_width", m.routed_experts->feed_forward_width},
@@ -190,9 +173,6 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
            {"ple_table_rows", f.ple_table_rows},
            {"ple_logical_rows", f.ple_logical_rows}})
     p.Index(prefix + key, value);
-  p.Real(prefix + "rms_epsilon", float(m.rms_epsilon));
-  p.Real(prefix + "rope_log_step",
-         float(-2 * std::log(m.rope.base) / m.rope.width));
   auto array = [&](const char *name, const std::vector<uint64_t> &values,
                    const char *type) {
     for (size_t i = 0; i < values.size(); ++i)
@@ -221,10 +201,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
     }
     p.Lookup("qwen4exp.config." + role, table);
   }
-  p.facts.source =
-      p.text.str() + EmitWeightSourceConfiguration(settings.weight_members);
-  *out = std::move(p.facts);
-  error->clear();
-  return true;
+  p.text << EmitWeightSourceConfiguration(settings.weight_members);
+  return p.Finish(out, error);
 }
 } // namespace hrx::loomify_gguf

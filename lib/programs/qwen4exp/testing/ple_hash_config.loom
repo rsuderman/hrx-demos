@@ -1,5 +1,5 @@
 // Exact original GGUF facts; offline fixture, not a production default.
-config.def @qwen4exp.model.token_capacity = 17 : index
+config.def @loomify.model.token_capacity = 17 : index
 
 config.def @qwen4exp.model.ple_table_rows = 320001536 : index
 

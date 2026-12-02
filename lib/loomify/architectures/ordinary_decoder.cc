@@ -56,14 +56,22 @@ bool BindCanonicalAttentionMatrices(
                       operands[2].weight_bytes, operands[3].weight_bytes});
   return true;
 }
+void EmitModelRootFacts(Producer &p, const model::ModelDescriptor &m,
+                        const ConfigurationSettings &s, uint64_t vocabulary,
+                        double epsilon) {
+  p.Index("loomify.model.hidden_size", m.embedding_width);
+  p.Index("loomify.model.vocabulary_size", vocabulary);
+  p.Index("loomify.model.layer_count", m.layers.size());
+  p.Real("loomify.model.rms_epsilon", float(epsilon));
+  p.Index("loomify.model.token_capacity", s.token_capacity);
+  p.Index("loomify.model.context_capacity", s.context_capacity);
+}
 void EmitDecoderRootFacts(Producer &p, const model::ModelDescriptor &m,
+                          const ConfigurationSettings &s,
                           const model::ArchitectureSpec &spec,
                           const OrdinaryEmbeddingFacts &embedding) {
-  const auto E = m.embedding_width, V = m.vocabulary_size;
-  p.Index("loomify.model.hidden_size", E);
-  p.Index("loomify.model.vocabulary_size", V);
-  p.Index("loomify.model.layer_count", m.layers.size());
-  p.Real("loomify.model.rms_epsilon", float(m.rms_epsilon));
+  EmitModelRootFacts(p, m, s, m.vocabulary_size,
+                     spec.normalization_epsilon.value_or(m.rms_epsilon));
   p.Index("loomify.model.embedding_tag", embedding.storage_tag);
   p.Index("loomify.model.embedding_weight_bytes", embedding.weight_bytes);
   const auto &head = *Role(m.globals, "output");
@@ -80,11 +88,9 @@ void EmitDecoderRootFacts(Producer &p, const model::ModelDescriptor &m,
   p.Index("loomify.model.output_tag", tag);
   p.Index("loomify.model.tie_word_embeddings", m.output_tied_to_embedding);
 }
-void EmitDecoderModelFacts(Producer &p, const model::ModelDescriptor &m,
-                           const model::ArchitectureSpec &spec, uint64_t Q,
-                           uint64_t KV,
-                           const OrdinaryEmbeddingFacts &embedding) {
-  EmitDecoderRootFacts(p, m, spec, embedding);
+void EmitDecoderAttentionFacts(Producer &p, const model::ModelDescriptor &m,
+                               const model::ArchitectureSpec &spec, uint64_t Q,
+                               uint64_t KV) {
   const auto H = m.key_head_width;
   const auto QH = m.layers.front().query_heads;
   uint64_t KH = 0;
@@ -99,6 +105,15 @@ void EmitDecoderModelFacts(Producer &p, const model::ModelDescriptor &m,
   p.Index("loomify.model.kv_heads", KH);
   p.Index("loomify.model.head_size",
           spec.attention == model::DecoderAttention::kLowRank ? 128 : H);
+}
+void EmitDecoderModelFacts(Producer &p, const model::ModelDescriptor &m,
+                           const ConfigurationSettings &s,
+                           const model::ArchitectureSpec &spec, uint64_t Q,
+                           uint64_t KV,
+                           const OrdinaryEmbeddingFacts &embedding) {
+  EmitDecoderRootFacts(p, m, s, spec, embedding);
+  EmitDecoderAttentionFacts(p, m, spec, Q, KV);
+  const auto H = m.key_head_width;
   p.Real("loomify.model.rope_log_step",
          float(-2 * std::log(m.rope.base) / m.rope.width));
   const bool adjacent = spec.rotary == model::DecoderRotary::kAdjacent;
@@ -124,14 +139,15 @@ void EmitDecoderStateFacts(Producer &p, const model::ModelDescriptor &m,
                            const ConfigurationSettings &s,
                            const OrdinaryLayout &layout, uint64_t na,
                            uint64_t KV, uint64_t base, uint64_t historybase,
-                           uint64_t historybytes) {
+                           uint64_t historybytes, uint64_t output_capacity) {
   const auto E = m.embedding_width, V = m.vocabulary_size;
   p.Index("loomify.model.history_capacity", layout.history_capacity);
   p.Index("loomify.attention.cache_capacity", s.context_capacity);
   p.Index("loomify.attention.pool_capacity", layout.pool_capacity);
   p.Index("loomify.attention.cache_base", base, "offset");
   p.Index("loomify.attention.map_origin", 2048, "offset");
-  p.Index("qwen38.greedy_argmax.output_capacity", V);
+  p.Index("qwen38.greedy_argmax.output_capacity",
+          output_capacity ? output_capacity : V);
   p.OrdinaryPreparation(E, na, KV, layout.history_capacity, s.token_capacity,
                         s.context_capacity, layout.pool_capacity, base, 2048,
                         historybase, historybytes);
@@ -143,7 +159,7 @@ bool EmitDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
                           uint64_t KV, const OrdinaryEmbeddingFacts &embedding,
                           const ConfigRows &attention, uint64_t na, uint64_t nc,
                           bool decision) {
-  EmitDecoderModelFacts(p, m, spec, Q, KV, embedding);
+  EmitDecoderModelFacts(p, m, s, spec, Q, KV, embedding);
   const auto E = m.embedding_width;
   const auto taps = spec.mixer.shortconv_taps;
   if (taps)
@@ -358,8 +374,10 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
 namespace {
 bool BindDecoderGlobals(Producer &p, const model::ModelDescriptor &m,
                         bool decision, OrdinaryEmbeddingFacts *embedding,
-                        CanonicalProjectionFacts *output) {
-  const auto E = m.embedding_width, V = m.vocabulary_size;
+                        CanonicalProjectionFacts *output,
+                        uint64_t physical_vocab = 0) {
+  const auto E = m.embedding_width,
+             V = physical_vocab ? physical_vocab : m.vocabulary_size;
   return p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, embedding) &&
          (decision
               ? p.Tensor(m.globals, "output", E, V, {14}, {}, 2)
@@ -368,12 +386,22 @@ bool BindDecoderGlobals(Producer &p, const model::ModelDescriptor &m,
 }
 bool FinishDecoderFacts(Producer &p, ConfigurationFacts *out,
                         std::string *error) {
+  const auto *spec = model::FindArchitectureSpec(p.model->family);
+  if (spec && spec->mixer.require_all_tensors) {
+    std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> ranges;
+    for (const auto &entry : p.identities) {
+      const auto &t = entry.second;
+      ranges.push_back({t.source_member, t.absolute_offset,
+                        t.absolute_offset + t.byte_size});
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t i = 1; i < ranges.size(); ++i)
+      if (std::get<0>(ranges[i]) == std::get<0>(ranges[i - 1]) &&
+          std::get<1>(ranges[i]) < std::get<2>(ranges[i - 1]))
+        return Fail(error, "overlapping hybrid tensor byte ranges");
+  }
   p.ProjectionCapacities();
-  p.facts.source = p.text.str();
-  *out = std::move(p.facts);
-  if (error)
-    error->clear();
-  return true;
+  return p.Finish(out, error);
 }
 // The retained expanded-cache MLA adapters have fixed rank/head views. Common
 // embedding, FFN, state layout and publication are owned by EmitDecoder.
@@ -407,7 +435,7 @@ bool EmitDecoder(const model::ModelDescriptor &m, const std::string &asset,
                  const ConfigurationSettings &s,
                  const model::ArchitectureSpec *spec, bool decision,
                  ConfigurationFacts *out, std::string *error) {
-  if (!spec || !spec->declarative || !out || asset.empty())
+  if (!spec || !out || asset.empty())
     return Fail(
         error,
         "configuration requires a decoder spec, output and source asset");
@@ -417,6 +445,15 @@ bool EmitDecoder(const model::ModelDescriptor &m, const std::string &asset,
   p.error = error;
   OrdinaryEmbeddingFacts embedding;
   CanonicalProjectionFacts output;
+  if (spec->mixer.repeated_loop) {
+    if (!m.inkling2)
+      return Fail(error, "Inkling requires its loop descriptor");
+    if (!BindDecoderGlobals(p, m, false, &embedding, &output,
+                            m.inkling2->padded_vocabulary_size) ||
+        !EmitLoopFacts(p, m, s, *spec, embedding))
+      return false;
+    return FinishDecoderFacts(p, out, error);
+  }
   if (spec->attention == model::DecoderAttention::kMixedWidth ||
       spec->mixer.gated_delta) {
     OrdinaryLayout state;
@@ -940,35 +977,24 @@ bool EmitDecoder(const model::ModelDescriptor &m, const std::string &asset,
     p.Index("loomify.model.temperature_original_context",
             m.rope.original_context);
   }
-  if (spec->mixer.require_all_tensors) {
-    std::vector<std::tuple<uint32_t, uint64_t, uint64_t>> ranges;
-    for (const auto &entry : p.identities) {
-      const auto &t = entry.second;
-      ranges.push_back({t.source_member, t.absolute_offset,
-                        t.absolute_offset + t.byte_size});
-    }
-    std::sort(ranges.begin(), ranges.end());
-    for (size_t i = 1; i < ranges.size(); ++i)
-      if (std::get<0>(ranges[i]) == std::get<0>(ranges[i - 1]) &&
-          std::get<1>(ranges[i]) < std::get<2>(ranges[i - 1]))
-        return Fail(error, "overlapping hybrid tensor byte ranges");
-  }
+
+  if (decision && !EmitDecisionPacketFacts(p, m, s))
+    return false;
   return FinishDecoderFacts(p, out, error);
 }
 } // namespace
 bool EmitArchitecture(const model::ModelDescriptor &m, const std::string &asset,
                       const ConfigurationSettings &s, ConfigurationFacts *out,
                       std::string *error) {
-  return EmitDecoder(m, asset, s, model::FindArchitectureSpec(m.family), false,
-                     out, error);
-}
-bool EmitDecisionBackbone(const model::ModelDescriptor &m,
-                          const std::string &asset,
-                          const ConfigurationSettings &s,
-                          ConfigurationFacts *out, std::string *error) {
+  const auto *spec = model::FindArchitectureSpec(m.family);
+  const bool decision =
+      spec && spec->mixer.decision_policy &&
+      spec->publication == model::SourcePublication::kHostManaged;
+  if (decision && !AdmitDecisionFacts(m, error))
+    return false;
   auto capacity = s;
-  capacity.token_capacity = s.context_capacity;
-  return EmitDecoder(m, asset, capacity, model::FindArchitectureSpec("lfm3"),
-                     true, out, error);
+  if (decision)
+    capacity.token_capacity = s.context_capacity;
+  return EmitDecoder(m, asset, capacity, spec, decision, out, error);
 }
 } // namespace hrx::loomify_gguf::internal

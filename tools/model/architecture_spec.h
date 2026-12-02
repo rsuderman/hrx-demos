@@ -79,6 +79,7 @@ struct DecoderMixer {
   bool require_all_tensors = false;
   bool decision_policy = false;
   bool gated_delta = false;
+  bool repeated_loop = false;
 };
 enum class TextVision { kNone, kSections, kInterleavedSections };
 // Semantic differences of the ordinary causal RMS/SwiGLU sequence. Product
@@ -93,7 +94,6 @@ struct ArchitectureSpec {
   SourcePublication publication = SourcePublication::kTextAndTurn;
   uint64_t context_limit = 262144;
   FeedForward ffn = FeedForward::kDense;
-  bool declarative = true;
   uint32_t no_rope_interval = 0;
   bool tied_output_required = false;
   DecoderLayout layout;
@@ -110,6 +110,8 @@ struct ArchitectureSpec {
   DecoderMixer mixer;
   const char *feed_forward_key = "feed_forward_length";
   bool raw_publication = false;
+  // Absent uses source metadata; present is the authored numerical policy.
+  std::optional<double> normalization_epsilon;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
 } // namespace hrx::model
