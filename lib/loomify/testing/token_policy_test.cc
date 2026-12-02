@@ -1253,6 +1253,17 @@ TEST_F(TokenPolicyTest,
       file.get(), PublicationLayout::kEos, "mistral3", text, &facts, &error))
       << error;
   ASSERT_TRUE(facts);
+  // This shared vocabulary also declares two Llama convention stops; raw
+  // Mistral source slots and the effective runtime stop count are distinct.
+  EXPECT_EQ(internal::SpecPublicationLayout("mistral3"),
+            PublicationLayout::kEos);
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.stop_count = 3 : index"),
+            std::string::npos);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
   ASSERT_EQ(facts->raw_stops.size(), 1u);
   EXPECT_EQ(facts->raw_stops.front().id, 4);
   EXPECT_EQ(facts->raw_stops.front().piece, "</s>");
@@ -2192,6 +2203,12 @@ TEST_F(TokenPolicyTest, RoleBoundEosCanShareTheTurnSlotWithoutDeduplication) {
   EXPECT_EQ(facts->raw_stops[0].id, 6);
   EXPECT_EQ(facts->raw_stops[1].id, 6);
   EXPECT_EQ(facts->terminal_index, 1u);
+  ASSERT_EQ(facts->effective_stops.size(), 2u);
+  EXPECT_EQ(facts->effective_stops[0].id, 2);
+  EXPECT_EQ(facts->effective_stops[1].id, 6);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.stop_count = 2 : index"),
+            std::string::npos);
   EXPECT_EQ(facts->configuration_source,
             "config.def @gemma3.publication.eos_id = 6 : i32\n"
             "config.def @gemma3.publication.end_turn_id = 6 : i32\n");
@@ -2203,6 +2220,15 @@ TEST_F(TokenPolicyTest, Qwen3SourcePolicyDerivesBothEogIdsWithoutChat) {
       DerivePublicationTokenFacts(file.get(), "qwen3", text, &facts, &error))
       << error;
   ASSERT_TRUE(facts);
+  EXPECT_EQ(internal::SpecPublicationLayout("qwen3"),
+            PublicationLayout::kTextAndTurn);
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.stop_count = 2 : index"),
+            std::string::npos);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
   ASSERT_EQ(facts->raw_stops.size(), 2u);
   EXPECT_EQ(facts->raw_stops[0].id, 2);
   EXPECT_EQ(facts->raw_stops[0].piece, "<|endoftext|>");
@@ -2229,6 +2255,15 @@ TEST_F(TokenPolicyTest, Qwen2StopsAndDeclaredBosDoNotInsertBos) {
       DerivePublicationTokenFacts(file.get(), "qwen2", text, &facts, &error))
       << error;
   ASSERT_TRUE(facts);
+  EXPECT_EQ(internal::SpecPublicationLayout("qwen2"),
+            PublicationLayout::kTextAndTurn);
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.stop_count = 2 : index"),
+            std::string::npos);
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
   ASSERT_EQ(facts->raw_stops.size(), 2u);
   EXPECT_EQ(facts->raw_stops[0].piece, "<|endoftext|>");
   EXPECT_EQ(facts->raw_stops[1].piece, "<|im_end|>");

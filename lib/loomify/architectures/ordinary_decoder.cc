@@ -156,10 +156,9 @@ bool EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
     p.Index("loomify.model.output_tag", tag);
     p.Index("loomify.model.tie_word_embeddings", m.output_tied_to_embedding);
   }
-  p.Index(family_prefix == "loomify"
-              ? "loomify.model.prefill_token_count"
-              : "runner." + std::string(family_prefix) + ".prefill_token_count",
-          s.token_capacity);
+  if (family_prefix != "loomify")
+    p.Index("runner." + std::string(family_prefix) + ".prefill_token_count",
+            s.token_capacity);
   p.Index(prefix + "attention.cache_capacity", s.context_capacity);
   p.Index(prefix + "attention.pool_capacity", layout.pool_capacity);
   p.Index(prefix + "attention.cache_base", layout.cache_base, "offset");

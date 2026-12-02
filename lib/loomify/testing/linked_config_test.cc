@@ -1105,6 +1105,11 @@ TEST_P(LinkedConfigTest,
       ASSERT_TRUE(DeriveConfiguration(descriptor, "nondefault", {17, 513},
                                       &facts, &error))
           << error;
+      EXPECT_NE(
+          facts.source.find("@loomify.serving.token_capacity = 17 : index"),
+          std::string::npos);
+      EXPECT_EQ(facts.source.find("@loomify.model.prefill_token_count"),
+                std::string::npos);
       facts.source += hrx::loomify_gguf::testing::StopFacts({2, 4});
       const auto root = "generated." + descriptor.family + "_epoch";
       const auto *platform = SelectPlatform("amdgpu:gfx11-generic");

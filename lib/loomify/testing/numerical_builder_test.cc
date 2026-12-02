@@ -63,11 +63,16 @@ TEST(NumericalBuilder, BuildsSeparateDecodeAndPrefillWithoutPackageCode) {
       ASSERT_TRUE(builder->ConfigureNumerical(options, &configuration, &error))
           << error;
       EXPECT_FALSE(configuration->has_package_configuration());
+      ASSERT_TRUE(builder->publication_tokens());
+      ASSERT_FALSE(builder->publication_tokens()->effective_source.empty());
       EXPECT_NE(configuration->configuration_source().find(
-                    "@runner." +
-                    (family == "llama" ? std::string("llama32") : family) +
-                    ".prefill_token_count = " + std::to_string(tokens) +
-                    " : index"),
+                    builder->publication_tokens()->effective_source),
+                std::string::npos);
+      EXPECT_NE(configuration->configuration_source().find(
+                    (family == "qwen3"
+                         ? std::string("@loomify.serving.token_capacity")
+                         : std::string("@runner.llama32.prefill_token_count")) +
+                    " = " + std::to_string(tokens) + " : index"),
                 std::string::npos);
       std::unique_ptr<BuiltGgufModule> module;
       ASSERT_TRUE(configuration->BuildModule(context.get(), workspace.get(),

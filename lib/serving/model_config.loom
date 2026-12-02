@@ -29,7 +29,7 @@ config.decl @loomify.model.output_tag : index
 
 config.decl @loomify.model.output_weight_bytes : index
 
-config.decl @loomify.model.prefill_token_count : index
+config.decl @loomify.serving.token_capacity : index
 
 config.decl @loomify.model.query_heads : index
 

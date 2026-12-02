@@ -299,8 +299,9 @@ def _shape_preparation(entry):
     return source
 
 def _shape_epoch(entry, rows):
-    return _BANNER + """config.decl @loomify.serving.token_capacity : index
-command.decl @loomify.COMMAND_FAMILY.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
+    # Canonical entries receive this declaration from their shared parse context.
+    capacity = "" if entry.runtime_pool_keys == ["loomify.attention.pool_capacity"] else "config.decl @loomify.serving.token_capacity : index\n"
+    return _BANNER + capacity + """command.decl @loomify.COMMAND_FAMILY.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
 kernel.decl @PUBLISHER() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 command.def public @ROOT() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %output_ids: buffer) {
   %capacity = config.get @loomify.serving.token_capacity : index

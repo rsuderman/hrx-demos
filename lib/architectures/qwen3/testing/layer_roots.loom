@@ -13,7 +13,7 @@ command.decl @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) la
 command.def public @validated.qwen3.layer0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @loomify.model.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -25,7 +25,7 @@ command.def public @validated.qwen3.layer0() launch(%parameters: buffer, %residu
 command.def public @validated.qwen3.ffn0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @loomify.model.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -37,7 +37,7 @@ command.def public @validated.qwen3.ffn0() launch(%parameters: buffer, %residual
 command.def public @validated.qwen3.attention0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @loomify.model.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %hidden = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.0.attn_norm.weight" : view<[%hidden]xf32>
@@ -66,7 +66,7 @@ func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, 
 command.def public @validated.qwen3.qkv0() launch(%parameters: buffer, %normalized: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @loomify.model.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %count_bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %count_bytes : buffer

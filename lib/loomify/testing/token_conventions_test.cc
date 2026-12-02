@@ -587,6 +587,30 @@ TEST(TokenMaterialization, IdentityAndMatchingMismatchLeaveOutputAlone) {
   EXPECT_FALSE(MaterializeTokenizer(json, c, &out, &f.error));
   EXPECT_EQ(out, "prior");
 }
+TEST(TokenConventions, CanonicalSourceExclusionKeepsRawIdentityAndReplacement) {
+  Fixture f({"a", "<|end|>", "<|call|>", "<|return|>"}, "", {}, 1);
+  std::optional<PublicationTokenFacts> publication;
+  ASSERT_TRUE(DerivePublicationTokenFacts(f.file.get(), "mistral3", f.text,
+                                          &publication, &f.error))
+      << f.error;
+  ASSERT_TRUE(publication);
+  ASSERT_EQ(publication->raw_stops.size(), 1u);
+  EXPECT_EQ(publication->raw_stops.front().id, 1);
+  EXPECT_EQ(publication->raw_stops.front().piece, "<|end|>");
+  EXPECT_EQ(publication->terminal_index, 0u);
+  ASSERT_EQ(publication->effective_stops.size(), 2u);
+  EXPECT_EQ(publication->effective_stops[0].id, 2);
+  EXPECT_EQ(publication->effective_stops[1].id, 3);
+  ASSERT_TRUE(publication->canonical_terminal);
+  EXPECT_EQ(publication->canonical_terminal->id, 3);
+  EXPECT_TRUE(publication->configuration_source.empty());
+  EXPECT_NE(publication->effective_source.find(
+                "@loomify.publication.stop_count = 2 : index"),
+            std::string::npos);
+  EXPECT_NE(publication->effective_source.find(
+                "@loomify.publication.stop_0 = 2 : i32"),
+            std::string::npos);
+}
 TEST(TokenMaterialization, VisibleSourceClosureDoesNotBecomeRuntimeTerminal) {
   Fixture f({"a", "<|end|>", "<|call|>", "<|return|>", "<|endoftext|>"}, "", {},
             3);

@@ -39,8 +39,16 @@ remains family-owned; Flint/GPT-OSS select the shared sink-aware attention body.
 Shared output normalization preserves F32 activation
 math for raw F16/BF16 weights, and its named arithmetic mode adapts to the retained
 projection ABI. Ordinary publication consumes the source-derived effective-stop
-table, including exclusions, empty sets and ID0. One canonical attention pool key
-serves fixed and runtime-bound pools. Native merging, standalone formatting and
+table, including exclusions, empty sets and ID0. Source publication uses the
+assembly's typed `PublicationLayout`, ordered `PublicationTokenFacts.raw_stops`
+and source terminal slot; the effective table deduplicates IDs, adds convention
+stops and applies exclusions. Its count can differ from the raw slot count.
+The numerical builder appends that canonical table, and the shared epoch
+publisher maps its members to the request packet's terminal without changing
+private winners or unselected output slots. Unused family raw-slot config is not
+emitted for these canonical consumers. Execution capacity has one canonical fact,
+`loomify.serving.token_capacity`; model and bucket roots consume the same value.
+One canonical attention pool key serves fixed and runtime-bound pools. Native merging, standalone formatting and
 clone analysis supply declaration context without authored consumer copies.
 
 The proof paths preserve biased H64/H128 plain Qwen2, H128 QK-normalized
