@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #include "loomc/source.h"
 #include "lib/loomify/gguf_model_builder.h"
+#include "lib/loomify/linking.h"
+#include "loomc/module_config.h"
 #include "gtest/gtest.h"
 #include "lib/loomify/testing/package_buffer_vm.h"
 #include "lib/loomify/testing/split_gguf_fixture.h"
@@ -230,6 +232,11 @@ protected:
         "lib/text/common/strings.loom",
         "lib/text/common/json.loom",
         "lib/text/common/jinja.loom",
+        "lib/text/common/jinja_float.loom",
+        "lib/text/common/jinja_numeric.loom",
+        "lib/text/common/unicode_case_data.loom",
+        "lib/text/common/unicode_case.loom",
+        "lib/text/common/unicode_collections.loom",
         "lib/text/common/identity.loom",
         "lib/text/generated_input/environment.loom",
         "lib/text/generated_input/request.loom",
@@ -455,7 +462,9 @@ TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndServingPoolDeferral) {
       "config.def @loomify.attention.pool_capacity = 576 : index\n";
   const auto pool_at = fixed_source.find(fixed_pool);
   ASSERT_NE(pool_at, std::string::npos);
-  fixed_source.erase(pool_at, fixed_pool.size());
+  fixed_source.replace(
+      pool_at, fixed_pool.size(),
+      "config.decl @loomify.attention.pool_capacity : %pool: index where [range(%pool, 0, 4194304), multiple_of(%pool, 64)]\n");
   EXPECT_EQ(fixed_source, numerical);
   EXPECT_EQ(numerical.find(fixed_pool), std::string::npos);
   EXPECT_FALSE(numerical_only->has_package_configuration());
@@ -497,6 +506,85 @@ TEST_F(GgufPackageTest, ConfigurationOwnsPackageInputsAndServingPoolDeferral) {
   ASSERT_TRUE(prepared->BuildModule(context_, workspace_, &module, &error))
       << error;
   EXPECT_EQ(module->configuration_source(), numerical);
+  // BuildModule does not run prepare. Its public serving-derived module is
+  // itself a checked binding boundary, including after SOURCE/BC round trips.
+  auto text = [](loomc_module_t *value) {
+    loomc_module_serialize_options_t options{};
+    options.format = LOOMC_SOURCE_FORMAT_TEXT;
+    loomc_source_t *source = nullptr;
+    EXPECT_TRUE(Ok(loomc_module_serialize_to_source(
+        value, &options, loomc_allocator_system(), &source)));
+    if (!source)
+      return std::string();
+    const auto contents = loomc_source_contents(source);
+    std::string result(reinterpret_cast<const char *>(contents.data),
+                       contents.data_length);
+    loomc_source_release(source);
+    return result;
+  };
+  for (auto format : {LOOMC_SOURCE_FORMAT_TEXT, LOOMC_SOURCE_FORMAT_BYTECODE}) {
+    const auto path =
+        scratch_ / (format == LOOMC_SOURCE_FORMAT_TEXT ? "checked.loom"
+                                                       : "checked.loombc");
+    ASSERT_TRUE(module->WriteModule(path.string(), format, &error)) << error;
+    loomc_module_t *raw = nullptr;
+    loomc_result_t *loaded = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(
+        context_, workspace_, loomc_make_cstring_view(path.c_str()), nullptr,
+        loomc_allocator_system(), &raw, &loaded)));
+    std::unique_ptr<loomc_result_t, decltype(&loomc_result_release)>
+        load_result(loaded, loomc_result_release);
+    ASSERT_TRUE(loaded && loomc_result_succeeded(loaded));
+    std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> original(
+        raw, loomc_module_release);
+    const auto retained = text(raw);
+    const auto at =
+        retained.find("config.decl @loomify.attention.pool_capacity");
+    ASSERT_NE(at, std::string::npos);
+    const auto declaration = retained.substr(at, retained.find('\n', at) - at);
+    EXPECT_NE(declaration.find("4194304"), std::string::npos);
+    EXPECT_NE(declaration.find("multiple_of("), std::string::npos);
+    EXPECT_NE(retained.find("config.get @loomify.attention.pool_capacity"),
+              std::string::npos);
+    for (const char *capacity : {"0", "64", "512", "576", "74880", "4194304",
+                                 "-64", "513", "4194368"}) {
+      SCOPED_TRACE(capacity);
+      const bool valid = capacity[0] != '-' && std::string(capacity) != "513" &&
+                         std::string(capacity) != "4194368";
+      EXPECT_EQ(hrx::loom::ValidateLateConfiguration(
+                    context_, workspace_, raw,
+                    {{"loomify.attention.pool_capacity", capacity}}, &error),
+                valid)
+          << error;
+      EXPECT_TRUE(text(raw) == retained);
+      loomc_module_t *copy = nullptr;
+      ASSERT_TRUE(Ok(loomc_module_clone(raw, workspace_,
+                                        loomc_allocator_system(), &copy)));
+      std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> bound(
+          copy, loomc_module_release);
+      const auto before_binding = text(copy);
+      loomc_config_binding_t binding{
+          loomc_make_cstring_view("loomify.attention.pool_capacity"),
+          loomc_make_cstring_view(capacity)};
+      loomc_module_config_options_t options{};
+      options.config.bindings = &binding;
+      options.config.binding_count = 1;
+      options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+      loomc_result_t *applied = nullptr;
+      ASSERT_TRUE(Ok(loomc_module_apply_config(
+          copy, workspace_, &options, loomc_allocator_system(), &applied)));
+      std::unique_ptr<loomc_result_t, decltype(&loomc_result_release)>
+          application(applied, loomc_result_release);
+      ASSERT_NE(applied, nullptr);
+      EXPECT_EQ(loomc_result_succeeded(applied), valid);
+      if (!valid)
+        EXPECT_TRUE(text(copy) == before_binding);
+      else
+        EXPECT_NE(
+            text(copy).find("config.def @loomify.attention.pool_capacity"),
+            std::string::npos);
+    }
+  }
   ASSERT_TRUE(prepared->WritePackage(context_, workspace_, &error)) << error;
   EXPECT_EQ(prepared->configuration_source(), numerical);
   EXPECT_EQ(prepared->package_data_source(), data);
@@ -540,7 +628,9 @@ TEST_F(GgufPackageTest, ConfigurationCliKeepsNumericalInspectionResourceFree) {
       "config.def @loomify.attention.pool_capacity = 512 : index\n";
   const auto pool_at = serving_source.find(fixed_pool);
   ASSERT_NE(pool_at, std::string::npos);
-  serving_source.erase(pool_at, fixed_pool.size());
+  serving_source.replace(
+      pool_at, fixed_pool.size(),
+      "config.decl @loomify.attention.pool_capacity : %pool: index where [range(%pool, 0, 4194304), multiple_of(%pool, 64)]\n");
   EXPECT_EQ(Read(text / "numeric.loom"), serving_source);
   EXPECT_EQ(
       std::distance(fs::directory_iterator(text), fs::directory_iterator()), 2);

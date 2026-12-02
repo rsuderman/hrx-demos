@@ -294,7 +294,7 @@ protected:
 TEST_F(QwenPrepareTest, CompleteRecordsAndRegistrationsFromSourceAndBytecode) {
   for (bool bc : {false, true})
     for (uint64_t T : {1, 2, 3, 64, 96, 128, 129, 256, 512})
-      for (bool elastic : {false, true}) {
+      for (uint64_t minimum_pool : {0, 74880, 4194304}) {
         for (uint64_t C : {std::max<uint64_t>(T, 64), std::max<uint64_t>(T, 65),
                            uint64_t(513), uint64_t(262144)}) {
           SCOPED_TRACE(::testing::Message()
@@ -304,8 +304,7 @@ TEST_F(QwenPrepareTest, CompleteRecordsAndRegistrationsFromSourceAndBytecode) {
           PreparationRequest request;
           request.prefill = T;
           request.context = C;
-          request.pool = elastic ? std::max<uint64_t>(74880, (C + 63) / 64 * 64)
-                                 : (C + 63) / 64 * 64;
+          request.pool = std::max<uint64_t>(minimum_pool, (C + 63) / 64 * 64);
           request.span_capacity = 1;
           request.stage_id_stride = 17;
           request.weights = "external immutable fixture.gguf";

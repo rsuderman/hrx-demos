@@ -210,6 +210,10 @@ bool LinkProducts(
   std::vector<loomc_string_view_t> root_names;
   for (const char *root : roots)
     root_names.push_back(loomc_make_cstring_view(root));
+  // Retain requested late configuration contracts from the first INPUT
+  // provider, even when executable providers only reference bare declarations.
+  for (const auto &[name, value] : late)
+    root_names.push_back(loomc_make_cstring_view(name.c_str()));
   loomc_link_options_t options{};
   options.type = LOOMC_STRUCTURE_TYPE_LINK_OPTIONS;
   options.structure_size = sizeof(options);

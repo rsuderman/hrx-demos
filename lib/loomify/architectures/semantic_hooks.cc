@@ -261,8 +261,6 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
   p.Lookup("loomify.config.layer_experts", experts);
   p.Lookup("loomify.config.layer_ple", ple);
   p.Lookup("loomify.config.layer_cache_role", cache_roles);
-  if (!s.runtime_pool_keys.empty())
-    p.text << "config.decl @loomify.attention.pool_capacity : index\n";
   // Plane identities are fixed; their byte origins depend on the cold pool.
   // The serving-only assumptions follow from preparation's bounds and the
   // checked maximum geometry above. Direct numerical declarations stay intact.

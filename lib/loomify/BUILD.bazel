@@ -500,6 +500,7 @@ cc_test(
         "@hrx_system//runtime/src/iree/io:file_handle",
         "@hrx_system//runtime/src/iree/io:parameter_index",
         ":gguf_model_builder",
+        ":native_linking",
         "//lib/loomify/testing:package_buffer_vm",
         "@googletest//:gtest",
         "@googletest//:gtest_main",

@@ -318,7 +318,10 @@ void CheckPreparationRecords(const OrdinaryPreparationCase &test_case,
   ASSERT_NO_FATAL_FAILURE(context.Init());
   for (const auto &capacity : capacities)
     for (bool bytecode : {false, true})
-      for (bool elastic : {false, true}) {
+      for (int64_t pool :
+           {(capacity[1] + 63) / 64 * 64,
+            std::max<int64_t>(74880, (capacity[1] + 63) / 64 * 64),
+            int64_t{4194304}}) {
         SCOPED_TRACE(::testing::Message()
                      << "T=" << capacity[0] << " C=" << capacity[1]
                      << " bytecode=" << bytecode);
@@ -333,9 +336,7 @@ void CheckPreparationRecords(const OrdinaryPreparationCase &test_case,
           request.stage_id_stride = 17;
         request.prefill = capacity[0];
         request.context = capacity[1];
-        request.pool =
-            elastic ? std::max<int64_t>(74880, (capacity[1] + 63) / 64 * 64)
-                    : (capacity[1] + 63) / 64 * 64;
+        request.pool = pool;
         request.span_capacity = 1;
         request.weights = "external/immutable fixture.gguf";
         PreparationObservation observed;

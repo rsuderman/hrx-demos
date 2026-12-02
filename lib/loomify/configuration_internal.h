@@ -223,6 +223,12 @@ public:
     if (std::find(runtime_pool_keys.begin(), runtime_pool_keys.end(), name) !=
         runtime_pool_keys.end()) {
       facts.runtime_pool_defaults.emplace_back(name, std::to_string(value));
+      // Serving preparation checks this domain before binding the late pool.
+      // Keep those checked facts available during numerical template selection.
+      if (name == "loomify.attention.pool_capacity")
+        text << "config.decl @" << name
+             << " : %pool: index where [range(%pool, 0, 4194304), "
+                "multiple_of(%pool, 64)]\n";
       return;
     }
     text << "config.def @" << name << " = " << value << " : " << type << '\n';

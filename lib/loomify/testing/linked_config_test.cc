@@ -1567,7 +1567,7 @@ TEST_P(LinkedConfigTest, NativeSingletonUsesStructuralCapacityAndPool) {
     if (!route.vision)
       EXPECT_EQ(text.find("kernel.launch @llm.decoder.attention_rows_h64[") !=
                     std::string::npos,
-                !selected || route.late);
+                !selected);
     if (route.late) {
       EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
                 std::string::npos);
