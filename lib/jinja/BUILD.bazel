@@ -66,7 +66,14 @@ iree_cc_library(
 
 iree_cc_library(
     name = "compiler",
-    srcs = ["compiler.cc"],
+    srcs = [
+        "compiler.cc",
+        "expr_lowering.cc",
+        "lowering_context.cc",
+        "lowering_context.h",
+        "macro_lowering.cc",
+        "stmt_lowering.cc",
+    ],
     hdrs = [
         "compiler.h",
         "emission.h",
