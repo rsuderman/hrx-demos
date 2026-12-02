@@ -520,8 +520,11 @@ def emit(
     Path(destination).write_text("".join(out.lines))
 
 
-def emit_routes(helper, destination, full_chunk=False, ordinary_full=False):
+def emit_routes(
+    helper, destination, full_chunk=False, ordinary_full=False, ordinary_pair=False
+):
     """Capture actual GPU-selected complementary extents, outside any score."""
+    ordinary_full = ordinary_full or ordinary_pair
     out = helper.Emit()
     out.add(
         "func.decl readonly @llm.attention.flash_prefill_counts(%C:index,%KH:index,%capacity:index,%minimum_active:index,%minimum_position:index,%co:offset,%control:buffer) -> (index,index)"
@@ -552,6 +555,14 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
         marker = marker.replace(
             "%one=scalar.constant 1:i32",
             "%extent=kernel.workgroup.count<y>:index\n    %one=index.cast %extent:index to i32",
+        )
+    if ordinary_pair:
+        marker = marker.replace(
+            "@flash.fixture.mark_route(%groups:index)",
+            "@flash.fixture.mark_route(%groups:index,%divisor:index)",
+        ).replace(
+            "kernel.launch.config workgroups(%one,%groups,%one)",
+            "%delta=index.sub %divisor,%one:index\n  %rounded=index.add %groups,%delta:index\n  %physical_groups=index.div %rounded,%divisor:index\n  kernel.launch.config workgroups(%one,%physical_groups,%one)",
         )
     out.add(marker)
     args = ["control", "markers"]
@@ -636,7 +647,10 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
         out.func(name + ".expected", args)
         out.view("markers", 2, "i32")
         expected_extents = (
-            [0 if selected else rows, 2 if selected else 0]
+            [
+                0 if selected else ((rows + 1) // 2 if ordinary_pair else rows),
+                (8 if ordinary_pair else 2) if selected else 0,
+            ]
             if ordinary_full
             else [int(not selected), int(selected)]
         )
@@ -647,7 +661,7 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             f" %{k}=index.constant {v}:{typ}"
             for k, v, typ in [
                 ("C", rows, "index"),
-                ("KH", 2 if ordinary_full else 8, "index"),
+                ("KH", 8 if ordinary_pair else 2 if ordinary_full else 8, "index"),
                 ("capacity", CAPACITY, "index"),
                 ("minimum_active", rows if ordinary_full else 17, "index"),
                 ("minimum_position", 0 if ordinary_full else 256, "index"),
@@ -660,7 +674,10 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             body += "\n %small,%bulk=func.call readonly @llm.attention.flash_prefill_full_chunk_counts(%C,%KH,%capacity,%minimum_position,%co,%control):(index,index,index,index,offset,buffer) -> (index,index)"
         else:
             body += "\n %small,%bulk=func.call readonly @llm.attention.flash_prefill_counts(%C,%KH,%capacity,%minimum_active,%minimum_position,%co,%control):(index,index,index,index,index,offset,buffer) -> (index,index)"
-        body += "\n kernel.launch @flash.fixture.mark_route[%small](%zero,%markers):[index](index,buffer)\n kernel.launch @flash.fixture.mark_route[%bulk](%one,%markers):[index](index,buffer)"
+        if ordinary_pair:
+            body += "\n %two=index.constant 2:index\n kernel.launch @flash.fixture.mark_route[%small,%two](%zero,%markers):[index,index](index,buffer)\n kernel.launch @flash.fixture.mark_route[%bulk,%one](%one,%markers):[index,index](index,buffer)"
+        else:
+            body += "\n kernel.launch @flash.fixture.mark_route[%small](%zero,%markers):[index](index,buffer)\n kernel.launch @flash.fixture.mark_route[%bulk](%one,%markers):[index](index,buffer)"
         out.command(name + ".actual", args, body)
         out.scenario(
             name,
@@ -684,6 +701,7 @@ if __name__ == "__main__":
             sys.argv[-1],
             full_chunk="--full-chunk-routes" in sys.argv,
             ordinary_full="--ordinary-full-chunk-routes" in sys.argv,
+            ordinary_pair="--ordinary-paired-full-chunk-routes" in sys.argv,
         )
         raise SystemExit(0)
     emit(

@@ -304,12 +304,12 @@ template.decl @llm.platform.attention.flash_h128_grouped_body(%C0: index, %KH0: 
 
 template.def<@llm.platform.attention.flash_h128_grouped_body> device @llm_flash_h128_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index) {
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
-  %KH = index.assume %KH0 [range(%KH0, 1, 42)] : index
+  %KH = index.assume %KH0 [range(%KH0, 1, 64)] : index
   %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
   %z = index.constant 0 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index
-  %group = index.assume %group0 [range(%group0, 3, 6)] : index
+  %group = index.assume %group0 [range(%group0, 2, 6)] : index
   %wave_size = index.constant 32 : index
   %threads = index.mul %group, %wave_size : index
   %eight = index.constant 8 : index
@@ -527,10 +527,11 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %tiles = index.div %rounded, %c16 : index
   kernel.launch.config workgroups(%tiles, %KH, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 42)] : index
   %precise = scalar.constant false : i1
   %prefix_limit = index.constant 0 : index
   %group = index.constant 3 : index
-  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
   kernel.return
 }
 
@@ -543,10 +544,11 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %tiles = index.div %rounded, %c16 : index
   kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 42)] : index
   %precise = scalar.constant false : i1
   %prefix_limit = index.constant 0 : index
   %group = index.constant 3 : index
-  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
   kernel.return
 }
 
@@ -559,9 +561,10 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %tiles = index.div %rounded, %c16 : index
   kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C: index, %KH: index, %prefix_limit: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 42)] : index
   %precise = scalar.constant true : i1
   %group = index.constant 3 : index
-  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
   kernel.return
 }
 
@@ -579,6 +582,24 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %bounded_kh = index.assume %KH [range(%KH, 1, 21)] : index
   %precise = scalar.constant true : i1
   %group = index.constant 6 : index
+  template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
+  kernel.return
+}
+
+// Qwen3 b7b3ec8e shares two query heads per key head across four waves.
+// This literal leaf adapts one16Q subtile to two waves over the common body.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %threads = index.constant 64 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %prefix_limit: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 64)] : index
+  %precise = scalar.constant true : i1
+  %group = index.constant 2 : index
   template.apply<@llm.platform.attention.flash_h128_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index)
   kernel.return
 }

@@ -461,3 +461,62 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# Two-head sharing reuses the same precise provider and independent oracle.
+[genrule(
+    name = "h128_gqa2_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa2_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa2-" + mode + " $@",
+) for mode in [
+    "first",
+    "residual",
+]]
+
+[loom_checks(
+    name = "h128_gqa2_" + mode,
+    checks = [":h128_gqa2_" + mode + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+) for mode in [
+    "first",
+    "residual",
+]]
+
+# Complete G2 evaluator preserves the production paired fallback.
+genrule(
+    name = "h128_gqa2_region_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa2_region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa2-region $@",
+)
+
+loom_checks(
+    name = "h128_gqa2_region",
+    checks = [":h128_gqa2_region_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+[loom_merge(
+    name = "h128_gqa2_region_module_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa2_region_fixtures",
+        ":h128_gqa6_provider_" + form,
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]

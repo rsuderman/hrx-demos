@@ -271,3 +271,23 @@ untouched cache planes, guards and padding.
 Use native dispatch-complete timing, matched warmup/batching and interleaved
 windows. Retain A/A variation and every point's verdict separately. The existing
 Llama-specific cost waiver does not apply to these ordinary-decoder measurements.
+
+
+## Ordinary two-head-group H128 prefill
+
+`h128_gqa2_ordinary_c128_text` and `_bc` reuse the maintained independent
+prepared-attention fixtures for C128/Q16/K8/H128/cache512/pool512, matching actual
+Qwen3-0.6B geometry. `bench_op_t128_g2_long`, `_fresh` and `_n65` use bases256/0/256
+and counts128/128/65. Append `_paired`, `_paired_control` or `_selected`.
+The paired baseline is the existing production register evaluator, including its
+two-row grouping; selected includes device count preparation, complementary
+paired fallback and common precise WMMA. Query/cache preparation, publication,
+projection and whole-model work remain outside this prepared-attention cut.
+
+These entrypoints do not assert a measured gain. Current functional delivery
+accepts performance regressions and runs no new score matrix. For future matched
+measurements under the shared benchmark contract, ring64 and batch64 touch at
+least224MiB (long),160MiB (fresh) or176.75MiB (N65) of active Q/visible KV/complete
+output. Physical cache allocation includes untouched planes/prefixes and is a
+separate quantity. Use ring1 for explicitly labeled hot diagnostics; keep fixed
+A/A and interleaved A/B settings, native timers and the canonical lease.

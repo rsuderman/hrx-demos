@@ -637,6 +637,29 @@ protected:
             return entry.find("ggml_linear_") != std::string::npos;
           }));
     }
+    if (name.rfind("ordinary-prefill-gqa", 0) == 0) {
+      const std::string expected = name.rfind("ordinary-prefill-gqa2-", 0) == 0
+                                       ? "flash_prefill_h128_gqa2_precise_bulk"
+                                       : "flash_prefill_h128_gqa6_precise_bulk";
+      std::set<std::string> selected;
+      for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
+        loomc_cmd_entry_requirement_t entry{};
+        ASSERT_TRUE(loomc_cmd_program_product_entry_requirement_at(
+            product, executable.entry_requirement_ordinals[i], &entry));
+        selected.emplace(entry.symbol.data, entry.symbol.size);
+      }
+      EXPECT_TRUE(std::any_of(selected.begin(), selected.end(),
+                              [&](const auto &symbol) {
+                                return symbol.find(expected) !=
+                                       std::string::npos;
+                              }))
+          << expected;
+      if (directory) {
+        std::ofstream entries(output / "selected-entries.txt");
+        for (const auto &symbol : selected)
+          entries << symbol << '\n';
+      }
+    }
     if (name.rfind("inkling-direct-decode-", 0) == 0) {
       std::set<std::string> selected;
       for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
@@ -891,8 +914,11 @@ TEST_P(LinkedConfigTest,
                        {1, 12, 2, 512, 512, false},
                        {128, 24, 4, 512, 512, false},
                        {128, 12, 2, 1024, 1024, false},
-                       {128, 12, 2, 512, 0, false},
-                       {128, 12, 2, 512, 8192, false},
+                       {128, 12, 2, 512, 0, true},
+                       {128, 12, 2, 512, 8192, true},
+                       {128, 12, 2, 512, 576, true},
+                       {128, 12, 2, 512, 448, false},
+                       {128, 12, 2, 512, 575, false},
                        {128, 16, 8, 512, 512, false}}) {
     SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
                  std::to_string(c.kh) + "/" + std::to_string(c.capacity) + "/" +
@@ -906,9 +932,13 @@ TEST_P(LinkedConfigTest,
             "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk[") !=
             std::string::npos,
         c.bulk);
-    if (c.bulk)
+    if (c.bulk) {
       EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
                 std::string::npos);
+      Observe(module.get(),
+              "ordinary-prefill-gqa6-direct-pool-" + std::to_string(c.pool),
+              false);
+    }
   }
   auto raw = Link(H128Root(128, 12, 2, 512, 512), H128Products(false));
   ASSERT_NE(raw, nullptr);
@@ -919,6 +949,121 @@ TEST_P(LinkedConfigTest,
       std::string::npos);
   EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
             std::string::npos);
+}
+TEST_P(LinkedConfigTest, OrdinaryGqa2PrefillRetainsPairedFallbackAndRawScope) {
+  struct Case {
+    int rows, qh, kh, capacity, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{128, 16, 8, 512, 512, true},
+                       {127, 16, 8, 512, 512, false},
+                       {1, 16, 8, 512, 512, false},
+                       {128, 32, 16, 512, 512, false},
+                       {128, 16, 8, 1024, 1024, false},
+                       {128, 16, 8, 512, 0, true},
+                       {128, 16, 8, 512, 8192, true},
+                       {128, 16, 8, 512, 576, true},
+                       {128, 16, 8, 512, 448, false},
+                       {128, 16, 8, 512, 575, false}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.kh) + "/" + std::to_string(c.capacity) + "/" +
+                 std::to_string(c.pool));
+    auto module = Link(H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool),
+                       H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk[") !=
+            std::string::npos,
+        c.bulk);
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.h128_gqa2_rows_pair[") !=
+            std::string::npos,
+        c.rows > 1);
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk["),
+        std::string::npos);
+    if (c.bulk)
+      Observe(module.get(),
+              "ordinary-prefill-gqa2-direct-pool-" + std::to_string(c.pool),
+              false);
+  }
+  auto raw = Link(H128Root(128, 16, 8, 512, 512), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  const auto text = Text(raw.get());
+  EXPECT_EQ(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+            std::string::npos);
+}
+TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
+  const auto qwen2 =
+      hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
+  const auto qwen3 = hrx::loomify_gguf::testing::Qwen3ModelFacts(1024, 1);
+  for (const auto &descriptor : {qwen2, qwen3}) {
+    ConfigurationFacts facts;
+    ConfigurationSettings settings{128, 512};
+    settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+    std::string error;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+        << error;
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    const auto root = "generated." + descriptor.family + "_epoch";
+    const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+    ASSERT_NE(platform, nullptr);
+    std::vector<std::string> products{
+        Fragment(("lib/architectures/" + descriptor.family).c_str(),
+                 "implementation"),
+        Product(platform->targets)};
+    for (const auto *provider : platform->products)
+      products.push_back(Product(provider));
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source, products, {root.c_str()},
+        true, &raw, &error, nullptr, nullptr, facts.runtime_pool_defaults))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    const std::string group = descriptor.family == "qwen3" ? "2" : "6";
+    const std::string bulk = "flash_prefill_h128_gqa" + group + "_precise_bulk";
+    EXPECT_NE(text.find("kernel.launch @llm.platform.attention." + bulk + "["),
+              std::string::npos);
+    EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
+              std::string::npos);
+    for (const char *pool : {"512", "576"}) {
+      ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+          context.get(), workspace.get(), module.get(),
+          {{"loomify.attention.pool_capacity", pool}}, &error))
+          << error;
+      loomc_module_t *copy = nullptr;
+      ASSERT_TRUE(Ok(loomc_module_clone(module.get(), workspace.get(),
+                                        loomc_allocator_system(), &copy)));
+      Module bound(copy, loomc_module_release);
+      loomc_config_binding_t binding{
+          loomc_make_cstring_view("loomify.attention.pool_capacity"),
+          loomc_make_cstring_view(pool)};
+      loomc_module_config_options_t options{};
+      options.config.bindings = &binding;
+      options.config.binding_count = 1;
+      options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+      loomc_result_t *configured = nullptr;
+      ASSERT_TRUE(
+          Ok(loomc_module_apply_config(bound.get(), workspace.get(), &options,
+                                       loomc_allocator_system(), &configured)));
+      Owner<loomc_result_t, loomc_result_release> configured_result(
+          configured, loomc_result_release);
+      ASSERT_TRUE(configured && loomc_result_succeeded(configured))
+          << Diagnostics(configured);
+      Observe(bound.get(), "ordinary-prefill-gqa" + group + "-pool-" + pool,
+              false, {}, root);
+    }
+  }
 }
 TEST_P(LinkedConfigTest, H128SplitCapacityGateUsesBoundedAdaptiveScratch) {
   for (const int capacity :

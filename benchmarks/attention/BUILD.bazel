@@ -260,3 +260,13 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Maintained G2 complete region; timing is separate from functional delivery.
+[alias(
+    name = "h128_gqa2_ordinary_c128_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:h128_gqa2_region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

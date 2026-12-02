@@ -213,3 +213,22 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 )
+
+# Physical paired-y extents retain real KH while suppressing fallback work.
+genrule(
+    name = "ordinary_paired_full_chunk_route_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["ordinary_paired_full_chunk_route_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --routes --ordinary-paired-full-chunk-routes $@",
+)
+
+loom_checks(
+    name = "ordinary_paired_full_chunk_routes",
+    checks = [":ordinary_paired_full_chunk_route_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)
