@@ -46,3 +46,10 @@ template.def<@llm.experts.grouped_half.values16> device @llm_grouped_q5_half(%ta
   %v = func.call @ggml.q5_0.f16_values16(%weight, %origin, %column) : (buffer, offset, index) -> (vector<16xf16>)
   template.return %v : vector<16xf16>
 }
+
+template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>)
+
+template.def<@ggml.qk.f16_fma16> device @ggml_grouped_mxfp4_half(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>) where [eq(%tag, 39)] {
+  %half = template.apply<@llm.experts.grouped_half.values16>(%tag, %weight, %origin, %column) : (index, buffer, offset, index) -> (vector<16xf16>)
+  template.return %half : vector<16xf16>
+}

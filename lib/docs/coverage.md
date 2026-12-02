@@ -1623,13 +1623,19 @@ Position-dependent coefficient staging is not part of this checkpoint.
 
 The gfx11 regular scaled-half providers invoke
 `llm.platform.projection.scaled_f16.product_store` with one argument convention.
-It delegates cooperative staging and the K64 loop to
-`scaled_f16.panel_contract`, returning a repeated F32 fragment bank before
-publication. `scaled_f16.contract` remains the single-product compatibility view.
+It delegates cooperative staging and the K64 loop to the neutral
+`llm.platform.matrix.f16.panel_contract` in `matrix/panel_f16.loom`, returning a
+repeated F32 fragment bank before publication. The projection
+`scaled_f16.panel_contract` binds direct input rows; `scaled_f16.contract`
+remains the single-product compatibility view.
 The old `body`, `strided_body` and `tiled_body` symbols are compatibility adapters,
 not independent numerical schedules. Regular and paired products share the
-complete panel schedule and publication owner. Routed products retain their
-own outer schedules and existing shared fragment primitives.
+complete panel schedule and publication owner. Group64 expert products use that
+same contraction with caller-resolved input row/validity and expert weight offsets.
+The five existing MXFP4, Q4_K, Q5_0 and Q8_0 profiles retain their routing,
+preparation, inverse restoration, biases and OAI/GeGLU epilogues. Their default
+64x64 schedule is unchanged. The distinct two-wave M16 compressed-expert schedule
+continues to use its own panel traversal and shared fragment primitive.
 
 Output tiles 64x64, 128x128 and 256x128 bind the same contraction. Tile dimensions
 and fragment read-ahead/unroll are specialization operands; they do not identify

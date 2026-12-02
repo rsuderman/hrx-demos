@@ -42,7 +42,7 @@ filegroup(
     srcs = [
         "grouped_matrix.loom",
         "//lib/kernels/experts:grouped_half_epilogue.loom",
-        "//lib/platforms/amdgpu/gfx11/matrix:sources",
+        "//lib/platforms/amdgpu/gfx11/matrix:panel_sources",
         "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
     ],
 )

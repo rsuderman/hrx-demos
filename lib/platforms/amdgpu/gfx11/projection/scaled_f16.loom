@@ -75,20 +75,6 @@ template.def<@llm.platform.projection.scaled_f16.strided_body> device @llm_platf
   template.return
 }
 
-template.decl @llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %a: vector<8xf32>, %b: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
-
-template.decl @llm.platform.projection.scaled_f16.tile(%policy: index, %lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %a: vector<8xf32>, %b: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
-
-template.def<@llm.platform.projection.scaled_f16.tile> device @llm_platform_projection_scaled_f16_tile_0(%policy: index, %lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %a: vector<8xf32>, %b: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [eq(%policy, 0)] {
-  %r0, %r1 = template.apply<@llm.platform.gfx11.mma_f16_16x32x64>(%lhs_stride, %rhs_stride, %depth, %factor, %lhs, %rhs, %a, %b) : (index, index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
-  template.return %r0, %r1 : vector<8xf32>, vector<8xf32>
-}
-
-template.def<@llm.platform.projection.scaled_f16.tile> device @llm_platform_projection_scaled_f16_tile_1(%policy: index, %lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %a: vector<8xf32>, %b: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) where [eq(%policy, 1)] {
-  %r0, %r1 = template.apply<@llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts>(%lhs_stride, %rhs_stride, %depth, %factor, %lhs, %rhs, %a, %b) : (index, index, index, index, view<16x[%lhs_stride]xf16>, view<32x[%rhs_stride]xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
-  template.return %r0, %r1 : vector<8xf32>, vector<8xf32>
-}
-
 // Residual output policy is restricted to the canonical64x64 single product.
 template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store(%epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
 

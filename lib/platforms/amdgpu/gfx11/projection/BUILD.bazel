@@ -45,7 +45,7 @@ filegroup(
         "gated_q4k.loom",
         "paired_scaled_f16.loom",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
-        "//lib/platforms/amdgpu/gfx11/matrix:sources",
+        "//lib/platforms/amdgpu/gfx11/matrix:panel_sources",
         "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
     ],
 )
@@ -70,7 +70,7 @@ filegroup(
         "scaled_f16.loom",
         "scaled_f16_contract.loom",
         "//lib/kernels/projection:storage_f16.loom",
-        "//lib/platforms/amdgpu/gfx11/matrix:sources",
+        "//lib/platforms/amdgpu/gfx11/matrix:panel_sources",
     ],
 )
 
@@ -94,6 +94,6 @@ filegroup(
         "scaled_f16.loom",
         "scaled_f16_contract.loom",
         "//lib/kernels/projection:storage_f16.loom",
-        "//lib/platforms/amdgpu/gfx11/matrix:sources",
+        "//lib/platforms/amdgpu/gfx11/matrix:panel_sources",
     ],
 )

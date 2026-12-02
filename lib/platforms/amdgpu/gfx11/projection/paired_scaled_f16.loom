@@ -4,8 +4,6 @@
 
 template.decl @llm.platform.gfx11.mma_f16_pair_16x32x64(%L: index, %G: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%G]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
 
-template.decl @llm.platform.projection.scaled_f16.panel_tile_contract(%products: index, %m: index, %n: index, %rows: index, %columns: index)
-
 template.decl @llm.platform.projection.paired_scaled_f16.body(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer)
 
 template.decl @llm.platform.projection.paired_scaled_f16.impl(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer)
@@ -39,16 +37,5 @@ template.def<@llm.platform.projection.paired_scaled_f16.impl> device @llm_paired
   %gate_bytes = template.apply<@ggml.qk.row_bytes>(%gate_tag, %k) : (index, index) -> (offset)
   %up_bytes = template.apply<@ggml.qk.row_bytes>(%up_tag, %k) : (index, index) -> (offset)
   template.apply<@llm.platform.projection.scaled_f16.panel_product_store>(%paired, %gate_tag, %up_tag, %depth, %factor, %ordinary, %tile, %tile, %rows, %k, %n, %gate_bytes, %up_bytes, %count, %x, %scales, %w, %w2, %y) : (index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
-  template.return
-}
-
-template.decl @llm.platform.projection.scaled_f16.panel_step(%products: index, %accumulation: index, %stride: index, %depth: index, %factor: index, %lhs: view<16x[%stride]xf16>, %rhs: view<32x[%stride]xf16>, %up: view<32x[%stride]xf16>, %a0: vector<8xf32>, %a1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
-
-template.def<@llm.platform.projection.scaled_f16.panel_step> device @llm_scaled_f16_paired_step(%products: index, %accumulation: index, %stride: index, %depth: index, %factor: index, %lhs: view<16x[%stride]xf16>, %rhs: view<32x[%stride]xf16>, %up: view<32x[%stride]xf16>, %a0: vector<8xf32>, %a1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) where [eq(%products, 2), eq(%accumulation, 0), eq(%depth, 1), range(%factor, 1, 4)] {
-  %g0, %g1, %v0, %v1 = template.apply<@llm.platform.gfx11.mma_f16_pair_16x32x64>(%stride, %stride, %stride, %depth, %factor, %lhs, %rhs, %up, %a0, %a1, %u0, %u1) : (index, index, index, index, index, view<16x[%stride]xf16>, view<32x[%stride]xf16>, view<32x[%stride]xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
-  template.return %g0, %g1, %v0, %v1 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
-}
-
-template.def<@llm.platform.projection.scaled_f16.panel_tile_contract> @llm_paired_panel_tile(%products: index, %m: index, %n: index, %rows: index, %columns: index) where [eq(%products, 2), range(%m, 64, 128), multiple_of(%m, 64), range(%n, 64, 128), multiple_of(%n, 64), multiple_of(%rows, %m), multiple_of(%columns, %n)] {
   template.return
 }

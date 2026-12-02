@@ -7,9 +7,7 @@ template.decl @llm.experts.grouped_half.values16(%tag: index, %weight: buffer, %
 
 func.decl @llm.experts.grouped_half.epilogue(%kind: index, %gate: vector<8xf32>, %up: vector<8xf32>, %gate_bias: vector<8xf32>, %up_bias: vector<8xf32>) -> (vector<8xf32>)
 
-template.decl @llm.platform.gfx11.mma_f16_16x32x64(%L: index, %W: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %weight: view<32x[%W]xf16>, %a0: vector<8xf32>, %a1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
-
-template.decl @llm.platform.gfx11.mma_f16_pair_16x32x64(%L: index, %W: index, %U: index, %depth: index, %factor: index, %lhs: view<16x[%L]xf16>, %gate: view<32x[%W]xf16>, %up: view<32x[%U]xf16>, %g0: vector<8xf32>, %g1: vector<8xf32>, %u0: vector<8xf32>, %u1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+template.decl @llm.platform.matrix.f16.panel_contract(%products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rrep: index, %crep: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %x: buffer, %w: buffer, %up: buffer, %x_stage: buffer, %w_stage: buffer, %up_stage: buffer, %gathered: index, %source_rows: index, %source_row: index, %source_live: i1, %weight_base: offset, %up_base: offset) -> (vector<[%products]x[%rrep]x[%crep]x2x8xf32>)
 
 template.decl @llm.platform.experts.grouped_half.body(%G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %kind: index, %row_bytes: offset, %expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
 
@@ -29,7 +27,6 @@ template.def<@llm.platform.experts.grouped_half.body> device @llm_grouped_half_b
   %zero_f32 = scalar.constant 0.0 : f32
   %one_f32 = scalar.constant 1.0 : f32
   %zero8 = vector.splatf 0.0 : vector<8xf32>
-  %zero16 = vector.splatf 0.0 : vector<16xf16>
   %paired = index.cmp uge, %kind, %c2 : index
   %biased_down = index.cmp eq, %kind, %c1 : index
   %oai = index.cmp eq, %kind, %c2 : index
@@ -73,66 +70,37 @@ template.def<@llm.platform.experts.grouped_half.body> device @llm_grouped_half_b
     %stage_col = index.mul %quarter, %c16 : index
     %global_row0 = index.add %row_origin, %stage_row : index
     %global_row = index.assume %global_row0 [lt(%global_row0, %G)] : index
-    %global_col = index.add %col_origin, %stage_row : index
-    %weight_relative = index.scale %global_col, %row_bytes : index, offset -> offset
-    %weight_at = index.add %expert_at, %weight_relative : offset
-    %up_at = index.add %weight_at, %up_base : offset
     %row_map = buffer.view %map[%origin] : buffer -> view<[%G]xi32>
     %assignment32 = view.load %row_map[%global_row] : view<[%G]xi32> -> i32
     %nonnegative = scalar.cmpi sge, %assignment32, %zero_i32 : i32
     %in_assignments = scalar.cmpi slt, %assignment32, %assignment_limit : i32
     %row_live = scalar.andi %nonnegative, %in_assignments : i1
-    %input_view = buffer.view %input[%origin] : buffer -> view<[%source_rows]x[%K]xf16>
     %scale_view = buffer.view %factors[%origin] : buffer -> view<[%source_rows]x2xf32>
     %stage_bytes = index.constant 9216 : offset
     %lhs_bank = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
     %rhs_bank = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
     %up_bank = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-    %lhs = buffer.view %lhs_bank[%origin] : buffer -> view<64x72xf16>
-    %rhs = buffer.view %rhs_bank[%origin] : buffer -> view<64x72xf16>
-    %ups = buffer.view %up_bank[%origin] : buffer -> view<64x72xf16>
-    %stride = index.constant 72 : index
-    %row_size = index.constant 144 : offset
-    %lhs_at = index.scale %wave_row, %row_size : index, offset -> offset
-    %rhs_at = index.scale %wave_col, %row_size : index, offset -> offset
-    %lhs_tile = buffer.view %lhs_bank[%lhs_at] : buffer -> view<16x72xf16>
-    %rhs_tile = buffer.view %rhs_bank[%rhs_at] : buffer -> view<32x72xf16>
-    %up_tile = buffer.view %up_bank[%rhs_at] : buffer -> view<32x72xf16>
     %depth = index.constant 1 : index
     %factor = index.constant 4 : index
-    %initial = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
-    %steps = index.div %K, %c64 : index
-    %g0, %g1, %u0, %u1 = scf.for %step = [%c0 to %steps step %c1](%a0 = %initial : vector<8xf32>, %a1 = %initial : vector<8xf32>, %b0 = %initial : vector<8xf32>, %b1 = %initial : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
-      %k_origin = index.mul %step, %c64 : index
-      %k_column = index.add %k_origin, %stage_col : index
-      %x = scf.if %row_live -> (vector<16xf16>) {
-        %assignment = index.cast %assignment32 : i32 to index
-        %token = index.div %assignment, %T : index
-        %source0 = scf.select %paired, %token, %global_row : index
-        %source = index.assume %source0 [lt(%source0, %source_rows)] : index
-        %v = vector.load %input_view[%source, %k_column] : view<[%source_rows]x[%K]xf16> -> vector<16xf16>
-        scf.yield %v : vector<16xf16>
-      } else {
-        scf.yield %zero16 : vector<16xf16>
-      }
-      vector.store %x, %lhs[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
-      %w = template.apply<@llm.experts.grouped_half.values16>(%tag, %weight, %weight_at, %k_column) : (index, buffer, offset, index) -> (vector<16xf16>)
-      vector.store %w, %rhs[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
-      scf.if %paired {
-        %uw = template.apply<@llm.experts.grouped_half.values16>(%tag, %weight_up, %up_at, %k_column) : (index, buffer, offset, index) -> (vector<16xf16>)
-        vector.store %uw, %ups[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
-      }
-      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-      %n0, %n1, %n2, %n3 = scf.if %paired -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
-        %v0, %v1, %v2, %v3 = template.apply<@llm.platform.gfx11.mma_f16_pair_16x32x64>(%stride, %stride, %stride, %depth, %factor, %lhs_tile, %rhs_tile, %up_tile, %a0, %a1, %b0, %b1) : (index, index, index, index, index, view<16x72xf16>, view<32x72xf16>, view<32x72xf16>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
-        scf.yield %v0, %v1, %v2, %v3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
-      } else {
-        %v0, %v1 = template.apply<@llm.platform.gfx11.mma_f16_16x32x64>(%stride, %stride, %depth, %factor, %lhs_tile, %rhs_tile, %a0, %a1) : (index, index, index, index, view<16x72xf16>, view<32x72xf16>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
-        scf.yield %v0, %v1, %b0, %b1 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
-      }
-      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-      scf.yield %n0, %n1, %n2, %n3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+    %ordinary = index.constant 0 : index
+    %gathered = index.constant 1 : index
+    %products = scf.select %paired, %c2, %c1 : index
+    %last_product = index.sub %products, %c1 : index
+    // Resolve this staging lane's row once, before the shared panel traversal.
+    %source_row = scf.if %row_live -> (index) {
+      %assignment = index.cast %assignment32 : i32 to index
+      %token = index.div %assignment, %T : index
+      %row = scf.select %paired, %token, %global_row : index
+      scf.yield %row : index
+    } else {
+      scf.yield %c0 : index
     }
+    %up_base_at = index.add %expert_at, %up_base : offset
+    %bank = template.apply<@llm.platform.matrix.f16.panel_contract>(%products, %tag, %tag, %depth, %factor, %ordinary, %c64, %c64, %c1, %c1, %G, %K, %N, %row_bytes, %row_bytes, %input, %weight, %weight_up, %lhs_bank, %rhs_bank, %up_bank, %gathered, %source_rows, %source_row, %row_live, %expert_at, %up_base_at) : (index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, offset, offset) -> (vector<[%products]x[%c1]x[%c1]x2x8xf32>)
+    %g0 = vector.extract %bank[%c0, %c0, %c0, %c0] : vector<[%products]x[%c1]x[%c1]x2x8xf32> -> vector<8xf32>
+    %g1 = vector.extract %bank[%c0, %c0, %c0, %c1] : vector<[%products]x[%c1]x[%c1]x2x8xf32> -> vector<8xf32>
+    %u0 = vector.extract %bank[%last_product, %c0, %c0, %c0] : vector<[%products]x[%c1]x[%c1]x2x8xf32> -> vector<8xf32>
+    %u1 = vector.extract %bank[%last_product, %c0, %c0, %c1] : vector<[%products]x[%c1]x[%c1]x2x8xf32> -> vector<8xf32>
     // The K-loop's final barrier retires all three half banks. Reuse them for
     // exact row validity/inverse and broadcast bias; no extra LDS allocation.
     %metadata = buffer.view %lhs_bank[%origin] : buffer -> view<64x32xf32>

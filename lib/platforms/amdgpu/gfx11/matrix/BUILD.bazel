@@ -13,3 +13,12 @@ filegroup(
     name = "paired_sources",
     srcs = ["mma_f16_pair.loom"],
 )
+
+filegroup(
+    name = "panel_sources",
+    srcs = [
+        "panel_f16.loom",
+        ":sources",
+        ":paired_sources",
+    ],
+)
