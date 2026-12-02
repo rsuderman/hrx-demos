@@ -216,7 +216,7 @@ iree_cc_library(
 
 cc_test(
     name = "public_builder_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "public_builder_test.cc",
         "split_gguf_fixture.h",

@@ -210,7 +210,15 @@ export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 ```
 
 `test-loomify.sh` selects the native/compiler/GPU test targets in
-`loomify-tests.txt`. The separate `loomcxx-pipeline` suite and its importer flag are
+`loomify-tests.txt`.
+
+Bazel schedules at most four Loomify AMD GPU hardware tests at once by default.
+Use `--local_resources=gpu=N` to override the capacity for the current host.
+The suite uses half the logical CPUs for local test jobs, which matches the
+physical core count on a two-thread-per-core host. Hardware correctness gates
+still share the host GPU lock across separate Bazel invocations.
+
+The separate `loomcxx-pipeline` suite and its importer flag are
 documented in [its guide](../loomcxx-pipeline/README.md). CPU tests do not replace
 actual runtime or hardware acceptance.
 

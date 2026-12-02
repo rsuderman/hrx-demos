@@ -9,6 +9,9 @@ build --guard_against_concurrent_changes
 build --enable_runfiles
 build --incompatible_default_to_explicit_init_py
 
+# Bound hardware tests even for direct invocations outside --config=loomify.
+build --local_resources=gpu=4
+
 # Compiler/runtime support for Loomify exports and Serve validation.
 build --@hrx_system//runtime/config/hal:drivers=task,amd
 build --@hrx_system//loom/config/arch:enable=amdgpu,vm,x86
@@ -36,7 +39,7 @@ test:loomify --target_pattern_file=build_tools/loomify-tests.txt
 test:loomify --build_tests_only
 test:loomify --keep_going
 test:loomify --jobs=HOST_CPUS
-test:loomify --local_test_jobs=HOST_CPUS
+test:loomify --local_test_jobs=HOST_CPUS*.5
 # Correctness validation does not need per-test ThinLTO linking.
 test:loomify --compilation_mode=opt
 test:loomify --features=-thin_lto
