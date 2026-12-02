@@ -33,36 +33,21 @@ def rows_initializer(out, name, rows, columns, stride, up_offset=0):
             f'global.rodata.def @{name}.e{expert}.c{channel} = bytes("{wire.hex()}")'
         )
     out.func(name, ["destination"])
-    out.add(
-        "  %step = index.constant 4 : index\n  %zero = index.constant 0 : index\n  %vstep = index.constant 16 : index"
-    )
+    out.add("  %step = index.constant 4 : index")
     out.add(f"  %columns = index.constant {columns} : index")
     for serial, ((expert, channel), wire) in enumerate(rows.items()):
         size = len(wire)
         out.add(
             f"""  %source{serial} = global.load @{name}.e{expert}.c{channel} : buffer
-  %src{serial} = buffer.view %source{serial}[%origin] : buffer -> view<{size}xi8>
   %start{serial} = index.constant {channel} : index
   %base{serial} = index.constant {expert * stride + up_offset} : offset
   %stride{serial} = index.constant {size} : offset
-  %limit{serial} = index.constant {size // 16 * 16} : index
   scf.for %ch{serial} = [%start{serial} to %columns step %step] {{
     %co{serial} = index.scale %ch{serial}, %stride{serial} : index, offset -> offset
     %at{serial} = index.add %co{serial}, %base{serial} : offset
-    %dst{serial} = buffer.view %destination[%at{serial}] : buffer -> view<{size}xi8>
-    scf.for %i{serial} = [%zero to %limit{serial} step %vstep] {{
-      %v{serial} = vector.load %src{serial}[%i{serial}] : view<{size}xi8> -> vector<16xi8>
-      vector.store %v{serial}, %dst{serial}[%i{serial}] : vector<16xi8>, view<{size}xi8>
-    }}"""
+    buffer.copy %source{serial}[%origin], %destination[%at{serial}], %stride{serial}
+  }}"""
         )
-        if size % 16:
-            out.add(f"""    %one{serial} = index.constant 1 : index
-    %end{serial} = index.constant {size} : index
-    scf.for %i{serial} = [%limit{serial} to %end{serial} step %one{serial}] {{
-      %v{serial} = view.load %src{serial}[%i{serial}] : view<{size}xi8> -> i8
-      view.store %v{serial}, %dst{serial}[%i{serial}] : i8, view<{size}xi8>
-    }}""")
-        out.add("  }")
     out.end()
 
 

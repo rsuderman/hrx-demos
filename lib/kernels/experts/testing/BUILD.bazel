@@ -776,3 +776,24 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "grouped_half_adoption_provider",
 )
+
+# Host setup bytes are independently observable, including packed-row tails.
+genrule(
+    name = "rows_initializer_fixtures",
+    testonly = True,
+    srcs = [
+        "rows_initializer_fixtures.py",
+        "baseline_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["rows_initializer_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location rows_initializer_fixtures.py) $(SRCS) $@",
+)
+
+loom_checks(
+    name = "rows_initializer",
+    checks = [":rows_initializer_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "baseline_provider",
+)
