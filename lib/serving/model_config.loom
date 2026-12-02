@@ -1,0 +1,60 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Shared facts only; importing this file adds no serving execution.
+config.decl @loomify.attention.cache_base : offset
+
+config.decl @loomify.attention.cache_capacity : index
+
+config.decl @loomify.attention.map_origin : offset
+
+config.decl @loomify.attention.pool_capacity : index
+
+config.decl @loomify.model.attention_scale : f32
+
+config.decl @loomify.model.embedding_tag : index
+
+config.decl @loomify.model.embedding_weight_bytes : index
+
+config.decl @loomify.model.head_size : index
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.kv_heads : index
+
+config.decl @loomify.model.kv_size : index
+
+config.decl @loomify.model.layer_count : index
+
+config.decl @loomify.model.output_tag : index
+
+config.decl @loomify.model.output_weight_bytes : index
+
+config.decl @loomify.model.prefill_token_count : index
+
+config.decl @loomify.model.query_heads : index
+
+config.decl @loomify.model.query_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @loomify.model.rope_amplitude : f32
+
+config.decl @loomify.model.rope_correction_high : f32
+
+config.decl @loomify.model.rope_correction_low : f32
+
+config.decl @loomify.model.rope_factor : f32
+
+config.decl @loomify.model.rope_log_step : f32
+
+config.decl @loomify.model.rope_yarn : index
+
+config.decl @loomify.model.temperature_original_context : index
+
+config.decl @loomify.model.temperature_scale : f32
+
+config.decl @loomify.model.tie_word_embeddings : index
+
+config.decl @loomify.model.vocabulary_size : index
+
+config.decl @loomify.model.output_arithmetic : index

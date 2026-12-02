@@ -3,6 +3,7 @@
 #ifndef HRX_SOLUTIONS_TOOLS_MODEL_MODEL_DESCRIPTOR_INTERNAL_H_
 #define HRX_SOLUTIONS_TOOLS_MODEL_MODEL_DESCRIPTOR_INTERNAL_H_
 #include "tools/model/model_descriptor.h"
+#include "tools/model/architecture_spec.h"
 #include "tools/model/tensor_names.h"
 #include <cmath>
 #include <stdexcept>
@@ -152,12 +153,16 @@ void BindAttention(const Loader &, const ModelDescriptor &, LayerDescriptor &,
 void BindHeadNorms(const Loader &, const ModelDescriptor &, LayerDescriptor &);
 void RejectHeadNorms(const Loader &, std::string_view architecture);
 const char *HeadNormTensorSuffix(std::string_view role);
-const char *Qwen3TensorSuffix(std::string_view role, bool is_layer);
+const char *OrdinaryTensorSuffix(std::string_view role, bool is_layer);
+const char *DecoderTensorSuffix(std::string_view role, bool is_layer,
+                                DecoderAttention);
+void BindDecoderAttentionLayers(const Loader &, ModelDescriptor &,
+                                DecoderAttention);
+void ReadArchitecture(const Loader &, ModelDescriptor &,
+                      const ArchitectureSpec &);
 const char *Lfm2TensorSuffix(std::string_view role, bool is_layer);
 void BindLfm2Backbone(const Loader &, ModelDescriptor &);
-void BindQwen3AttentionLayers(const Loader &, ModelDescriptor &);
-const char *Qwen2TensorSuffix(std::string_view role, bool is_layer);
-void BindQwen2AttentionLayers(const Loader &, ModelDescriptor &);
+
 void ReadVisionLanguageTextFacts(const Loader &, ModelDescriptor &,
                                  bool interleaved);
 } // namespace hrx::model::internal

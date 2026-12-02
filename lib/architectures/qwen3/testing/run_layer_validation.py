@@ -81,6 +81,23 @@ def close(actual, expected, name):
     return result, relative <= 0.02 and maximum <= 0.03
 
 
+def decode_block32(wire, tag, width, outputs):
+    """Independent GGUF Q5_0/Q8_0 wire values, with original-F32 scales."""
+    import numpy as np
+
+    block_bytes = {6: 22, 8: 34}[tag]
+    blocks = np.frombuffer(wire, dtype=np.uint8).reshape(-1, block_bytes)
+    scale = blocks[:, :2].copy().view("<f2").astype(np.float32)
+    if tag == 8:
+        codes = blocks[:, 2:].copy().view(np.int8).astype(np.int32)
+    else:
+        lane = np.arange(32, dtype=np.uint32)
+        high = blocks[:, 2:6].copy().view("<u4")
+        low = (blocks[:, 6 + lane % 16] >> (4 * (lane // 16))) & 15
+        codes = (low | (((high >> lane) & 1) << 4)).astype(np.int32) - 16
+    return (codes.astype(np.float32) * scale).reshape(outputs, width)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("emitted", "gguf", "reflector", "runner", "output", "gpu-lock"):
@@ -140,8 +157,8 @@ def main():
     assert (
         t == 17
         and e > 0
-        and e % 256 == 0
-        and h == 128
+        and e % 32 == 0
+        and (h == 128 or (biased_qkv and h == 64))
         and qh >= kh > 0
         and qh % kh == 0
     )
@@ -188,6 +205,33 @@ def main():
                     fixture.stage_weight,
                 )
             return phi_oracle.matrix(inputs, decoded[name], golden.prepare)
+        if fact["tag"] in (6, 8):
+            import numpy as np
+
+            if name not in decoded:
+                # Independent logical fixture anchors validate every signed and
+                # high-bit lane before interpreting actual checkpoint bytes.
+                anchors = module(
+                    "block32_logical_anchors", helper / "canonical_fixtures.py"
+                )
+                for tag in (6, 8):
+                    wire, logical = anchors.encoded_weight(tag, 128, 2)
+                    assert np.array_equal(
+                        decode_block32(wire, tag, 128, 2),
+                        np.asarray(logical, dtype=np.float32),
+                    )
+                decoded[name] = decode_block32(
+                    weights[name], fact["tag"], fact["input"], fact["output"]
+                )
+            packet = module("block32_canonical_packet", helper / "iq3_s_fixtures.py")
+            prepared = np.asarray(
+                [packet.canonical(fixture, row) for row in inputs], dtype=np.float64
+            )
+            return (
+                (prepared @ decoded[name].astype(np.float64).T)
+                .astype(np.float32)
+                .tolist()
+            )
         if fact["tag"] == 41:
             if name not in decoded:
                 wire = weights[name]

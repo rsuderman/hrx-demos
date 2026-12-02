@@ -1,11 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.mistral3.prefill_token_count : index
-
-config.decl @mistral3.model.hidden_size : index
-
-config.decl @mistral3.model.rms_epsilon : f32
-
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$7: index, %width$8: index) launch(%rows$9: index, %width$10: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -19,7 +13,7 @@ command.decl @loomify.mistral3.ffn(%layer: index, %phase: index, %rows: index) l
 command.def public @validated.mistral3.layer0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mistral3.prefill_token_count : index
+  %rows = config.get @loomify.model.prefill_token_count : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -31,7 +25,7 @@ command.def public @validated.mistral3.layer0() launch(%parameters: buffer, %res
 command.def public @validated.mistral3.ffn0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mistral3.prefill_token_count : index
+  %rows = config.get @loomify.model.prefill_token_count : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -43,9 +37,9 @@ command.def public @validated.mistral3.ffn0() launch(%parameters: buffer, %resid
 command.def public @validated.mistral3.attention0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mistral3.prefill_token_count : index
-  %hidden = config.get @mistral3.model.hidden_size : index
-  %epsilon = config.get @mistral3.model.rms_epsilon : f32
+  %rows = config.get @loomify.model.prefill_token_count : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.0.attn_norm.weight" : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -69,46 +63,26 @@ template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_ori
 
 func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
 
-config.decl @mistral3.model.query_size : index
-
-config.decl @mistral3.model.kv_size : index
-
-config.decl @mistral3.model.query_heads : index
-
-config.decl @mistral3.model.kv_heads : index
-
-config.decl @mistral3.model.layer_count : index
-
-config.decl @mistral3.model.rope_log_step : f32
-
-config.decl @mistral3.attention.cache_capacity : index
-
-config.decl @mistral3.attention.pool_capacity : index
-
-config.decl @mistral3.attention.cache_base : offset
-
-config.decl @mistral3.attention.map_origin : offset
-
 command.def public @validated.mistral3.qkv0() launch(%parameters: buffer, %normalized: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mistral3.prefill_token_count : index
+  %rows = config.get @loomify.model.prefill_token_count : index
   %origin = index.constant 12 : offset
   %count_bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %count_bytes : buffer
   kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
-  %hidden = config.get @mistral3.model.hidden_size : index
-  %qwidth = config.get @mistral3.model.query_size : index
-  %kv = config.get @mistral3.model.kv_size : index
-  %qh = config.get @mistral3.model.query_heads : index
-  %kh = config.get @mistral3.model.kv_heads : index
-  %layers = config.get @mistral3.model.layer_count : index
-  %capacity = config.get @mistral3.attention.cache_capacity : index
-  %pool = config.get @mistral3.attention.pool_capacity : index
-  %cache_base = config.get @mistral3.attention.cache_base : offset
-  %map_origin = config.get @mistral3.attention.map_origin : offset
-  %epsilon = config.get @mistral3.model.rms_epsilon : f32
-  %step = config.get @mistral3.model.rope_log_step : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %qwidth = config.get @loomify.model.query_size : index
+  %kv = config.get @loomify.model.kv_size : index
+  %qh = config.get @loomify.model.query_heads : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %step = config.get @loomify.model.rope_log_step : f32
   %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
   %qw = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%qb]xi8>
   %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
@@ -122,23 +96,23 @@ command.def public @validated.mistral3.qkv0() launch(%parameters: buffer, %norma
 command.def public @validated.mistral3.qkv_prepare0() launch(%parameters: buffer, %normalized: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mistral3.prefill_token_count : index
+  %rows = config.get @loomify.model.prefill_token_count : index
   %origin = index.constant 12 : offset
   %count_bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %count_bytes : buffer
   kernel.launch @llm.epoch.snapshot_count(%phase, %origin, %epoch, %count) : (index, offset, buffer, buffer)
-  %hidden = config.get @mistral3.model.hidden_size : index
-  %qwidth = config.get @mistral3.model.query_size : index
-  %kv = config.get @mistral3.model.kv_size : index
-  %qh = config.get @mistral3.model.query_heads : index
-  %kh = config.get @mistral3.model.kv_heads : index
-  %layers = config.get @mistral3.model.layer_count : index
-  %capacity = config.get @mistral3.attention.cache_capacity : index
-  %pool = config.get @mistral3.attention.pool_capacity : index
-  %cache_base = config.get @mistral3.attention.cache_base : offset
-  %map_origin = config.get @mistral3.attention.map_origin : offset
-  %epsilon = config.get @mistral3.model.rms_epsilon : f32
-  %step = config.get @mistral3.model.rope_log_step : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %qwidth = config.get @loomify.model.query_size : index
+  %kv = config.get @loomify.model.kv_size : index
+  %qh = config.get @loomify.model.query_heads : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %step = config.get @loomify.model.rope_log_step : f32
   %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
   %qw = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%qb]xi8>
   %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>

@@ -8,6 +8,8 @@
 #include <optional>
 #include <string_view>
 namespace hrx::loomify_gguf::internal {
+PublicationLayout SpecPublicationLayout(std::string_view family);
+
 const model::DeclaredToken *DeclaredRole(const model::TextMetadata &,
                                          std::string_view);
 bool ReadTokenIdentity(const model::TextMetadata &,

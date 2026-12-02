@@ -91,6 +91,9 @@ int main(int argc, char **argv) {
   if (!LinkConfiguredProducts(
           context, workspace, config.source,
           {product,
+           (library /
+            "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
+               .string(),
            (library / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
            (library /
             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")

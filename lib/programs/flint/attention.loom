@@ -1,6 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-
 // Model-specific policy for the shared sink-attention stage.
 kernel.decl @llm.attention.prepare_qk_padded_h128(%C$47: index, %heads$48: index) launch(%C$49: index, %heads$50: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %co: offset, %io: offset, %oo: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
@@ -10,10 +9,6 @@ kernel.decl @llm.attention.attend_sink_h128(%C$62: index, %heads$63: index) laun
 
 func.decl pure @loomify.config.layer_flint_attention(%layer: index) -> (index, index)
 
-config.decl @qwen3.model.rope_log_step : f32
-
-config.decl @qwen3.model.rms_epsilon : f32
-
 template.decl @llm.decoder.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index)
 
 template.decl @llm.decoder.sink_attention.attend(%rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %row_stride: offset, %ko: offset, %vo: offset, %map_origin: offset, %control_origin: offset, %zero: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %attended: buffer)
@@ -21,8 +16,8 @@ template.decl @llm.decoder.sink_attention.attend(%rows: index, %qh: index, %kh: 
 template.decl @llm.decoder.sink_attention.apply_output_bias(%layer: index, %rows: index, %hidden: index, %parameters: buffer, %count: buffer, %projected: buffer)
 
 template.def<@llm.decoder.sink_attention.prepare_and_publish> @flint.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index) {
-  %step = config.get @qwen3.model.rope_log_step : f32
-  %epsilon = config.get @qwen3.model.rms_epsilon : f32
+  %step = config.get @loomify.model.rope_log_step : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %window, %pairs = func.call pure @loomify.config.layer_flint_attention(%layer) : (index) -> (index, index)
   %head = index.constant 128 : index
   %qn = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>

@@ -8,6 +8,7 @@
 #include "lib/loomify/testing/configuration_fixture.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
 #include "lib/loomify/testing/gemma3_fixture.h"
+#include "lib/loomify/testing/qwen2_fixture.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "loomc/artifact.h"
 #include "loomc/compile.h"
@@ -1039,6 +1040,75 @@ TEST_P(LinkedConfigTest, EveryOrdinaryBucketResolvesItsExecutionOwner) {
   }
 }
 
+TEST_P(LinkedConfigTest,
+       CanonicalDescriptorsMaterializeNonDefaultShapesAndFormats) {
+  for (const std::string family : {"qwen3", "mistral3", "qwen2vl", "qwen3vl"}) {
+    const bool mistral = family == "mistral3";
+    for (const uint32_t tag : {12u, 13u}) {
+      SCOPED_TRACE(family);
+      SCOPED_TRACE(tag);
+      auto descriptor = hrx::loomify_gguf::testing::Qwen3ModelFacts(
+          2048, mistral ? 4 : 5, true, 16, mistral ? 8 : 4, 8192);
+      if (family == "qwen2vl")
+        descriptor =
+            hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 2, 8192);
+      descriptor.family = family;
+      if (family == "qwen2vl" || family == "qwen3vl") {
+        descriptor.vision_language.emplace();
+        descriptor.vision_language->rope_sections = {16, 16, 16, 16};
+        descriptor.vision_language->interleaved_rope = family == "qwen3vl";
+      }
+      if (mistral) {
+        descriptor.rope.scaling_kind = "yarn";
+        descriptor.rope.scaling_factor = 16;
+        descriptor.rope.original_context = 16384;
+        descriptor.rope.yarn_low = 10;
+        descriptor.rope.yarn_high = 41;
+        descriptor.attention_temperature_scale = .1f;
+        for (auto &layer : descriptor.layers)
+          layer.tensors.erase(std::remove_if(layer.tensors.begin(),
+                                             layer.tensors.end(),
+                                             [](const auto &b) {
+                                               return b.role == "query_norm" ||
+                                                      b.role == "key_norm";
+                                             }),
+                              layer.tensors.end());
+      }
+      for (auto &layer : descriptor.layers)
+        for (auto &binding : layer.tensors)
+          if (binding.tensor.rank == 2) {
+            auto &t = binding.tensor;
+            t.storage_type = tag;
+            ASSERT_TRUE(hrx::model::EncodedTensorByteSize(
+                tag, t.normalized_extents[0], t.normalized_extents[1],
+                &t.byte_size));
+          }
+      ConfigurationFacts facts;
+      std::string error;
+      ASSERT_TRUE(DeriveConfiguration(descriptor, "nondefault", {17, 513},
+                                      &facts, &error))
+          << error;
+      facts.source += hrx::loomify_gguf::testing::StopFacts({2, 4});
+      const auto root = "generated." + descriptor.family + "_epoch";
+      const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+      ASSERT_NE(platform, nullptr);
+      std::vector<std::string> products{
+          Fragment(("lib/architectures/" + descriptor.family).c_str(),
+                   "implementation"),
+          Product(platform->targets)};
+      for (const auto *provider : platform->products)
+        products.push_back(Product(provider));
+      loomc_module_t *raw = nullptr;
+      ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
+                                         facts.source, products, {root.c_str()},
+                                         true, &raw, &error))
+          << error;
+      Module module(raw, loomc_module_release);
+      EXPECT_NE(module, nullptr);
+    }
+  }
+}
+
 TEST_P(LinkedConfigTest, OrdinarySingletonSelectsOneRowProjectionRequests) {
   for (const bool q1 : {false, true}) {
     auto descriptor = hrx::loomify_gguf::testing::Qwen3ModelFacts();
@@ -1067,10 +1137,7 @@ TEST_P(LinkedConfigTest, OrdinarySingletonSelectsOneRowProjectionRequests) {
                                       &facts, &error))
           << error;
       EXPECT_EQ(facts.specialized_decode, capacity > 1);
-      facts.source +=
-          "\nconfig.def @qwen3.publication.end_text_id = 151643 : i32\n"
-          "config.def @qwen3.publication.end_turn_id = 151645 : i32\n"
-          "config.def @loomify.publication.terminal_id = 151645 : i32\n";
+      facts.source += hrx::loomify_gguf::testing::StopFacts({151643, 151645});
       const std::string root = capacity == 1 ? "generated.qwen3_epoch"
                                              : "generated.qwen3_decode_epoch";
       loomc_module_t *raw = nullptr;
@@ -1115,10 +1182,7 @@ TEST_P(LinkedConfigTest, OrdinaryShapesSelectActualExecutionRowsAndPolicy) {
                            : hrx::loomify_gguf::testing::Qwen3ModelFacts(2560),
         "fixture", {shape.capacity, 1024}, &facts, &error))
         << error;
-    facts.source +=
-        "\nconfig.def @qwen3.publication.end_text_id = 151643 : i32\n"
-        "config.def @qwen3.publication.end_turn_id = 151645 : i32\n"
-        "config.def @loomify.publication.terminal_id = 151645 : i32\n";
+    facts.source += hrx::loomify_gguf::testing::StopFacts({151643, 151645});
     const auto root =
         "generated.qwen3_t" + std::to_string(shape.bucket) + "_epoch";
     loomc_module_t *raw = nullptr;

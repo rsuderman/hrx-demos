@@ -10,7 +10,7 @@ const char *Qwen3MoeTensorSuffix(std::string_view role, bool is_layer) {
     if (const auto *suffix = RoutedExpertWeightSuffix(role))
       return suffix;
   }
-  return Qwen3TensorSuffix(role, is_layer);
+  return OrdinaryTensorSuffix(role, is_layer);
 }
 void LoadQwen3Moe(const Loader &l, ModelDescriptor &m) {
   l.Unsupported("attention.sliding_window");
@@ -43,7 +43,7 @@ void LoadQwen3Moe(const Loader &l, ModelDescriptor &m) {
       l.Fail("unsupported shared expert tensor: " + tensor.name);
   m.routed_experts = experts;
   BindGlobals(l, m);
-  BindQwen3AttentionLayers(l, m);
+  BindDecoderAttentionLayers(l, m, DecoderAttention::kHeadNorm);
   for (auto &layer : m.layers)
     BindRoutedExpertWeights(l, m, experts, layer);
 }

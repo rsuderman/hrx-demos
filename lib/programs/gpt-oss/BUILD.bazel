@@ -8,12 +8,10 @@ filegroup(
         "attention.loom",
         "//lib/programs/decoder:sink_attention.loom",
         "ffn.loom",
-        "publication.loom",
     ],
 )
 
 exports_files([
     "attention.loom",
     "ffn.loom",
-    "publication.loom",
 ])

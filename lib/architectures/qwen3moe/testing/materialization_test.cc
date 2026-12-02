@@ -103,7 +103,7 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
           EXPECT_NE(text.find("@generated.qwen3moe_decode_epoch"),
                     std::string::npos);
         EXPECT_EQ(text.find("@generated.qwen3_epoch"), std::string::npos);
-        EXPECT_NE(text.find("kernel.launch @qwen3moe_publish_epoch_id"),
+        EXPECT_NE(text.find("kernel.launch @loomify_publish_epoch_id"),
                   std::string::npos);
         // These names are existing routed-operation launch contracts. Strict
         // normalization must consume the selected provider to reach them.

@@ -48,10 +48,10 @@ void ExpectPreserved(const model::GgufCatalog &catalog,
 }
 void ExpectConfiguration(const model::ModelDescriptor &m,
                          const ConfigurationFacts &facts, uint32_t head_tag) {
-  EXPECT_NE(facts.source.find("@qwen3.model.output_tag = " +
+  EXPECT_NE(facts.source.find("@loomify.model.output_tag = " +
                               std::to_string(head_tag) + " : index"),
             std::string::npos);
-  EXPECT_NE(facts.source.find("@qwen3.model.vocabulary_size = 151936"),
+  EXPECT_NE(facts.source.find("@loomify.model.vocabulary_size = 151936"),
             std::string::npos);
   EXPECT_NE(facts.source.find("@loomify.config.layer_experts(%layer: index) -> "
                               "(index, index, index, index, index, index)"),

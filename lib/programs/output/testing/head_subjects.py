@@ -69,7 +69,7 @@ def emit(prep, h, raw, family):
             groups=k // 128,
             overrides={"q6k" if tag == 14 else "q8_0": (1, vocab)},
         ),
-        f"config.def @{architecture}.model.rms_epsilon = 9.999999974752427e-7 : f32\n",
+        f"config.def @{'loomify' if architecture == 'qwen2' else architecture}.model.rms_epsilon = 9.999999974752427e-7 : f32\n",
         f"config.def @qwen38.greedy_argmax.output_capacity = {vocab} : index\n",
         """template.decl @llm.output.norm_last(%capacity:index,%begin:index,%origin:offset,%hidden:index,%control:buffer,%input:buffer,%gamma:view<[%hidden]xf32>,%output:buffer)
 template.decl @llm.projection.project_prepared(%policy:index,%rows:index,%capacity:index,%hidden:index,%vocab:index,%tag:index,%bytes:index,%fixed:i32,%origin:offset,%count:buffer,%input:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%output:buffer)

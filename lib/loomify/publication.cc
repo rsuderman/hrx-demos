@@ -3,6 +3,7 @@
 #include "lib/loomify/publication_internal.h"
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/token_conventions.h"
+#include "tools/model/architecture_spec.h"
 #include <limits>
 #include <utility>
 namespace hrx::loomify_gguf::internal {
@@ -43,6 +44,12 @@ bool EmitSlotConfiguration(PublicationLayout layout, std::string_view prefix,
   return true;
 }
 } // namespace
+PublicationLayout SpecPublicationLayout(std::string_view family) {
+  const auto *spec = model::FindArchitectureSpec(family);
+  return spec && spec->publication == model::SourcePublication::kEos
+             ? PublicationLayout::kEos
+             : PublicationLayout::kTextAndTurn;
+}
 const model::DeclaredToken *DeclaredRole(const model::TextMetadata &text,
                                          std::string_view key) {
   for (const auto &token : text.tokens)
@@ -84,8 +91,14 @@ bool DeriveSourcePublication(FILE *file, PublicationLayout layout,
   if (!file || !text.vocabulary)
     return Fail(error, "publication requires GGUF vocabulary");
   PublicationTokenFacts facts;
+  const auto *architecture = SelectArchitecture(config_prefix);
+  const bool has_canonical_pool =
+      architecture && architecture->runtime_pool_keys.size() == 1 &&
+      std::string_view(architecture->runtime_pool_keys.front()) ==
+          "loomify.attention.pool_capacity";
   if (!ResolvePublicationConventions(file, layout, text, &facts, error) ||
-      !EmitSlotConfiguration(layout, config_prefix, &facts, error))
+      (!has_canonical_pool &&
+       !EmitSlotConfiguration(layout, config_prefix, &facts, error)))
     return false;
   facts.effective_source = EmitTokenConventionSource(
       facts.effective_stops, facts.canonical_terminal->id);

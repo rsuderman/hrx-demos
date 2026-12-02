@@ -32,7 +32,7 @@ def loom_checks(name, provider_name, checks, execution_profiles, **kwargs):
             **kwargs
         )
 
-def loom_provider_checks(name, provider_name, provider_srcs, checks, execution_profiles, **kwargs):
+def loom_provider_checks(name, provider_name, provider_srcs, checks, execution_profiles, declarations = None, **kwargs):
     """Merge providers separately from checks in both maintained representations."""
     for output_format in ["text", "bc"]:
         loom_merge(
@@ -40,5 +40,6 @@ def loom_provider_checks(name, provider_name, provider_srcs, checks, execution_p
             testonly = True,
             srcs = provider_srcs,
             output_format = output_format,
+            declarations = declarations,
         )
     loom_checks(name, provider_name, checks, execution_profiles, **kwargs)

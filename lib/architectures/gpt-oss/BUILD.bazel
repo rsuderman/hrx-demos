@@ -84,7 +84,7 @@ loom_provider_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "publication_provider",
     provider_srcs = [
-        "//lib/programs/gpt-oss:publication.loom",
+        "//lib/programs/output:publication.loom",
         "//lib/kernels/publication:epoch_two_stops.loom",
         "//lib/kernels/publication:two_stops.loom",
     ],

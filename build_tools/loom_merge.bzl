@@ -1,6 +1,6 @@
 """Native aggregation for Loom modules whose configuration is supplied later."""
 
-def loom_merge(name, srcs, output_format = "bc", inline_callables = False, **kwargs):
+def loom_merge(name, srcs, output_format = "bc", inline_callables = False, declarations = None, **kwargs):
     """Merge an exact source/filegroup closure without selecting live roots.
 
     The caller owns membership. Do not supply a merged product alongside its
@@ -22,6 +22,15 @@ def loom_merge(name, srcs, output_format = "bc", inline_callables = False, **kwa
         tools.append(optimizer)
         prepared_format = "bytecode" if output_format == "bc" else "text"
         cmd = "set -o pipefail; $(execpath %s) $(SRCS) --mode=merge --to=bc --output=- | $(execpath %s) --pass='inline-callables{budget=0,hot-budget=0}' --to=%s --output=$@" % (linker, optimizer, prepared_format)
+    if declarations:
+        # The parser resolves references within each input before merge. Keep
+        # shared declaration text in one authored file and include it per unit.
+        srcs = srcs + ([declarations] if declarations not in srcs else [])
+        prefix = "set -euo pipefail; inputs=(); source_maps=(); stage=$$(mktemp -d); trap 'rm -rf \"$$stage\"' EXIT; "
+        prefix += "for source in $(SRCS); do if [[ \"$$source\" != \"$(location %s)\" ]]; then " % declarations
+        prefix += "if [[ \"$$source\" == *.loombc ]]; then inputs+=(\"$$source\"); else "
+        prefix += "target=\"$$stage/$${#inputs[@]}.loom\"; cat $(location %s) \"$$source\" > \"$$target\"; inputs+=(\"$$target\"); source_maps+=(\"--source-prefix-map=$$target=$$source\"); fi; fi; done; " % declarations
+        cmd = prefix + cmd.replace("$(SRCS)", '"$${source_maps[@]}" "$${inputs[@]}"')
     native.genrule(
         name = name,
         srcs = srcs,

@@ -282,14 +282,19 @@ namespace hrx::model {
 bool ExpectedTensorName(const ModelDescriptor &m, std::string_view role,
                         std::optional<uint32_t> layer, std::string *name) {
   const auto *architecture = internal::SelectModelArchitecture(m.family);
-  if (!name || !architecture)
+  const auto *spec = FindArchitectureSpec(m.family);
+  if (spec && !spec->declarative)
+    spec = nullptr;
+  if (!name || (!architecture && !spec))
     return false;
   const char *suffix = nullptr;
   if (!layer) {
     if (role == "token_embedding")
       suffix = "token_embd.weight";
     else if (role == "output_norm") {
-      suffix = architecture->extra_tensor_name(role, false);
+      suffix = spec
+                   ? internal::DecoderTensorSuffix(role, false, spec->attention)
+                   : architecture->extra_tensor_name(role, false);
       if (!suffix)
         suffix = "output_norm.weight";
     } else if (role == "output")
@@ -314,7 +319,9 @@ bool ExpectedTensorName(const ModelDescriptor &m, std::string_view role,
       suffix = "attn_output.weight";
   }
   if (!suffix)
-    suffix = architecture->extra_tensor_name(role, layer.has_value());
+    suffix = spec ? internal::DecoderTensorSuffix(role, layer.has_value(),
+                                                  spec->attention)
+                  : architecture->extra_tensor_name(role, layer.has_value());
   if (!suffix)
     return false;
   *name = layer ? "blk." + std::to_string(*layer) + "." + suffix : suffix;
@@ -334,9 +341,13 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
     m.family = catalog.architecture;
     m.name = catalog.name;
     const auto *architecture = internal::SelectModelArchitecture(m.family);
-    if (!architecture)
+    if (const auto *spec = FindArchitectureSpec(m.family);
+        spec && spec->declarative)
+      internal::ReadArchitecture(l, m, *spec);
+    else if (architecture)
+      architecture->load(l, m);
+    else
       l.Fail("unsupported architecture: " + m.family);
-    architecture->load(l, m);
     // Optional tensors with graph effects must not silently become unbound
     // extras.
     for (const auto &t : catalog.tensors) {

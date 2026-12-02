@@ -224,7 +224,7 @@ TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
             ASSERT_NE(symbol_end, std::string::npos) << rhs;
             const auto symbol = rhs.substr(config_prefix.size(),
                                            symbol_end - config_prefix.size());
-            EXPECT_EQ(symbol, "qwen2.model.output_weight_bytes");
+            EXPECT_EQ(symbol, "loomify.model.output_weight_bytes");
             const auto binding = "config.def @" + symbol + " = ";
             const auto bound = text.find(binding);
             ASSERT_NE(bound, std::string::npos) << symbol;
@@ -287,7 +287,7 @@ TEST(Qwen2Configuration, OutputFactsAndBindingsAreIndependentOfEmbedding) {
              {"output_weight_bytes", output->byte_size},
              {"embedding_tag", head.embedding_tag},
              {"embedding_weight_bytes", embedding->byte_size}}) {
-      EXPECT_NE(facts.source.find("config.def @qwen2.model." +
+      EXPECT_NE(facts.source.find("config.def @loomify.model." +
                                   std::string(name) + " = " +
                                   std::to_string(value) + " : index\n"),
                 std::string::npos)
@@ -487,17 +487,17 @@ TEST(Qwen2Configuration, DataOnlyFactsAndAll339BindingsFollowInputs) {
       EXPECT_EQ(binding.tensor.storage_type, tensor->storage_type);
       EXPECT_EQ(binding.tensor.normalized_extents, tensor->normalized_extents);
     }
-    EXPECT_NE(
-        out.source.find("@qwen2.model.hidden_size = " + std::to_string(hidden)),
-        std::string::npos);
-    EXPECT_NE(
-        out.source.find("@qwen2.model.query_size = " + std::to_string(hidden)),
-        std::string::npos);
-    EXPECT_NE(out.source.find("@qwen2.model.kv_size = 256 : index"),
+    EXPECT_NE(out.source.find("@loomify.model.hidden_size = " +
+                              std::to_string(hidden)),
               std::string::npos);
-    EXPECT_NE(out.source.find("@qwen2.model.layer_count = 28 : index"),
+    EXPECT_NE(out.source.find("@loomify.model.query_size = " +
+                              std::to_string(hidden)),
               std::string::npos);
-    EXPECT_NE(out.source.find("@qwen2.attention.pool_capacity = 576 : index"),
+    EXPECT_NE(out.source.find("@loomify.model.kv_size = 256 : index"),
+              std::string::npos);
+    EXPECT_NE(out.source.find("@loomify.model.layer_count = 28 : index"),
+              std::string::npos);
+    EXPECT_NE(out.source.find("@loomify.attention.pool_capacity = 576 : index"),
               std::string::npos);
     EXPECT_NE(out.source.find("@loomify.serving.hidden_size = " +
                               std::to_string(hidden)),
@@ -520,7 +520,7 @@ TEST(Qwen2Configuration, DataOnlyFactsAndAll339BindingsFollowInputs) {
                                   "fixture", {}, &shortened, &error))
       << error;
   EXPECT_EQ(shortened.parameters.size(), 27u);
-  EXPECT_NE(shortened.source.find("@qwen2.model.layer_count = 2 : index"),
+  EXPECT_NE(shortened.source.find("@loomify.model.layer_count = 2 : index"),
             std::string::npos);
 }
 TEST(Qwen2Configuration,
@@ -723,14 +723,14 @@ TEST(Qwen2ConfigurationRealAssets,
   EXPECT_EQ(bound->tensor.byte_size, output->byte_size);
   EXPECT_EQ(bound->tensor.rank, output->rank);
   EXPECT_EQ(bound->tensor.normalized_extents, output->normalized_extents);
-  EXPECT_NE(facts.source.find("@qwen2.model.tie_word_embeddings = " +
+  EXPECT_NE(facts.source.find("@loomify.model.tie_word_embeddings = " +
                               std::to_string(tied) + " : index\n"),
             std::string::npos);
-  EXPECT_NE(facts.source.find("@qwen2.model.output_tag = " +
+  EXPECT_NE(facts.source.find("@loomify.model.output_tag = " +
                               std::to_string(output->storage_type) +
                               " : index\n"),
             std::string::npos);
-  EXPECT_NE(facts.source.find("@qwen2.model.embedding_tag = " +
+  EXPECT_NE(facts.source.find("@loomify.model.embedding_tag = " +
                               std::to_string(embedding->storage_type) +
                               " : index\n"),
             std::string::npos);
@@ -767,7 +767,7 @@ TEST(Qwen2Configuration, IndependentGateAndUpUseTheirOwnEncodedRanges) {
   EXPECT_FALSE(DeriveConfiguration(model, "bad", {}, &facts, &error));
   EXPECT_EQ(facts.source, "sentinel");
 }
-TEST(Qwen2Configuration, SharedFfnBindingRetainsDownFormatAdmission) {
+TEST(Qwen2Configuration, SharedFfnBindingUsesOperationFormatAdmission) {
   auto model = testing::qwen2::ModelFacts();
   auto &layer = model.layers[0];
   auto down = std::find_if(
@@ -779,11 +779,17 @@ TEST(Qwen2Configuration, SharedFfnBindingRetainsDownFormatAdmission) {
                                            model.embedding_width,
                                            &down->tensor.byte_size));
   ConfigurationFacts facts;
-  facts.source = "unchanged";
   std::string error;
+  ASSERT_TRUE(DeriveConfiguration(model, "fixture", {}, &facts, &error))
+      << error;
+  EXPECT_TRUE(std::any_of(facts.parameters.begin(), facts.parameters.end(),
+                          [&](const auto &p) {
+                            return p.tensor.name == down->tensor.name &&
+                                   p.tensor.storage_type == 13;
+                          }));
+  down->tensor.storage_type = 999;
+  facts.source = "unchanged";
   EXPECT_FALSE(DeriveConfiguration(model, "fixture", {}, &facts, &error));
-  EXPECT_EQ(error,
-            "unsupported tensor name, shape or encoding: " + down->tensor.name);
   EXPECT_EQ(facts.source, "unchanged");
 }
 } // namespace

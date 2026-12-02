@@ -6,8 +6,6 @@ _SOURCES = [
     "attention.loom",
     "ffn.loom",
     "layer.loom",
-    "output.loom",
-    "publication.loom",
 ]
 
 exports_files(_SOURCES)
@@ -15,9 +13,10 @@ exports_files(_SOURCES)
 filegroup(
     name = "backbone_sources",
     srcs = [
+        "//lib/serving:model_config.loom",
+        "//lib/programs/output:configured_norm.loom",
         "attention.loom",
         "layer.loom",
-        "output.loom",
         "//lib/kernels/embedding:ordinary_f32_sources",
         "//lib/programs/decoder:implementation_sources",
         "//lib/programs/output:last_greedy.loom",
@@ -29,7 +28,6 @@ filegroup(
     srcs = [
         ":backbone_sources",
         "ffn.loom",
-        "publication.loom",
         "//lib/kernels/publication:epoch_two_stops.loom",
         "//lib/programs/ffn:matrix_swiglu_sources",
     ],

@@ -27,7 +27,7 @@ const char *LagunaTensorSuffix(std::string_view role, bool layer) {
     if (role == "shared_down")
       return "ffn_down_shexp.weight";
   }
-  return Qwen3TensorSuffix(role, layer);
+  return OrdinaryTensorSuffix(role, layer);
 }
 void LoadLaguna(const Loader &l, ModelDescriptor &m) {
   ReadDecoderGeometry(l, m);
@@ -58,7 +58,7 @@ void LoadLaguna(const Loader &l, ModelDescriptor &m) {
     l.Fail("invalid Laguna expert or local rotary dimensions");
   m.routed_experts = e;
   BindGlobals(l, m);
-  BindQwen3AttentionLayers(l, m);
+  BindDecoderAttentionLayers(l, m, DecoderAttention::kHeadNorm);
   for (auto &d : m.layers) {
     const bool local = d.index % 4 != 0;
     d.attention_window = local ? window : 0;

@@ -51,6 +51,7 @@ loom_provider_checks(
 [loom_provider_checks(
     name = "head_" + family,
     checks = [":head_" + family + "_fixtures"],
+    declarations = "//lib/serving:model_config.loom" if architecture == "qwen2" else None,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "head_" + family + "_provider",
     provider_srcs = [
@@ -60,7 +61,7 @@ loom_provider_checks(
         "//lib/programs/output:last_greedy.loom",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows.loom",
-        "//lib/programs/" + architecture + ":output.loom",
+        "//lib/programs/output:configured_norm.loom" if architecture == "qwen2" else "//lib/programs/" + architecture + ":output.loom",
     ],
 ) for family, architecture in [
     ("qwen2_q6", "qwen2"),

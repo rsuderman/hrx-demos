@@ -1216,9 +1216,13 @@ TEST_F(TokenPolicyTest,
     EXPECT_EQ(result->raw_stops[1].id, 2);
     EXPECT_EQ(result->raw_stops[2].id, 1);
     EXPECT_EQ(result->terminal_index, 2u);
-    EXPECT_EQ(
-        result->configuration_source,
-        "config.def @gpt-oss.publication.end_text_id = 3 : i32\nconfig.def @gpt-oss.publication.end_message_id = 2 : i32\nconfig.def @gpt-oss.publication.end_turn_id = 1 : i32\n");
+    EXPECT_TRUE(result->configuration_source.empty());
+    EXPECT_NE(result->effective_source.find(
+                  "@loomify.publication.stop_count = 3 : index"),
+              std::string::npos);
+    EXPECT_NE(result->effective_source.find(
+                  "@loomify.publication.terminal_id = 1 : i32"),
+              std::string::npos);
   }
 }
 
@@ -1252,8 +1256,10 @@ TEST_F(TokenPolicyTest,
   ASSERT_EQ(facts->raw_stops.size(), 1u);
   EXPECT_EQ(facts->raw_stops.front().id, 4);
   EXPECT_EQ(facts->raw_stops.front().piece, "</s>");
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @mistral3.publication.eos_id = 4 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  EXPECT_NE(facts->effective_source.find(
+                "@loomify.publication.terminal_id = 4 : i32"),
+            std::string::npos);
   for (int invalid = 0; invalid < 4; ++invalid) {
     facts->configuration_source = "preserved";
     if (invalid == 0) {
@@ -1828,10 +1834,13 @@ TEST_F(TokenPolicyTest, ChatmlPublicationUsesSelectedPrefixAndDeclaredEos) {
         DerivePublicationTokenFacts(file.get(), family, text, &facts, &error))
         << error;
     ASSERT_TRUE(facts);
-    EXPECT_EQ(facts->configuration_source,
-              "config.def @" + family + ".publication.end_text_id = 2 : i32\n" +
-                  "config.def @" + family +
-                  ".publication.end_turn_id = 4 : i32\n");
+    EXPECT_TRUE(facts->configuration_source.empty());
+    EXPECT_NE(
+        facts->effective_source.find("@loomify.publication.stop_0 = 2 : i32"),
+        std::string::npos);
+    EXPECT_NE(
+        facts->effective_source.find("@loomify.publication.stop_1 = 4 : i32"),
+        std::string::npos);
     auto inconsistent = text;
     for (auto &role : inconsistent.tokens)
       if (role.source_key == "tokenizer.ggml.eos_token_id")
@@ -2200,10 +2209,10 @@ TEST_F(TokenPolicyTest, Qwen3SourcePolicyDerivesBothEogIdsWithoutChat) {
   EXPECT_EQ(facts->raw_stops[1].id, 4);
   EXPECT_EQ(facts->terminal_index, 1u);
   EXPECT_NE(
-      facts->configuration_source.find("@qwen3.publication.end_text_id = 2"),
+      facts->effective_source.find("@loomify.publication.stop_0 = 2 : i32"),
       std::string::npos);
   EXPECT_NE(
-      facts->configuration_source.find("@qwen3.publication.end_turn_id = 4"),
+      facts->effective_source.find("@loomify.publication.stop_1 = 4 : i32"),
       std::string::npos);
   BoundTokenPolicy bound;
   ASSERT_TRUE(BindAnalyzedFrame(
@@ -2225,10 +2234,10 @@ TEST_F(TokenPolicyTest, Qwen2StopsAndDeclaredBosDoNotInsertBos) {
   EXPECT_EQ(facts->raw_stops[1].piece, "<|im_end|>");
   EXPECT_EQ(facts->terminal_index, 1u);
   EXPECT_NE(
-      facts->configuration_source.find("@qwen2.publication.end_text_id = 2"),
+      facts->effective_source.find("@loomify.publication.stop_0 = 2 : i32"),
       std::string::npos);
   EXPECT_NE(
-      facts->configuration_source.find("@qwen2.publication.end_turn_id = 4"),
+      facts->effective_source.find("@loomify.publication.stop_1 = 4 : i32"),
       std::string::npos);
   BoundTokenPolicy bound;
   ASSERT_TRUE(BindAnalyzedFrame(

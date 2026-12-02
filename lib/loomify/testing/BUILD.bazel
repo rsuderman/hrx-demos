@@ -470,6 +470,7 @@ cc_test(
         "//lib/loomify:configuration",
         "//lib/loomify:gguf_model_builder",
         "//lib/loomify:configuration_fixture",
+        ":qwen2_fixture",
         ":qwen3_fixture",
         "//lib/loomify:native_linking",
         "@hrx_system//loom/binding/c:loomc",

@@ -19,6 +19,7 @@ loom_merge(
         ":implementation",
         "testing/layer_roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 cc_binary(
@@ -28,6 +29,7 @@ cc_binary(
     cxxopts = ["-std=c++17"],
     data = [
         ":layer_fixture",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],

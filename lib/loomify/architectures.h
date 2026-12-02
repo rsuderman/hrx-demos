@@ -33,6 +33,7 @@ struct ArchitectureFiles {
   const char *decode_root = nullptr;
   SourceFactsReader source_facts_reader = nullptr;
   std::vector<const char *> runtime_pool_keys;
+  const char *execution_backbone = nullptr;
 };
 const ArchitectureFiles *SelectArchitecture(std::string_view family);
 } // namespace hrx::loomify_gguf

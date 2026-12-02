@@ -29,7 +29,7 @@ const char *GptOssTensorSuffix(std::string_view role, bool layer) {
     return "ffn_up_exps.bias";
   if (role == "expert_down_bias")
     return "ffn_down_exps.bias";
-  return Qwen2TensorSuffix(role, layer);
+  return DecoderTensorSuffix(role, layer, DecoderAttention::kBiased);
 }
 void LoadGptOss(const Loader &l, ModelDescriptor &m) {
   RejectHeadNorms(l, "GPT-OSS");

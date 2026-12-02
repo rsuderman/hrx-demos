@@ -15,7 +15,7 @@ const char *MuseGlimmerTensorSuffix(std::string_view role, bool layer) {
     if (role == "attention_gate")
       return "attn_gate.weight";
   }
-  return Qwen3TensorSuffix(role, layer);
+  return OrdinaryTensorSuffix(role, layer);
 }
 void LoadMuseGlimmer(const Loader &l, ModelDescriptor &m) {
   ReadDecoderDimensions(l, m);

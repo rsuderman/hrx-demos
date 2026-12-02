@@ -1,6 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-
 // Model-specific policy for the shared sink-attention stage.
 kernel.decl @llm.decoder.prepare_qk_bias_yarn_h64(%rows: index, %heads: index) launch(%capacity: index, %step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %origin: offset, %epoch: buffer, %projection: buffer, %bias: buffer, %output: buffer)
 
@@ -9,16 +8,6 @@ kernel.decl @llm.decoder.publish_kv_h64(%rows: index, %heads: index) launch(%lay
 kernel.decl @llm.attention.attend_sink_h64(%C$62: index, %heads$63: index) launch(%C$64: index, %heads$65: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %so: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer)
 
 func.decl pure @loomify.config.layer_gptoss_attention(%layer: index) -> (index)
-
-config.decl @qwen3.model.rope_log_step : f32
-
-config.decl @qwen3.model.rope_factor : f32
-
-config.decl @qwen3.model.rope_correction_low : f32
-
-config.decl @qwen3.model.rope_correction_high : f32
-
-config.decl @qwen3.model.rope_amplitude : f32
 
 kernel.decl @llm.decoder.add_bias_active(%rows: index, %width$61: index) launch(%width$62: index, %count: buffer, %bias: buffer, %projection: buffer)
 
@@ -29,11 +18,11 @@ template.decl @llm.decoder.sink_attention.attend(%rows: index, %qh: index, %kh: 
 template.decl @llm.decoder.sink_attention.apply_output_bias(%layer: index, %rows: index, %hidden: index, %parameters: buffer, %count: buffer, %projected: buffer)
 
 template.def<@llm.decoder.sink_attention.prepare_and_publish> @gptoss.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index) {
-  %step = config.get @qwen3.model.rope_log_step : f32
-  %factor = config.get @qwen3.model.rope_factor : f32
-  %low = config.get @qwen3.model.rope_correction_low : f32
-  %high = config.get @qwen3.model.rope_correction_high : f32
-  %amplitude = config.get @qwen3.model.rope_amplitude : f32
+  %step = config.get @loomify.model.rope_log_step : f32
+  %factor = config.get @loomify.model.rope_factor : f32
+  %low = config.get @loomify.model.rope_correction_low : f32
+  %high = config.get @loomify.model.rope_correction_high : f32
+  %amplitude = config.get @loomify.model.rope_amplitude : f32
   %window = func.call pure @loomify.config.layer_gptoss_attention(%layer) : (index) -> (index)
   %qbias = command.parameter %parameters, "blk.{}.attn_q.bias"[%layer] : view<[%qwidth]xf32>
   %kbias = command.parameter %parameters, "blk.{}.attn_k.bias"[%layer] : view<[%kv]xf32>

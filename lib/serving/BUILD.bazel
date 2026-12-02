@@ -11,6 +11,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "weights.loom",
+    "model_config.loom",
     "greedy.loom",
     "request_check.loom",
     "control_interface.loom",

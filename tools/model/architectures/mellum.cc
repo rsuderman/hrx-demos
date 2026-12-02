@@ -15,7 +15,7 @@ const char *MellumTensorSuffix(std::string_view role, bool layer) {
     if (role == "expert_down")
       return "ffn_down_exps.weight";
   }
-  return Qwen3TensorSuffix(role, layer);
+  return OrdinaryTensorSuffix(role, layer);
 }
 void LoadMellum(const Loader &l, ModelDescriptor &m) {
   ReadDecoderGeometry(l, m);
@@ -54,7 +54,7 @@ void LoadMellum(const Loader &l, ModelDescriptor &m) {
       l.Fail("unsupported Mellum shared expert or bias tensor: " + tensor.name);
   m.routed_experts = experts;
   BindGlobals(l, m);
-  BindQwen3AttentionLayers(l, m);
+  BindDecoderAttentionLayers(l, m, DecoderAttention::kHeadNorm);
   for (auto &layer : m.layers) {
     const auto *local = std::get_if<bool>(&pattern->elements[layer.index]);
     if (!local)

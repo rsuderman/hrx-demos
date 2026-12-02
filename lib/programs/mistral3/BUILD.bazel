@@ -6,8 +6,6 @@ _SOURCES = [
     "attention.loom",
     "layer.loom",
     "ffn.loom",
-    "output.loom",
-    "publication.loom",
     "prepare_qk.loom",
 ]
 
@@ -16,6 +14,8 @@ exports_files(_SOURCES)
 filegroup(
     name = "implementation_sources",
     srcs = _SOURCES + [
+        "//lib/serving:model_config.loom",
+        "//lib/programs/output:configured_norm.loom",
         "//lib/kernels/embedding:ordinary_f32_sources",
         "//lib/programs/decoder:implementation_sources",
         "//lib/programs/output:last_greedy.loom",

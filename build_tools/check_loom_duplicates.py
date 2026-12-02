@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -61,16 +62,35 @@ def materialize_head(root, files, destination):
 def analyze(analyzer, root, paths):
     if not paths:
         return []
-    run = subprocess.run(
-        [
-            analyzer,
-            f"--min-ops={MIN_OPS}",
-            "--format=json",
-            *paths,
-        ],
-        cwd=root,
-        stdout=subprocess.PIPE,
-    )
+    offsets = {}
+    declaration_file = root / "lib/serving/model_config.loom"
+    with tempfile.TemporaryDirectory(
+        dir=root.parent, prefix="loom-duplicate-context-"
+    ) as tmp:
+        analysis_root = root
+        if declaration_file.is_file():
+            # The native parser resolves each file before clone analysis. Keep
+            # the authored declarations shared while supplying that context.
+            analysis_root = Path(tmp)
+            declarations = declaration_file.read_text() + "\n"
+            for path in paths:
+                text = (root / path).read_text()
+                prefix = ""
+                if re.search(
+                    r"config.get @loomify\.(?:model|attention)\.", text
+                ) and not re.search(
+                    r"config.decl @loomify\.(?:model|attention)\.", text
+                ):
+                    prefix = declarations
+                    offsets[path] = prefix.count("\n")
+                output = analysis_root / path
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text(prefix + text)
+        run = subprocess.run(
+            [analyzer, f"--min-ops={MIN_OPS}", "--format=json", *paths],
+            cwd=analysis_root,
+            stdout=subprocess.PIPE,
+        )
     if run.returncode not in (0, 1):
         raise ValueError(f"loom-analyze failed with exit {run.returncode}")
     report = json.loads(run.stdout)
@@ -84,6 +104,20 @@ def analyze(analyzer, root, paths):
         or run.returncode != bool(findings)
     ):
         raise ValueError("Unexpected loom-analyze report")
+    for finding in findings:
+        for occurrence in finding["occurrences"]:
+            path = Path(occurrence["file"])
+            if path.is_absolute():
+                path = path.relative_to(analysis_root)
+            offset = offsets.get(path, 0)
+            occurrence["file"] = os.fspath(path)
+            if offset and occurrence["end_line"] <= offset:
+                occurrence["file"] = "lib/serving/model_config.loom"
+            else:
+                if occurrence["start_line"] <= offset:
+                    raise ValueError("Clone spans the declaration context boundary")
+                occurrence["start_line"] -= offset
+                occurrence["end_line"] -= offset
     return findings
 
 

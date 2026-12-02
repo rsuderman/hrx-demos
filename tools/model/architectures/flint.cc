@@ -24,7 +24,7 @@ const char *FlintTensorSuffix(std::string_view role, bool layer) {
     if (role == "shared_down")
       return "ffn_down_shexp.weight";
   }
-  return Qwen3TensorSuffix(role, layer);
+  return OrdinaryTensorSuffix(role, layer);
 }
 std::vector<bool> Pattern(const Loader &l, const char *key, size_t layers) {
   const auto *f = l.Field(key);
@@ -70,7 +70,7 @@ void LoadFlint(const Loader &l, ModelDescriptor &m) {
       l.Fail(std::string("unsupported Flint grouping: ") + key);
   m.routed_experts = e;
   BindGlobals(l, m);
-  BindQwen3AttentionLayers(l, m);
+  BindDecoderAttentionLayers(l, m, DecoderAttention::kHeadNorm);
   for (auto &d : m.layers) {
     d.attention_window = sliding[d.index] ? window : 0;
     d.rope_enabled = rope[d.index];

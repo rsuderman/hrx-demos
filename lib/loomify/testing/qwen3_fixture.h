@@ -7,7 +7,9 @@
 #include <cstdlib>
 namespace hrx::loomify_gguf::testing {
 inline model::ModelDescriptor
-Qwen3ModelFacts(uint64_t hidden = 1024, uint32_t layers = 2, bool tied = true) {
+Qwen3ModelFacts(uint64_t hidden = 1024, uint32_t layers = 2, bool tied = true,
+                uint64_t query_heads = 16, uint64_t kv_heads = 8,
+                uint64_t feed_forward = 3072) {
   model::ModelDescriptor m;
   m.family = "qwen3";
   m.name = "Qwen3 configuration fixture";
@@ -44,9 +46,9 @@ Qwen3ModelFacts(uint64_t hidden = 1024, uint32_t layers = 2, bool tied = true) {
     model::LayerDescriptor l;
     l.index = i;
     l.attention_ordinal = i;
-    l.feed_forward_width = 3072 + (i % 2) * 256;
-    l.query_heads = 16;
-    l.kv_heads = 8;
+    l.feed_forward_width = feed_forward + (i % 2) * 256;
+    l.query_heads = query_heads;
+    l.kv_heads = kv_heads;
     l.rope_base = m.rope.base;
     const auto p = "blk." + std::to_string(i) + ".";
     l.tensors = {
@@ -54,10 +56,11 @@ Qwen3ModelFacts(uint64_t hidden = 1024, uint32_t layers = 2, bool tied = true) {
         tensor("post_norm", p + "ffn_norm.weight", 0, hidden),
         tensor("query_norm", p + "attn_q_norm.weight", 0, 128),
         tensor("key_norm", p + "attn_k_norm.weight", 0, 128),
-        tensor("query", p + "attn_q.weight", 12, hidden, 2048),
-        tensor("key", p + "attn_k.weight", 12, hidden, 1024),
-        tensor("value", p + "attn_v.weight", 14, hidden, 1024),
-        tensor("attention_output", p + "attn_output.weight", 12, 2048, hidden),
+        tensor("query", p + "attn_q.weight", 12, hidden, query_heads * 128),
+        tensor("key", p + "attn_k.weight", 12, hidden, kv_heads * 128),
+        tensor("value", p + "attn_v.weight", 14, hidden, kv_heads * 128),
+        tensor("attention_output", p + "attn_output.weight", 12,
+               query_heads * 128, hidden),
         tensor("ffn_gate", p + "ffn_gate.weight", 12, hidden,
                l.feed_forward_width),
         tensor("ffn_up", p + "ffn_up.weight", 12, hidden, l.feed_forward_width),

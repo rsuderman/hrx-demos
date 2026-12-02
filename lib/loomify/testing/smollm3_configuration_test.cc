@@ -118,9 +118,9 @@ TEST(SmolLm3Configuration,
     EXPECT_FALSE(error.empty());
   }
 }
-TEST(SmolLm3Configuration, ExistingQwenPolicyDefaultsStayUnchanged) {
+TEST(SmolLm3Configuration, QwenAdmissionFollowsProjectionOperations) {
   for (bool qwen2 : {false, true}) {
-    for (uint32_t tag : {13u, 23u, 41u}) {
+    for (uint32_t tag : {13u, 23u, 39u, 40u, 41u}) {
       auto qwen =
           qwen2 ? testing::qwen2::ModelFacts() : testing::Qwen3ModelFacts();
       ConfigurationFacts original;
@@ -135,12 +135,17 @@ TEST(SmolLm3Configuration, ExistingQwenPolicyDefaultsStayUnchanged) {
           tag, q.tensor.normalized_extents[0], q.tensor.normalized_extents[1],
           &q.tensor.byte_size));
       ConfigurationFacts facts;
-      const bool supported = tag != 23;
+      facts.source = "unchanged";
+      const bool supported = tag != 39 && tag != 40;
       EXPECT_EQ(DeriveConfiguration(qwen, "qwen", {}, &facts, &error),
                 supported)
           << error;
-      if (!supported)
+      if (!supported) {
+        EXPECT_EQ(facts.source, "unchanged");
         EXPECT_FALSE(error.empty());
+      } else {
+        EXPECT_TRUE(error.empty());
+      }
     }
   }
 }

@@ -89,11 +89,9 @@ bool EmitFlint(const model::ModelDescriptor &m, const std::string &asset,
     }
   }
   // Reuse the existing ordinary loop/epoch/head ABI, with Flint attention/FFN.
-  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", Q, KV, embedding,
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "loomify", Q, KV, embedding,
                                     attention))
     return false;
-  p.Index("qwen3.model.output_tag", output.storage_tag);
-  p.Index("qwen3.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Index("flint.model.leading_dense_layers", e.leading_dense_layers);
   p.Index("flint.model.expert_count", e.expert_count);
   p.Index("flint.model.expert_width", e.feed_forward_width);

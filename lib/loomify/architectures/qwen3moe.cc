@@ -45,7 +45,6 @@ bool EmitQwen3Moe(const model::ModelDescriptor &m, const std::string &asset,
                              &output) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
-  p.Projection(*Role(m.globals, "output"), E, V);
   ConfigRows attention, experts;
   const auto F = m.routed_experts->feed_forward_width;
   const auto X = m.routed_experts->expert_count;
@@ -66,11 +65,9 @@ bool EmitQwen3Moe(const model::ModelDescriptor &m, const std::string &asset,
       return false;
   }
   // qwen3 is the reused backbone ABI; public resources/root remain qwen3moe.
-  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", Q, KV, embedding,
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "loomify", Q, KV, embedding,
                                     attention))
     return false;
-  p.Index("qwen3.model.output_tag", output.storage_tag);
-  p.Index("qwen3.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Lookup("loomify.config.layer_experts", experts);
   p.facts.source = p.text.str();
   *out = std::move(p.facts);

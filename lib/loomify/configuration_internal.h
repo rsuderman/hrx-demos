@@ -59,8 +59,10 @@ inline bool CheckEncodedExtent(const model::TensorRecord &tensor,
   uint64_t bytes;
   if (!model::EncodedTensorByteSize(tensor.storage_type, input, output,
                                     &bytes) ||
-      bytes > uint64_t(INT64_MAX) || bytes != tensor.byte_size)
+      bytes > uint64_t(INT64_MAX))
     return Fail(error, "invalid encoded tensor extent: " + tensor.name);
+  if (bytes != tensor.byte_size)
+    return Fail(error, "invalid encoded tensor byte range: " + tensor.name);
   return true;
 }
 inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,

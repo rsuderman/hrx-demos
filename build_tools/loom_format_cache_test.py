@@ -72,6 +72,32 @@ class FormatterCacheTest(unittest.TestCase):
     def entry(self):
         return self.root / hashlib.sha256(cache.encoded(self.expected)).hexdigest()
 
+    def test_shared_declarations_are_parser_context_without_consumer_copies(self):
+        declaration = self.source / "lib/serving/model_config.loom"
+        declaration.parent.mkdir(parents=True)
+        declaration.write_text("config.decl @loomify.model.hidden_size :index\n")
+        consumer = self.source / "model.loom"
+        original = "%hidden = config.get @loomify.model.hidden_size :index\n"
+        consumer.write_text(original)
+
+        def formatter(arguments, source):
+            path = Path(arguments[1])
+            path.write_text(path.read_text().replace(":index", ": index"))
+
+        with mock.patch.object(cache, "main", side_effect=formatter):
+            with self.assertRaises(subprocess.CalledProcessError):
+                cache.format_with_declarations(["--check", str(consumer)], self.source)
+            self.assertEqual(consumer.read_text(), original)
+            cache.format_with_declarations(["--in-place", str(consumer)], self.source)
+            self.assertEqual(
+                consumer.read_text(), original.replace(":index", ": index")
+            )
+            cache.format_with_declarations(["--check", str(consumer)], self.source)
+        self.assertNotIn("config.decl", consumer.read_text())
+        self.assertEqual(
+            declaration.read_text(), "config.decl @loomify.model.hidden_size :index\n"
+        )
+
     def test_hit_keeps_arguments_and_never_calls_operational_wrapper(self):
         with mock.patch.object(
             cache, "fallback", side_effect=AssertionError("wrapper")

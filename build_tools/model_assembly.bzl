@@ -58,7 +58,7 @@ def ordinary_assembly(family, reader_symbol, emitter_symbol, resource_stem, publ
         publication = publication,
         context_limit = context_limit,
         unsupported = unsupported,
-        publisher_symbol = publisher_symbol or family + "_publish_epoch_id",
+        publisher_symbol = publisher_symbol or ("loomify_publish_epoch_id" if runtime_pool_keys == ["loomify.attention.pool_capacity"] else family + "_publish_epoch_id"),
         source_facts_symbol = source_facts_symbol,
         roots = ["generated." + family + "_epoch"] + (["generated." + family + "_decode_epoch"] if specialized_decode else []) + ([_shape_root(family, rows) for rows in _SHAPE_ROWS] if specialized_decode else []),
         decode_root = "generated." + family + "_decode_epoch" if specialized_decode else None,
@@ -83,7 +83,7 @@ def custom_assembly(family, reader_symbol, emitter_symbol, resource_stem, public
     )
 
 def _model_command_family(entry):
-    return entry.model_command_family or entry.execution_backbone or entry.family
+    return getattr(entry, "model_command_family", None) or getattr(entry, "execution_backbone", None) or entry.family
 
 def _validate_reuse(entry, families):
     if entry.execution_backbone != None and entry.model_command_family != None:
@@ -98,7 +98,7 @@ def _validate_reuse(entry, families):
     if entry.execution_backbone:
         if entry.architecture_srcs or entry.implementation_srcs or entry.backbone_excluded_srcs:
             fail("reused execution sources must come from the backbone: " + entry.family)
-        if entry.publication != "text_and_turn":
+        if entry.publication != target.publication:
             fail("incompatible publication policy for execution backbone: " + entry.family)
 
 def validate_assemblies(entries):
@@ -119,14 +119,14 @@ def validate_assemblies(entries):
         if entry.family in families:
             fail("duplicate assembly family: " + entry.family)
         families[entry.family] = entry
-        for symbol in [entry.reader_symbol, entry.emitter_symbol]:
+        for symbol in ([] if _declarative(entry) else [entry.reader_symbol, entry.emitter_symbol]):
             if symbol in symbols:
                 fail("duplicate assembly symbol: " + symbol)
             symbols[symbol] = True
         if entry.resource_stem in stems:
             fail("duplicate assembly output identity: " + entry.resource_stem)
         stems[entry.resource_stem] = True
-        if entry.publication not in _PUBLICATIONS or entry.context_limit < 1 or len(entry.products) != 3 or not entry.roots:
+        if (not _declarative(entry) and (entry.publication not in _PUBLICATIONS or entry.context_limit < 1)) or len(entry.products) != 3 or not entry.roots:
             fail("invalid assembly policy/products: " + entry.family)
         if entry.decode_root and (entry.decode_root not in entry.roots or entry.decode_root == entry.roots[0]):
             fail("invalid assembly decode root: " + entry.family)
@@ -148,11 +148,14 @@ def validate_assemblies(entries):
         if entry.ordinary and (entry.execution_backbone != None or entry.model_command_family != None):
             _validate_reuse(entry, families)
 
+def _declarative(entry):
+    return entry.reader_symbol == "ReadArchitecture"
+
 def logical_sources(entries):
-    return ["//tools/model:architectures/" + entry.family + ".cc" for entry in entries]
+    return ["//tools/model:architectures/" + entry.family + ".cc" for entry in entries if not _declarative(entry)]
 
 def native_sources(entries):
-    return ["//lib/loomify:architectures/" + entry.family + ".cc" for entry in entries]
+    return ["//lib/loomify:architectures/" + entry.family + ".cc" for entry in entries if not _declarative(entry)]
 
 def assembly_products(entries):
     return {entry.products[i]: "k" + entry.resource_stem + suffix for entry in entries for i, suffix in enumerate(["Implementation", "Preparation", "Execution"])}
@@ -178,10 +181,10 @@ def logical_registry(name, entries):
     """Project logical membership without resolving any native product labels."""
     validate_assemblies(entries)
     header = _BANNER + '#pragma once\n#include "tools/model/architectures.h"\nnamespace hrx::model::internal {\n'
-    header += "\n".join(["extern const ModelArchitecture " + e.reader_symbol + ";" for e in entries]) + "\n}\n"
+    header += "\n".join(["extern const ModelArchitecture " + e.reader_symbol + ";" for e in entries if not _declarative(e)]) + "\n}\n"
     source = _BANNER + '#include "tools/model/assembly_registry.h"\nnamespace hrx::model::internal {\n'
     source += "const ModelArchitecture *SelectModelArchitecture(std::string_view family) {\n  static const ModelArchitecture *const entries[] = {\n"
-    source += "\n".join(["    &" + e.reader_symbol + "," for e in entries])
+    source += "\n".join(["    &" + e.reader_symbol + "," for e in entries if not _declarative(e)])
     source += "\n  };\n  for (const auto *entry : entries)\n    if (family == entry->family) return entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 
@@ -190,7 +193,7 @@ def native_registry(name, entries):
     validate_assemblies(entries)
     header = _BANNER + '#pragma once\n#include "lib/loomify/configuration.h"\nnamespace hrx::loomify_gguf::internal {\n'
     signature = "(const model::ModelDescriptor &, const std::string &, const ConfigurationSettings &, ConfigurationFacts *, std::string *);"
-    header += "\n".join(["bool " + e.emitter_symbol + signature for e in entries]) + "\n"
+    header += "\n".join(["bool " + symbol + signature for symbol in {e.emitter_symbol: True for e in entries}]) + "\n"
     header += "\n".join(["bool " + e.source_facts_symbol + "(FILE *, uint64_t, model::ModelDescriptor *, std::string *);" for e in entries if getattr(e, "source_facts_symbol", None)]) + "\n"
     header += "\n".join([
         "inline constexpr char k" + e.resource_stem + "ExecutionBackbone[] = " + json.encode(_model_command_family(e)) + ";"
@@ -202,11 +205,11 @@ def native_registry(name, entries):
         for e in entries
         if getattr(e, "model_command_family", None)
     ]) + "\n}\n"
-    source = _BANNER + '#include "lib/loomify/architectures.h"\n#include "lib/loomify/assembly_registry.h"\n#include "lib/serving/library_resources.h"\nnamespace hrx::loomify_gguf {\n'
+    source = _BANNER + '#include "tools/model/architecture_spec.h"\n#include "lib/loomify/publication_internal.h"\n#include "lib/loomify/architectures.h"\n#include "lib/loomify/assembly_registry.h"\n#include "lib/serving/library_resources.h"\nnamespace hrx::loomify_gguf {\n'
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
         resources = ["resources::k" + e.resource_stem + suffix for suffix in ["Implementation", "Preparation", "Execution"]]
-        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "internal::" + e.emitter_symbol, "PublicationLayout::" + _PUBLICATIONS[e.publication], str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}"]) + "},\n"
+        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", "internal::" + e.emitter_symbol, ("internal::SpecPublicationLayout(" + json.encode(e.family) + ")") if _declarative(e) else "PublicationLayout::" + _PUBLICATIONS[e.publication], ("model::FindArchitectureSpec(" + json.encode(e.family) + ")->context_limit") if _declarative(e) else str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}", json.encode(_model_command_family(e))]) + "},\n"
     source += "  };\n  for (const auto &entry : entries)\n    if (family == entry.family) return &entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 
@@ -361,10 +364,10 @@ def _control(entry):
         "text_and_turn": ["end_text_id", "end_turn_id"],
         "eos_and_turn": ["eos_id", "end_turn_id"],
         "three_stops": ["end_text_id", "end_message_id", "end_turn_id"],
-    }[entry.publication]
+    }.get(entry.publication, [])
     source = _BANNER
     prefix = entry.family + ".publication."
-    for slot in slots:
+    for slot in ([] if entry.runtime_pool_keys == ["loomify.attention.pool_capacity"] else slots):
         source += "config.decl @" + prefix + slot + " : i32\n"
     source += "config.decl @loomify.publication.terminal_id : i32\n"
     source += "func.def " + ("inline " if entry.publication == "three_stops" else "") + "@loomify.serving.terminal_id() -> (i32) {\n  %terminal = config.get @loomify.publication.terminal_id : i32\n  func.return %terminal : i32\n}\n"
@@ -382,7 +385,9 @@ def ordinary_products(entry, assemblies = []):
     backbone = {assembly.family: assembly for assembly in assemblies}[entry.execution_backbone] if entry.execution_backbone else entry
     excluded = backbone.backbone_excluded_srcs if entry.execution_backbone else []
     architecture_srcs = [src for src in backbone.architecture_srcs if src not in excluded]
-    if entry.execution_backbone:
+    if entry.runtime_pool_keys == ["loomify.attention.pool_capacity"]:
+        architecture_srcs += ["//lib/serving:model_config.loom", "//lib/programs/output:publication.loom"]
+    elif entry.execution_backbone:
         _write_loom(name = "ordinary_publication_source", out = "generated_publication.loom", content = _effective_stop_publisher(entry))
         architecture_srcs.append(":ordinary_publication_source")
     architecture_srcs.append(":ordinary_epoch_source")
@@ -396,8 +401,9 @@ def ordinary_products(entry, assemblies = []):
             architecture_srcs.append(":" + name)
     native.filegroup(name = "architecture_sources", srcs = architecture_srcs)
     srcs = architecture_srcs + [src for src in backbone.implementation_srcs if src not in excluded]
-    loom_merge(name = "implementation", srcs = srcs)
-    loom_merge(name = "implementation_text", srcs = srcs, testonly = True, output_format = "text")
+    declarations = "//lib/serving:model_config.loom" if entry.runtime_pool_keys == ["loomify.attention.pool_capacity"] else None
+    loom_merge(name = "implementation", srcs = srcs, declarations = declarations)
+    loom_merge(name = "implementation_text", srcs = srcs, declarations = declarations, testonly = True, output_format = "text")
     loom_merge(name = "prepare_library", srcs = [":ordinary_prepare_source", "//lib/serving:ordinary_prepare.loom"])
     control_srcs = [":ordinary_control_source", "//loom-pipeline:llm/common/fixed_epoch_abi.loom", "//lib/serving:ordinary_control.loom", "//lib/serving:ordinary_plan.loom"]
     control_srcs.append("//lib/kernels/publication:two_stops.loom")

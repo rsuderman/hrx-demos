@@ -572,7 +572,7 @@ def validate(args):
         }
 
     if flint:
-        assert len(layout["layer_windows"]) == facts["qwen3.model.layer_count"]
+        assert len(layout["layer_windows"]) == facts["loomify.model.layer_count"]
         assert local_window == 513 and 0 in layout["layer_windows"]
         assert all(window in (0, local_window) for window in layout["layer_windows"])
         record["window_validation"] = {

@@ -8,20 +8,6 @@ command.def @loomify.flint.model() launch(%parameters: buffer, %residual: buffer
   command.return
 }
 
-// Public epoch publication delegates to the common source-derived EOS body.
-config.decl @flint.publication.eos_id : i32
-
-template.decl @llm.publication.epoch_effective_stops(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
-
-kernel.def @flint_publish_epoch_id() {
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
-} launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer) {
-  %eos = config.get @flint.publication.eos_id : i32
-  template.apply<@llm.publication.epoch_effective_stops>(%epoch, %selected_ids, %output_ids) : (buffer, buffer, buffer)
-  kernel.return
-}
-
 command.decl @loomify.qwen3.decode_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
 
 command.def @loomify.flint.decode_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer) {

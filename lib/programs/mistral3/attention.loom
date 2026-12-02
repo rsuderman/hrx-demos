@@ -1,56 +1,18 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-config.decl @mistral3.model.hidden_size : index
-
-config.decl @mistral3.model.query_size : index
-
-config.decl @mistral3.model.kv_size : index
-
-config.decl @mistral3.model.query_heads : index
-
-config.decl @mistral3.model.kv_heads : index
-
-config.decl @mistral3.model.layer_count : index
-
-config.decl @mistral3.model.rms_epsilon : f32
-
-config.decl @mistral3.model.rope_log_step : f32
-
-config.decl @mistral3.model.rope_factor : f32
-
-config.decl @mistral3.model.rope_correction_low : f32
-
-config.decl @mistral3.model.rope_correction_high : f32
-
-config.decl @mistral3.model.rope_amplitude : f32
-
-config.decl @mistral3.model.attention_scale : f32
-
-config.decl @mistral3.attention.cache_capacity : index
-
-config.decl @mistral3.attention.pool_capacity : index
-
-config.decl @mistral3.attention.cache_base : offset
-
-config.decl @mistral3.attention.map_origin : offset
-
 template.decl @llm.decoder.matrix_attention(%layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 
 template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
 
-config.decl @mistral3.model.temperature_scale : f32
-
-config.decl @mistral3.model.temperature_original_context : index
-
 kernel.decl @mistral3.prepare_qk(%rows: index, %heads: index, %query: index) launch(%query_flag: index, %capacity: index, %rope_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %scale: f32, %original: index, %control_origin: offset, %epoch: buffer, %input: buffer, %output: buffer)
 
 template.def<@llm.decoder.prepare_qkv> @mistral3_prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
-  %factor = config.get @mistral3.model.rope_factor : f32
-  %low = config.get @mistral3.model.rope_correction_low : f32
-  %high = config.get @mistral3.model.rope_correction_high : f32
-  %amplitude = config.get @mistral3.model.rope_amplitude : f32
-  %scale = config.get @mistral3.model.temperature_scale : f32
-  %original = config.get @mistral3.model.temperature_original_context : index
+  %factor = config.get @loomify.model.rope_factor : f32
+  %low = config.get @loomify.model.rope_correction_low : f32
+  %high = config.get @loomify.model.rope_correction_high : f32
+  %amplitude = config.get @loomify.model.rope_amplitude : f32
+  %scale = config.get @loomify.model.temperature_scale : f32
+  %original = config.get @loomify.model.temperature_original_context : index
   %one = index.constant 1 : index
   %zero = index.constant 0 : index
   kernel.launch @mistral3.prepare_qk[%rows, %qh, %one](%one, %capacity, %rope_step, %factor, %low, %high, %amplitude, %scale, %original, %control_origin, %epoch, %q, %query) : [index, index, index](index, index, f32, f32, f32, f32, f32, f32, index, offset, buffer, buffer, buffer)
@@ -59,19 +21,19 @@ template.def<@llm.decoder.prepare_qkv> @mistral3_prepare_qkv(%layer: index, %row
 }
 
 command.def @loomify.mistral3.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @mistral3.model.hidden_size : index
-  %qwidth = config.get @mistral3.model.query_size : index
-  %kv = config.get @mistral3.model.kv_size : index
-  %qh = config.get @mistral3.model.query_heads : index
-  %kh = config.get @mistral3.model.kv_heads : index
-  %layers = config.get @mistral3.model.layer_count : index
-  %capacity = config.get @mistral3.attention.cache_capacity : index
-  %pool = config.get @mistral3.attention.pool_capacity : index
-  %cache_base = config.get @mistral3.attention.cache_base : offset
-  %map_origin = config.get @mistral3.attention.map_origin : offset
-  %epsilon = config.get @mistral3.model.rms_epsilon : f32
-  %rope_step = config.get @mistral3.model.rope_log_step : f32
-  %scale = config.get @mistral3.model.attention_scale : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %qwidth = config.get @loomify.model.query_size : index
+  %kv = config.get @loomify.model.kv_size : index
+  %qh = config.get @loomify.model.query_heads : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %rope_step = config.get @loomify.model.rope_log_step : f32
+  %scale = config.get @loomify.model.attention_scale : f32
   template.apply<@llm.decoder.matrix_attention>(%layer, %rows, %control_origin, %hidden, %qwidth, %kv, %qh, %kh, %layers, %capacity, %pool, %cache_base, %map_origin, %rope_step, %epsilon, %scale, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, offset, index, index, index, index, index, index, index, index, offset, offset, f32, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

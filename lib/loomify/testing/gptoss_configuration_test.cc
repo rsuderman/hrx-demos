@@ -63,7 +63,7 @@ TEST(GptOssConfiguration, CompleteLayerRolesAndDerivedFacts) {
   ASSERT_TRUE(DeriveConfiguration(m, "fixture.gguf", {17, 513}, &f, &error))
       << error;
   Preserved(c, f);
-  EXPECT_NE(f.source.find("@qwen3.model.output_tag = 8"), std::string::npos);
+  EXPECT_NE(f.source.find("@loomify.model.output_tag = 8"), std::string::npos);
   EXPECT_NE(f.source.find("@loomify.config.layer_gptoss_attention"),
             std::string::npos);
   EXPECT_EQ(Binding(m, "expert_gate").tensor.byte_size, 141004800u);

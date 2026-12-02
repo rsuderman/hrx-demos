@@ -86,8 +86,8 @@ TEST(QwenVlConfiguration, KeepsSourceFamilyAndUsesExistingBackbone) {
     ConfigurationFacts f;
     ASSERT_TRUE(DeriveConfiguration(m, "weights.gguf", {8, 128}, &f, &error))
         << error;
-    EXPECT_NE(f.source.find(third ? "@qwen3.model.hidden_size = 2560"
-                                  : "@qwen2.model.hidden_size = 1536"),
+    EXPECT_NE(f.source.find(third ? "@loomify.model.hidden_size = 2560"
+                                  : "@loomify.model.hidden_size = 1536"),
               std::string::npos);
     EXPECT_TRUE(m.output_tied_to_embedding);
   }

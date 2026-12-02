@@ -5,6 +5,8 @@
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/ffn_binding.h"
 #include "lib/loomify/rotary_frequencies.h"
+#include "tools/model/architecture_spec.h"
+#include <set>
 
 namespace hrx::loomify_gguf::internal {
 bool ValidateTextOnlyVisionFacts(const model::ModelDescriptor &m,
@@ -129,7 +131,7 @@ bool EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
   // Dense and routed Qwen3 share the same attention command provider. Keep its
   // rotary facts together so an unchanged routed consumer has an explicit plain
   // selection as well; other families retain their own RoPE interfaces.
-  if (family_prefix == "qwen3") {
+  if (family_prefix == "loomify") {
     const bool yarn = m.rope.scaling_kind == "yarn";
     p.Index(prefix + "model.rope_yarn", yarn);
     p.Real(prefix + "model.rope_factor",
@@ -143,7 +145,20 @@ bool EmitOrdinaryDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
   p.Index(prefix + "model.embedding_weight_bytes", embedding.weight_bytes);
   p.Index(prefix + "model.output_weight_bytes",
           Role(m.globals, "output")->byte_size);
-  p.Index("runner." + std::string(family_prefix) + ".prefill_token_count",
+  if (family_prefix == "loomify") {
+    const auto tag = Role(m.globals, "output")->storage_type;
+    const auto arithmetic =
+        tag == 0 || tag == 1 || tag == 30 ? model::ArithmeticMode::kOriginalF32
+        : tag == 12 || tag == 14          ? model::ArithmeticMode::kCompatibleQ8
+                                          : model::ArithmeticMode::kCanonicalQ8;
+    p.Index("loomify.model.output_arithmetic",
+            static_cast<uint64_t>(arithmetic));
+    p.Index("loomify.model.output_tag", tag);
+    p.Index("loomify.model.tie_word_embeddings", m.output_tied_to_embedding);
+  }
+  p.Index(family_prefix == "loomify"
+              ? "loomify.model.prefill_token_count"
+              : "runner." + std::string(family_prefix) + ".prefill_token_count",
           s.token_capacity);
   p.Index(prefix + "attention.cache_capacity", s.context_capacity);
   p.Index(prefix + "attention.pool_capacity", layout.pool_capacity);
@@ -168,6 +183,117 @@ bool EmitOrdinaryDecoderFacts(Producer &p, const model::ModelDescriptor &m,
                                     attention))
     return false;
   p.Lookup("loomify.config.layer_ffn", ffn);
+  return true;
+}
+bool EmitArchitecture(const model::ModelDescriptor &m, const std::string &asset,
+                      const ConfigurationSettings &s, ConfigurationFacts *out,
+                      std::string *error) {
+  const auto *spec = model::FindArchitectureSpec(m.family);
+  if (!spec || !spec->declarative || !out || asset.empty())
+    return Fail(
+        error,
+        "configuration requires a decoder spec, output and source asset");
+  const auto E = m.embedding_width, V = m.vocabulary_size, H = m.key_head_width;
+  const bool biased = spec->attention == model::DecoderAttention::kBiased;
+  const bool head_norm = spec->attention == model::DecoderAttention::kHeadNorm;
+  const bool temperature = spec->rotary == model::DecoderRotary::kTemperature;
+  const bool yarn = m.rope.scaling_kind == "yarn";
+  if (m.layers.empty() || m.layers.size() > 64 || E < 128 || E > 32768 ||
+      E % 32 || !V || V > 262208 || (H != 128 && !(biased && H == 64)) ||
+      m.value_head_width != H || m.ssm || m.short_convolution ||
+      m.routed_experts || m.low_rank_attention || m.rope.width != H ||
+      (!yarn && m.rope.scaling_factor != 1) ||
+      (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear" &&
+       !yarn) ||
+      (yarn && spec->rotary == model::DecoderRotary::kPlain) ||
+      !PositiveF32(m.rms_epsilon) || !PositiveF32(m.rope.base) ||
+      m.rope.base < 1)
+    return Fail(error, "unsupported decoder geometry or rotary policy");
+  if (yarn &&
+      (!PositiveF32(m.rope.scaling_factor) || m.rope.base <= 1 ||
+       !m.rope.original_context || !PositiveF32(m.rope.yarn_amplitude) ||
+       !std::isfinite(m.rope.yarn_low) || !std::isfinite(m.rope.yarn_high) ||
+       m.rope.yarn_low < 0 || m.rope.yarn_low > m.rope.yarn_high ||
+       m.rope.yarn_high > H - 1))
+    return Fail(error, "unsupported resolved YaRN facts");
+  // Retain the qualified log/temperature domain; geometry is operation-bound.
+  if (temperature &&
+      (!yarn || m.rope.scaling_factor != 16 ||
+       m.rope.original_context != 16384 || m.rope.yarn_beta_fast != 32 ||
+       m.rope.yarn_beta_slow != 1 || m.rope.yarn_amplitude != 1 ||
+       !std::isfinite(m.attention_temperature_scale) ||
+       float(m.attention_temperature_scale) != 0.1f))
+    return Fail(error, "unsupported attention temperature policy");
+  if (spec->vision != model::TextVision::kNone &&
+      !ValidateTextOnlyVisionFacts(
+          m, spec->vision == model::TextVision::kInterleavedSections, error))
+    return false;
+  if (spec->vision == model::TextVision::kNone && m.vision_language)
+    return Fail(error, "unexpected text-only vision facts");
+  const auto QH = m.layers.front().query_heads, KH = m.layers.front().kv_heads;
+  AttentionSizes sizes;
+  if (!QH || QH > 128 || !KH || KH > QH || QH % KH ||
+      !ComputeAttentionSizes(QH, KH, H, H, &sizes, nullptr) ||
+      sizes.query_width > 32768)
+    return Fail(error, "unsupported decoder attention head geometry");
+  for (const auto &binding : m.globals)
+    if (binding.role != "token_embedding" && binding.role != "output_norm" &&
+        binding.role != "output")
+      return Fail(error,
+                  "unexpected decoder global tensor role: " + binding.role);
+  std::set<std::string> roles{"input_norm", "post_norm", "query",
+                              "key",        "value",     "attention_output",
+                              "ffn_gate",   "ffn_up",    "ffn_down"};
+  if (head_norm)
+    roles.insert({"query_norm", "key_norm"});
+  if (biased)
+    roles.insert({"query_bias", "key_bias", "value_bias"});
+  Producer p(s);
+  p.model = &m;
+  p.asset = asset;
+  p.error = error;
+  OrdinaryEmbeddingFacts embedding;
+  CanonicalProjectionFacts output;
+  if (!p.OrdinaryEmbedding(m.globals, "token_embedding", E, V, &embedding) ||
+      !p.CanonicalProjection(m.globals, "output", E, V, std::nullopt,
+                             &output) ||
+      !p.Tensor(m.globals, "output_norm", E, 1, {0}))
+    return false;
+  ConfigRows attention, ffn;
+  for (size_t i = 0; i < m.layers.size(); ++i) {
+    const auto &l = m.layers[i];
+    if (l.index != i || l.kind != model::LayerKind::kAttention ||
+        l.query_heads != QH || l.kv_heads != KH || !l.feed_forward_width ||
+        l.feed_forward_width > 32768 || l.feed_forward_width % 256 ||
+        l.attention_window || !l.rope_enabled || l.rope_base != m.rope.base ||
+        (l.rope_width && l.rope_width != H))
+      return Fail(error, "unsupported decoder layer identity or geometry");
+    for (const auto &binding : l.tensors)
+      if (!roles.count(binding.role))
+        return Fail(error,
+                    "unexpected decoder layer tensor role: " + binding.role);
+    if (!p.Tensor(l.tensors, "input_norm", E, 1, {0}, l.index) ||
+        !p.Tensor(l.tensors, "post_norm", E, 1, {0}, l.index) ||
+        (head_norm && !BindQkNorms(p, l, H, H)) ||
+        (biased && !BindQkvBiases(p, l, sizes.query_width, sizes.key_width,
+                                  sizes.value_width)) ||
+        !BindCanonicalAttentionMatrices(p, l, E, sizes, attention) ||
+        !BindCanonicalFfnProjections(p, l, E, ffn))
+      return false;
+  }
+  if (!EmitOrdinaryDecoderFacts(p, m, s, "loomify", sizes.query_width,
+                                sizes.key_width, embedding, attention, ffn))
+    return false;
+  if (temperature) {
+    p.Real("loomify.model.temperature_scale",
+           float(m.attention_temperature_scale));
+    p.Index("loomify.model.temperature_original_context",
+            m.rope.original_context);
+  }
+  p.facts.source = p.text.str();
+  *out = std::move(p.facts);
+  if (error)
+    error->clear();
   return true;
 }
 } // namespace hrx::loomify_gguf::internal

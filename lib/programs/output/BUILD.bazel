@@ -2,4 +2,8 @@
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["last_greedy.loom"])
+exports_files([
+    "last_greedy.loom",
+    "configured_norm.loom",
+    "publication.loom",
+])

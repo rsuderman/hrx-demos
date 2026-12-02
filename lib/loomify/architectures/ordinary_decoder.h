@@ -11,12 +11,9 @@
 namespace hrx::loomify_gguf::internal {
 bool ValidateTextOnlyVisionFacts(const model::ModelDescriptor &,
                                  bool interleaved, std::string *error);
-bool EmitQwen2Ordinary(const model::ModelDescriptor &, const std::string &,
-                       const ConfigurationSettings &, ConfigurationFacts *,
-                       std::string *, std::string_view source_family);
-bool EmitQwen3Ordinary(const model::ModelDescriptor &, const std::string &,
-                       const ConfigurationSettings &, ConfigurationFacts *,
-                       std::string *, std::string_view source_family);
+bool EmitArchitecture(const model::ModelDescriptor &, const std::string &,
+                      const ConfigurationSettings &, ConfigurationFacts *,
+                      std::string *);
 // Owns canonical admission, binding, capacity accounting and attention row
 // packing.
 bool BindCanonicalAttentionMatrices(

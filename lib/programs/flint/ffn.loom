@@ -17,10 +17,6 @@ template.decl @llm.ffn.selected_experts_seeded(%C: index, %D: index, %F: index, 
 
 template.decl @llm.routing.sigmoid_top6_encoded(%C: index, %D: index, %X: index, %T: index, %tag: index, %bytes: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%bytes]xi8>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
 
-config.decl @qwen3.model.hidden_size : index
-
-config.decl @qwen3.model.rms_epsilon : f32
-
 config.decl @flint.model.leading_dense_layers : index
 
 config.decl @flint.model.expert_count : index
@@ -38,8 +34,8 @@ func.decl pure @loomify.config.flint_experts(%layer: index) -> (index, index, in
 func.decl pure @loomify.config.flint_router(%layer: index) -> (index, index)
 
 command.def @loomify.qwen3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @qwen3.model.hidden_size : index
-  %epsilon = config.get @qwen3.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %leading = config.get @flint.model.leading_dense_layers : index
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
   %dense = index.cmp ult, %layer, %leading : index

@@ -6,10 +6,10 @@
 from pathlib import Path
 import sys
 
-text = ["""config.def @gpt-oss.publication.end_text_id = 3 : i32
-config.def @gpt-oss.publication.end_message_id = 2 : i32
-kernel.decl @gpt_oss_publish_epoch_id() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
-"""]
+text = [
+    """kernel.decl @loomify_publish_epoch_id() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
+"""
+]
 text.append("config.def @loomify.publication.terminal_id = 1 : i32\n")
 text.append("config.def @loomify.publication.stop_count = 3 : index\n")
 text.extend(
@@ -36,7 +36,7 @@ for serial, (token, selected, slot) in enumerate(
   func.return
 }}
 command.def @{name}.actual() launch(%epoch: buffer, %selected: buffer, %output: buffer) {{
-  kernel.launch @gpt_oss_publish_epoch_id(%epoch, %selected, %output) : (buffer, buffer, buffer)
+  kernel.launch @loomify_publish_epoch_id(%epoch, %selected, %output) : (buffer, buffer, buffer)
   command.return
 }}
 func.def @{name}.expected(%epoch: buffer, %selected: buffer, %output: buffer) {{

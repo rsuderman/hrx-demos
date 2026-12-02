@@ -41,13 +41,14 @@ TEST(Qwen3Configuration, ConsumesResolvedYarnAndExplicitPlainSelection) {
     std::string error;
     ASSERT_TRUE(DeriveConfiguration(m, "yarn-facts", {17, 128}, &facts, &error))
         << error;
-    EXPECT_NE(facts.source.find("@qwen3.model.rope_yarn = " +
+    EXPECT_NE(facts.source.find("@loomify.model.rope_yarn = " +
                                 std::to_string(yarn) + " : index"),
               std::string::npos);
     for (const auto &field : {"rope_factor", "rope_correction_low",
                               "rope_correction_high", "rope_amplitude"})
-      EXPECT_NE(facts.source.find(std::string("@qwen3.model.") + field + " = "),
-                std::string::npos);
+      EXPECT_NE(
+          facts.source.find(std::string("@loomify.model.") + field + " = "),
+          std::string::npos);
   }
 }
 TEST(Qwen3Configuration, RejectsMalformedResolvedYarnBeforePublication) {
@@ -201,7 +202,7 @@ TEST(Qwen3Configuration, PreservesTiedAndIndependentOutputBindings) {
     ASSERT_TRUE(DeriveConfiguration(descriptor, "distinct-head-asset", {},
                                     &facts, &error))
         << error;
-    EXPECT_NE(facts.source.find("@qwen3.model.tie_word_embeddings = " +
+    EXPECT_NE(facts.source.find("@loomify.model.tie_word_embeddings = " +
                                 std::to_string(tied) + " : index\n"),
               std::string::npos);
     const auto &expected = descriptor.globals.back().tensor;
@@ -296,9 +297,9 @@ TEST(Qwen3Configuration,
   ASSERT_TRUE(
       DeriveConfiguration(model, "classic-q4", {17, 512}, &facts, &error))
       << error;
-  EXPECT_NE(facts.source.find("@qwen3.model.hidden_size = 2560"),
+  EXPECT_NE(facts.source.find("@loomify.model.hidden_size = 2560"),
             std::string::npos);
-  EXPECT_NE(facts.source.find("@qwen3.model.query_size = 4096"),
+  EXPECT_NE(facts.source.find("@loomify.model.query_size = 4096"),
             std::string::npos);
   EXPECT_NE(
       facts.source.find("@ggml.linear_q4_0_q8_1_x4.output_capacity = 9728"),
@@ -316,6 +317,24 @@ TEST(Qwen3Configuration,
   }
 }
 
+TEST(Qwen3Configuration, RejectsUnconsumedGraphRolesTransactionally) {
+  for (const bool global : {false, true}) {
+    auto descriptor = testing::Qwen3ModelFacts();
+    auto &bindings =
+        global ? descriptor.globals : descriptor.layers.front().tensors;
+    auto extra = bindings.front();
+    extra.role = global ? "rope_frequencies" : "attention_output_bias";
+    bindings.push_back(extra);
+    ConfigurationFacts facts;
+    facts.source = "preserved";
+    std::string error;
+    EXPECT_FALSE(
+        DeriveConfiguration(descriptor, "fixture", {}, &facts, &error));
+    EXPECT_NE(error.find("unexpected decoder"), std::string::npos);
+    EXPECT_EQ(facts.source, "preserved");
+  }
+}
+
 TEST(Qwen3Configuration, IndependentQueryWidthAndDataOnlyBindings) {
   for (const auto hidden : {1024u, 1536u, 2048u}) {
     const auto m = testing::Qwen3ModelFacts(hidden);
@@ -324,13 +343,13 @@ TEST(Qwen3Configuration, IndependentQueryWidthAndDataOnlyBindings) {
     ASSERT_TRUE(DeriveConfiguration(m, "asset", {17, 513}, &f, &error))
         << error;
     EXPECT_NE(
-        f.source.find("@qwen3.model.hidden_size = " + std::to_string(hidden)),
+        f.source.find("@loomify.model.hidden_size = " + std::to_string(hidden)),
         std::string::npos);
-    EXPECT_NE(f.source.find("@qwen3.model.query_size = 2048"),
+    EXPECT_NE(f.source.find("@loomify.model.query_size = 2048"),
               std::string::npos);
-    EXPECT_NE(f.source.find("@qwen3.model.vocabulary_size = 151936"),
+    EXPECT_NE(f.source.find("@loomify.model.vocabulary_size = 151936"),
               std::string::npos);
-    EXPECT_NE(f.source.find("@qwen3.attention.pool_capacity = 576"),
+    EXPECT_NE(f.source.find("@loomify.attention.pool_capacity = 576"),
               std::string::npos);
     EXPECT_EQ(f.source.find("command."), std::string::npos);
     EXPECT_EQ(f.source.find("kernel."), std::string::npos);
@@ -586,9 +605,9 @@ TEST(Qwen3ConfigurationRealAssets, ReadsActualCheckpointAndAllNamedRanges) {
         << error;
     EXPECT_EQ(out.parameters.size(), 3 + 11 * m.layers.size());
     if (q1_role_subject) {
-      EXPECT_NE(out.source.find("@qwen3.model.kv_size = 1024 : index"),
+      EXPECT_NE(out.source.find("@loomify.model.kv_size = 1024 : index"),
                 std::string::npos);
-      EXPECT_NE(out.source.find("@qwen3.model.hidden_size = " +
+      EXPECT_NE(out.source.find("@loomify.model.hidden_size = " +
                                 std::to_string(m.embedding_width) + " : index"),
                 std::string::npos);
       for (const auto *name : {"blk.0.attn_k.weight", "blk.0.attn_v.weight"}) {

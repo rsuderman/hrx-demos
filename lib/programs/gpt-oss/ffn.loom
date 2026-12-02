@@ -1,7 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @qwen3.model.rms_epsilon : f32
-
 kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
@@ -38,7 +36,7 @@ command.def @loomify.qwen3.ffn(%layer: index, %phase: index, %C: index) launch(%
   %up_bias = command.parameter %parameters, "blk.{}.ffn_up_exps.bias"[%layer] : view<32x2880xf32>
   %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<141004800xi8>
   %down_bias = command.parameter %parameters, "blk.{}.ffn_down_exps.bias"[%layer] : view<32x2880xf32>
-  %epsilon = config.get @qwen3.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   kernel.launch @llm.decoder.rmsnorm_active[%C, %D](%C, %D, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<2880xf32>, buffer)
   %cv = buffer.view %count[%zero] : buffer -> view<3xi32>
   %nv = buffer.view %normalized[%zero] : buffer -> view<[%C]x2880xf32>

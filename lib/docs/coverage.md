@@ -18,6 +18,35 @@ missing pieces. Inspect uncertain matches at their owning source; different
 dimensions or weight tags alone do not require a new model-specific operation.
 Keep the architecture's layer loop and operation order in maintained Loom.
 
+## Canonical ordinary configuration
+
+[ArchitectureSpec](../../tools/model/architecture_spec.h) supplies the semantic
+attention, rotary, source-publication and alias differences for Qwen2, Qwen3,
+Mistral3 and their Qwen2VL/Qwen3VL text backbones. The shared logical reader owns
+metadata and standard tensor binding; the [ordinary numerical emitter](../loomify/architectures/ordinary_decoder.cc)
+uses existing projection, embedding and FFN operation contracts to validate
+physical encodings and extents. Sizes and encodings within those contracts need
+no family reader or emitter. Unmigrated custom families retain their own policies;
+Qwen3MoE, Flint and GPT-OSS share canonical base emission and consumers.
+
+[model_config.loom](../serving/model_config.loom) owns common declarations. Model,
+layer and attention sequences keep readable command names and operation order
+while reading these facts. Shared output normalization preserves F32 activation
+math for raw F16/BF16 weights, and its named arithmetic mode adapts to the retained
+projection ABI. Ordinary publication consumes the source-derived effective-stop
+table, including exclusions, empty sets and ID0. One canonical attention pool key
+serves fixed and runtime-bound pools. Native merging, standalone formatting and
+clone analysis supply declaration context without authored consumer copies.
+
+The proof paths preserve biased H64/H128 plain Qwen2, H128 QK-normalized
+plain/YaRN Qwen3, and adjacent-pair H128 YaRN with Q-only temperature for Mistral3.
+Mistral geometry is operation-bound; its qualified temperature domain retains
+factor16, original-context16384, beta32/1 and scale0.1. VL aliases remain text-only,
+preserving M-RoPE sections, interleaving and deepstack guards. Configuration and
+linked SOURCE/bytecode tests cover non-default shapes, mixed encodings, alias
+roots, corrupt extents and transactional failures. Device and real-checkpoint
+receipts remain separate qualification evidence.
+
 ## Platform ownership
 
 See [GPU implementation contracts](hardware-support.md) for the distinction

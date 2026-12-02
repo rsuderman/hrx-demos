@@ -38,7 +38,6 @@ bool EmitGptOss(const model::ModelDescriptor &m, const std::string &asset,
                              &output) ||
       !p.Tensor(m.globals, "output_norm", E, 1, {0}))
     return false;
-  p.Projection(*Role(m.globals, "output"), E, V);
   ConfigRows attention, windows;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
@@ -66,11 +65,9 @@ bool EmitGptOss(const model::ModelDescriptor &m, const std::string &asset,
         return false;
     windows.push_back({l.attention_window});
   }
-  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "qwen3", 4096, 512, embedding,
+  if (!EmitOrdinaryDecoderBaseFacts(p, m, s, "loomify", 4096, 512, embedding,
                                     attention))
     return false;
-  p.Index("qwen3.model.output_tag", output.storage_tag);
-  p.Index("qwen3.model.tie_word_embeddings", m.output_tied_to_embedding);
   p.Lookup("loomify.config.layer_gptoss_attention", windows);
   p.facts.source = p.text.str();
   *out = std::move(p.facts);

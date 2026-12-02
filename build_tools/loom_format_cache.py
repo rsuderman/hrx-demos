@@ -370,9 +370,58 @@ def evict(cache, keep):
             continue
 
 
+def format_with_declarations(arguments, source):
+    """Supply the common model declarations to standalone source parsing."""
+    if not arguments or arguments[0] not in ("--check", "--in-place"):
+        return False
+    declaration_file = source / "lib/serving/model_config.loom"
+    if not declaration_file.is_file():
+        return False
+    dependent, ordinary = [], []
+    for argument in arguments[1:]:
+        path = source / argument
+        if path.is_file() and path.suffix == ".loom":
+            text = path.read_text()
+            if re.search(
+                r"config.get @loomify\.(?:model|attention)\.", text
+            ) and not re.search(r"config.decl @loomify\.(?:model|attention)\.", text):
+                dependent.append((path, text))
+                continue
+        ordinary.append(argument)
+    if not dependent:
+        return False
+    changed = False
+    with tempfile.TemporaryDirectory(prefix="loom-format-declarations-") as staging:
+        header = Path(staging) / "declarations.loom"
+        header.write_text(declaration_file.read_text())
+        main(["--in-place", str(header)], source)
+        declarations = header.read_text()
+        for i, (path, original) in enumerate(dependent):
+            prepared = Path(staging) / f"{i}.loom"
+            prepared.write_text(declarations + "\n" + original)
+            main(["--in-place", str(prepared)], source)
+            formatted = prepared.read_text()
+            if not formatted.startswith(declarations):
+                raise ValueError("Formatter changed the shared declaration prefix")
+            formatted = formatted[len(declarations) :].lstrip("\n")
+            if formatted != original:
+                if arguments[0] == "--in-place":
+                    path.write_text(formatted)
+                else:
+                    print(f"loom-format: would change {path}", file=sys.stderr)
+                    changed = True
+    if ordinary:
+        main([arguments[0], *ordinary], source)
+    if changed:
+        raise subprocess.CalledProcessError(1, arguments)
+    return True
+
+
 def main(arguments=None, source=None):
     arguments = list(sys.argv[1:] if arguments is None else arguments)
     source = Path(source or Path(__file__).resolve().parents[1]).resolve()
+    if format_with_declarations(arguments, source):
+        return
     preflight = arguments == ["--cache-preflight"]
     if os.environ.get("HRX_FORMATTER_CACHE", "on") not in ("on", "off"):
         raise ValueError("HRX_FORMATTER_CACHE must be on or off")
