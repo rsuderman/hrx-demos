@@ -13,15 +13,24 @@ _GENERATORS = [
     "//lib/programs/ffn/testing/routed:fixtures.py",
     "//lib/programs/ffn/testing/routed:real_weight_fixtures.py",
     "//lib/programs/projection/testing/matrix:scenario_helpers",
+    "//lib/programs/ffn:grouped_half_selection.loom",
 ]
 
-genrule(
-    name = "fixtures",
+[genrule(
+    name = family + "_c" + str(rows) + "_fixtures",
     testonly = True,
     srcs = ["fixtures.py"] + _GENERATORS,
-    outs = ["checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations " + ") $(locations ".join(_GENERATORS) + ") $@",
-)
+    outs = [family + "_c" + str(rows) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations " + ") $(locations ".join(_GENERATORS) + ") $@ " + family + " " + str(rows) + " spread",
+) for family in [
+    "mxfp4",
+    "gemma4",
+    "gemma4_q5",
+] for rows in [
+    17,
+    32,
+    64,
+]]
 
 [loom_merge(
     name = "provider_" + form,
@@ -38,12 +47,43 @@ genrule(
     "bc",
 ]]
 
-loom_checks(
-    name = "mxfp4_c64",
-    checks = [":fixtures"],
+[loom_checks(
+    name = family + "_c" + str(rows),
+    checks = [":" + family + "_c" + str(rows) + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
-)
+) for family in [
+    "mxfp4",
+    "gemma4",
+    "gemma4_q5",
+] for rows in [
+    17,
+    32,
+    64,
+]]
+
+[genrule(
+    name = family + "_concentrated_c32_fixtures",
+    testonly = True,
+    srcs = ["fixtures.py"] + _GENERATORS,
+    outs = [family + "_concentrated_c32_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations " + ") $(locations ".join(_GENERATORS) + ") $@ " + family + " 32 concentrated",
+) for family in [
+    "mxfp4",
+    "gemma4",
+    "gemma4_q5",
+]]
+
+[loom_checks(
+    name = family + "_concentrated_c32",
+    checks = [":" + family + "_concentrated_c32_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for family in [
+    "mxfp4",
+    "gemma4",
+    "gemma4_q5",
+]]
 
 cc_binary(
     name = "emit_configuration",
@@ -54,48 +94,64 @@ cc_binary(
         "//lib/loomify:configuration",
         "//lib/loomify:configuration_fixture",
         "//lib/loomify/testing:gptoss_fixture",
+        "//lib/loomify/testing:gemma4_fixture",
         "//tools/model:model_descriptor",
     ],
 )
 
-genrule(
-    name = "configuration",
+[genrule(
+    name = profile + "_configuration",
     testonly = True,
-    outs = ["configuration.loom"],
-    cmd = "$(location :emit_configuration) $@",
+    outs = [profile + "_configuration.loom"],
+    cmd = "$(location :emit_configuration) " + profile + " $@",
     tools = [":emit_configuration"],
-)
+) for profile in [
+    "gptoss",
+    "gemma4_q8",
+    "gemma4_q5",
+]]
 
-genrule(
-    name = "model_fixtures",
+[genrule(
+    name = profile + "_model_fixtures",
     testonly = True,
     srcs = [
         "model_fixtures.py",
         "//lib/programs/projection/testing/matrix:scenario_helpers",
     ],
-    outs = ["model_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location model_fixtures.py) $(locations //lib/programs/projection/testing/matrix:scenario_helpers) gptoss $@",
-)
+    outs = [profile + "_model_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location model_fixtures.py) $(locations //lib/programs/projection/testing/matrix:scenario_helpers) " + profile + " $@",
+) for profile in [
+    "gptoss",
+    "gemma4_q8",
+    "gemma4_q5",
+]]
 
 [loom_merge(
-    name = "model_provider_" + form,
+    name = profile + "_model_provider_" + form,
     testonly = True,
     srcs = [
-        ":configuration",
-        "//lib/architectures/gpt-oss:implementation_text" if form == "text" else "//lib/architectures/gpt-oss:implementation",
+        ":" + profile + "_configuration",
+        "//lib/architectures/" + ("gpt-oss" if profile == "gptoss" else "gemma4") + (":implementation_text" if form == "text" else ":implementation"),
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:implementation_text" if form == "text" else "//lib/platforms/amdgpu/gfx11/projection:implementation",
-        "//lib/kernels/attention:padded_rows.loom",
-    ],
+    ] + (["//lib/kernels/attention:padded_rows.loom"] if profile == "gptoss" else ["//lib/platforms/amdgpu/gfx11:attention_h512_implementation"]),
     output_format = form,
-) for form in [
+) for profile in [
+    "gptoss",
+    "gemma4_q8",
+    "gemma4_q5",
+] for form in [
     "text",
     "bc",
 ]]
 
-loom_checks(
-    name = "gptoss_model",
-    checks = [":model_fixtures"],
+[loom_checks(
+    name = profile + "_model",
+    checks = [":" + profile + "_model_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "model_provider",
-)
+    provider_name = profile + "_model_provider",
+) for profile in [
+    "gptoss",
+    "gemma4_q8",
+    "gemma4_q5",
+]]

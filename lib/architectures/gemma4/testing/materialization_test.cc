@@ -44,19 +44,23 @@ TEST(Gemma4Materialization,
   loomc_workspace_t *workspace = nullptr;
   ASSERT_TRUE(Ok(
       loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace)));
-  for (int profile : {0, 1, 2, 3, 4}) {
+  for (int profile : {-1, 0, 1, 2, 3, 4}) {
     const bool large = profile == 1;
     for (uint32_t tag : {12, 30, 8}) {
-      for (uint64_t rows : {1, 17, 512})
+      for (uint64_t rows : {1, 17, 64, 512})
         for (bool late_pool : {false, true}) {
+          if ((profile == -1 && (tag != 12 || late_pool)) ||
+              (profile != -1 && rows == 64))
+            continue;
           if (late_pool && (tag != 12 || rows != 17))
             continue;
           if ((tag != 12 && rows != 17) || (profile >= 2 && tag != 12))
             continue;
           const uint64_t hidden = large ? 5376 : 3840;
-          auto catalog = profile < 2 ? testing::Gemma4DenseCatalog(large, tag)
-                                     : testing::Gemma4LayerInputCatalog(
-                                           profile == 2, profile != 4);
+          auto catalog = profile == -1 ? testing::Gemma4Catalog()
+                         : profile < 2 ? testing::Gemma4DenseCatalog(large, tag)
+                                       : testing::Gemma4LayerInputCatalog(
+                                             profile == 2, profile != 4);
           model::ModelDescriptor descriptor;
           std::string error;
           ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
@@ -185,8 +189,33 @@ TEST(Gemma4Materialization,
               const std::string source((std::istreambuf_iterator<char>(input)),
                                        {});
               for (const char *expert : {"ffn_gate_inp", "ffn_gate_up_exps",
-                                         "ffn_down_exps", "pre_ffw_norm_2"})
-                EXPECT_EQ(source.find(expert), std::string::npos) << expert;
+                                         "ffn_down_exps", "pre_ffw_norm_2"}) {
+                if (profile == -1)
+                  EXPECT_NE(source.find(expert), std::string::npos) << expert;
+                else
+                  EXPECT_EQ(source.find(expert), std::string::npos) << expert;
+              }
+              if (profile == -1) {
+                for (const char *kernel :
+                     {"llm.experts.group_counts_g64_x128_t8_large",
+                      "llm.platform.experts.grouped_half.q4_geglu_large",
+                      "llm.platform.experts.grouped_half.q5_down_large",
+                      "llm.platform.experts.grouped_half.q8_down_large"}) {
+                  const auto launch = source.find(
+                      std::string("kernel.launch @") + kernel + "[");
+                  if (rows >= 64)
+                    EXPECT_NE(launch, std::string::npos) << kernel;
+                  else
+                    EXPECT_EQ(launch, std::string::npos) << kernel;
+                }
+                for (const char *kernel :
+                     {"gemma4_expert_geglu", "gemma4_expert_down_q5_0",
+                      "gemma4_expert_down_q8_0"})
+                  EXPECT_EQ(source.find(std::string("kernel.launch @") +
+                                        kernel + "["),
+                            std::string::npos)
+                      << kernel;
+              }
               EXPECT_NE(source.find("ffn_gate.weight"), std::string::npos);
             }
           }

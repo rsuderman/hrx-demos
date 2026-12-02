@@ -19,10 +19,9 @@ kernel.decl @gemma4_expert_down_q8_0_small(%n: index, %tokens: index, %minimum: 
 
 template.decl @llm.ffn.grouped_half.equal(%actual: index, %expected: index)
 
-template.decl @llm.ffn.grouped_half.q4_selected_body(%M: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>)
+template.decl @llm.ffn.grouped_half.q4_selected_body(%M: index, %threshold: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>)
 
-template.def<@llm.ffn.grouped_half.q4_selected_body> @llm_grouped_q4_selected_body(%M: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
-  %threshold = index.constant 64 : index
+template.def<@llm.ffn.grouped_half.q4_selected_body> @llm_grouped_q4_selected_body(%M: index, %threshold: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
   %zero = index.constant 0 : index
   %large_capacity = index.cmp uge, %M, %threshold : index
   %minimum = scf.select %large_capacity, %threshold, %zero : index
@@ -52,9 +51,10 @@ template.def<@llm.ffn.grouped_half.q4_selected_body> @llm_grouped_q4_selected_bo
 
 template.decl @llm.ffn.grouped_half.mxfp4_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
 
-template.def<@llm.ffn.grouped_half.mxfp4_experts_selected> @llm_grouped_mxfp4_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+template.decl @llm.ffn.grouped_half.mxfp4_selected_body(%M: index, %threshold: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
 
-  %threshold = index.constant 64 : index
+template.def<@llm.ffn.grouped_half.mxfp4_selected_body> @llm_grouped_mxfp4_selected_body(%M: index, %threshold: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+
   %zero = index.constant 0 : index
   %large_capacity = index.cmp uge, %M, %threshold : index
   %minimum = scf.select %large_capacity, %threshold, %zero : index
@@ -74,13 +74,20 @@ template.def<@llm.ffn.grouped_half.mxfp4_experts_selected> @llm_grouped_mxfp4_ex
   template.return
 }
 
+template.def<@llm.ffn.grouped_half.mxfp4_experts_selected> @llm_grouped_mxfp4_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+  %threshold = index.constant 64 : index
+  template.apply<@llm.ffn.grouped_half.mxfp4_selected_body>(%M, %threshold, %count, %ids, %input, %gate, %up, %down, %bg, %bu, %bd, %output) : (index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
+  template.return
+}
+
 template.decl @llm.ffn.grouped_half.q4_q8_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<269615104xi8>, %output: view<[%M]x8x2816xf32>)
 
 template.def<@llm.ffn.grouped_half.q4_q8_experts_selected> @llm_grouped_q4_q8_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<269615104xi8>, %output: view<[%M]x8x2816xf32>) where [range(%M, 1, 512)] {
 
   %q8 = scalar.constant true : i1
   %DB = index.constant 269615104 : index
-  template.apply<@llm.ffn.grouped_half.q4_selected_body>(%M, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<269615104xi8>, view<[%M]x8x2816xf32>)
+  %threshold = index.constant 64 : index
+  template.apply<@llm.ffn.grouped_half.q4_selected_body>(%M, %threshold, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<269615104xi8>, view<[%M]x8x2816xf32>)
 
   template.return
 }
@@ -91,7 +98,8 @@ template.def<@llm.ffn.grouped_half.q4_q5_experts_selected> @llm_grouped_q4_q5_ex
 
   %q8 = scalar.constant false : i1
   %DB = index.constant 174456832 : index
-  template.apply<@llm.ffn.grouped_half.q4_selected_body>(%M, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<174456832xi8>, view<[%M]x8x2816xf32>)
+  %threshold = index.constant 64 : index
+  template.apply<@llm.ffn.grouped_half.q4_selected_body>(%M, %threshold, %q8, %DB, %count, %ids, %input, %gate, %down, %output) : (index, index, i1, index, view<3xi32>, view<[%M]x8xi32>, view<[%M]x2816xf32>, view<285474816xi8>, view<174456832xi8>, view<[%M]x8x2816xf32>)
 
   template.return
 }

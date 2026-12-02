@@ -4,6 +4,7 @@
 """Bounded actual generated FFN wiring, independent residual/state expectations."""
 
 from pathlib import Path
+import math
 import struct
 import sys
 
@@ -12,14 +13,19 @@ def generate(helper, profile, destination):
     sys.path.insert(0, str(Path(helper).parent))
     import preparation_subjects_fixtures as prep
 
-    assert profile == "gptoss"
-    width = 2880
-    bank = 536870912
-    layer = 0
+    gpt = profile == "gptoss"
+    width = 2880 if gpt else 2816
+    bank = 536870912 if gpt else 805306368
+    layer = 3 if profile == "gemma4_q5" else 0
+    down_tag = 6 if layer else 8
     f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]
+    half = lambda x: struct.unpack("<e", struct.pack("<e", x))[0]
+    epsilon = f32(9.999999974752427e-7)
     name = "generated_ffn_" + profile
     # Kernels only initialize/check/copy data; production owns all FFN arithmetic.
     text = [prep.bitwise_equal_kernel(name + ".equal")]
+    # Rename because the shared helper intentionally uses one stable kernel name.
+    text[0] = text[0].replace("@fixture.bitwise_equal", "@" + name + ".equal")
     text.append("""kernel.def @model_fixture.fill(%n:index) {
   %one=index.constant 1:index
   %groups=index.constant 1024:index
@@ -105,26 +111,63 @@ kernel.def @model_fixture.fill_f32(%n:index) {
             prep.bytes_of([v for v in initial for _ in range(width)], "f"),
         )
     )
-    command = f"  %L=index.constant {layer}:index\n  %C=index.constant 64:index\n  %o=index.constant 0:offset\n  %zero8=scalar.constant 0:i8\n  %onef=scalar.constant 1.0:f32\n"
-    roles = [
-        ("gamma", "post_attention_norm.weight", "2880xf32", 11520),
-        ("router", "ffn_gate_inp.weight", "32x2880xf32", 368640),
-        ("rb", "ffn_gate_inp.bias", "32xf32", 128),
-    ] + [
-        (role, "ffn_" + stem + "_exps." + kind, shape, n)
-        for role, stem, kind, shape, n in [
-            ("gate", "gate", "weight", "141004800xi8", 141004800),
-            ("up", "up", "weight", "141004800xi8", 141004800),
-            ("down", "down", "weight", "141004800xi8", 141004800),
-            ("bg", "gate", "bias", "32x2880xf32", 368640),
-            ("bu", "up", "bias", "32x2880xf32", 368640),
-            ("bd", "down", "bias", "32x2880xf32", 368640),
+    command = f"  %L=index.constant {layer}:index\n  %C=index.constant 64:index\n  %o=index.constant 0:offset\n  %zero8=scalar.constant 0:i8\n  %onef=scalar.constant 1.0:f32\n  %halff=scalar.constant 0.5:f32\n"
+    roles = (
+        [
+            ("gamma", "post_attention_norm.weight", "2880xf32", 11520),
+            ("router", "ffn_gate_inp.weight", "32x2880xf32", 368640),
+            ("rb", "ffn_gate_inp.bias", "32xf32", 128),
         ]
-    ]
+        + [
+            (role, "ffn_" + stem + "_exps." + kind, shape, n)
+            for role, stem, kind, shape, n in [
+                ("gate", "gate", "weight", "141004800xi8", 141004800),
+                ("up", "up", "weight", "141004800xi8", 141004800),
+                ("down", "down", "weight", "141004800xi8", 141004800),
+                ("bg", "gate", "bias", "32x2880xf32", 368640),
+                ("bu", "up", "bias", "32x2880xf32", 368640),
+                ("bd", "down", "bias", "32x2880xf32", 368640),
+            ]
+        ]
+        if gpt
+        else [
+            ("pre", "ffn_norm.weight", "2816xf32", 11264),
+            ("post", "post_ffw_norm.weight", "2816xf32", 11264),
+            ("gate", "ffn_gate.weight", "3345408xi8", 3345408),
+            ("up", "ffn_up.weight", "3345408xi8", 3345408),
+            (
+                "down",
+                "ffn_down.weight",
+                ("4088832xi8" if down_tag == 6 else "6319104xi8"),
+                4088832 if down_tag == 6 else 6319104,
+            ),
+            ("epre", "pre_ffw_norm_2.weight", "2816xf32", 11264),
+            ("rscale", "ffn_gate_inp.scale", "2816xf32", 11264),
+            ("router", "ffn_gate_inp.weight", "128x2816xf32", 1441792),
+            ("escale", "ffn_down_exps.scale", "128xf32", 512),
+            ("egu", "ffn_gate_up_exps.weight", "285474816xi8", 285474816),
+            (
+                "ed",
+                "ffn_down_exps.weight",
+                ("174456832xi8" if down_tag == 6 else "269615104xi8"),
+                174456832 if down_tag == 6 else 269615104,
+            ),
+            ("dng", "post_ffw_norm_1.weight", "2816xf32", 11264),
+            ("mng", "post_ffw_norm_2.weight", "2816xf32", 11264),
+        ]
+    )
     for role, tensor, shape, nbytes in roles:
         command += f'  %{role}=command.parameter %root,"blk.{{}}.{tensor}"[%L]:view<{shape}>\n  %{role}_n=index.constant {nbytes}:index\n  kernel.launch @model_fixture.fill[%{role}_n](%{role}_n,%zero8,%{role}):[index](index,i8,view<{shape}>)\n'
-    command += "  %gamma_f=index.constant 2880:index\n  kernel.launch @model_fixture.fill_f32[%gamma_f](%gamma_f,%onef,%gamma):[index](index,f32,view<2880xf32>)\n"
-    text.append("""kernel.def @model_fixture.bias() {
+    ones = ["gamma"] if gpt else ["pre", "epre", "rscale", "escale", "dng", "mng"]
+    for role in ones + ([] if gpt else ["post"]):
+        n = 128 if role == "escale" else width
+        command += (
+            f"  %{role}_f=index.constant {n}:index\n  kernel.launch @model_fixture.fill_f32[%{role}_f](%{role}_f,%"
+            + ("halff" if role == "post" else "onef")
+            + f",%{role}):[index](index,f32,view<{n}xf32>)\n"
+        )
+    if gpt:
+        text.append("""kernel.def @model_fixture.bias() {
   %one=index.constant 1:index
   %groups=index.constant 360:index
   %threads=index.constant 256:index
@@ -154,12 +197,66 @@ kernel.def @model_fixture.fill_f32(%n:index) {
   kernel.return
 }
 """)
-    command += "  kernel.launch @model_fixture.bias[](%bd):[](view<32x2880xf32>)\n"
+        command += "  kernel.launch @model_fixture.bias[](%bd):[](view<32x2880xf32>)\n"
+    else:
+        # Logical constant +1 times explicit exact half scales; independent of
+        # production decoder helpers. Only the eight selected experts are live.
+        for role, period, length, scale_hi in [
+            ("egu", 144, 285474816 // 16, 20),
+            (
+                "ed",
+                22 if down_tag == 6 else 34,
+                (174456832 if down_tag == 6 else 269615104) // 16,
+                12,
+            ),
+        ]:
+            recipe = []
+            for i in range(period):
+                if i == 0:
+                    v = 0
+                elif i == 1:
+                    v = scale_hi
+                elif role == "egu":
+                    v = 1 if (4 <= i < 8 or 12 <= i < 16) else 17 if i >= 16 else 0
+                elif down_tag == 6:
+                    v = 255 if i < 6 else 17
+                else:
+                    v = 1
+                recipe.append(v if v < 128 else v - 256)
+            text.append(prep.bank(name + "." + role, bytes(v & 255 for v in recipe)))
+            text.append(f"""kernel.def @model_fixture.pattern_{role}() {{
+  %one=index.constant 1:index
+  %groups=index.constant 1024:index
+  %threads=index.constant 256:index
+  kernel.launch.config workgroups(%groups,%one,%one) workgroup_size(%threads,%one,%one):index
+}} launch(%destination:buffer) {{
+  %group=kernel.workgroup.id<x>:index
+  %lane=kernel.workitem.id<x>:index
+  %threads=index.constant 256:index
+  %base=index.mul %group,%threads:index
+  %start=index.add %base,%lane:index
+  %step=index.constant 262144:index
+  %n=index.constant {length}:index
+  %p=index.constant {period}:index
+  %o=index.constant 0:offset
+  %bank=global.load @{name}.{role}:buffer
+  %src=buffer.view %bank[%o]:buffer -> view<{period}xi8>
+  %dst=buffer.view %destination[%o]:buffer -> view<{length}xi8>
+  scf.for %i=[%start to %n step %step] {{
+    %j=index.rem %i,%p:index
+    %v=view.load %src[%j]:view<{period}xi8> -> i8
+    view.store %v,%dst[%i]:i8,view<{length}xi8>
+  }}
+  kernel.return
+}}
+""")
+            shape = next(shape for key, _, shape, _ in roles if key == role)
+            command += f"  kernel.launch @model_fixture.pattern_{role}[](%{role}):[](view<{shape}>)\n"
     command += f"  %bank_size=index.constant {bank}:index\n  %row_bytes=index.constant {64*width*4}:index\n  kernel.launch @model_fixture.copy[%bank_size](%bank_size,%root,%root_copy):[index](index,buffer,buffer)\n"
-    family = "qwen3"
+    family = "qwen3" if gpt else "gemma4"
     text.append(
         f"command.decl @loomify.{family}.ffn(%layer:index,"
-        + ("%phase:index,")
+        + ("%phase:index," if gpt else "")
         + "%C:index) launch(%parameters:buffer,%residual:buffer,%count:buffer)\n"
     )
     for step, active in enumerate((64, 16, 0, 64)):
@@ -198,14 +295,35 @@ kernel.def @model_fixture.fill_f32(%n:index) {
 }}
 """)
         command += f"  kernel.launch @model_fixture.reset{step}[](%residual,%count):[](buffer,buffer)\n"
-        command += f"  %phase{step}=index.constant 0:index\n  command.launch @loomify.qwen3.ffn[%L,%phase{step},%C](%root,%residual,%count):[index,index,index](buffer,buffer,buffer)\n"
+        if gpt:
+            command += f"  %phase{step}=index.constant 0:index\n  command.launch @loomify.qwen3.ffn[%L,%phase{step},%C](%root,%residual,%count):[index,index,index](buffer,buffer,buffer)\n"
+        else:
+            command += "  command.launch @loomify.gemma4.ffn[%L,%C](%root,%residual,%count):[index,index](buffer,buffer,buffer)\n"
         command += f"  kernel.launch @model_fixture.copy[%row_bytes](%row_bytes,%residual,%out{step}):[index](index,buffer,buffer)\n"
         values = []
         for r, x in enumerate(initial):
             if r >= active:
                 row = [x] * 4
-            else:
+            elif gpt:
                 row = [f32(x + 0.1875 + c * 0.0625) for c in range(4)]
+            else:
+                n = f32(x / math.sqrt(f32(x * x) + epsilon))
+                if active >= 64:
+                    n = half(n)
+                gu = f32(n * width / 1024)
+                activated = f32(
+                    gu
+                    * gu
+                    / (1 + math.exp(-1.5957691216057308 * (gu + 0.044715 * gu**3)))
+                )
+                if active >= 64:
+                    activated = half(activated)
+                moe = f32(activated * 704 / 4096)
+                normalized = f32(moe / math.sqrt(f32(moe * moe) + epsilon))
+                post = f32(
+                    0.5 * normalized / math.sqrt(f32(normalized * normalized) + epsilon)
+                )
+                row = [f32(x + post)] * 4
             values.extend(row[c % 4] for c in range(width))
         outputs["out" + str(step)] = prep.bytes_of(values, "f")
         if step == 3:

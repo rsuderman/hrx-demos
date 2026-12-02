@@ -15,3 +15,7 @@
 # Bounded generated FFN wiring is outside the //lib/... source tree.
 //benchmarks/experts:gptoss_model_text_test
 //benchmarks/experts:gptoss_model_bc_test
+//benchmarks/experts:gemma4_q8_model_text_test
+//benchmarks/experts:gemma4_q8_model_bc_test
+//benchmarks/experts:gemma4_q5_model_text_test
+//benchmarks/experts:gemma4_q5_model_bc_test

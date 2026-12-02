@@ -43,15 +43,15 @@ kernel.def @selection.record(%at:index) {
   %zero=index.constant 0:offset
   %large_input=buffer.view %large_marker[%zero]:buffer -> view<1xi32>
   %small_input=buffer.view %small_marker[%zero]:buffer -> view<1xi32>
-  %output=buffer.view %history[%zero]:buffer -> view<22xi32>
+  %output=buffer.view %history[%zero]:buffer -> view<28xi32>
   %two=index.constant 2:index
   %one=index.constant 1:index
   %large_at=index.mul %at,%two:index
   %small_at=index.add %large_at,%one:index
   %large_value=view.load %large_input[0]:view<1xi32> -> i32
   %small_value=view.load %small_input[0]:view<1xi32> -> i32
-  view.store %large_value,%output[%large_at]:i32,view<22xi32>
-  view.store %small_value,%output[%small_at]:i32,view<22xi32>
+  view.store %large_value,%output[%large_at]:i32,view<28xi32>
+  view.store %small_value,%output[%small_at]:i32,view<28xi32>
   kernel.return
 }
 """
@@ -64,11 +64,18 @@ def generate(paths, destination):
     prep = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(prep)
     text = [HEADER]
-    for capacity in (1, 64, 128):
-        counts = (0, 1, 17, 63, 64, 65, capacity, capacity + 1, -1, 64, 17)
-        eligible = [64 <= n <= capacity for n in counts]
+    for capacity, minimum in (
+        (1, 64),
+        (16, 17),
+        (17, 17),
+        (32, 32),
+        (64, 64),
+        (128, 64),
+    ):
+        counts = (0, 1, 8, 16, 17, 31, 32, 63, 64, 65, capacity, capacity + 1, -1, 17)
+        eligible = [minimum <= n <= capacity for n in counts]
         expected = [v for big in eligible for v in ((1, -991) if big else (-991, 2))]
-        command = f"  %M=index.constant {capacity}:index\n  %minimum=index.constant 64:index\n  %large=scalar.constant true:i1\n  %small=scalar.constant false:i1\n  %large_value=scalar.constant 1:i32\n  %small_value=scalar.constant 2:i32\n"
+        command = f"  %M=index.constant {capacity}:index\n  %minimum=index.constant {minimum}:index\n  %large=scalar.constant true:i1\n  %small=scalar.constant false:i1\n  %large_value=scalar.constant 1:i32\n  %small_value=scalar.constant 2:i32\n"
         for step, count in enumerate(counts):
             command += f"  %n{step}=scalar.constant {count}:i32\n  %at{step}=index.constant {step}:index\n"
             command += f"  kernel.launch @selection.count[%n{step}](%n{step},%count,%large_marker,%small_marker):[i32](i32,buffer,buffer,buffer)\n"
@@ -77,12 +84,12 @@ def generate(paths, destination):
             command += f"  kernel.launch @selection.record[%at{step}](%at{step},%large_marker,%small_marker,%history):[index](index,buffer,buffer,buffer)\n"
         text.append(
             prep.scenario(
-                f"grouped_selection_m{capacity}",
+                f"grouped_selection_m{capacity}_minimum{minimum}",
                 [
                     ("count", "i32", 3, -17),
                     ("large_marker", "i32", 1, -991),
                     ("small_marker", "i32", 1, -991),
-                    ("history", "i32", 22, -991),
+                    ("history", "i32", 28, -991),
                 ],
                 {},
                 {

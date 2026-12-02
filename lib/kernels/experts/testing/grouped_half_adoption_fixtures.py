@@ -14,7 +14,12 @@ def generate(paths, destination):
 
     text = []
     with tempfile.TemporaryDirectory() as scratch:
-        for rows, counts in ((2, (1,)), (64, (63, 64)), (128, (65,))):
+        for rows, counts in (
+            (2, (1,)),
+            (17, (0, 1, 8, 16, 17)),
+            (64, (0, 1, 8, 16, 17, 63, 64)),
+            (128, (65,)),
+        ):
             path = Path(scratch) / f"m{rows}.loom"
             composition.generate(
                 paths, path, tokens=rows, selected=True, active_cases=counts

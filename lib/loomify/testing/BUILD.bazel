@@ -616,7 +616,10 @@ iree_cc_library(
     name = "gemma4_fixture",
     testonly = True,
     hdrs = ["gemma4_fixture.h"],
-    visibility = ["//lib/architectures/gemma4:__pkg__"],
+    visibility = [
+        "//benchmarks/experts:__pkg__",
+        "//lib/architectures/gemma4:__pkg__",
+    ],
     deps = ["//tools/model:model_descriptor"],
 )
 

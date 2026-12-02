@@ -221,6 +221,7 @@ def generate(
     active_cases=None,
     raw_control=False,
     families=None,
+    minimum=64,
     balanced_ids=False,
 ):
     sys.path.insert(0, str(Path(paths["grouped_half_fixtures.py"]).parent))
@@ -312,7 +313,7 @@ def generate(
             emission.lines = []
             initializers = ""
             use_half = not raw_control and (
-                not selected or (tokens >= 64 and 64 <= active <= tokens)
+                not selected or (tokens >= minimum and minimum <= active <= tokens)
             )
             convert = H if use_half else F
             logical = []
@@ -356,6 +357,12 @@ def generate(
                 for r in range(tokens)
                 for i in range(width)
             ]
+            # Inactive storage is deliberately invalid; selected guards must keep
+            # it out of both the partition and numerical work.
+            live = active if 0 <= active <= tokens else 0
+            for row in range(live, tokens):
+                x[row * width : (row + 1) * width] = [float("nan")] * width
+                ids[row * fanout : (row + 1) * fanout] = [2147483647] * fanout
             bias = (
                 [
                     [
