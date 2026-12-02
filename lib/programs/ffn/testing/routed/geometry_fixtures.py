@@ -42,10 +42,15 @@ def main():
     width, hidden, experts = (2304, 896, 64) if g2a else (2048, 512, 256)
     if g2c:
         width, hidden, experts = 3072, 1024, 256
-    if shape:
-        width, hidden = map(int, shape.split("=", 1)[1].split(","))
-        experts = 256
     fanout = 8
+    if shape:
+        dimensions = tuple(map(int, shape.split("=", 1)[1].split(",")))
+        assert len(dimensions) in (2, 4)
+        if len(dimensions) == 2:
+            width, hidden = dimensions
+            experts = 256
+        else:
+            width, hidden, experts, fanout = dimensions
     if g2b:
         width, hidden, experts, fanout = (
             (2048, 1536, 64, 4) if g2b.endswith("top4") else (2048, 512, 256, 6)
@@ -87,7 +92,7 @@ def main():
             c=c,
             expert_width=hidden,
             experts=experts,
-            selected=bool(g2b) or seeded,
+            selected=bool(g2b) or seeded or fanout != 8,
             seeded=seeded,
         )
     else:

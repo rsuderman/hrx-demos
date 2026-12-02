@@ -1137,9 +1137,7 @@ def emit_indexed(out):
         "kernel.decl @routed.observe_gate_up(%N: index, %R: index, %K: index, %X: index, %T: index) launch(%N0: index, %R0: index, %K0: index, %X0: index, %T0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer)"
     )
     for tag in (12, 14):
-        out.add(
-            f"kernel.decl @llm.experts.indexed_down_q{4 if tag == 12 else 6}(%N: index, %R: index, %K: index, %X: index, %T: index) launch(%N0: index, %R0: index, %K0: index, %X0: index, %T0: index, %count: buffer, %ids: buffer, %packed: buffer, %down: buffer, %out: buffer)"
-        )
+        leaf_declaration(out, single_symbol(tag))
     for c in CAPACITIES:
         for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
             rows = 8 * c
@@ -1187,7 +1185,7 @@ def emit_indexed(out):
                 if gate:
                     body += "  kernel.launch @routed.observe_gate_up[%N, %R, %profile_D, %profile_X, %profile_T](%N, %R, %profile_D, %profile_X, %profile_T, %count, %ids, %packed, %gate, %up, %hidden, %gate_out, %up_out) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)"
                 else:
-                    body += f"  kernel.launch @llm.experts.indexed_down_q{4 if tag == 12 else 6}[%N, %R, %profile_F, %profile_X, %profile_T](%N, %R, %profile_F, %profile_X, %profile_T, %count, %ids, %packed, %down, %out) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)"
+                    body += leaf_launch(single_symbol(tag), ["down"], "out")
                 out.command(name + ".actual", args, body)
                 out.func(name + ".expected", args)
                 for key in outputs:
@@ -1439,9 +1437,13 @@ def single_symbol(tag, gate=False, model_width=2048, reduction_width=None):
         + (
             "_three_wave"
             if gate and model_width > 2048
-            else "_k1536" if not gate and reduction_width == 1536 else ""
+            else (
+                "_two_wave"
+                if not gate and reduction_width is not None and reduction_width > 1024
+                else ""
+            )
         )
-    )
+    ) + "_small"
 
 
 def paired_symbol(gate, up, observed=False, model_width=2048):
@@ -1450,7 +1452,11 @@ def paired_symbol(gate, up, observed=False, model_width=2048):
         symbol = prefix if observed else prefix + "_q4"
     else:
         symbol = prefix + f"_g{gate}_u{up}"
-    return symbol + ("_three_wave" if model_width > 2048 else "")
+    return (
+        symbol
+        + ("_three_wave" if model_width > 2048 else "")
+        + ("" if observed else "_small")
+    )
 
 
 def leaf_declaration(out, symbol, paired=False, observed=False):
@@ -1460,29 +1466,43 @@ def leaf_declaration(out, symbol, paired=False, observed=False):
     arguments += "%out:buffer"
     if observed:
         arguments += ",%gate_out:buffer,%up_out:buffer"
-    out.add(
-        f"kernel.decl @{symbol}(%N:index,%R:index,%K:index,%X:index,%T:index) launch({arguments})"
-    )
+    grid = "%N:index,%R:index,%K:index,%X:index,%T:index"
+    if not observed:
+        grid += ",%minimum:index,%control:view<3xi32>"
+    out.add(f"kernel.decl @{symbol}({grid}) launch({arguments})")
 
 
-def leaf_launch(symbol, weights, output, observed=()):
+def leaf_launch(symbol, weights, output, observed=(), minimum=0):
     old = symbol.startswith("routed.reference.")
     width = "%profile_D" if "gate_" in symbol or "swiglu" in symbol else "%profile_F"
     indices = ["%N", "%R"] + ([] if old else [width, "%profile_X", "%profile_T"])
     names = indices + ["%count", "%ids", "%packed"]
     names += ["%" + key for key in weights + [output] + list(observed)]
-    index_types = ",".join(["index"] * len(indices))
+    workloads = list(indices)
+    workload_types = ["index"] * len(indices)
+    preparation = ""
+    if symbol.startswith("llm.experts.indexed_"):
+        origin, threshold, control = (
+            f"%small_{field}_{output}" for field in ("origin", "minimum", "control")
+        )
+        preparation = (
+            f"  {origin} = index.constant 0 : offset\n"
+            f"  {threshold} = index.constant {minimum} : index\n"
+            f"  {control} = buffer.view %count[{origin}] : buffer -> view<3xi32>\n"
+        )
+        workloads += [threshold, control]
+        workload_types += ["index", "view<3xi32>"]
+    argument_types = ["index"] * len(indices) + ["buffer"] * (len(names) - len(indices))
     return (
-        f"  kernel.launch @{symbol}["
-        + ",".join(indices)
+        preparation
+        + f"  kernel.launch @{symbol}["
+        + ",".join(workloads)
         + "]("
         + ",".join(names)
         + ") : ["
-        + index_types
+        + ",".join(workload_types)
         + "]("
-        + index_types
-        + ","
-        + ",".join(["buffer"] * (len(names) - len(indices)))
+        + ",".join(argument_types)
         + ")"
     )
 
@@ -2048,7 +2068,9 @@ def emit_parity(out, baseline_path, expected_sha256, kind, c):
             f"  %N = index.constant {columns} : index\n  %R = index.constant {rows} : index"
         )
         command.add(leaf_launch(symbol, weights, "new"))
-        old_symbol = symbol.replace("llm.experts.indexed_", "routed.reference.indexed_")
+        old_symbol = symbol.removesuffix("_small").replace(
+            "llm.experts.indexed_", "routed.reference.indexed_"
+        )
         command.add(leaf_launch(old_symbol, weights, "old"))
         compare_rows(command, "new", "old", "flags", exact=True, atol=0.0, rtol=0.0)
         out.command(name + ".actual", args, "".join(command.lines))
@@ -2084,6 +2106,134 @@ def emit_parity(out, baseline_path, expected_sha256, kind, c):
         out.scenario(name, tensors, ["new", "old", "flags"], approx=approx)
 
 
+def emit_small_grid(out):
+    """Exercise the actual guarded pack/pair/single with dirty skipped storage."""
+    c, d, f, experts, top = 17, 2048, 768, 128, 8
+    rows = c * top
+    cases = [(3, active) for active in (-1, 0, 1, 2, 3, c, c + 1)] + [(0, 3)]
+    ga, ua = format_projection_amplitude(12), format_projection_amplitude(12)
+    emit_weight_initializer(out, "small_gate", 12, d, f, middle=True, amplitude=ga)
+    emit_weight_initializer(
+        out, "small_up", 12, d, f, up=True, middle=True, amplitude=ua
+    )
+    emit_weight_initializer(out, "small_down", 6, f, d, middle=True)
+    out.add(
+        "template.decl @llm.experts.indexed_swiglu_small(%A:index,%K:index,%N:index,%X:index,%T:index,%I:index,%GT:index,%UT:index,%GB:index,%UB:index,%minimum:index,%count:buffer,%ids:buffer,%packed:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%out:buffer)"
+    )
+    out.add(
+        "template.decl @llm.experts.indexed_matmul_small(%A:index,%K:index,%N:index,%X:index,%T:index,%I:index,%tag:index,%B:index,%minimum:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)"
+    )
+    out.add(
+        "template.decl @llm.experts.pack_small(%R:index,%K:index,%repeat:index,%minimum:index,%count:buffer,%input:buffer,%packed:buffer)"
+    )
+    for kind in ("pair", "single", "pack"):
+        for minimum, active in cases:
+            valid = 0 <= active <= c
+            selected = minimum == 0 or not (valid and active >= minimum)
+            name = (
+                f'small_{kind}_m{minimum}_c{c}_a{active if active >= 0 else "negative"}'
+            )
+            if kind == "pack":
+                width = f
+                words = rows * width * 5 // 16
+                args = ["count", "input", "out"]
+                values = [xrow(row, width) for row in range(rows)]
+                live = top * active if valid else 0
+                out.func(name + ".init", args)
+                count_init(out, active)
+                if live:
+                    out.zero("input", live * width)
+                    for row in range(live):
+                        for ch, value in enumerate(values[row]):
+                            if value:
+                                out.put("input", row * width + ch, value, live * width)
+                out.end()
+                body = f"  %R = index.constant {rows} : index\n  %K = index.constant {width} : index\n  %minimum = index.constant {minimum} : index\n"
+                body += "  template.apply<@llm.experts.pack_small>(%R,%K,%profile_T,%minimum,%count,%input,%out) : (index,index,index,index,buffer,buffer,buffer)"
+                out.command(name + ".actual", args, body)
+                out.func(name + ".expected", args)
+                if selected:
+                    out.add(
+                        f"  %clear = buffer.view %out[%origin] : buffer -> view<{words}xi32>\n  %begin = index.constant 0 : index\n  %step = index.constant 1 : index\n  %end = index.constant {words} : index\n  %zero = scalar.constant 0 : i32\n  scf.for %i = [%begin to %end step %step] {{\n    view.store %zero, %clear[%i] : i32, view<{words}xi32>\n  }}"
+                    )
+                    put_packed(
+                        out,
+                        "out",
+                        [
+                            v if row < live else [0.0] * width
+                            for row, v in enumerate(values)
+                        ],
+                        rows,
+                        width,
+                    )
+                out.end()
+                out.scenario(
+                    name,
+                    [
+                        ("count", 3, "i32", 99),
+                        ("input", rows * width, "f32", "-777.0"),
+                        ("out", words, "i32", 99),
+                    ],
+                    ["out"],
+                )
+                continue
+            paired = kind == "pair"
+            width, columns = (d, f) if paired else (f, d)
+            weights = ["gate", "up"] if paired else ["down"]
+            args = ["packed", "ids", "count"] + weights + ["out"]
+            initializers = [("small_" + key, key) for key in weights]
+            ids, values, tensors = init_indexed_inputs(
+                out, name, args, c, active, width, paired, initializers, experts=experts
+            )
+            tag = 12 if paired else 6
+            wire = weight_bytes(tag, f, experts, model_width=d)
+            body = f"  %A = index.constant {rows} : index\n  %K = index.constant {width} : index\n  %N = index.constant {columns} : index\n  %tag = index.constant {tag} : index\n  %B = index.constant {wire} : index\n  %minimum = index.constant {minimum} : index\n  %origin = index.constant 0 : offset\n"
+            if paired:
+                body += "  %gatev = buffer.view %gate[%origin] : buffer -> view<[%B]xi8>\n  %upv = buffer.view %up[%origin] : buffer -> view<[%B]xi8>\n  template.apply<@llm.experts.indexed_swiglu_small>(%A,%K,%N,%profile_X,%profile_T,%profile_T,%tag,%tag,%B,%B,%minimum,%count,%ids,%packed,%gatev,%upv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%B]xi8>,view<[%B]xi8>,buffer)"
+            else:
+                body += "  %repeat = index.constant 1 : index\n  %downv = buffer.view %down[%origin] : buffer -> view<[%B]xi8>\n  template.apply<@llm.experts.indexed_matmul_small>(%A,%K,%N,%profile_X,%profile_T,%repeat,%tag,%B,%minimum,%count,%ids,%packed,%downv,%out) : (index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%B]xi8>,buffer)"
+            out.command(name + ".actual", args, body)
+            out.func(name + ".expected", args)
+            if selected:
+                out.zero("out", rows * columns)
+                for row in range(top * active if valid else 0):
+                    expert = ids[row // top][row % top]
+                    if paired:
+                        dots, hidden = expert_hidden(
+                            row // top,
+                            expert,
+                            values[row // top],
+                            12,
+                            12,
+                            ga,
+                            ua,
+                            f,
+                            model_width=d,
+                        )
+                        for ch, _, _ in dots:
+                            out.put(
+                                "out", row * columns + ch, hidden[ch], rows * columns
+                            )
+                    else:
+                        for ch in (0, 1, d - 1):
+                            out.put(
+                                "out",
+                                row * columns + ch,
+                                dot(6, expert, ch, values[row]),
+                                rows * columns,
+                            )
+            out.end()
+            tensors += [(key, wire, "i8", 0) for key in weights] + [
+                ("out", rows * columns, "f32", "99.0")
+            ]
+            approx = (
+                {"out": (5e-4, 2e-3) if paired else (1e-4, 5e-4)}
+                if selected and valid and active
+                else {}
+            )
+            out.scenario(name, tensors, ["out"], approx=approx)
+
+
 def main():
     global CAPACITIES
     stage = sys.argv[2] if len(sys.argv) > 2 else "all"
@@ -2094,6 +2244,8 @@ def main():
         else (int(sys.argv[3]),) if len(sys.argv) > 3 else (1, 8, 16, 17)
     )
     out = Emit(model_width=2880, fanout=4) if stage == "combine_gptoss" else Emit()
+    if stage == "small_grid":
+        emit_small_grid(out)
     if stage in ("router", "all"):
         emit_router(out)
     if stage in ("pack", "all"):
@@ -2145,6 +2297,7 @@ def main():
         "activation",
         "indexed",
         "composition",
+        "small_grid",
         "formats_wire",
         "formats_pair",
         "formats_down",

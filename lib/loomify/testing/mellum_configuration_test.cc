@@ -46,8 +46,24 @@ void ExpectPreserved(const model::GgufCatalog &c, const ConfigurationFacts &f) {
 }
 #ifndef LOOMIFY_MELLUM_REAL_ASSETS
 TEST(PlatformMaterialization, mellum) {
+  std::string materialized;
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
-      testing::mellum::Catalog());
+      testing::mellum::Catalog(), &materialized);
+  // The actual generated family closure retains softmax routing, its fixed
+  // three-wave mixed-codec gate/up schedule, and the separate residual add.
+  for (const char *kernel :
+       {"llm.routing.softmax_top8", "llm.experts.pack_split_q8_small",
+        "llm.experts.indexed_swiglu_g12_u13_three_wave_small",
+        "llm.experts.indexed_down_q5_0_small", "llm.routing.weighted_topk"})
+    EXPECT_NE(materialized.find(std::string("kernel.launch @") + kernel + "["),
+              std::string::npos)
+        << kernel;
+  EXPECT_EQ(
+      materialized.find("kernel.launch @llm.routing.weighted_topk_residual["),
+      std::string::npos);
+  EXPECT_EQ(
+      materialized.find("kernel.launch @llm.routing.weighted_topk_seeded["),
+      std::string::npos);
 }
 TEST(MellumConfiguration, PreservesOriginalRankThreeAndLayerSchedule) {
   auto c = testing::mellum::Catalog();

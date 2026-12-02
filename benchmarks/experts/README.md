@@ -57,3 +57,33 @@ and FFN3/Q5 branches. Its oracle includes GeGLU, explicit half rounding and both
 post-combination RMS denominators at the actual configured epsilon. These are
 bounded functional checks; they contain no benchmark declarations and do not
 measure full-model throughput or checkpoint fidelity.
+
+`indexed_<qwen3moe|mellum|lfm2moe>` retains the indexed split-Q8 region
+using each supported catalog's dimensions and codecs. Subjects
+`bench_indexed_<profile>_c17_n<1|17>` cover singleton and full live counts at
+capacity17; `indexed_qwen3moe_c1` supplies a singleton capacity control. The
+Qwen3MoE and Mellum regions include softmax/top8, both split-Q8 packs,
+indexed gate/up plus SwiGLU, indexed down and ordered weighted combination.
+The LFM2MoE region starts with selected top4 IDs and signed weights, so its
+unchanged sigmoid-bias router is outside timing. Family normalization,
+residual/shared branches, initialization, independent scalar goldens and
+readback are outside these regions. The `rms_routed` correctness fixtures
+separately exercise Qwen3MoE's production residual composition.
+
+The generated `.loom.bounds.json` records the exact dimensions, codec tags,
+selected expert-ID union and touched weight bytes. Streaming must use its
+explicit ring count with a batch at least that large: a full bank is larger
+than the touched expert subset, so automatic reachable-binding sizing does
+not establish streaming over that subset. Use ring1 for a labeled hot-reuse
+control. Weights and activations are deterministic synthetic inputs, not
+checkpoint-accuracy evidence. Existing native tools own all initialization,
+correctness preflight and timing; compare frozen provider versions through
+separate native subjects with identical input recipes and cache settings.
+
+Indexed `_small` pack/pair/single entries accept a minimum count. Minimum0
+retains unconditional dispatch; positive minima run only the complementary
+small route, including invalid signed counts so scratch is fully zeroed.
+The public FFN operation continues to use minimum0. Choosing a crossover or
+composing a large producer is outside these benchmarks. Indexed bodies keep
+literal codec binding and fixed32/64/96-thread schedule adapters; split-Q8
+metadata and ordered wave reductions are shared across those adapters.

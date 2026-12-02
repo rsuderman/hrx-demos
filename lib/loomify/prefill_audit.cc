@@ -114,6 +114,13 @@ std::optional<Mapping> Classify(const std::string &name) {
                              "llm.experts.indexed_gate_q8_three_wave"}) {
     if (name == symbol)
       return Mapping{"indexed_expert", 5, 1, 2, 0};
+    // New fixed-schedule adapters add minimum/control workloads. Recognition
+    // preserves findings; a _small name alone proves no runtime exemption.
+    std::string small = symbol;
+    if (Ends(small, "_k1536"))
+      small.replace(small.size() - 6, 6, "_two_wave");
+    if (name == small + "_small")
+      return Mapping{"indexed_expert", 7, 1, 2, 0};
   }
   // bf16_rows is a fixed model-width2560 / hidden640 provider; gated selects N.
   if (name == "llm.experts.bf16_project")

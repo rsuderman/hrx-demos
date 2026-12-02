@@ -828,3 +828,40 @@ cc_test(
         "@hrx_system//loom/binding/c/target/amdgpu",
     ],
 )
+
+# Shared-minimum storage-backed launch grids, including skipped dirty outputs.
+genrule(
+    name = "small_grid_fixtures",
+    testonly = True,
+    srcs = ["fixtures.py"],
+    outs = ["small_grid_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ small_grid && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $@",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+)
+
+loom_checks(
+    name = "small_grid",
+    checks = [":small_grid_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)
+
+# A new legal operation geometry, including a non-top8 packet and widened down N.
+genrule(
+    name = "structural_geometry_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "geometry_fixtures.py",
+    ],
+    outs = ["structural_geometry_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ composition 17 12 13 14 --shape=2560,768,64,4 && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $@",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+)
+
+loom_checks(
+    name = "structural_geometry",
+    checks = [":structural_geometry_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)

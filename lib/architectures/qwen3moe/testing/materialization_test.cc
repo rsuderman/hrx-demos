@@ -108,8 +108,9 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
         // These names are existing routed-operation launch contracts. Strict
         // normalization must consume the selected provider to reach them.
         for (const char *kernel :
-             {"llm.routing.softmax_top8", "llm.experts.pack_split_q8",
-              "llm.experts.indexed_swiglu_q4", "llm.experts.indexed_down_q4",
+             {"llm.routing.softmax_top8", "llm.experts.pack_split_q8_small",
+              "llm.experts.indexed_swiglu_q4_small",
+              "llm.experts.indexed_down_q4_small",
               "llm.routing.weighted_topk_residual"})
           EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),
                     std::string::npos)
@@ -117,8 +118,9 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
         EXPECT_EQ(text.find("kernel.launch @llm.routing.weighted_topk["),
                   std::string::npos);
         if (!q8)
-          EXPECT_NE(text.find("kernel.launch @llm.experts.indexed_down_q6["),
-                    std::string::npos);
+          EXPECT_NE(
+              text.find("kernel.launch @llm.experts.indexed_down_q6_small["),
+              std::string::npos);
         EXPECT_EQ(text.find(".ffn_gate.weight\""), std::string::npos);
         EXPECT_EQ(text.find(".ffn_up.weight\""), std::string::npos);
         EXPECT_EQ(text.find(".ffn_down.weight\""), std::string::npos);

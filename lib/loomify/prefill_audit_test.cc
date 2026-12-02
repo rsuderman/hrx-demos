@@ -201,36 +201,45 @@ TEST_F(PrefillAuditTest,
   };
   // Signatures are copied from maintained kernel definitions; distinct sentinel
   // extents catch accidental universal-first-workload and N/K swaps.
-  for (auto c : {
-           Case{"llm.projection.q4k_q8_pair", "%r: index, %k: index, %n: index",
-                "%rows, %K, %N", "packed_pair_quad"},
-           Case{"llm.projection.q5k_q8_quad", "%r: index, %k: index, %n: index",
-                "%rows, %K, %N", "packed_pair_quad"},
-           Case{"llm.projection.q6k_q8_quad", "%r: index, %k: index, %n: index",
-                "%rows, %K, %N", "packed_pair_quad"},
-           Case{"llm.projection.q1_0_cohort",
-                "%c: index, %r: index, %k: index, %n: index",
-                "%four, %rows, %K, %N", "packed_cohort"},
-           Case{"llm.experts.indexed_down_q4",
-                "%n: index, %t: index, %k: index, %e: index, %f: index",
-                "%N, %rows, %K, %four, %four", "indexed_expert"},
-           Case{"llm.experts.bf16_project",
-                "%c: index, %g: index, %u: index, %gated: i1, %shared: i1",
-                "%rows, %four, %four, %yes, %yes", "bf16_expert"},
-           Case{"llm.decoder.attention_rows_h128",
-                "%r: index, %q: index, %k: index", "%rows, %four, %four",
-                "scalar_attention"},
-           Case{"llama32_attention_rows", "%r: index", "%rows",
-                "scalar_attention"},
-           Case{"llm.platform.attention.h128_gqa2_rows_pair",
-                "%c: index, %h: index", "%rows, %four", "scalar_attention"},
-           Case{"llm.attention.attend_h256_scaled_rows", "%c: index, %h: index",
-                "%rows, %four", "scalar_attention"},
-           Case{"llm.attention.attend_h256_scaled_small",
-                "%c: index, %h: index", "%rows, %four", "scalar_attention"},
-           Case{"llm.attention.attend_padded_h256", "%c: index, %h: index",
-                "%rows, %four", "scalar_attention"},
-       }) {
+  for (
+      auto c : {
+          Case{"llm.projection.q4k_q8_pair", "%r: index, %k: index, %n: index",
+               "%rows, %K, %N", "packed_pair_quad"},
+          Case{"llm.projection.q5k_q8_quad", "%r: index, %k: index, %n: index",
+               "%rows, %K, %N", "packed_pair_quad"},
+          Case{"llm.projection.q6k_q8_quad", "%r: index, %k: index, %n: index",
+               "%rows, %K, %N", "packed_pair_quad"},
+          Case{"llm.projection.q1_0_cohort",
+               "%c: index, %r: index, %k: index, %n: index",
+               "%four, %rows, %K, %N", "packed_cohort"},
+          Case{"llm.experts.indexed_down_q4",
+               "%n: index, %t: index, %k: index, %e: index, %f: index",
+               "%N, %rows, %K, %four, %four", "indexed_expert"},
+          Case{
+              "llm.experts.indexed_down_q4_small",
+              "%n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
+              "%N, %rows, %K, %four, %four, %four, %control", "indexed_expert"},
+          Case{
+              "llm.experts.indexed_down_q8_two_wave_small",
+              "%n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
+              "%N, %rows, %K, %four, %four, %four, %control", "indexed_expert"},
+          Case{"llm.experts.bf16_project",
+               "%c: index, %g: index, %u: index, %gated: i1, %shared: i1",
+               "%rows, %four, %four, %yes, %yes", "bf16_expert"},
+          Case{"llm.decoder.attention_rows_h128",
+               "%r: index, %q: index, %k: index", "%rows, %four, %four",
+               "scalar_attention"},
+          Case{"llama32_attention_rows", "%r: index", "%rows",
+               "scalar_attention"},
+          Case{"llm.platform.attention.h128_gqa2_rows_pair",
+               "%c: index, %h: index", "%rows, %four", "scalar_attention"},
+          Case{"llm.attention.attend_h256_scaled_rows", "%c: index, %h: index",
+               "%rows, %four", "scalar_attention"},
+          Case{"llm.attention.attend_h256_scaled_small", "%c: index, %h: index",
+               "%rows, %four", "scalar_attention"},
+          Case{"llm.attention.attend_padded_h256", "%c: index, %h: index",
+               "%rows, %four", "scalar_attention"},
+      }) {
     SCOPED_TRACE(c.name);
     std::string kernel =
         "kernel.def @" + std::string(c.name) + "(" + c.signature + R"() {
@@ -241,7 +250,7 @@ TEST_F(PrefillAuditTest,
     Parse(
         kernel +
         Root(
-            "%four = index.constant 4 : index\n%yes = scalar.constant true : i1\nkernel.launch @" +
+            "%four = index.constant 4 : index\n%yes = scalar.constant true : i1\n%origin = index.constant 0 : offset\n%control = buffer.view %x[%origin] : buffer -> view<3xi32>\nkernel.launch @" +
             std::string(c.name) + "[" + c.workloads + "](%x) : (buffer)\n"));
     auto r = Run();
     ASSERT_EQ(r.finding_count, 1u) << PrefillAuditJson(r);

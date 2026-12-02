@@ -57,6 +57,8 @@ struct Case {
   int assignment_delta = 0;
   bool seeded = false;
   bool residual = false;
+  bool small_matmul = false;
+  int minimum = 0;
 };
 int64_t WeightBytes(int tag) {
   // Independent fixed-profile wire extents: 128 * 2048 * 768 values.
@@ -173,7 +175,7 @@ std::vector<Case> Cases() {
     if (c.name == "wrong_experts")
       c.experts = 64;
     if (c.name == "wrong_assignments_per_token")
-      c.assignments_per_token = 4;
+      c.assignments_per_token = 6;
     if (c.name == "wrong_input_repeat")
       c.input_repeat = 8;
     cases.push_back(c);
@@ -565,8 +567,8 @@ std::vector<Case> Cases() {
       c.gate_bytes = g3bytes(6);
     }
     // Cross-checkpoint E2048/F1024 and E3072/F512 use supported kernels.
-    // Intermediate hidden widths remain rejected for these Q4 down weights.
-    if (change == 2 || change == 3) {
+    // Structural contracts also admit intermediate D, expert counts and top6.
+    if (change >= 0 && change <= 5) {
       c.expected = true;
       c.name = "g2c_capability_cross_shape_" + std::to_string(change);
     }
@@ -639,6 +641,65 @@ std::vector<Case> Cases() {
       cases.push_back(c);
     }
   }
+  // New geometry is admitted by operation facts, with independent wire
+  // products.
+  Case structural;
+  structural.name = "structural_2560_768_192_top6";
+  structural.selected = true;
+  structural.hidden = 2560;
+  structural.expert_width = 768;
+  structural.experts = 192;
+  structural.topk = 6;
+  structural.capacity = 17;
+  structural.gate_bytes = structural.up_bytes = structural.down_bytes =
+      212336640;
+  cases.push_back(structural);
+  Case maximum = structural;
+  maximum.name = "structural_maximum_byte_products";
+  maximum.hidden = 3072;
+  maximum.expert_width = 1536;
+  maximum.experts = 256;
+  maximum.topk = 8;
+  maximum.capacity = 512;
+  maximum.gate_tag = maximum.up_tag = maximum.down_tag = 8;
+  maximum.gate_bytes = maximum.up_bytes = maximum.down_bytes = 1283457024;
+  cases.push_back(maximum);
+  for (int change = 0; change < 7; ++change) {
+    Case bad = structural;
+    bad.name = "structural_reject_" + std::to_string(change);
+    bad.expected = false;
+    if (change == 0)
+      bad.hidden = 3328;
+    if (change == 1)
+      bad.expert_width = 1664;
+    if (change == 2)
+      bad.experts = 96;
+    if (change == 3)
+      bad.topk = 5;
+    if (change == 4)
+      bad.topk = 10;
+    if (change == 5)
+      --bad.up_bytes;
+    if (change == 6)
+      bad.capacity = 513;
+    cases.push_back(bad);
+  }
+  for (int minimum : {0, 1, 17, 512, 513}) {
+    Case small;
+    small.name = "small_matmul_minimum_" + std::to_string(minimum);
+    small.matmul = small.small_matmul = true;
+    small.capacity = 17;
+    small.minimum = minimum;
+    small.expected = minimum <= 512;
+    cases.push_back(small);
+  }
+  Case oversized_packet;
+  oversized_packet.name = "raw_top4_capacity513_rejected";
+  oversized_packet.matmul = true;
+  oversized_packet.capacity = 513;
+  oversized_packet.topk = oversized_packet.assignments_per_token = 4;
+  oversized_packet.expected = false;
+  cases.push_back(oversized_packet);
   return cases;
 }
 constexpr int kGroupCount = 8;
@@ -686,7 +747,11 @@ TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
         input.seeded ? "selected_experts_seeded" : "selected_experts";
     if (input.matmul)
       source
-          << "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%E:index,%A:index,%I:index,%tag:index,%B:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)\n";
+          << "template.decl @llm.experts.indexed_matmul"
+          << (input.small_matmul ? "_small" : "")
+          << "(%R:index,%K:index,%N:index,%E:index,%A:index,%I:index,%tag:index,%B:index,"
+          << (input.small_matmul ? "%minimum:index," : "")
+          << "%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%B]xi8>,%out:buffer)\n";
     else if (input.selected)
       source
           << "template.decl @llm.ffn." << selected
@@ -729,7 +794,14 @@ TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
           << "  %A = index.constant " << input.assignments_per_token
           << " : index\n"
           << "  %I = index.constant " << input.input_repeat << " : index\n"
-          << "  template.apply<@llm.experts.indexed_matmul>(%R,%K,%N,%E,%A,%I,%DT,%DB,%count,%router,%x,%dv,%out) : (index,index,index,index,index,index,index,index,buffer,buffer,buffer,view<[%DB]xi8>,buffer)\n";
+          << "  %minimum = index.constant " << input.minimum << " : index\n"
+          << "  template.apply<@llm.experts.indexed_matmul"
+          << (input.small_matmul ? "_small" : "")
+          << ">(%R,%K,%N,%E,%A,%I,%DT,%DB,"
+          << (input.small_matmul ? "%minimum," : "")
+          << "%count,%router,%x,%dv,%out) : (index,index,index,index,index,index,index,index,"
+          << (input.small_matmul ? "index," : "")
+          << "buffer,buffer,buffer,view<[%DB]xi8>,buffer)\n";
     } else if (input.selected) {
       source
           << "  template.apply<@llm.ffn." << selected
