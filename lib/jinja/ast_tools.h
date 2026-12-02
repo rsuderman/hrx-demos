@@ -22,6 +22,11 @@ Expr MakeUnary(std::string, Expr);
 Expr MakeBinary(std::string, Expr, Expr);
 Expr MakeMember(Expr, const char *);
 bool ContainsName(const Expr &, std::string_view);
+inline std::string_view KeywordAt(const Expr &expression, size_t index) {
+  return index < expression.keywords.size()
+             ? std::string_view(expression.keywords[index])
+             : std::string_view{};
+}
 // Ignores byte locations; absent keyword entries mean positional/empty slots.
 // This is syntax equality, not equivalence of evaluation or effects.
 bool SameExpressionIgnoringLocations(const Expr &, const Expr &);

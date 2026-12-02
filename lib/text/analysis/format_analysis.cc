@@ -1393,11 +1393,15 @@ public:
       : source_(source.source()), source_name_(source.source_name()),
         ast_(source.ast()), globals_(globals), diagnostic_(diagnostic),
         macros_(source.analysis_macros()), source_names_(source.source_names()),
-        macro_calls_(source.analysis_macro_calls()) {
+        macro_calls_(source.analysis_macro_calls()),
+        unsupported_macro_(source.unsupported_macro()) {
     GatherRecursiveDependencies();
   }
 
   bool Run(TextFormatAnalysis *out) {
+    if (unsupported_macro_)
+      return Fail(unsupported_macro_->offset,
+                  "macros require unique module-level names");
     const auto &ast = ast_;
     validation_raise_builtin_ = !macros_.count("raise_exception") &&
                                 !globals_.strings.count("raise_exception");
@@ -1690,6 +1694,9 @@ public:
 
   bool RunContinuation(const TextFormatAnalysis &formats,
                        TextUserContinuation *out) {
+    if (unsupported_macro_)
+      return Fail(unsupported_macro_->offset,
+                  "macros require unique module-level names");
     continuation_mode_ = true;
     const auto &ast = ast_;
     GatherDependencies(ast.body, {});
@@ -9705,6 +9712,7 @@ private:
   std::set<std::string> namespace_roots_;
   std::vector<HistorySearch> history_searches_;
   const std::vector<const Expr *> &macro_calls_;
+  const Node *unsupported_macro_;
   std::map<size_t, std::pair<size_t, bool>> retention_choices_;
   std::set<size_t> ambiguous_retention_;
   std::string target_missing_;

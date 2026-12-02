@@ -1687,6 +1687,94 @@ GeneratedTemplate MacroRecipe(std::string_view source, std::string_view suffix,
   return generated;
 }
 
+TEST_P(JinjaExecutionTest, OwnedNamespaceIdsDoNotDependOnOffsets) {
+  const std::string source =
+      "{% set a = namespace(value='a') %}"
+      "{% set b = namespace(value='b') %}"
+      "{% for item in values if item %}"
+      "{% set local = namespace(value=item) %}"
+      "{{ local.value }}{% endfor %}{{ a.value }}{{ b.value }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  ASSERT_EQ(ast.body[2].kind, Node::Kind::For);
+  ast.body[0].offset = ast.body[1].offset = ast.body[2].body[0].offset = 0;
+  GeneratedTemplate product;
+  ASSERT_TRUE(CompileTemplateRenderer(source, "synthetic-namespaces.jinja", ast,
+                                      &product, &diagnostic))
+      << diagnostic.message;
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(product, GetParam()));
+  std::string result;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(R"({"values":["x","", "y"]})", &result)));
+  EXPECT_EQ(result, "xyab");
+}
+
+TEST_P(JinjaExecutionTest, OwnedPositionalCallsNeedNoKeywordSlots) {
+  const std::string source = "{% macro echo(value) %}{{ value }}{% endmacro %}"
+                             "{{ echo('j') }}{{ 'xa'|replace('x','') }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  ast.body[1].expression.keywords.clear();
+  ast.body[2].expression.keywords.clear();
+  GeneratedTemplate product;
+  ASSERT_TRUE(CompileTemplateRenderer(source, "synthetic-calls.jinja", ast,
+                                      &product, &diagnostic))
+      << diagnostic.message;
+  Evaluator evaluator;
+  ASSERT_TRUE(evaluator.InitProduct(product, GetParam()));
+  std::string result;
+  ASSERT_TRUE(Ok(evaluator.Evaluate("{}", &result)));
+  EXPECT_EQ(result, "ja");
+}
+
+TEST(JinjaCompilerTest, OwnedNamespaceRequiresNamedArguments) {
+  const std::string source = "{% set ns = namespace(value=1) %}{{ ns.value }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  ast.body[0].expression.keywords.clear();
+  GeneratedTemplate product{"kept", "root", {}};
+  EXPECT_FALSE(CompileTemplateRenderer(source, "synthetic-namespaces.jinja",
+                                       ast, &product, &diagnostic));
+  EXPECT_EQ(diagnostic.message, "namespace constructors require named fields");
+  EXPECT_EQ(product.source, "kept");
+}
+
+TEST(JinjaCompilerTest, MacroValidationPreservesFirstDiagnostic) {
+  const auto *source =
+      "{% macro early(loop) %}{% endmacro %}"
+      "{% macro later() %}{% endmacro %}{% macro later() %}{% endmacro %}";
+  GeneratedTemplate output;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(
+      CompileTemplate(source, "macro-errors.jinja", &output, &diagnostic));
+  EXPECT_EQ(diagnostic.message, "reserved macro parameter: loop");
+}
+
+TEST(JinjaCompilerTest, MacroSlotIdentitySurvivesUnrelatedNamespaceOmission) {
+  const std::string source =
+      "{% set unused = namespace(irrelevant=1) %}"
+      "{% set captured = namespace(value='shared') %}"
+      "{% macro show() %}{{ captured.value }}{% endmacro %}{{ show() }}";
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
+  const auto full = MacroRecipe(source, "_full", &ast);
+  ast.body.erase(ast.body.begin());
+  const auto sliced = MacroRecipe(source, "_sliced", &ast);
+  ASSERT_EQ(full.macro_fragments.size(), 1u);
+  ASSERT_EQ(sliced.macro_fragments.size(), 1u);
+  EXPECT_EQ(full.macro_fragments[0].identity,
+            sliced.macro_fragments[0].identity);
+  GeneratedTemplate combined;
+  ASSERT_TRUE(CombineGeneratedTemplates({full, sliced}, sliced.entrypoint,
+                                        &combined, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(combined.macro_fragments.size(), 1u);
+}
+
 TEST_P(JinjaExecutionTest, OwnedEntryLiteralRecordsDescribeStandaloneProducts) {
   for (const char *suffix : {"_a", "_b"}) {
     auto product = MacroRecipe("shared", suffix);

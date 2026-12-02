@@ -31,6 +31,17 @@ iree_cc_library(
 )
 
 iree_cc_library(
+    name = "analysis",
+    srcs = ["analysis.cc"],
+    hdrs = ["analysis.h"],
+    cxxopts = ["-std=c++17"],
+    deps = [
+        ":ast",
+        ":ast_tools",
+    ],
+)
+
+iree_cc_library(
     name = "parser",
     srcs = ["parser.cc"],
     hdrs = ["parser.h"],
@@ -47,6 +58,7 @@ iree_cc_library(
     hdrs = ["source_template.h"],
     cxxopts = ["-std=c++17"],
     deps = [
+        ":analysis",
         ":parser",
         ":ast_tools",
     ],
@@ -61,6 +73,7 @@ iree_cc_library(
     ],
     cxxopts = ["-std=c++17"],
     deps = [
+        ":analysis",
         ":ast",
         ":ast_tools",
         ":diagnostic",

@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "lib/jinja/analysis.h"
 #include "lib/jinja/parser.h"
 
 namespace hrx::jinja {
@@ -44,25 +45,24 @@ public:
   std::string_view source_name() const { return source_name_; }
   const Template &ast() const { return ast_; }
   const std::map<std::string, const Node *> &analysis_macros() const {
-    return macros_;
+    return macro_analysis_.definitions;
   }
   const std::set<std::string> &source_names() const { return source_names_; }
   const std::vector<const Expr *> &analysis_macro_calls() const {
-    return macro_calls_;
+    return macro_analysis_.root_calls;
+  }
+  const MacroAnalysis &macro_analysis() const { return macro_analysis_; }
+  const Node *unsupported_macro() const {
+    return macro_analysis_.unsupported_macro;
   }
 
 private:
   SourceTemplate() = default;
-  void GatherMacros(const std::vector<Node> &nodes);
-  void GatherSourceNames(const std::vector<Node> &nodes);
-  void GatherMacroCallSites(const std::vector<Node> &nodes);
-
   std::string source_;
   std::string source_name_;
   Template ast_;
-  std::map<std::string, const Node *> macros_;
+  MacroAnalysis macro_analysis_;
   std::set<std::string> source_names_;
-  std::vector<const Expr *> macro_calls_;
 };
 
 } // namespace hrx::jinja

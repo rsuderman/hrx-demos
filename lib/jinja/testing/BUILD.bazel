@@ -27,6 +27,7 @@ cc_test(
     srcs = ["ast_tools_test.cc"],
     copts = ["-std=c++17"],
     deps = [
+        "//lib/jinja:analysis",
         "//lib/jinja:ast_tools",
         "//lib/jinja:parser",
         "@googletest//:gtest_main",

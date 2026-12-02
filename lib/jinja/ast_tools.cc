@@ -83,13 +83,7 @@ bool SameExpressionIgnoringLocations(const Expr &a, const Expr &b) {
   if (a.kind != b.kind || a.text != b.text || a.args.size() != b.args.size())
     return false;
   for (size_t i = 0; i < std::max(a.keywords.size(), b.keywords.size()); ++i) {
-    const std::string_view left = i < a.keywords.size()
-                                      ? std::string_view(a.keywords[i])
-                                      : std::string_view{};
-    const std::string_view right = i < b.keywords.size()
-                                       ? std::string_view(b.keywords[i])
-                                       : std::string_view{};
-    if (left != right)
+    if (KeywordAt(a, i) != KeywordAt(b, i))
       return false;
   }
   for (size_t i = 0; i < a.args.size(); ++i)

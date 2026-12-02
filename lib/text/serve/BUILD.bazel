@@ -50,6 +50,7 @@ iree_cc_library(
     ],
     deps = [
         ":template_types",
+        "//lib/jinja:analysis",
         "//lib/jinja:compiler",
         "//lib/jinja/native:template_runner",
         "//lib/text/analysis:format_analysis",
@@ -69,6 +70,7 @@ iree_cc_library(
         ":template_types",
         ":pattern_lowering",
         ":discovery_support",
+        "//lib/jinja:analysis",
         "//lib/jinja:ast_tools",
         "//lib/jinja:compiler",
         "//lib/jinja/native:template_runner",

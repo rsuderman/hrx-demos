@@ -4,6 +4,7 @@
 #include "lib/text/serve/discovery_support.h"
 #include "lib/text/serve/pattern_lowering.h"
 #include "lib/jinja/source_template.h"
+#include "lib/jinja/analysis.h"
 #include "lib/jinja/ast_tools.h"
 #include "lib/jinja/emission.h"
 #include <algorithm>
@@ -32,15 +33,6 @@ Expr TurnInt(int value) {
   e.kind = Expr::Kind::Integer;
   e.text = std::to_string(value);
   return e;
-}
-bool TurnSame(const Expr &a, const Expr &b) {
-  if (a.kind != b.kind || a.text != b.text || a.keywords != b.keywords ||
-      a.args.size() != b.args.size())
-    return false;
-  for (size_t i = 0; i < a.args.size(); ++i)
-    if (!TurnSame(a.args[i], b.args[i]))
-      return false;
-  return true;
 }
 // Recipe equality deliberately retains source locations: namespace constructors
 // and closed regions use their original identity even when emitted text
@@ -113,10 +105,11 @@ Expr TurnSimplify(Expr e, const TextFormatAnalysis &analysis,
       return MakeBoolean(*calls != 0);
   }
   for (const auto &guard : guards) {
-    if (TurnSame(e, guard))
+    if (SameExpressionIgnoringLocations(e, guard))
       return MakeBoolean(true);
     if (guard.kind == Expr::Kind::Unary && guard.text == "not" &&
-        guard.args.size() == 1 && TurnSame(e, guard.args[0]))
+        guard.args.size() == 1 &&
+        SameExpressionIgnoringLocations(e, guard.args[0]))
       return MakeBoolean(false);
   }
   if (first && e.kind == Expr::Kind::Name) {
@@ -246,10 +239,12 @@ bool TurnPartsSame(const TurnParts &a, const TurnParts &b) {
   for (size_t i = 0; i < a.size(); ++i) {
     if (a[i].capture != b[i].capture || a[i].literal != b[i].literal ||
         a[i].explicit_argument_string != b[i].explicit_argument_string ||
-        !TurnSame(a[i].predicate, b[i].predicate) ||
-        !TurnSame(a[i].value_expression, b[i].value_expression) ||
-        !TurnSame(a[i].body_error, b[i].body_error) ||
-        !TurnSame(a[i].otherwise_error, b[i].otherwise_error) ||
+        !SameExpressionIgnoringLocations(a[i].predicate, b[i].predicate) ||
+        !SameExpressionIgnoringLocations(a[i].value_expression,
+                                         b[i].value_expression) ||
+        !SameExpressionIgnoringLocations(a[i].body_error, b[i].body_error) ||
+        !SameExpressionIgnoringLocations(a[i].otherwise_error,
+                                         b[i].otherwise_error) ||
         !TurnNodesSame(a[i].body_error_statements.body,
                        b[i].body_error_statements.body) ||
         !TurnNodesSame(a[i].otherwise_error_statements.body,
@@ -364,7 +359,8 @@ const Expr *TurnValidationError(const TurnParts &parts, const Expr &success,
                                 bool *statement_error) {
   for (const auto &part : parts) {
     if (part.capture == TextCapture::Choice) {
-      if (TurnSame(success, part.predicate) && part.HasOtherwiseError()) {
+      if (SameExpressionIgnoringLocations(success, part.predicate) &&
+          part.HasOtherwiseError()) {
         if (!part.otherwise_error_statements.body.empty()) {
           *statement_error = true;
           return nullptr;
@@ -373,7 +369,8 @@ const Expr *TurnValidationError(const TurnParts &parts, const Expr &success,
       }
       if (success.kind == Expr::Kind::Unary && success.text == "not" &&
           success.args.size() == 1 &&
-          TurnSame(success.args[0], part.predicate) && part.HasBodyError()) {
+          SameExpressionIgnoringLocations(success.args[0], part.predicate) &&
+          part.HasBodyError()) {
         if (!part.body_error_statements.body.empty()) {
           *statement_error = true;
           return nullptr;
@@ -679,13 +676,14 @@ bool TurnNodesSame(const std::vector<Node> &a, const std::vector<Node> &b) {
         a[i].parameters != b[i].parameters ||
         a[i].defaults.size() != b[i].defaults.size() ||
         a[i].predicate.has_value() != b[i].predicate.has_value() ||
-        (a[i].predicate && !TurnSame(*a[i].predicate, *b[i].predicate)) ||
-        !TurnSame(a[i].expression, b[i].expression) ||
+        (a[i].predicate &&
+         !SameExpressionIgnoringLocations(*a[i].predicate, *b[i].predicate)) ||
+        !SameExpressionIgnoringLocations(a[i].expression, b[i].expression) ||
         !TurnNodesSame(a[i].body, b[i].body) ||
         !TurnNodesSame(a[i].otherwise, b[i].otherwise))
       return false;
     for (size_t d = 0; d < a[i].defaults.size(); ++d)
-      if (!TurnSame(a[i].defaults[d], b[i].defaults[d]))
+      if (!SameExpressionIgnoringLocations(a[i].defaults[d], b[i].defaults[d]))
         return false;
   }
   return true;
@@ -1038,34 +1036,6 @@ bool TurnAvailable(const GeneratedTemplate &product,
 // Only unchanged original free inputs inherit the request omission fact.
 // Any source binding with the same name makes the route unknown; this is a
 // conservative syntax query, not a lexical/dominance or expression evaluator.
-std::set<std::string> TurnSourceBindings(const SourceTemplate &source) {
-  std::set<std::string> bound;
-  const auto bind = [&](std::string_view targets) {
-    while (!targets.empty()) {
-      const auto comma = targets.find(',');
-      const auto target = targets.substr(0, comma);
-      bound.insert(std::string(target.substr(0, target.find('.'))));
-      if (comma == std::string_view::npos)
-        break;
-      targets.remove_prefix(comma + 1);
-    }
-  };
-  VisitSyntax(
-      source.ast().body,
-      [&](const Node &node) {
-        if (node.kind == Node::Kind::Set || node.kind == Node::Kind::Capture ||
-            node.kind == Node::Kind::For || node.kind == Node::Kind::Macro)
-          bind(node.text);
-        if (node.kind == Node::Kind::For)
-          bound.insert("loop");
-        if (node.kind == Node::Kind::Macro)
-          for (const auto &parameter : node.parameters)
-            bind(parameter);
-      },
-      [](const Expr &) {});
-  return bound;
-}
-
 bool TurnAbsentRoute(const std::vector<Expr> &guards,
                      const std::set<std::string> &omitted,
                      const std::set<std::string> &bound) {
@@ -1190,7 +1160,8 @@ bool internal::EmitTextTurnControls(
       // the deferred validation fact; its implications simplify the turn below.
       if (!error)
         continue;
-      if (append_error && !TurnSame(*append_error, *error))
+      if (append_error &&
+          !SameExpressionIgnoringLocations(*append_error, *error))
         return Fail(
             source, name, Offset(format),
             "completion backend cannot yet retain distinct source append-validation errors",
@@ -1393,7 +1364,7 @@ bool internal::EmitTextTurnControls(
                             factored_singleton});
     }
   }
-  const auto source_bindings = TurnSourceBindings(unit);
+  const auto source_bindings = BoundNames(unit.ast().body);
   for (auto &candidate : candidates) {
     const auto id = candidate.alternative;
     const auto &format = analysis.alternatives[id];

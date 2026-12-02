@@ -1858,6 +1858,26 @@ TEST(TextFormatAnalysisTest, StrictHistoryRetainsCapturedMacroIndexEffects) {
   }
 }
 
+TEST(TextFormatAnalysisTest, StrictHistoryIgnoresUncalledMacroEffects) {
+  const std::string prelude =
+      "{% macro mutate(value) %}{% set seek.position = value %}{% endmacro %}"
+      "{% macro outer() %}{{ mutate(10000) }}{% endmacro %}"
+      "{% macro defaulted(value=mutate(10000)) %}{% endmacro %}"
+      "{% set seek = namespace(position=-1) %}";
+  const auto source =
+      prelude +
+      "{% for event in messages %}{% set ignored = defaulted(0) %}"
+      "{% if event.role == 'user' %}"
+      "{% set seek.position = loop.index0 %}{% endif %}{% endfor %}" +
+      Frame("{{ m.content }}{% if loop.index0 > seek.position %}"
+            "{{ '[AFTER]' }}{% else %}{{ '[BEFORE]' }}{% endif %}");
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "uncalled-macro-effect.jinja", {},
+                                &result, &diagnostic))
+      << diagnostic.message;
+}
+
 TEST(TextFormatAnalysisTest, MacroNamespaceInputsRetainPrebindingReads) {
   for (const std::string body :
        {"{% set prior = seek.pending %}"
@@ -1886,6 +1906,21 @@ TEST(TextFormatAnalysisTest, MacroNamespaceInputsRetainPrebindingReads) {
     EXPECT_NE(diagnostic.message.find("history guard dependency"),
               std::string::npos)
         << diagnostic.message;
+  }
+}
+
+TEST(TextFormatAnalysisTest, RejectsAmbiguousMacroDefinitionsBeforeAnalysis) {
+  for (const auto *declarations : {
+           "{% macro render() %}one{% endmacro %}"
+           "{% macro render() %}two{% endmacro %}",
+           "{% if flag %}{% macro render() %}nested{% endmacro %}{% endif %}",
+       }) {
+    TextFormatAnalysis result;
+    Diagnostic diagnostic;
+    EXPECT_FALSE(AnalyzeTextFormat(declarations + Frame("{{ m.content }}"),
+                                   "ambiguous.jinja", {}, &result,
+                                   &diagnostic));
+    EXPECT_EQ(diagnostic.message, "macros require unique module-level names");
   }
 }
 

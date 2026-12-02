@@ -70,11 +70,11 @@ TEST(JinjaSourceTemplateTest, OwnsStableSyntaxAndExactAnalysisIndexes) {
   static_assert(!std::is_move_constructible_v<SourceTemplate>);
   const std::string expected =
       "literal"
-      "{% macro chosen(x=default_only()) %}{{ body_only() }}{% endmacro %}"
-      "{% if flag %}{% macro nested() %}{{ chosen() }}{% endmacro %}{% endif %}"
-      "{{ chosen(nested()) }}{{ unknown() }}"
-      "{% macro chosen() %}{{ replacement }}{% endmacro %}"
-      "{% set ns.value = referenced %}";
+      "{% macro callee() %}{{ body_only() }}{% endmacro %}"
+      "{% macro chosen(x=callee()) %}{{ callee() }}{% endmacro %}"
+      "{% if flag %}{{ chosen(callee()) }}{% endif %}{{ unknown() }}"
+      "{% set ns.value = referenced %}"
+      "{% for key,value in entries %}{{ value }}{% endfor %}";
   std::unique_ptr<SourceTemplate> original;
   Diagnostic diagnostic;
   {
@@ -92,22 +92,45 @@ TEST(JinjaSourceTemplateTest, OwnsStableSyntaxAndExactAnalysisIndexes) {
   EXPECT_EQ(unit->source_name(), "owned-index.jinja");
   const auto &body = unit->ast().body;
   ASSERT_EQ(body.size(), 7u);
+  EXPECT_EQ(unit->unsupported_macro(), nullptr);
   ASSERT_EQ(unit->analysis_macros().size(), 2u);
-  EXPECT_EQ(unit->analysis_macros().at("chosen"), &body[5]);
-  EXPECT_EQ(unit->analysis_macros().at("nested"), &body[2].body[0]);
-  ASSERT_EQ(unit->analysis_macro_calls().size(), 2u);
-  EXPECT_EQ(unit->analysis_macro_calls()[0], &body[3].expression);
-  EXPECT_EQ(unit->analysis_macro_calls()[1], &body[3].expression.args[1]);
+  EXPECT_EQ(unit->analysis_macros().at("callee"), &body[1]);
+  EXPECT_EQ(unit->analysis_macros().at("chosen"), &body[2]);
+  const auto &outer_calls = unit->analysis_macro_calls();
+  ASSERT_EQ(outer_calls.size(), 2u);
+  EXPECT_EQ(outer_calls[0], &body[3].body[0].expression);
+  EXPECT_EQ(outer_calls[1], &body[3].body[0].expression.args[1]);
+  const auto &macro_calls = unit->macro_analysis().macro_calls;
+  ASSERT_EQ(macro_calls.size(), 2u);
+  EXPECT_EQ(macro_calls[0].expression, &body[2].defaults[0]);
+  EXPECT_EQ(macro_calls[0].owner, &body[2]);
+  EXPECT_EQ(macro_calls[1].expression, &body[2].body[0].expression);
+  EXPECT_EQ(macro_calls[1].owner, &body[2]);
   EXPECT_EQ(unit->source_names(),
-            (std::set<std::string>{"", "literal", "chosen", "x", "default_only",
-                                   "body_only", "nested", "flag", "unknown",
-                                   "replacement", "ns.value", "referenced"}));
-  // Parsing/indexing does not bypass the renderer's separate macro validation.
-  GeneratedTemplate renderer{"unchanged", "root", {}};
-  EXPECT_FALSE(
-      hrx::jinja::internal::CompileTemplate(*unit, &renderer, &diagnostic));
-  EXPECT_EQ(renderer.source, "unchanged");
-  EXPECT_EQ(diagnostic.message, "macros require unique module-level names");
+            (std::set<std::string>{"callee", "body_only", "chosen", "x", "flag",
+                                   "unknown", "ns", "referenced", "key",
+                                   "value", "entries"}));
+}
+
+TEST(JinjaSourceTemplateTest, KeepsSyntaxButRejectsAmbiguousMacroAnalysis) {
+  using hrx::jinja::SourceTemplate;
+  for (const auto *source : {
+           "{% macro chosen() %}one{% endmacro %}"
+           "{% macro chosen() %}two{% endmacro %}",
+           "{% if flag %}{% macro chosen() %}nested{% endmacro %}{% endif %}",
+       }) {
+    std::unique_ptr<SourceTemplate> unit;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(
+        SourceTemplate::Parse(source, "owned-index.jinja", &unit, &diagnostic));
+    EXPECT_TRUE(unit->analysis_macros().empty());
+    ASSERT_NE(unit->unsupported_macro(), nullptr);
+    GeneratedTemplate renderer{"unchanged", "root", {}};
+    EXPECT_FALSE(
+        hrx::jinja::internal::CompileTemplate(*unit, &renderer, &diagnostic));
+    EXPECT_EQ(renderer.source, "unchanged");
+    EXPECT_EQ(diagnostic.message, "macros require unique module-level names");
+  }
 }
 
 TEST(JinjaSourceTemplateTest, ParseFailureKeepsOwnerAndLocatesFreshDiagnostic) {

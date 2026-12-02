@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/discovery_support.h"
+#include "lib/jinja/analysis.h"
 #include "lib/jinja/emission.h"
 #include <algorithm>
 #include <cstdint>
@@ -277,54 +278,6 @@ struct SourceControls {
   std::map<std::string, std::vector<std::string>> aliases;
   std::vector<Expr> expressions;
 
-  void Reads(const Expr &expression, const std::set<std::string> &defined) {
-    if (expression.kind == Expr::Kind::Name && !defined.count(expression.text))
-      externals.insert(expression.text);
-    for (const auto &child : expression.args)
-      Reads(child, defined);
-  }
-  std::set<std::string> Discover(const std::vector<Node> &nodes,
-                                 std::set<std::string> defined = {}) {
-    for (const auto &node : nodes) {
-      Reads(node.expression, defined);
-      for (const auto &value : node.defaults)
-        Reads(value, defined);
-      if (node.kind == Node::Kind::Set) {
-        defined.insert(node.text);
-      } else if (node.kind == Node::Kind::Capture) {
-        Discover(node.body, defined);
-        defined.insert(node.text);
-      } else if (node.kind == Node::Kind::If) {
-        const auto yes = Discover(node.body, defined);
-        const auto no = Discover(node.otherwise, defined);
-        std::set<std::string> joined;
-        std::set_intersection(yes.begin(), yes.end(), no.begin(), no.end(),
-                              std::inserter(joined, joined.end()));
-        defined = std::move(joined);
-      } else if (node.kind == Node::Kind::For) {
-        auto inner = defined;
-        const auto comma = node.text.find(',');
-        inner.insert(node.text.substr(0, comma));
-        if (comma != std::string::npos)
-          inner.insert(node.text.substr(comma + 1));
-        if (node.predicate)
-          Reads(*node.predicate, inner);
-        inner.insert("loop");
-        Discover(node.body, std::move(inner));
-        Discover(node.otherwise, defined);
-      } else if (node.kind == Node::Kind::Macro) {
-        auto inner = defined;
-        inner.insert(node.parameters.begin(), node.parameters.end());
-        Discover(node.body, std::move(inner));
-        defined.insert(node.text);
-      } else {
-        Discover(node.body, defined);
-        Discover(node.otherwise, defined);
-      }
-    }
-    return defined;
-  }
-
   void Expression(const Expr &expression) {
     if (expression.kind == Expr::Kind::Conditional && !expression.args.empty())
       expressions.push_back(expression.args.front());
@@ -593,7 +546,7 @@ bool VisitTemplateInputs(
     const TextFormatAnalysis &analysis, const TextFormatBindings &bindings,
     const std::function<InputVisit(const TemplateInput &)> &visit) {
   SourceControls source_controls;
-  source_controls.Discover(original.body);
+  source_controls.externals = FreeNames(original.body);
   source_controls.Nodes(original.body);
   source_controls.compiler_externals.insert(input.external_bindings.begin(),
                                             input.external_bindings.end());

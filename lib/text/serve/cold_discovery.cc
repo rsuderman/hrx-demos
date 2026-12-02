@@ -4,6 +4,7 @@
 #include "lib/text/serve/discovery_support.h"
 #include "lib/text/analysis/selector.h"
 #include "lib/jinja/source_template.h"
+#include "lib/jinja/analysis.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -247,10 +248,12 @@ std::optional<EffortGuard> NumericEffortGuard(const SourceTemplate &unit) {
     jinja::VisitSyntax(
         unit.ast().body,
         [&](const Node &n) {
-          if ((n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture ||
-               n.kind == Node::Kind::For) &&
-              (n.text == map_name || n.text.rfind(map_name + ".", 0) == 0))
-            ++writes;
+          if (n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture)
+            VisitBindingTargets(n, [&](std::string_view target) {
+              writes += target == map_name;
+            });
+          if (n.kind == Node::Kind::For)
+            writes += n.text == map_name;
           if (n.kind == Node::Kind::Macro &&
               std::find(n.parameters.begin(), n.parameters.end(), map_name) !=
                   n.parameters.end())

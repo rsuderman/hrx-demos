@@ -1,8 +1,10 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+#include "lib/jinja/analysis.h"
 #include "lib/jinja/ast_tools.h"
 #include "lib/jinja/parser.h"
 #include "gtest/gtest.h"
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -95,6 +97,25 @@ TEST(AstToolsTest, VisitsPredicatesMacroDefaultsAndBothBodiesInSyntaxOrder) {
   EXPECT_EQ(names, (std::vector<std::string>{
                        "items", "keep", "item", "default_value", "x", "flag",
                        "yes", "no", "empty", "generated"}));
+}
+
+TEST(JinjaAnalysisTest, FreeNamesFollowDefinitionsAndLoopFrames) {
+  Template ast;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(ParseTemplate(
+      "{% if condition %}{% set both = left %}{% set maybe = 1 %}"
+      "{% else %}{% set both = right %}{% endif %}{{ both }}{{ maybe }}"
+      "{% for key, value in items if key and loop %}"
+      "{{ key }}{{ value }}{{ loop.index }}{% endfor %}{{ key }}"
+      "{% set ns.value = rhs %}",
+      &ast, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(FreeNames(ast.body),
+            (std::set<std::string>{"condition", "left", "right", "maybe",
+                                   "items", "loop", "key", "ns", "rhs"}));
+  EXPECT_EQ(
+      BoundNames(ast.body),
+      (std::set<std::string>{"both", "maybe", "key", "value", "loop", "ns"}));
 }
 
 TEST(AstToolsTest, EqualityIgnoresLocationsAndOmittedPositionalKeywordSlots) {

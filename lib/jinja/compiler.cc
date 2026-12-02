@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/compiler.h"
 #include "lib/jinja/emission.h"
+#include "lib/jinja/analysis.h"
 #include "lib/jinja/ast_tools.h"
 #include "lib/jinja/parser.h"
 #include "lib/jinja/source_template.h"
@@ -221,7 +222,8 @@ public:
         worker_bindings_(workers), completion_bindings_(completion),
         decisions_(decisions) {}
 
-  bool Run(const Template &ast, GeneratedTemplate *out) {
+  bool Run(const Template &ast, GeneratedTemplate *out,
+           const MacroAnalysis *source_macros = nullptr) {
     State state;
     if (worker_bindings_) {
       std::set<std::string> unique;
@@ -231,18 +233,35 @@ public:
           return false;
         }
     }
-    GatherMacros(ast.body, true);
-    for (const auto &[name, node] : macros_)
+    MacroAnalysis local_macros;
+    if (!source_macros) {
+      local_macros = AnalyzeMacros(ast.body);
+      source_macros = &local_macros;
+    }
+    for (const auto *node : source_macros->declarations) {
+      if (node == source_macros->unsupported_macro || Reserved(node->text)) {
+        Fail(node->offset, "macros require unique module-level names");
+        return false;
+      }
+      for (const auto &parameter : node->parameters)
+        if (Reserved(parameter))
+          Fail(node->offset, "reserved macro parameter: " + parameter);
+      if (failed_)
+        return false;
+    }
+    macros_ = source_macros->definitions;
+    for (const auto &[name, node] : macros_) {
       for (const auto &parameter : node->parameters)
         if (macros_.count(parameter))
           Fail(node->offset,
                "macro parameters cannot shadow statically resolved macros");
-    for (const auto &[name, node] : macros_) {
-      auto &calls = macro_calls_[name];
-      Calls(node->body, &calls);
-      for (const auto &value : node->defaults)
-        Calls(value, &calls);
+      macro_calls_.try_emplace(name);
     }
+    if (failed_)
+      return false;
+    for (const auto &site : source_macros->macro_calls)
+      macro_calls_.at(site.owner->text).insert(site.expression->args[0].text);
+    GatherNamespaces(ast.body);
     DiscoverClosedRegions(ast.body);
     for (const auto &[name, node] : macros_)
       DiscoverClosedRegions(node->body, node->parameters);
@@ -307,8 +326,7 @@ public:
       state.output_role = OutputRole::Native;
     else
       StartOutput(state);
-    GatherNamespaces(ast.body);
-    for (const auto &[id, target] : namespace_targets_) {
+    for (size_t id = 0; id < namespace_nodes_.size(); ++id) {
       auto &object = state.namespaces[id];
       object.present = Bool(false);
       for (const auto &field : namespace_fields_.at(id))
@@ -1026,23 +1044,6 @@ private:
     Line("func.call @require(" + condition32 + ", " + diagnostic +
          ") : (i32, buffer)");
   }
-  void GatherMacros(const std::vector<Node> &nodes, bool module) {
-    for (const auto &node : nodes) {
-      if (node.kind == Node::Kind::Macro) {
-        if (!module || macros_.count(node.text) || Reserved(node.text))
-          Fail(node.offset, "macros require unique module-level names");
-        else
-          macros_[node.text] = &node;
-        for (const auto &parameter : node.parameters)
-          if (Reserved(parameter))
-            Fail(node.offset, "reserved macro parameter: " + parameter);
-        GatherMacros(node.body, false);
-      } else {
-        GatherMacros(node.body, false);
-        GatherMacros(node.otherwise, false);
-      }
-    }
-  }
   static bool Reserved(const std::string &name) {
     return name == "loop" || name == "namespace" || name == "raise_exception" ||
            name == "strftime_now" || name == "range";
@@ -1054,7 +1055,7 @@ private:
         module_names_.insert(node.text);
         if (Constructor(node) && !closed_region_constructors_.count(&node)) {
           const auto [it, inserted] =
-              module_bindings_.emplace(node.text, node.offset);
+              module_bindings_.emplace(node.text, NamespaceId(node));
           if (!inserted && !macros_.empty())
             Fail(
                 node.offset,
@@ -1072,21 +1073,12 @@ private:
     }
   }
   void Calls(const Expr &expr, std::set<std::string> *calls) {
-    if (expr.kind == Expr::Kind::Call && !expr.args.empty() &&
-        expr.args[0].kind == Expr::Kind::Name &&
-        macros_.count(expr.args[0].text))
-      calls->insert(expr.args[0].text);
-    for (const auto &arg : expr.args)
-      Calls(arg, calls);
-  }
-  void Calls(const std::vector<Node> &nodes, std::set<std::string> *calls) {
-    for (const auto &node : nodes) {
-      Calls(node.expression, calls);
-      if (node.predicate)
-        Calls(*node.predicate, calls);
-      Calls(node.body, calls);
-      Calls(node.otherwise, calls);
-    }
+    VisitSyntax(expr, [&](const Expr &value) {
+      if (value.kind == Expr::Kind::Call && !value.args.empty() &&
+          value.args[0].kind == Expr::Kind::Name &&
+          macros_.count(value.args[0].text))
+        calls->insert(value.args[0].text);
+    });
   }
   void ReferencedNames(const Expr &expr, std::set<std::string> *names) {
     if (expr.kind == Expr::Kind::Name)
@@ -1149,7 +1141,7 @@ private:
            (comma != std::string::npos && node.text.substr(comma + 1) == root);
   }
   static bool ClosedRootNodes(const std::vector<Node> &nodes,
-                              const std::string &root, size_t constructor,
+                              const std::string &root, const Node *constructor,
                               bool *constructed) {
     for (const auto &node : nodes) {
       if (!ClosedRootExpression(node.expression, root, *constructed))
@@ -1163,7 +1155,7 @@ private:
         break;
       case Node::Kind::Set: {
         if (node.text == root) {
-          if (!Constructor(node) || node.offset != constructor)
+          if (!Constructor(node) || &node != constructor)
             return false;
           *constructed = true;
         } else if (node.text.substr(0, node.text.find('.')) == root &&
@@ -1199,18 +1191,18 @@ private:
     }
     return true;
   }
-  static void
-  LocalConstructors(const std::vector<Node> &nodes,
-                    std::map<std::string, std::vector<size_t>> *constructors) {
+  static void LocalConstructors(
+      const std::vector<Node> &nodes,
+      std::map<std::string, std::vector<const Node *>> *constructors) {
     for (const auto &node : nodes) {
       if (Constructor(node))
-        (*constructors)[node.text].push_back(node.offset);
+        (*constructors)[node.text].push_back(&node);
       LocalConstructors(node.body, constructors);
       LocalConstructors(node.otherwise, constructors);
     }
   }
   static std::set<std::string> ClosedLocalRoots(const Node &macro) {
-    std::map<std::string, std::vector<size_t>> constructors;
+    std::map<std::string, std::vector<const Node *>> constructors;
     LocalConstructors(macro.body, &constructors);
     std::set<std::string> roots;
     for (const auto &[root, sites] : constructors) {
@@ -1354,8 +1346,7 @@ private:
         bool constructed = false;
         const auto &arm =
             region.yes ? region.owner->body : region.owner->otherwise;
-        valid &= ClosedRootNodes(arm, root, region.constructor->offset,
-                                 &constructed) &&
+        valid &= ClosedRootNodes(arm, root, region.constructor, &constructed) &&
                  RegionCallsSafe(arm, root);
       }
       if (!valid || !ClosedRegionFrame(nodes, root, regions, &crossed))
@@ -1391,7 +1382,7 @@ private:
         }
       }
       if (Constructor(node))
-        local_namespaces->insert(node.offset);
+        local_namespaces->insert(NamespaceId(node));
       auto yes = excluded, no = excluded;
       if (const auto region = closed_region_roots_.find(&node);
           region_exclusions && region != closed_region_roots_.end()) {
@@ -1474,6 +1465,9 @@ private:
            node.expression.args[0].kind == Expr::Kind::Name &&
            node.expression.args[0].text == "namespace";
   }
+  size_t NamespaceId(const Node &node) const {
+    return namespace_ids_.at(&node);
+  }
   void GatherNamespaces(const std::vector<Node> &nodes) {
     // Namespace values originate only at constructors or direct name aliases.
     // Unite every alias edge, including shadowed names in different frames:
@@ -1485,10 +1479,13 @@ private:
                             const std::vector<Node> &body) -> void {
       for (const auto &node : body) {
         if (Constructor(node)) {
-          namespace_targets_[node.offset] = node.text;
+          namespace_ids_.emplace(&node, namespace_nodes_.size());
+          namespace_nodes_.push_back(&node);
           auto &target = fields[node.text];
-          for (size_t i = 1; i < node.expression.keywords.size(); ++i)
-            target.insert(node.expression.keywords[i]);
+          for (size_t i = 1; i < node.expression.args.size(); ++i)
+            if (const auto keyword = KeywordAt(node.expression, i);
+                !keyword.empty())
+              target.emplace(keyword);
         }
         if (node.kind == Node::Kind::Set) {
           const auto dot = node.text.find('.');
@@ -1515,22 +1512,22 @@ private:
     } while (changed);
     // Keep an entry even for fieldless constructors, so every use of an
     // identity has the same ordered layout, including macro ABI transport.
-    for (const auto &[id, target] : namespace_targets_)
-      namespace_fields_[id] = fields[target];
+    for (size_t id = 0; id < namespace_nodes_.size(); ++id)
+      namespace_fields_[id] = fields[namespace_nodes_[id]->text];
   }
   void Prebind(const std::vector<Node> &nodes, State &state) {
     for (const auto &node : nodes) {
       if (Constructor(node) && !closed_region_constructors_.count(&node)) {
         const auto existing = state.bindings.find(node.text);
         if (existing != state.bindings.end() &&
-            existing->second != node.offset) {
+            existing->second != NamespaceId(node)) {
           Fail(node.offset,
                "conditional namespace rebinding has ambiguous identity");
           continue;
         }
         if (!state.locals.count(node.text))
           state.locals[node.text] = Name(node.text, state, node.offset, false);
-        state.bindings[node.text] = node.offset;
+        state.bindings[node.text] = NamespaceId(node);
       }
       if (node.kind == Node::Kind::If) {
         Prebind(node.body, state);
@@ -1541,7 +1538,7 @@ private:
   void ResetLoopNamespaces(const std::vector<Node> &nodes, State &state) {
     for (const auto &node : nodes) {
       if (Constructor(node)) {
-        auto &object = state.namespaces.at(node.offset);
+        auto &object = state.namespaces.at(NamespaceId(node));
         object.present = Bool(false);
         object.known_present = 0;
         object.may_read_external_fallback = true;
@@ -2252,8 +2249,8 @@ private:
           (expr.text == "list" && expr.args.size() != 1) ||
           (expr.text == "join" &&
            (expr.args.size() > 2 ||
-            (expr.keywords.size() > 1 && !expr.keywords[1].empty() &&
-             expr.keywords[1] != "d")))) {
+            (expr.keywords.size() > 1 && !KeywordAt(expr, 1).empty() &&
+             KeywordAt(expr, 1) != "d")))) {
         Fail(expr.offset,
              "reject supports positional equalto with immediate join or list");
         return Undefined();
@@ -2306,7 +2303,7 @@ private:
     }
     if (expr.text == "sort") {
       if (expr.args.size() != 2 || expr.keywords.size() != 2 ||
-          expr.keywords[1] != "attribute" ||
+          KeywordAt(expr, 1) != "attribute" ||
           expr.args[1].kind != Expr::Kind::String ||
           expr.args[1].text != "type") {
         Fail(
@@ -2355,7 +2352,7 @@ private:
       size_t positional = 0;
       const std::vector<std::string> names{"old", "new", "count"};
       for (size_t i = 1; i < expr.args.size(); ++i) {
-        const auto &keyword = expr.keywords[i];
+        const auto keyword = KeywordAt(expr, i);
         const size_t slot =
             keyword.empty() ? positional++
                             : std::find(names.begin(), names.end(), keyword) -
@@ -2383,8 +2380,8 @@ private:
       return result;
     }
     if (expr.text == "join" && expr.args.size() <= 2) {
-      if (expr.keywords.size() > 1 && !expr.keywords[1].empty() &&
-          expr.keywords[1] != "d") {
+      if (expr.keywords.size() > 1 && !KeywordAt(expr, 1).empty() &&
+          KeywordAt(expr, 1) != "d") {
         Fail(expr.offset, "join supports only the delimiter argument");
         return Undefined();
       }
@@ -2498,16 +2495,19 @@ private:
       const auto &capture = macro_captures_.at(name);
       names("values", capture.values);
       names("workers", capture.workers);
-      names("namespaces", capture.namespaces);
-      names("effects", capture.effects);
-      names("locals", capture.local_namespaces);
       names("closed", capture.closed_local_roots);
       names("calls", macro_calls_.at(name));
       auto ids = capture.namespaces;
       ids.insert(capture.local_namespaces.begin(),
                  capture.local_namespaces.end());
+      // Another product may retain the same macro and omit an unrelated
+      // earlier constructor. Describe only this macro's ordered slots.
       for (const auto id : ids) {
-        identity << "\nslot:" << id << ':' << namespace_targets_.at(id);
+        const auto &node = *namespace_nodes_[id];
+        identity << "\nslot:" << node.offset << ':' << node.end << ':'
+                 << node.text << ':' << capture.namespaces.count(id) << ':'
+                 << capture.effects.count(id) << ':'
+                 << capture.local_namespaces.count(id);
         names("fields", namespace_fields_.at(id));
       }
     }
@@ -2566,9 +2566,9 @@ private:
     size_t positional = 0;
     for (size_t i = 1; i < expr.args.size(); ++i) {
       size_t parameter = positional++;
-      if (!expr.keywords[i].empty()) {
+      if (const auto keyword = KeywordAt(expr, i); !keyword.empty()) {
         const auto found = std::find(macro.parameters.begin(),
-                                     macro.parameters.end(), expr.keywords[i]);
+                                     macro.parameters.end(), keyword);
         parameter = found - macro.parameters.begin();
       }
       if (parameter >= parameters.size() || supplied[parameter]) {
@@ -2756,7 +2756,7 @@ private:
     if (!expr.args.empty() && expr.args[0].kind == Expr::Kind::GetAttr) {
       const auto &method = expr.args[0];
       for (size_t i = 1; i < expr.keywords.size(); ++i)
-        if (!expr.keywords[i].empty()) {
+        if (!KeywordAt(expr, i).empty()) {
           Fail(expr.offset,
                "method keyword arguments are not supported: " + method.text);
           return Undefined();
@@ -2839,12 +2839,12 @@ private:
       return Undefined();
     }
     for (size_t i = 1; i < expr.keywords.size(); ++i) {
-      const auto &keyword = expr.keywords[i];
+      const auto keyword = KeywordAt(expr, i);
       if (!keyword.empty() &&
           !((name == "raise_exception" && keyword == "message") ||
             (name == "strftime_now" && keyword == "format"))) {
-        Fail(expr.offset,
-             "unsupported keyword argument to " + name + ": " + keyword);
+        Fail(expr.offset, "unsupported keyword argument to " + name + ": " +
+                              std::string(keyword));
         return Undefined();
       }
     }
@@ -2999,16 +2999,17 @@ private:
 
   void EmitIf(const Node &node, State &state) {
     const auto condition = Condition(node.expression, state);
-    EmitIf(node, condition, state);
+    EmitIf(node, node.otherwise, condition, state);
   }
 
-  void EmitIf(const Node &node, const std::string &condition, State &state) {
+  void EmitIf(const Node &node, const std::vector<Node> &otherwise,
+              const std::string &condition, State &state) {
     FlushOutput(state);
     Prebind(node.body, state);
-    Prebind(node.otherwise, state);
+    Prebind(otherwise, state);
     std::set<std::string> names;
     Assigned(node.body, &names);
-    Assigned(node.otherwise, &names);
+    Assigned(otherwise, &names);
     for (auto it = names.begin(); it != names.end();)
       if (state.bindings.count(*it))
         it = names.erase(it);
@@ -3042,7 +3043,7 @@ private:
         types.push_back("i64");
       }
     const auto yes_body = CaptureBranch([&] { EmitNodes(node.body, yes); });
-    const auto no_body = CaptureBranch([&] { EmitNodes(node.otherwise, no); });
+    const auto no_body = CaptureBranch([&] { EmitNodes(otherwise, no); });
     const auto changed = ChangedNamespaces(state, yes, no);
     auto merged =
         NamespaceResults(NamespaceSubset(state, changed), &outputs, &types);
@@ -3300,11 +3301,7 @@ private:
         const auto condition = Condition(*node.predicate, inner);
         iteration.filtered = true;
         loops_.push_back(iteration);
-        Node branch;
-        branch.kind = Node::Kind::If;
-        branch.offset = node.offset;
-        branch.body = node.body;
-        EmitIf(branch, condition, inner);
+        EmitIf(node, {}, condition, inner);
         if (track_accepted) {
           any_accepted = Fresh();
           Line(any_accepted + " = scalar.ori " + prior_accepted + ", " +
@@ -3482,13 +3479,14 @@ private:
         if (Constructor(node)) {
           std::map<std::string, Value> fields;
           for (size_t i = 1; i < node.expression.args.size(); ++i) {
-            const auto &keyword = node.expression.keywords[i];
+            const auto keyword = KeywordAt(node.expression, i);
             if (keyword.empty()) {
               Fail(node.offset, "namespace constructors require named fields");
               break;
             }
-            fields[keyword] = Expression(node.expression.args[i], state);
-            if (fields[keyword].tuple_data)
+            auto &field = fields[std::string(keyword)];
+            field = Expression(node.expression.args[i], state);
+            if (field.tuple_data)
               Fail(
                   node.offset,
                   "tuple-derived namespace fields are outside the supported list domain");
@@ -3505,8 +3503,8 @@ private:
                     Name(node.text, state, node.offset, false);
             }
           }
-          state.bindings[node.text] = node.offset;
-          auto &object = state.namespaces.at(node.offset);
+          state.bindings[node.text] = NamespaceId(node);
+          auto &object = state.namespaces.at(NamespaceId(node));
           object.present = Bool(true);
           object.known_present = 1;
           object.may_read_external_fallback = false;
@@ -3603,7 +3601,8 @@ private:
   std::vector<Loop> loops_;
   std::map<std::string, std::string> literals_;
   std::map<std::string, std::string> declarations_;
-  std::map<size_t, std::string> namespace_targets_;
+  std::map<const Node *, size_t> namespace_ids_;
+  std::vector<const Node *> namespace_nodes_;
   std::map<size_t, std::set<std::string>> namespace_fields_;
   std::map<std::string, const Node *> macros_;
   std::map<std::string, std::set<std::string>> macro_calls_;
@@ -3767,9 +3766,7 @@ bool internal::BindDefaultFilter(const Expr &expression,
   bool keyword_seen = false;
   for (size_t i = 1; i < expression.args.size(); ++i) {
     const auto &argument = expression.args[i];
-    const auto keyword = i < expression.keywords.size()
-                             ? std::string_view(expression.keywords[i])
-                             : std::string_view();
+    const auto keyword = KeywordAt(expression, i);
     const Expr **slot = nullptr;
     std::string error;
     if (keyword.empty()) {
@@ -3816,7 +3813,7 @@ bool internal::CompileTemplate(const SourceTemplate &unit,
   }
   GeneratedTemplate generated;
   Lowering lowering(source, &error);
-  if (!lowering.Run(unit.ast(), &generated)) {
+  if (!lowering.Run(unit.ast(), &generated, &unit.macro_analysis())) {
     LocateDiagnostic(source, source_name, &error);
     if (diagnostic)
       *diagnostic = std::move(error);
