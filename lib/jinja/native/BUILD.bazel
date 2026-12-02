@@ -19,6 +19,7 @@ iree_cc_library(
         "@hrx_system//loom/src/loom/runtime/program",
         "@hrx_system//loom/src/loom/runtime/program:input",
         "@hrx_system//loom/src/loom/runtime/program:json",
+        "@hrx_system//loom/src/loom/runtime/program:package",
         "@hrx_system//runtime/src/iree/base",
         "@hrx_system//runtime/src/iree/vm",
     ],

@@ -510,17 +510,19 @@ bool Normalize(const Object &base, const std::vector<ProbeMessage> &original,
                PreparedTemplate &adaptation_selector,
                std::vector<ProbeMessage> *normalized, std::string *error) {
   *normalized = original;
+  const auto base_json = Json(base);
   for (size_t i = 0; i < original.size(); ++i) {
+    const auto message_json = original[i].Serialize(true);
     const size_t count = std::max<size_t>(1, original[i].calls.size());
+    const bool has_call = !original[i].calls.empty();
     bool content_observed = false;
     for (size_t j = 0; j < count; ++j) {
-      const bool has_call = !original[i].calls.empty();
       const auto call =
           has_call ? original[i].calls[j].Serialize(true) : std::string{};
       int64_t mask = -1, zero = -1;
-      if (!adaptation_selector.SelectAdaptation(
-              Json(base), original[i].Serialize(true), i, call, j, has_call,
-              &mask, &zero, error))
+      if (!adaptation_selector.SelectAdaptation(base_json, message_json, i,
+                                                call, j, has_call, &mask, &zero,
+                                                error))
         return false;
       TextAdaptation projection;
       if (zero != 0 || !DecodeTextAdaptation(mask, &projection)) {
@@ -528,7 +530,7 @@ bool Normalize(const Object &base, const std::vector<ProbeMessage> &original,
         return false;
       }
       content_observed |= projection.content_observes_representation;
-      if (!original[i].calls.empty())
+      if (has_call)
         (*normalized)[i].calls[j].mapped = projection.arguments_need_mapping &&
                                            !projection.arguments_observe_string;
     }

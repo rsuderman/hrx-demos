@@ -169,19 +169,12 @@ bool RequireRootDefinitions(loomc_context_t *context,
   }
   return true;
 }
-bool LinkConfiguredProducts(loomc_context_t *context,
-                            loomc_workspace_t *workspace,
-                            const std::string &configuration,
-                            const std::vector<std::string> &product_paths,
-                            const std::vector<const char *> &roots,
-                            loomc_module_t **out, std::string *error,
-                            bool *resources_unavailable, bool *internal_error,
-                            const LateConfiguration &late) {
-  if (!context || !workspace || !out || roots.empty()) {
-    if (error)
-      *error = "native link requires context, workspace, roots and output";
-    return false;
-  }
+namespace {
+using Module = Owner<loomc_module_t, loomc_module_release>;
+
+bool ParseConfiguration(loomc_context_t *context, loomc_workspace_t *workspace,
+                        const std::string &configuration, Module *out,
+                        std::string *error, bool *internal_error) {
   loomc_source_options_t source_options{};
   source_options.format = LOOMC_SOURCE_FORMAT_TEXT;
   source_options.identifier =
@@ -201,47 +194,18 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   auto status = loomc_module_deserialize_from_source(
       context, workspace, source.get(), nullptr, loomc_allocator_system(),
       &raw_config, &raw_result);
-  Owner<loomc_module_t, loomc_module_release> config(raw_config,
-                                                     loomc_module_release);
+  out->reset(raw_config);
   Owner<loomc_result_t, loomc_result_release> parsed(raw_result,
                                                      loomc_result_release);
-  if (!Status(status, error, internal_error) || !Result(parsed.get(), error))
-    return false;
-  std::vector<Owner<loomc_module_t, loomc_module_release>> products;
-  std::vector<loomc_link_module_provider_t> providers;
-  products.reserve(product_paths.size());
-  providers.reserve(product_paths.size() + 1);
-  providers.push_back({config.get(), loomc_make_cstring_view("configuration"),
-                       LOOMC_LINK_PROVIDER_ROLE_INPUT});
-  for (const auto &path : product_paths) {
-    if (!std::ifstream(path, std::ios::binary)) {
-      if (resources_unavailable)
-        *resources_unavailable = true;
-      if (error)
-        *error = "cannot read selected Loom resource: " + path;
-      return false;
-    }
-    loomc_module_t *raw_product = nullptr;
-    raw_result = nullptr;
-    status = loomc_module_deserialize_from_path(
-        context, workspace, loomc_make_cstring_view(path.c_str()), nullptr,
-        loomc_allocator_system(), &raw_product, &raw_result);
-    products.emplace_back(raw_product, loomc_module_release);
-    Owner<loomc_result_t, loomc_result_release> loaded(raw_result,
-                                                       loomc_result_release);
-    if (!Status(status, error, internal_error) || !Result(loaded.get(), error))
-      return false;
-    providers.push_back({products.back().get(),
-                         loomc_make_cstring_view(path.c_str()),
-                         LOOMC_LINK_PROVIDER_ROLE_INPUT});
-  }
-  loomc_linker_t *raw_linker = nullptr;
-  if (!Status(loomc_linker_create(context, nullptr, loomc_allocator_system(),
-                                  &raw_linker),
-              error, internal_error))
-    return false;
-  Owner<loomc_linker_t, loomc_linker_release> linker(raw_linker,
-                                                     loomc_linker_release);
+  return Status(status, error, internal_error) && Result(parsed.get(), error);
+}
+
+bool LinkProducts(loomc_context_t *context, loomc_linker_t *linker,
+                  loomc_workspace_t *workspace, loomc_link_index_t *index,
+                  const std::vector<loomc_link_module_provider_t> &providers,
+                  const std::vector<const char *> &roots,
+                  const LateConfiguration &late, loomc_module_t **out,
+                  std::string *error, bool *internal_error) {
   std::vector<loomc_string_view_t> root_names;
   for (const char *root : roots)
     root_names.push_back(loomc_make_cstring_view(root));
@@ -249,6 +213,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   options.type = LOOMC_STRUCTURE_TYPE_LINK_OPTIONS;
   options.structure_size = sizeof(options);
   options.mode = LOOMC_LINK_MODE_LINK;
+  options.link_index = index;
   options.module_providers = providers.data();
   options.module_provider_count = providers.size();
   options.root_symbols = root_names.data();
@@ -256,11 +221,10 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   options.config.flags =
       late.empty() ? LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED : 0;
   loomc_module_t *raw_linked = nullptr;
-  raw_result = nullptr;
-  status = loomc_link_module(linker.get(), workspace, &options, &raw_linked,
-                             &raw_result);
-  Owner<loomc_module_t, loomc_module_release> linked(raw_linked,
-                                                     loomc_module_release);
+  loomc_result_t *raw_result = nullptr;
+  auto status =
+      loomc_link_module(linker, workspace, &options, &raw_linked, &raw_result);
+  Module linked(raw_linked, loomc_module_release);
   Owner<loomc_result_t, loomc_result_release> result(raw_result,
                                                      loomc_result_release);
   if (!Status(status, error, internal_error) || !Result(result.get(), error))
@@ -273,5 +237,125 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   if (error)
     error->clear();
   return true;
+}
+} // namespace
+
+bool ReadLinkProduct(loomc_context_t *context, loomc_workspace_t *workspace,
+                     const std::string &path, loomc_module_t **out,
+                     std::string *error, bool *resources_unavailable,
+                     bool *internal_error) {
+  if (!std::ifstream(path, std::ios::binary)) {
+    if (resources_unavailable)
+      *resources_unavailable = true;
+    if (error)
+      *error = "cannot read selected Loom resource: " + path;
+    return false;
+  }
+  loomc_module_t *raw_product = nullptr;
+  loomc_result_t *raw_result = nullptr;
+  auto status = loomc_module_deserialize_from_path(
+      context, workspace, loomc_make_cstring_view(path.c_str()), nullptr,
+      loomc_allocator_system(), &raw_product, &raw_result);
+  Module product(raw_product, loomc_module_release);
+  Owner<loomc_result_t, loomc_result_release> loaded(raw_result,
+                                                     loomc_result_release);
+  if (!Status(status, error, internal_error) || !Result(loaded.get(), error))
+    return false;
+  *out = product.release();
+  return true;
+}
+
+bool LinkConfiguredProducts(loomc_context_t *context,
+                            loomc_workspace_t *workspace,
+                            const std::string &configuration,
+                            const std::vector<std::string> &product_paths,
+                            const std::vector<const char *> &roots,
+                            loomc_module_t **out, std::string *error,
+                            bool *resources_unavailable, bool *internal_error,
+                            const LateConfiguration &late) {
+  if (!context || !workspace || !out || roots.empty()) {
+    if (error)
+      *error = "native link requires context, workspace, roots and output";
+    return false;
+  }
+  Module config(nullptr, loomc_module_release);
+  if (!ParseConfiguration(context, workspace, configuration, &config, error,
+                          internal_error))
+    return false;
+  std::vector<Module> products;
+  std::vector<loomc_link_module_provider_t> providers;
+  providers.reserve(product_paths.size() + 1);
+  providers.push_back({config.get(), loomc_make_cstring_view("configuration"),
+                       LOOMC_LINK_PROVIDER_ROLE_INPUT});
+  for (const auto &path : product_paths) {
+    loomc_module_t *product = nullptr;
+    if (!ReadLinkProduct(context, workspace, path, &product, error,
+                         resources_unavailable, internal_error))
+      return false;
+    products.emplace_back(product, loomc_module_release);
+    providers.push_back({product, loomc_make_cstring_view(path.c_str()),
+                         LOOMC_LINK_PROVIDER_ROLE_INPUT});
+  }
+  loomc_linker_t *raw_linker = nullptr;
+  if (!Status(loomc_linker_create(context, nullptr, loomc_allocator_system(),
+                                  &raw_linker),
+              error, internal_error))
+    return false;
+  Owner<loomc_linker_t, loomc_linker_release> linker(raw_linker,
+                                                     loomc_linker_release);
+  return LinkProducts(context, linker.get(), workspace, nullptr, providers,
+                      roots, late, out, error, internal_error);
+}
+
+bool IndexLinkProducts(loomc_context_t *context,
+                       const std::vector<loomc_link_module_provider_t> &helpers,
+                       loomc_link_index_t **out, std::string *error,
+                       bool *internal_error) {
+  loomc_link_index_builder_t *raw_builder = nullptr;
+  if (!Status(loomc_link_index_builder_allocate(
+                  context, nullptr, loomc_allocator_system(), &raw_builder),
+              error, internal_error))
+    return false;
+  Owner<loomc_link_index_builder_t, loomc_link_index_builder_free> builder(
+      raw_builder, loomc_link_index_builder_free);
+  for (const auto &helper : helpers) {
+    loomc_link_index_source_options_t options{helper.provider_name,
+                                              LOOMC_LINK_PROVIDER_ROLE_LIBRARY};
+    if (!Status(loomc_link_index_builder_add_module(
+                    builder.get(), helper.module, &options, nullptr),
+                error, internal_error))
+      return false;
+  }
+  loomc_link_index_t *raw_index = nullptr;
+  loomc_result_t *raw_result = nullptr;
+  auto status =
+      loomc_link_index_builder_finish(builder.get(), &raw_index, &raw_result);
+  Owner<loomc_link_index_t, loomc_link_index_release> index(
+      raw_index, loomc_link_index_release);
+  Owner<loomc_result_t, loomc_result_release> result(raw_result,
+                                                     loomc_result_release);
+  if (!Status(status, error, internal_error) || !Result(result.get(), error))
+    return false;
+  *out = index.release();
+  return true;
+}
+
+bool LinkPreparedProducts(
+    loomc_context_t *context, loomc_linker_t *linker,
+    loomc_workspace_t *workspace, loomc_link_index_t *index,
+    const std::vector<loomc_link_module_provider_t> &primary_helpers,
+    const std::string &configuration, const std::vector<const char *> &roots,
+    loomc_module_t **out, std::string *error, bool *internal_error) {
+  Module config(nullptr, loomc_module_release);
+  if (!ParseConfiguration(context, workspace, configuration, &config, error,
+                          internal_error))
+    return false;
+  std::vector<loomc_link_module_provider_t> providers{
+      {config.get(), loomc_make_cstring_view("configuration"),
+       LOOMC_LINK_PROVIDER_ROLE_INPUT}};
+  providers.insert(providers.end(), primary_helpers.begin(),
+                   primary_helpers.end());
+  return LinkProducts(context, linker, workspace, index, providers, roots, {},
+                      out, error, internal_error);
 }
 } // namespace hrx::loom

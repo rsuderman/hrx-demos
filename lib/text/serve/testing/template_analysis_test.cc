@@ -546,7 +546,7 @@ TEST(TemplateAnalysisTest, RetainedQualificationProgramsOwnAndPreserveState) {
       ASSERT_NE(programs.selector, nullptr);
       const auto *renderer = programs.renderer.get();
       const auto *selector = programs.selector.get();
-      EXPECT_EQ(count_children(), before + 2);
+      EXPECT_EQ(count_children(), before);
       const auto check_programs = [&] {
         const char *environment = "{\"bos_token\":\"BORROWED\",\"messages\":["
                                   "{\"role\":\"user\",\"content\":\"Hi\"}],"
@@ -585,7 +585,7 @@ TEST(TemplateAnalysisTest, RetainedQualificationProgramsOwnAndPreserveState) {
       EXPECT_EQ(qualification.validated_probe_count, 101u);
       EXPECT_EQ(programs.renderer.get(), renderer);
       EXPECT_EQ(programs.selector.get(), selector);
-      EXPECT_EQ(count_children(), before + 2);
+      EXPECT_EQ(count_children(), before);
       check_programs();
     }
     EXPECT_EQ(count_children(), before);

@@ -16,7 +16,7 @@ namespace hrx::text::serve {
 
 struct TemplateAnalysisOptions {
   std::string helper_root;
-  std::string scratch_parent;
+  std::string scratch_parent; // Accepted for existing callers.
   bool bytecode = false;
   bool *resources_unavailable = nullptr;
   bool *internal_error = nullptr;

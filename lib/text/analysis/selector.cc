@@ -91,6 +91,8 @@ private:
                 value.offset,
                 kind_ == TemplateSelectorKind::Format
                     ? "selector requires nonnegative literal format_id and startup_mode 0..2"
+                : kind_ == TemplateSelectorKind::Effort
+                    ? "effort selector requires [nonnegative literal admission, 0]"
                     : "adaptation selector requires [nonnegative literal route, 0]");
             break;
           }
@@ -135,6 +137,21 @@ bool CompileTemplateSelector(std::string_view original_source,
                              const jinja::NamedInputs *workers) {
   Diagnostic error;
   GeneratedTemplate result;
+  std::string_view entrypoint, prefix;
+  switch (kind) {
+  case TemplateSelectorKind::Format:
+    entrypoint = "jinja.select_format";
+    prefix = "jinja.selector.";
+    break;
+  case TemplateSelectorKind::Adaptation:
+    entrypoint = "jinja.select_adaptation";
+    prefix = "jinja.adaptation.";
+    break;
+  case TemplateSelectorKind::Effort:
+    entrypoint = "jinja.select_effort";
+    prefix = "jinja.effort.";
+    break;
+  }
   if (!out) {
     error.message = "template selector compilation needs an output slot";
   } else if (kind != TemplateSelectorKind::Adaptation && workers) {
@@ -143,13 +160,8 @@ bool CompileTemplateSelector(std::string_view original_source,
     error.message = "adaptation selector requires analyzer worker bindings";
   } else if (SelectorShape(&error, kind).Check(selector_slice) &&
              jinja::CompileTemplateIntegerPair(
-                 original_source, source_name, selector_slice,
-                 kind == TemplateSelectorKind::Format
-                     ? "jinja.select_format"
-                     : "jinja.select_adaptation",
-                 kind == TemplateSelectorKind::Format ? "jinja.selector."
-                                                      : "jinja.adaptation.",
-                 &result, &error, workers)) {
+                 original_source, source_name, selector_slice, entrypoint,
+                 prefix, &result, &error, workers)) {
     *out = std::move(result);
     if (diagnostic)
       *diagnostic = Diagnostic{};

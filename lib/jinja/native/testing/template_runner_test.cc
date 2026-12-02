@@ -5,6 +5,7 @@
 #include "gtest/gtest.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -54,6 +55,26 @@ protected:
             {}};
   }
 
+  GeneratedTemplate Selector() {
+    return {"func.def public @runner.select(%value: buffer) -> (i64, i64) {\n"
+            "  %format = scalar.constant 42 : i64\n"
+            "  %mode = scalar.constant 2 : i64\n"
+            "  func.return %format, %mode : i64, i64\n}\n",
+            "runner.select",
+            {}};
+  }
+
+  GeneratedTemplate CallingHelper() {
+    auto generated = Echo();
+    generated.source =
+        "func.decl @runner.helper(%input: buffer) -> (buffer)\n"
+        "func.def public @runner.echo(%input: buffer) -> (buffer) {\n"
+        "  %result = func.call @runner.helper(%input) : (buffer) -> (buffer)\n"
+        "  func.return %result : buffer\n}\n";
+    generated.helper_requirements = {"helper.loom"};
+    return generated;
+  }
+
   std::string helpers_;
   fs::path scratch_;
 };
@@ -95,6 +116,149 @@ TEST_P(TemplateProbeRunnerTest, CopiesAliasedBufferBeforeArgumentRelease) {
   EXPECT_TRUE(fs::is_empty(scratch_));
 }
 
+TEST_P(TemplateProbeRunnerTest, KeepsScratchEmptyWithLivePrograms) {
+  std::unique_ptr<PreparedTemplate> single;
+  std::string error;
+  ASSERT_TRUE(Prepare(Echo(), &single, &error)) << error;
+  EXPECT_TRUE(fs::is_empty(scratch_));
+  ASSERT_TRUE(PreparedTemplate::Prepare(Echo(), helpers_,
+                                        (scratch_ / "absent").string(),
+                                        GetParam(), &single, &error))
+      << error;
+  EXPECT_TRUE(fs::is_empty(scratch_));
+
+  auto combined = Echo();
+  const auto selector = Selector();
+  combined.source += selector.source;
+  std::vector<std::unique_ptr<PreparedTemplate>> batch;
+  ASSERT_TRUE(PreparedTemplate::PrepareBatch(
+      combined, {selector.entrypoint, combined.entrypoint}, helpers_,
+      GetParam(), &batch, &error))
+      << error;
+  ASSERT_EQ(batch.size(), 2u);
+  EXPECT_TRUE(fs::is_empty(scratch_));
+
+  std::string single_result, batch_result;
+  ASSERT_TRUE(single->Render("echo", &single_result, &error)) << error;
+  ASSERT_TRUE(batch[1]->Render("echo", &batch_result, &error)) << error;
+  EXPECT_EQ(batch_result, single_result);
+  ASSERT_TRUE(Prepare(selector, &single, &error)) << error;
+  int64_t single_id = -1, single_mode = -1, batch_id = -1, batch_mode = -1;
+  ASSERT_TRUE(single->SelectFormat("{}", &single_id, &single_mode, &error))
+      << error;
+  ASSERT_TRUE(batch[0]->SelectFormat("{}", &batch_id, &batch_mode, &error))
+      << error;
+  EXPECT_EQ(batch_id, single_id);
+  EXPECT_EQ(batch_mode, single_mode);
+
+  const auto *first = batch[0].get();
+  EXPECT_FALSE(PreparedTemplate::PrepareBatch(
+      combined, {selector.entrypoint, "runner.missing"}, helpers_, GetParam(),
+      &batch, &error));
+  ASSERT_EQ(batch.size(), 2u);
+  EXPECT_EQ(batch[0].get(), first);
+  EXPECT_FALSE(PreparedTemplate::PrepareBatch(
+      combined, {selector.entrypoint, selector.entrypoint}, helpers_,
+      GetParam(), &batch, &error));
+  EXPECT_NE(error.find("duplicate template entrypoint"), std::string::npos);
+  auto survivor = std::move(batch[1]);
+  batch.clear();
+  ASSERT_TRUE(survivor->Render("still live", &batch_result, &error)) << error;
+  EXPECT_EQ(batch_result, "still live");
+}
+
+TEST_P(TemplateProbeRunnerTest, BatchLinksJinjaNumericHelpers) {
+  GeneratedTemplate renderer, combined;
+  std::string error;
+  ASSERT_TRUE(Compile("{{ lhs * rhs }}|{{ lhs / rhs }}", &renderer, &error))
+      << error;
+  const auto selector = Selector();
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CombineGeneratedTemplates(
+      {renderer, selector}, renderer.entrypoint, &combined, &diagnostic))
+      << diagnostic.message;
+
+  std::unique_ptr<PreparedTemplate> single;
+  ASSERT_TRUE(Prepare(renderer, &single, &error)) << error;
+  std::vector<std::unique_ptr<PreparedTemplate>> batch;
+  ASSERT_TRUE(PreparedTemplate::PrepareBatch(
+      combined, {renderer.entrypoint, selector.entrypoint}, helpers_,
+      GetParam(), &batch, &error))
+      << error;
+  ASSERT_EQ(batch.size(), 2u);
+
+  const auto input = R"({"lhs":7.5,"rhs":2.5})";
+  std::string baseline, output;
+  ASSERT_TRUE(single->Render(input, &baseline, &error)) << error;
+  ASSERT_TRUE(batch[0]->Render(input, &output, &error)) << error;
+  EXPECT_EQ(baseline, "18.75|3.0");
+  EXPECT_EQ(output, baseline);
+  EXPECT_TRUE(fs::is_empty(scratch_));
+}
+
+TEST_P(TemplateProbeRunnerTest, ObservesUpdatedHelperFiles) {
+  const auto generated = CallingHelper();
+  const auto helper = scratch_ / "helper.loom";
+  const auto write_helper = [](const fs::path &path, char value) {
+    std::ofstream file(path);
+    file << "global.rodata.def @runner.text = utf8(\"" << value
+         << "\")\n"
+            "func.def public @runner.helper(%value: buffer) -> (buffer) {\n"
+            "  %text = global.load @runner.text : buffer\n"
+            "  func.return %text : buffer\n}\n";
+  };
+  write_helper(helper, 'a');
+  std::unique_ptr<PreparedTemplate> original, updated;
+  std::string error, rendered;
+  ASSERT_TRUE(PreparedTemplate::Prepare(generated, scratch_.string(), {},
+                                        GetParam(), &original, &error))
+      << error;
+  ASSERT_TRUE(original->Render("{}", &rendered, &error)) << error;
+  EXPECT_EQ(rendered, "a");
+
+  const auto replacement = scratch_ / "replacement.loom";
+  write_helper(replacement, 'b');
+  fs::last_write_time(replacement, fs::last_write_time(helper));
+  ASSERT_EQ(fs::file_size(replacement), fs::file_size(helper));
+  fs::rename(replacement, helper);
+  ASSERT_TRUE(PreparedTemplate::Prepare(generated, scratch_.string(), {},
+                                        GetParam(), &updated, &error))
+      << error;
+  ASSERT_TRUE(updated->Render("{}", &rendered, &error)) << error;
+  EXPECT_EQ(rendered, "b");
+  ASSERT_TRUE(original->Render("{}", &rendered, &error)) << error;
+  EXPECT_EQ(rendered, "a");
+}
+
+TEST_P(TemplateProbeRunnerTest, PreservesPrimaryHelperVisibilityAndDuplicates) {
+  auto generated = CallingHelper();
+  {
+    std::ofstream helper(scratch_ / "helper.loom");
+    helper << "func.def @runner.helper(%value: buffer) -> (buffer) {\n"
+              "  func.return %value : buffer\n}\n";
+  }
+  std::string error, rendered;
+  std::unique_ptr<PreparedTemplate> single;
+  ASSERT_TRUE(PreparedTemplate::Prepare(generated, scratch_.string(), {},
+                                        GetParam(), &single, &error))
+      << error;
+  ASSERT_TRUE(single->Render("private helper", &rendered, &error)) << error;
+  EXPECT_EQ(rendered, "private helper");
+
+  {
+    std::ofstream duplicate(scratch_ / "duplicate.loom");
+    duplicate
+        << "func.def public @runner.helper(%value: buffer) -> (buffer) {\n"
+           "  func.return %value : buffer\n}\n";
+  }
+  generated.helper_requirements.push_back("duplicate.loom");
+  const auto *original = single.get();
+  EXPECT_FALSE(PreparedTemplate::Prepare(generated, scratch_.string(), {},
+                                         GetParam(), &single, &error));
+  EXPECT_NE(error.find("already defined"), std::string::npos) << error;
+  EXPECT_EQ(single.get(), original);
+}
+
 TEST_P(TemplateProbeRunnerTest, MissingResourcesPreserveExistingProgram) {
   std::unique_ptr<PreparedTemplate> prepared;
   std::string error;
@@ -126,7 +290,7 @@ TEST_P(TemplateProbeRunnerTest, RejectsHelperTraversalBeforePreparation) {
   }
 }
 
-TEST_P(TemplateProbeRunnerTest, FailedNativeLoadRemovesOwnedScratch) {
+TEST_P(TemplateProbeRunnerTest, FailedNativeLoadLeavesScratchEmpty) {
   auto generated = Echo();
   generated.entrypoint = "runner.missing";
   std::unique_ptr<PreparedTemplate> prepared;
@@ -139,13 +303,7 @@ TEST_P(TemplateProbeRunnerTest, FailedNativeLoadRemovesOwnedScratch) {
 
 TEST_P(TemplateProbeRunnerTest,
        InvokesTwoScalarSelectorAndPreservesOnTypeError) {
-  GeneratedTemplate selector{
-      "func.def public @runner.select(%value: buffer) -> (i64, i64) {\n"
-      "  %format = scalar.constant 42 : i64\n"
-      "  %mode = scalar.constant 2 : i64\n"
-      "  func.return %format, %mode : i64, i64\n}\n",
-      "runner.select",
-      {}};
+  const auto selector = Selector();
   std::unique_ptr<PreparedTemplate> prepared;
   std::string error;
   ASSERT_TRUE(Prepare(selector, &prepared, &error)) << error;

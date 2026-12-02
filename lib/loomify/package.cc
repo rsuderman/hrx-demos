@@ -216,14 +216,9 @@ bool ConfigurePackageData(
       std::fopen(gguf.c_str(), "rb"), std::fclose);
   if (!input || std::setvbuf(input.get(), nullptr, _IONBF, 0))
     return Fail(error, "cannot open unbuffered GGUF for package token binding");
-  const auto scratch_parent = fs::temp_directory_path(ec);
-  if (ec)
-    return Fail(error,
-                "cannot resolve text preparation scratch: " + ec.message());
-  // Each CPU preparation owns its unique scratch children and destroys them
-  // before returning. Inspection never uses or creates the publication path.
+  // CPU template preparation uses in-memory resources.
   const hrx::text::serve::TemplateAnalysisOptions analysis_options{
-      build.library_root, scratch_parent.string(), false};
+      build.library_root, {}, false};
   PreparedTextControl text;
   if (!PrepareGeneratedText(selected, input.get(), text_metadata,
                             publication_tokens, tokenizer_json,

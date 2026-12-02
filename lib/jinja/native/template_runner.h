@@ -8,15 +8,14 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 typedef struct iree_tokenizer_t iree_tokenizer_t;
 
 namespace hrx::jinja {
 
-// An owned CPU instance of an actual compiled template. Callers supply declared
-// helper resources and an existing scratch parent; no serving/model state is
-// consulted. Instances support sequential synchronous renders, not concurrent
-// invocation. Native compiler/runtime objects remain private.
+// An owned CPU entrypoint of a compiled template. Callers supply declared
+// helper resources. Native compiler/runtime objects remain private.
 class PreparedTemplate {
 public:
   ~PreparedTemplate();
@@ -24,8 +23,9 @@ public:
   PreparedTemplate &operator=(const PreparedTemplate &) = delete;
 
   // Prepare once through strict native LINK and SOURCE or bytecode loading.
-  // Helpers must be relative resource paths without traversal. A unique owned
-  // scratch child is removed on failure/destruction. Failure preserves *out.
+  // Helpers must be relative resource paths without traversal. Preparation is
+  // in memory. The scratch argument is accepted for existing callers. Failure
+  // preserves *out. Helper files are linked as primary inputs.
   // An optional native tokenizer supplies the existing input module's encoding
   // capabilities. It is borrowed and must outlive the returned instance.
   static bool Prepare(const GeneratedTemplate &generated,
@@ -36,6 +36,21 @@ public:
                       const iree_tokenizer_t *tokenizer = nullptr,
                       bool *resources_unavailable = nullptr,
                       bool *internal_error = nullptr);
+
+  // Prepares all entrypoints of a combined compiler product in one VM program.
+  // Helpers are libraries, so cross-module references require public symbols.
+  // The result contains one owning entrypoint handle per name, in the same
+  // order. Calls through sibling handles serialize around their shared VM
+  // invocation. Failure preserves *out. Helper paths and the borrowed tokenizer
+  // follow the same contract as Prepare.
+  static bool PrepareBatch(const GeneratedTemplate &combined,
+                           const std::vector<std::string> &entrypoints,
+                           const std::string &helper_root, bool bytecode,
+                           std::vector<std::unique_ptr<PreparedTemplate>> *out,
+                           std::string *error,
+                           const iree_tokenizer_t *tokenizer = nullptr,
+                           bool *resources_unavailable = nullptr,
+                           bool *internal_error = nullptr);
 
   // Invokes the same prepared program. Copies result bytes before releasing VM
   // variants, including when the return aliases an argument. Failure preserves
@@ -62,8 +77,16 @@ public:
 
 private:
   struct Impl;
-  PreparedTemplate();
-  std::unique_ptr<Impl> impl_;
+  static bool PrepareRoots(const GeneratedTemplate &,
+                           const std::vector<std::string> &entrypoints,
+                           const std::string &helper_root, bool bytecode,
+                           bool library_helpers,
+                           std::vector<std::unique_ptr<PreparedTemplate>> *out,
+                           std::string *error, const iree_tokenizer_t *,
+                           bool *resources_unavailable, bool *internal_error);
+  PreparedTemplate(std::shared_ptr<Impl> impl, size_t entry);
+  std::shared_ptr<Impl> impl_;
+  size_t entry_;
 };
 
 } // namespace hrx::jinja

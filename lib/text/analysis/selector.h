@@ -10,7 +10,7 @@
 
 namespace hrx::text::analysis {
 
-enum class TemplateSelectorKind { Format, Adaptation };
+enum class TemplateSelectorKind { Format, Adaptation, Effort };
 
 // Lowers an analyzer-owned request-only AST slice using the language compiler's
 // expressions, macros and namespace semantics. Each returning path must emit
@@ -18,10 +18,10 @@ enum class TemplateSelectorKind { Format, Adaptation };
 // startup_mode is CONTENT=0, REASONING_OPEN=1 or REASONING_MAY_OPEN=2. An
 // adaptation selector instead returns [adaptation_route, 0]. Loops may compute
 // dependencies but cannot emit a selection. Macro output remains ordinary
-// source computation. Format entrypoints take one environment buffer;
-// adaptation entrypoints require worker names and take
-// base/message/index/call/index/presence. Both return two i64 values. Failure
-// preserves *out.
+// source computation. Format and effort entrypoints take one environment
+// buffer. Effort returns [admission, 0]. Adaptation entrypoints require worker
+// names and take base/message/index/call/index/presence. Both return two i64
+// values. Failure preserves *out.
 bool CompileTemplateSelector(
     std::string_view original_source, std::string_view source_name,
     const jinja::Template &selector_slice, jinja::GeneratedTemplate *out,

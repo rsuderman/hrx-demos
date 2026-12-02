@@ -487,33 +487,30 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
   result.default_effort = default_value - vocabulary.begin();
   Template selector_ast;
   selector_ast.body = guard.selector;
-  GeneratedTemplate generated;
-  if (!CompileTemplateSelector(source, source_name, selector_ast, &generated,
-                               diagnostic))
+  GeneratedTemplate effort;
+  if (!CompileTemplateSelector(source, source_name, selector_ast, &effort,
+                               diagnostic, TemplateSelectorKind::Effort))
     return false;
-  std::unique_ptr<PreparedTemplate> renderer, selector, adaptation_selector;
+  GeneratedTemplate combined;
+  if (!CombineGeneratedTemplates({input, format_selector, adaptation, effort},
+                                 input.entrypoint, &combined, diagnostic))
+    return false;
+  std::vector<std::unique_ptr<PreparedTemplate>> prepared;
   std::string error;
-  for (const auto &[generated, prepared] :
-       std::vector<std::pair<const GeneratedTemplate *,
-                             std::unique_ptr<PreparedTemplate> *>>{
-           {&input, &renderer},
-           {&format_selector, &selector},
-           {&adaptation, &adaptation_selector}})
-    if (!PreparedTemplate::Prepare(
-            *generated, options.helper_root, options.scratch_parent,
-            options.bytecode, prepared, &error, nullptr,
-            options.resources_unavailable, options.internal_error))
-      return Fail(source, source_name, 0,
-                  "cannot prepare compiled template analysis: " + error,
-                  diagnostic);
-
-  std::unique_ptr<PreparedTemplate> effort_selector;
-  if (!PreparedTemplate::Prepare(
-          generated, options.helper_root, options.scratch_parent,
-          options.bytecode, &effort_selector, &error, nullptr,
+  if (!PreparedTemplate::PrepareBatch(
+          combined,
+          {input.entrypoint, format_selector.entrypoint, adaptation.entrypoint,
+           effort.entrypoint},
+          options.helper_root, options.bytecode, &prepared, &error, nullptr,
           options.resources_unavailable, options.internal_error))
     return Fail(source, source_name, guard.offset,
-                "cannot prepare source effort guard: " + error, diagnostic);
+                "cannot prepare compiled template analysis and effort guard: " +
+                    error,
+                diagnostic);
+  auto &renderer = prepared[0];
+  auto &selector = prepared[1];
+  auto &adaptation_selector = prepared[2];
+  auto &effort_selector = prepared[3];
   bool found = false;
   const auto ColdFailure = [&](std::string_view text, std::string_view name,
                                size_t offset, const std::string &message,

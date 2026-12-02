@@ -10,8 +10,7 @@ struct TemplateQualification {
   size_t validated_probe_count = 0;
 };
 // Already qualified programs for sequential follow-on checks of the same exact
-// analysis and form. Ownership is local to the caller; no cross-test cache
-// exists.
+// analysis and form. Both handles share one owned VM program.
 struct QualifiedTemplatePrograms {
   std::unique_ptr<jinja::PreparedTemplate> renderer;
   std::unique_ptr<jinja::PreparedTemplate> selector;

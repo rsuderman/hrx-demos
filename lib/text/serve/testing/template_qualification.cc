@@ -96,11 +96,6 @@ struct Coverage {
   std::set<int> shapes[2];
 };
 
-struct Recipe {
-  std::string assistant_binding;
-  std::unique_ptr<PreparedTemplate> program;
-};
-
 bool Decode(iree_string_view_t value, std::string *out) {
   out->resize(value.size);
   iree_host_size_t length = 0;
@@ -302,42 +297,44 @@ bool QualifyTemplate(std::string_view source, std::string_view source_name,
     return Fail(source, source_name, 0, "qualification output must not be null",
                 diagnostic);
   TemplateQualification report;
-  std::unique_ptr<PreparedTemplate> renderer, selector, adaptation_selector;
+  std::vector<GeneratedTemplate> parts{result.renderer, result.selector,
+                                       result.adaptation_selector};
+  const size_t first_recipe = parts.size();
+  std::vector<std::string> assistant_bindings;
   std::string error;
-  for (const auto &[generated, prepared] :
-       std::vector<std::pair<const GeneratedTemplate *,
-                             std::unique_ptr<PreparedTemplate> *>>{
-           {&result.renderer, &renderer},
-           {&result.selector, &selector},
-           {&result.adaptation_selector, &adaptation_selector}})
-    if (!PreparedTemplate::Prepare(*generated, options.helper_root,
-                                   options.scratch_parent, options.bytecode,
-                                   prepared, &error))
-      return Fail(source, source_name, 0,
-                  "cannot prepare compiled template analysis: " + error,
-                  diagnostic);
-
-  std::vector<Recipe> recipes;
   for (const auto &format : result.format.alternatives) {
     RecipeBuilder builder(result.format, source);
     Template ast;
     GeneratedTemplate generated;
-    Recipe recipe;
     if (!builder.Build(format, &ast, &error))
       return Fail(source, source_name, Offset(format),
                   "cannot construct bounded format recipe: " + error,
                   diagnostic);
     if (!CompileTemplateRenderer(source, source_name, ast, &generated,
-                                 diagnostic))
+                                 diagnostic,
+                                 "qualify_" + std::to_string(parts.size())))
       return false;
-    if (!PreparedTemplate::Prepare(generated, options.helper_root,
-                                   options.scratch_parent, options.bytecode,
-                                   &recipe.program, &error))
-      return Fail(source, source_name, Offset(format),
-                  "cannot prepare bounded format recipe: " + error, diagnostic);
-    recipe.assistant_binding = builder.assistant_binding();
-    recipes.push_back(std::move(recipe));
+    assistant_bindings.push_back(builder.assistant_binding());
+    parts.push_back(std::move(generated));
   }
+  std::vector<std::string> roots;
+  roots.reserve(parts.size());
+  for (const auto &part : parts)
+    roots.push_back(part.entrypoint);
+  GeneratedTemplate combined;
+  if (!CombineGeneratedTemplates(parts, roots.front(), &combined, diagnostic))
+    return false;
+  std::vector<std::unique_ptr<PreparedTemplate>> prepared;
+  if (!PreparedTemplate::PrepareBatch(combined, roots, options.helper_root,
+                                      options.bytecode, &prepared, &error))
+    return Fail(
+        source, source_name, 0,
+        "cannot prepare compiled template analysis and format recipes: " +
+            error,
+        diagnostic);
+  auto &renderer = prepared[0];
+  auto &selector = prepared[1];
+  auto &adaptation_selector = prepared[2];
 
   Template original;
   if (!ParseTemplate(source, &original, diagnostic))
@@ -470,10 +467,10 @@ bool QualifyTemplate(std::string_view source, std::string_view source_name,
                   continue;
                 }
                 Object recipe_environment = completed;
-                recipe_environment[recipes[format_id].assistant_binding] =
+                recipe_environment[assistant_bindings[format_id]] =
                     normalized_completed.back().Serialize();
                 std::string expected;
-                if (!recipes[format_id].program->Render(
+                if (!prepared[first_recipe + format_id]->Render(
                         Json(recipe_environment), &expected, &error))
                   return Failure(source, source_name, Offset(facts),
                                  "format recipe execution failed for route " +

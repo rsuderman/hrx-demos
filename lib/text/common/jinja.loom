@@ -15,7 +15,7 @@ global.rodata.def @jinja.float_suffix = utf8(".0")
 
 // The finite numeric/boolean subset used by source-defined effort controls.
 // Integer operations retain their separate exact signed64 path.
-func.def @jinja.checked_floating(%value: buffer, %kind: i64) -> (f64) {
+func.def public @jinja.checked_floating(%value: buffer, %kind: i64) -> (f64) {
   %one = scalar.constant 1 : i64
   %four = scalar.constant 4 : i64
   %five = scalar.constant 5 : i64
@@ -43,7 +43,7 @@ func.def @jinja.checked_floating(%value: buffer, %kind: i64) -> (f64) {
   func.return %result : f64
 }
 
-func.def @jinja.floating_value(%value: buffer, %kind: i64) -> (buffer, i64) {
+func.def public @jinja.floating_value(%value: buffer, %kind: i64) -> (buffer, i64) {
   %checked = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
   %text = func.call @jinja.numeric_text(%value, %kind) : (buffer, i64) -> (buffer)
   %integer = func.call @jinja.is_integer(%text) : (buffer) -> (i1)
@@ -59,7 +59,7 @@ func.def @jinja.floating_value(%value: buffer, %kind: i64) -> (buffer, i64) {
   func.return %result, %number : buffer, i64
 }
 
-func.def @jinja.is_numeric(%kind: i64) -> (i1) {
+func.def public @jinja.is_numeric(%kind: i64) -> (i1) {
   %number = scalar.constant 1 : i64
   %true = scalar.constant 4 : i64
   %false = scalar.constant 5 : i64
@@ -146,7 +146,7 @@ func.def public @jinja.compare(%a: buffer, %ak: i64, %b: buffer, %bk: i64, %mode
   func.return %result : i1
 }
 
-func.def @jinja.floating_negate(%value: buffer, %kind: i64) -> (buffer, i64) {
+func.def public @jinja.floating_negate(%value: buffer, %kind: i64) -> (buffer, i64) {
   %checked = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
   %text = func.call @jinja.numeric_text(%value, %kind) : (buffer, i64) -> (buffer)
   %zero = index.constant 0 : offset
@@ -172,7 +172,7 @@ func.def @jinja.floating_negate(%value: buffer, %kind: i64) -> (buffer, i64) {
 
 func.decl @text.json_sorted(%document: buffer) -> (buffer)
 
-func.def @jinja.tojson_sorted(%value: buffer, %kind: i64, %indent: i64) -> (buffer) {
+func.def public @jinja.tojson_sorted(%value: buffer, %kind: i64, %indent: i64) -> (buffer) {
   %compact_mode = scalar.constant -2 : i64
   %raw = func.call @jinja.tojson(%value, %kind, %compact_mode) : (buffer, i64, i64) -> (buffer)
   %sorted = func.call @text.json_sorted(%raw) : (buffer) -> (buffer)
@@ -250,7 +250,7 @@ global.rodata.def @jinja.space = bytes("20")
 
 global.rodata.def @jinja.exact_integer_limit = bytes("39303037313939323534373430393932")
 
-func.def @jinja.check(%valid: i1) {
+func.def public @jinja.check(%valid: i1) {
   %message = global.load @jinja.invalid : buffer
   %flag = scalar.extui %valid : i1 to i32
   func.call @require(%flag, %message) : (i32, buffer)
@@ -691,7 +691,7 @@ global.rodata.def @jinja.index_negative_limit = bytes("3932323333373230333638353
 
 // JSON numbers are valid lexemes; callers separately reject floating spellings.
 // An integer too large for an ordinal cannot identify an element in a VM buffer.
-func.def @jinja.index_integer_fits(%text: buffer) -> (i1) {
+func.def public @jinja.index_integer_fits(%text: buffer) -> (i1) {
   %zero = index.constant 0 : offset
   %one = index.constant 1 : offset
   %nineteen = index.constant 19 : offset
@@ -1157,7 +1157,7 @@ func.def public @jinja.add(%a: buffer, %ak: i64, %b: buffer, %bk: i64) -> (buffe
   func.return %result, %kind : buffer, i64
 }
 
-func.def inline @jinja.numeric_text(%value: buffer, %kind: i64) -> (buffer) {
+func.def public inline @jinja.numeric_text(%value: buffer, %kind: i64) -> (buffer) {
   %one = scalar.constant 1 : i64
   %four = scalar.constant 4 : i64
   %true = scalar.cmpi eq, %kind, %four : i64
@@ -1173,7 +1173,7 @@ func.def inline @jinja.numeric_text(%value: buffer, %kind: i64) -> (buffer) {
   func.return %result : buffer
 }
 
-func.def inline @jinja.is_integer(%text: buffer) -> (i1) {
+func.def public inline @jinja.is_integer(%text: buffer) -> (i1) {
   %zero = index.constant 0 : offset
   %one = index.constant 1 : offset
   %length = buffer.length %text
@@ -1199,7 +1199,7 @@ func.def inline @jinja.is_integer(%text: buffer) -> (i1) {
 // Comparing a large integer through f64 could turn unequal values into equal
 // values. B supports mixed numeric equality only in the exact integer range;
 // reject the unsupported case instead of silently rounding either operand.
-func.def @jinja.check_exact_float_integer(%text: buffer) {
+func.def public @jinja.check_exact_float_integer(%text: buffer) {
   %zero = index.constant 0 : offset
   %one = index.constant 1 : offset
   %sixteen = index.constant 16 : offset

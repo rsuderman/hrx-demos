@@ -3,7 +3,7 @@
 #ifndef HRX_SOLUTIONS_LIB_LOOM_NATIVE_LINKING_H_
 #define HRX_SOLUTIONS_LIB_LOOM_NATIVE_LINKING_H_
 
-#include "loomc/module.h"
+#include "loomc/link.h"
 #include <string>
 #include <vector>
 #include <utility>
@@ -28,6 +28,27 @@ bool LinkConfiguredProducts(loomc_context_t *, loomc_workspace_t *,
                             bool *resources_unavailable = nullptr,
                             bool *internal_error = nullptr,
                             const LateConfiguration &late = {});
+
+// Loads an explicit helper product. The caller owns the returned module.
+bool ReadLinkProduct(loomc_context_t *, loomc_workspace_t *,
+                     const std::string &path, loomc_module_t **out,
+                     std::string *error, bool *resources_unavailable,
+                     bool *internal_error);
+
+// Builds a frozen library index from immutable, already parsed helpers.
+bool IndexLinkProducts(loomc_context_t *,
+                       const std::vector<loomc_link_module_provider_t> &helpers,
+                       loomc_link_index_t **out, std::string *error,
+                       bool *internal_error);
+
+// Links a fresh source against cached primary helpers or a frozen library
+// index. The context, linker, helpers and index must have the same context.
+bool LinkPreparedProducts(
+    loomc_context_t *, loomc_linker_t *, loomc_workspace_t *,
+    loomc_link_index_t *,
+    const std::vector<loomc_link_module_provider_t> &primary_helpers,
+    const std::string &configuration, const std::vector<const char *> &roots,
+    loomc_module_t **out, std::string *error, bool *internal_error);
 
 // Requires each requested global root to have a concrete definition rather
 // than only a declaration. Does not mutate or take ownership of the module.
