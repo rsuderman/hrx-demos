@@ -20,6 +20,7 @@ exports_files([
     "c3_cases.json",
     "c3_profile_mutations.json",
     "c4_cases.json",
+    "cases_j8.json",
 ])
 
 cc_test(

@@ -108,11 +108,9 @@
     "native_error_contains": "invalid template value or operation"
   },
   {
-    "id": "reject-container-equality-capability",
+    "id": "reject-container-equality",
     "source": "{{ values|reject('equalto',rejected)|list|tojson }}",
-    "environment": {"values": [[1], [2]], "rejected": [1]},
-    "native_unsupported": "Reject reuses existing scalar equality; structural container equality is unsupported",
-    "native_error_contains": "invalid template value or operation"
+    "environment": {"values": [[1], [2]], "rejected": [1]}
   },
   {
     "id": "list-concatenation-unknown-left-known-list-errors",
@@ -433,8 +431,8 @@
   {"id":"sort-type-mixed-key-comparison-error","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":"a"},{"type":1}]},"error_contains":"not supported"},
   {"id":"sort-type-null-stable-tie","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":null},{"type":null}]}},
   {"id":"sort-type-null-vs-number-comparison-error","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":null},{"type":1}]},"error_contains":"not supported"},
-  {"id":"sort-type-list-ordering-capability","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":[2]},{"type":[1]}]},"native_unsupported":"Python list ordering is outside the selected scalar comparison domain"},
-  {"id":"sort-type-equal-compound-key-capability","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":{"x":1}},{"type":{"x":1}}]},"native_unsupported":"Python structural key equality is outside the selected scalar comparison domain"},
+  {"id":"sort-type-list-ordering","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":[2]},{"type":[1]}]}},
+  {"id":"sort-type-equal-compound-keys","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":{"x":1}},{"type":{"x":1}}]}},
   {"id":"sort-type-large-mixed-number-capability","source":"{{ values|sort(attribute='type')|tojson }}","environment":{"values":[{"type":9007199254740993},{"type":9007199254740992.0}]},"native_unsupported":"Mixed numeric ordering uses the established exact integer range"},
   {"id":"dictsort-unicode-ties-unpack-and-original-values","source":"{% macro show(value) %}{{ value|tojson }}{% endmacro %}{% for key,value in mapping|dictsort %}[{{ key }}={{ show(value) }}]{% endfor %};{{ mapping|tojson }}","environment":{"mapping":{"b":0,"A":[1,2],"a":{"x":3},"İ":true,"Ᲊ":4,"ᲊ":5,"ΑΣ":6,"Ασ":7}}},
   {"id":"dictsort-empty-and-pair-neighbor-operations","source":"{% for key,value in empty|dictsort %}bad{% else %}empty{% endfor %};{% for pair in mapping|dictsort %}{{ pair[0] }}={{ pair[1] }}{% if not loop.first %}:{{ loop.previtem[0] }}{% endif %}{% if not loop.last %}:{{ loop.nextitem[0] }}{% endif %};{% endfor %}","environment":{"empty":{},"mapping":{"b":2,"A":1,"c":3}}},

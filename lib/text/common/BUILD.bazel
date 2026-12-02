@@ -5,6 +5,8 @@ exports_files([
     "json.loom",
     "identity.loom",
     "jinja.loom",
+    "jinja_float.loom",
+    "jinja_numeric.loom",
     "unicode_case_data.loom",
     "unicode_case.loom",
     "unicode_collections.loom",

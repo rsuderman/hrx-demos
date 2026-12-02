@@ -386,11 +386,9 @@
     "native_error_contains": "invalid template value or operation"
   },
   {
-    "id": "container-equality-rejected",
+    "id": "container-equality-ignores-key-order",
     "source": "{{ left == right }}",
-    "environment": {"left": {"a": 1, "b": 2}, "right": {"b": 2, "a": 1}},
-    "native_unsupported": "container equality is outside the first compiler subset",
-    "native_error_contains": "invalid template value or operation"
+    "environment": {"left": {"a": 1, "b": 2}, "right": {"b": 2, "a": 1}}
   },
   {
     "id": "original-tool-result-missing-content",

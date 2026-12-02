@@ -101,7 +101,8 @@ iree_status_t CollectToken(void *data, iree_host_size_t,
   return iree_ok_status();
 }
 
-bool MaskFloat(std::string *text, iree_string_view_t metadata, double *value) {
+bool MaskFloat(std::string *text, iree_string_view_t metadata, double *value,
+               std::string *actual_spelling = nullptr) {
   std::string prefix, suffix;
   if (!StringField(metadata, "prefix", &prefix) ||
       !StringField(metadata, "suffix", &suffix) || prefix.empty() ||
@@ -119,6 +120,8 @@ bool MaskFloat(std::string *text, iree_string_view_t metadata, double *value) {
   if (!Ok(iree_json_parse_double(View(spelling), value)) ||
       !std::isfinite(*value))
     return false;
+  if (actual_spelling)
+    *actual_spelling = spelling;
   text->replace(start, end - start, "[deferred floating spelling]");
   return true;
 }
@@ -288,9 +291,23 @@ void CheckReferences(bool bytecode, bool capability_only) {
         ++deferred;
         std::string masked_actual = actual, masked_expected = expected;
         double a = 0, e = 0;
-        ASSERT_TRUE(MaskFloat(&masked_actual, float_metadata, &a));
+        std::string spelling;
+        ASSERT_TRUE(MaskFloat(&masked_actual, float_metadata, &a, &spelling));
         ASSERT_TRUE(MaskFloat(&masked_expected, float_metadata, &e));
         EXPECT_EQ(masked_actual, masked_expected);
+        iree_string_view_t adjacent{};
+        ASSERT_TRUE(Field(float_metadata, "adjacent", &adjacent));
+        if (adjacent.data) {
+          std::string direction;
+          ASSERT_TRUE(StringField(float_metadata, "adjacent", &direction));
+          ASSERT_TRUE(direction == "down" || direction == "up");
+          const double toward = std::numeric_limits<double>::infinity();
+          e = std::nextafter(e, direction == "down" ? -toward : toward);
+          std::string expected_native;
+          ASSERT_TRUE(
+              StringField(float_metadata, "expected_native", &expected_native));
+          EXPECT_EQ(spelling, expected_native);
+        }
         EXPECT_EQ(a, e);
         EXPECT_EQ(std::signbit(a), std::signbit(e));
       } else {
@@ -714,13 +731,13 @@ TEST(JinjaCompilerTest, ProvenProducerTagsReachJsonConsumersDirectly) {
            {"value.replace('a','b')", "replace", 0},
            {"value|replace('a','b')", "replace", 0},
            {"value|list", "list", 3},
-           {"value|map('upper')|list", "map_upper_list", 3},
-           {"value|reject('equalto','x')|list", "reject_equalto", 3},
-           {"value|reject('equalto','x')|join(',')", "reject_equalto", 0},
+           {"value|map('upper')|list", "consume_collection", 3},
+           {"value|reject('equalto','x')|list", "consume_collection", 3},
+           {"value|reject('equalto','x')|join(',')", "consume_collection", 0},
            {"value|join(',')", "join_values", 0},
-           {"value|sort(attribute='type')", "sort_type", 3},
+           {"value|sort(attribute='type')", "sort", 3},
            {"(value|string)[1:]", "slice", 0},
-           {"(value|string)[::-1]", "reverse_slice", 0},
+           {"(value|string)[::-1]", "slice_checked", 0},
            {"(value|string|list)[1:]", "slice", 3},
            {"(value is true) + (other is false)", "add", 1}}) {
     SCOPED_TRACE(item.expression);
@@ -936,6 +953,7 @@ TEST(JinjaCompilerTest, EmitsOnlyTheReachableMacroGraph) {
   Diagnostic diagnostic;
   ASSERT_TRUE(CompileTemplate(
       "{% macro unused() %}{{ x|sort(attribute='type')|tojson }}{% endmacro %}"
+      "{% if false %}{{ values|map('upper')|join }}{{ left * right }}{% endif %}"
       "{% macro leaf() %}used{% endmacro %}"
       "{% macro entry() %}{{ leaf() }}"
       "{% if false %}{{ unused() }}{% endif %}{% endmacro %}"
@@ -947,7 +965,7 @@ TEST(JinjaCompilerTest, EmitsOnlyTheReachableMacroGraph) {
   EXPECT_NE(generated.source.find("func.def @jinja.macro.entry("),
             std::string::npos);
   EXPECT_EQ(generated.source.find("@jinja.macro.unused("), std::string::npos);
-  EXPECT_EQ(generated.source.find("@jinja.sort_type("), std::string::npos);
+  EXPECT_EQ(generated.source.find("@jinja.sort("), std::string::npos);
   EXPECT_EQ(generated.helper_requirements.size(), 3u);
 }
 
@@ -2738,6 +2756,14 @@ TEST(JinjaCompilerTest, CompilesSelectedOrderedConsumers) {
   for (
       const char *source :
       {"{% set ordered=values|sort(attribute='type') %}{{ ordered|tojson }}",
+       "{{ values|sort|tojson }}",
+       "{{ values|sort(attribute='other')|tojson }}",
+       "{{ values|sort(attribute='type',reverse=true)|tojson }}",
+       "{{ values|sort(false,false,'type')|tojson }}",
+       "{{ values|map('upper')|join }}",
+       "{{ values|map('lower')|list|tojson }}",
+       "{{ values|map(attribute='upper')|list|tojson }}",
+       "{{ values|select('mapping')|list|tojson }}", "{{ values|reject|join }}",
        "{% for key,value in mapping|dictsort %}{{ key }}{{ value|tojson }}{% endfor %}",
        "{% set mapped=values|map('upper')|list %}{{ mapped|tojson }}"}) {
     SCOPED_TRACE(source);
@@ -2756,11 +2782,8 @@ TEST(JinjaCompilerTest, CompilesSelectedOrderedConsumers) {
 TEST(JinjaCompilerTest, RejectsUnselectedCollectionOptionsAndIteratorValues) {
   for (
       const char *source :
-      {"{{ values|sort }}",
-       "{{ values|sort(attribute='other') }}",
+      {"{{ values|sort(1,0,none,7) }}",
        "{{ values|sort(attribute=key) }}",
-       "{{ values|sort(attribute='type',reverse=true) }}",
-       "{{ values|sort(false,false,'type') }}",
        "{{ mapping|dictsort }}",
        "{{ mapping|dictsort|tojson }}",
        "{% set pairs=mapping|dictsort %}{% for pair in pairs %}x{% endfor %}",
@@ -2770,13 +2793,18 @@ TEST(JinjaCompilerTest, RejectsUnselectedCollectionOptionsAndIteratorValues) {
        "{% for key,value in mapping|dictsort %}{% if not loop.first %}{{ (loop.previtem+[1])|tojson }}{% endif %}{% endfor %}",
        "{{ values|map('upper') }}",
        "{{ values|map('upper')|tojson }}",
-       "{{ values|map('upper')|join }}",
        "{% set iterator=values|map('upper') %}{{ iterator|list|tojson }}",
        "{% if values|map('upper') %}x{% endif %}",
-       "{{ values|map('lower')|list|tojson }}",
        "{{ values|map(name)|list|tojson }}",
+       "{{ values|select(name)|list|tojson }}",
+       "{{ values|select('truthy')|list|tojson }}",
+       "{{ values|reject('equalto')|join }}",
+       "{{ values|sort(reverse=true,reverse=false) }}",
+       "{{ values|sort(unknown=false) }}",
+       "{% for value in values|map('upper') %}{{ value }}{% endfor %}",
+       "{% set found=values|select('string') %}{{ found|list|tojson }}",
+       "{{ values|reject('none') }}",
        "{{ values|map('upper',1)|list|tojson }}",
-       "{{ values|map(attribute='upper')|list|tojson }}",
        "{{ values|map('upper')|list(1)|tojson }}"}) {
     SCOPED_TRACE(source);
     GeneratedTemplate output{"preserved", "entry", {"helper"}};

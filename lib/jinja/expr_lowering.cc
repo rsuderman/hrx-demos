@@ -7,8 +7,10 @@
 #include "lib/jinja/source_template.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 
 namespace hrx::jinja::internal {
@@ -40,6 +42,11 @@ std::optional<ValueTag> ExactTag(KnownKind kind) {
   return std::nullopt;
 }
 
+bool ProvenScalar(KnownKind kind) {
+  return kind != KnownKind::Unknown && kind != KnownKind::List &&
+         kind != KnownKind::Tuple && kind != KnownKind::Mapping;
+}
+
 bool DisjointEqualityKinds(KnownKind a, KnownKind b) {
   const auto a_tag = ExactTag(a), b_tag = ExactTag(b);
   if (a_tag && b_tag)
@@ -65,6 +72,127 @@ std::optional<int64_t> FoldIntegerBinary(std::string_view op, int64_t a,
     return result;
   }
   return std::nullopt;
+}
+
+// Jinja classifies digit-only components before converting them to int.
+// Digit characters outside the decimal set are invalid in that conversion.
+bool NonDecimalDigit(uint32_t value) {
+  static constexpr std::pair<uint32_t, uint32_t> ranges[] = {
+      {0xb2, 0xb3},       {0xb9, 0xb9},       {0x1369, 0x1371},
+      {0x19da, 0x19da},   {0x2070, 0x2070},   {0x2074, 0x2079},
+      {0x2080, 0x2089},   {0x2460, 0x2468},   {0x2474, 0x247c},
+      {0x2488, 0x2490},   {0x24ea, 0x24ea},   {0x24f5, 0x24fd},
+      {0x24ff, 0x24ff},   {0x2776, 0x277e},   {0x2780, 0x2788},
+      {0x278a, 0x2792},   {0x10a40, 0x10a43}, {0x10e60, 0x10e68},
+      {0x11052, 0x1105a}, {0x1f100, 0x1f10a}};
+  return std::any_of(std::begin(ranges), std::end(ranges), [value](auto range) {
+    return range.first <= value && value <= range.second;
+  });
+}
+
+// Unicode 16 decimal zeroes from UnicodeData. Each starts a run of ten
+// digits with consecutive decimal values.
+std::optional<std::string> DecimalAttributePart(std::string_view part) {
+  static constexpr uint32_t zeroes[] = {
+      0x30,    0x660,   0x6f0,   0x7c0,   0x966,   0x9e6,   0xa66,   0xae6,
+      0xb66,   0xbe6,   0xc66,   0xce6,   0xd66,   0xde6,   0xe50,   0xed0,
+      0xf20,   0x1040,  0x1090,  0x17e0,  0x1810,  0x1946,  0x19d0,  0x1a80,
+      0x1a90,  0x1b50,  0x1bb0,  0x1c40,  0x1c50,  0xa620,  0xa8d0,  0xa900,
+      0xa9d0,  0xa9f0,  0xaa50,  0xabf0,  0xff10,  0x104a0, 0x10d30, 0x10d40,
+      0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650,
+      0x116c0, 0x116d0, 0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50,
+      0x11d50, 0x11da0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50, 0x16d70,
+      0x1ccf0, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0,
+      0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+  };
+  if (part.empty())
+    return std::nullopt;
+  std::string digits;
+  bool invalid_digit = false;
+  for (size_t first = 0; first < part.size();) {
+    uint32_t codepoint = 0;
+    const auto width = Utf8CodePoint(part, first, &codepoint);
+    if (!width)
+      return std::nullopt;
+    auto zero =
+        std::upper_bound(std::begin(zeroes), std::end(zeroes), codepoint);
+    first += width;
+    if (zero != std::begin(zeroes)) {
+      const auto digit = codepoint - *std::prev(zero);
+      if (digit <= 9) {
+        digits += static_cast<char>('0' + digit);
+        continue;
+      }
+    }
+    if (!NonDecimalDigit(codepoint))
+      return std::nullopt;
+    invalid_digit = true;
+  }
+  if (invalid_digit)
+    return "null";
+  const auto nonzero = digits.find_first_not_of('0');
+  return nonzero == std::string::npos ? "0" : digits.substr(nonzero);
+}
+
+// A parsed attribute path contains JSON string or integer components. Sort
+// additionally accepts multiple paths separated by commas.
+std::string EncodeAttributePath(std::string_view path) {
+  std::string json = "[";
+  for (size_t first = 0;;) {
+    const auto dot = path.find('.', first);
+    const auto part =
+        path.substr(first, dot == std::string_view::npos ? dot : dot - first);
+    if (const auto decimal = DecimalAttributePart(part)) {
+      if (*decimal == "null")
+        return "null";
+      json += *decimal;
+    } else {
+      json += QuoteJsonString(part, /*short_controls=*/true);
+    }
+    if (dot == std::string_view::npos)
+      break;
+    json += ',';
+    first = dot + 1;
+  }
+  return json + ']';
+}
+
+std::optional<std::string> EncodeAttribute(const Expr &attribute,
+                                           bool multiple) {
+  using Kind = Expr::Kind;
+  if (attribute.kind == Kind::None)
+    return "[]";
+  std::string json;
+  if (attribute.kind == Kind::Integer) {
+    json = '[' + attribute.text + ']';
+  } else if (attribute.kind == Kind::Unary && attribute.args.size() == 1 &&
+             attribute.args[0].kind == Kind::Integer &&
+             (attribute.text == "-" || attribute.text == "+")) {
+    json = std::string(attribute.text == "-" ? "[-" : "[") +
+           attribute.args[0].text + ']';
+  } else if (attribute.kind == Kind::String) {
+    if (!multiple)
+      return EncodeAttributePath(attribute.text);
+    json = "[";
+    for (size_t first = 0;;) {
+      const auto comma = attribute.text.find(',', first);
+      const auto path = EncodeAttributePath(
+          std::string_view(attribute.text)
+              .substr(first,
+                      comma == std::string::npos ? comma : comma - first));
+      if (path == "null")
+        return "null";
+      json += path;
+      if (comma == std::string::npos)
+        break;
+      json += ',';
+      first = comma + 1;
+    }
+    return json + ']';
+  } else {
+    return std::nullopt;
+  }
+  return multiple ? '[' + json + ']' : json;
 }
 
 } // namespace
@@ -346,6 +474,28 @@ Value Lowering::Expression(const Expr &expr, State &state) {
       return Integer(Call("jinja.remainder",
                           {ToInteger(left), ToInteger(right)}, {"i64", "i64"},
                           "i64"));
+    static const std::map<std::string_view, int64_t> numeric_operations{
+        {"*", 0}, {"/", 1}, {"//", 2}, {"**", 3}};
+    if (const auto op = numeric_operations.find(expr.text);
+        op != numeric_operations.end()) {
+      uses_arithmetic_ |= !dormant_branch_;
+      auto known = KnownKind::Unknown;
+      const auto integral = [](KnownKind kind) {
+        return kind == KnownKind::Integer || kind == KnownKind::Boolean;
+      };
+      if (expr.text == "/" || left.known == KnownKind::Floating ||
+          right.known == KnownKind::Floating) {
+        known = KnownKind::Floating;
+      } else if (integral(left.known) && integral(right.known) &&
+                 (expr.text != "**" || (b_integer && *b_integer >= 0))) {
+        known = KnownKind::Integer;
+      }
+      return {Call("jinja.binary_number",
+                   {Data(left), left.kind, Data(right), right.kind,
+                    I64(op->second)},
+                   {"buffer", "i64", "buffer", "i64", "i64"}, "buffer"),
+              Tag(ValueTag::Number), known};
+    }
     if (expr.text == "==" || expr.text == "!=") {
       if (a_integer && b_integer)
         return Boolean(Bool((*a_integer == *b_integer) == (expr.text == "==")));
@@ -393,6 +543,15 @@ Value Lowering::Expression(const Expr &expr, State &state) {
                 left.known == KnownKind::Undefined ||
                 left.known == KnownKind::Callable))
         equal = Bool(true);
+      else if (ProvenScalar(left.known) || ProvenScalar(right.known))
+        equal = Call("jinja.equal_scalar",
+                     {Data(left), left.kind, Data(right), right.kind},
+                     {"buffer", "i64", "buffer", "i64"}, "i1");
+      else if (left.tuple_data || right.tuple_data)
+        equal =
+            Call("jinja.equal_with_policy",
+                 {Data(left), left.kind, Data(right), right.kind, Bool(false)},
+                 {"buffer", "i64", "buffer", "i64", "i1"}, "i1");
       else
         equal = Call("jinja.equal",
                      {Data(left), left.kind, Data(right), right.kind},
@@ -409,6 +568,11 @@ Value Lowering::Expression(const Expr &expr, State &state) {
         else
           contains = Call("jinja.string_contains", {right.data, left.data},
                           {"buffer", "buffer"}, "i1");
+      } else if (left.tuple_data || right.tuple_data) {
+        contains =
+            Call("jinja.contains_with_policy",
+                 {Data(right), right.kind, Data(left), left.kind, Bool(false)},
+                 {"buffer", "i64", "buffer", "i64", "i1"}, "i1");
       } else {
         contains = Call("jinja.contains",
                         {Data(right), right.kind, Data(left), left.kind},
@@ -416,11 +580,14 @@ Value Lowering::Expression(const Expr &expr, State &state) {
       }
       return Boolean(expr.text == "not in" ? Not(contains) : contains);
     }
-    const std::map<std::string, std::string> predicates = {
-        {"<", "slt"}, {"<=", "sle"}, {">", "sgt"}, {">=", "sge"}};
-    const auto predicate = predicates.find(expr.text);
-    if (predicate != predicates.end() && (left.known == KnownKind::Floating ||
-                                          right.known == KnownKind::Floating)) {
+    static const std::map<std::string_view,
+                          std::pair<std::string_view, int64_t>>
+        predicates{{"<", {"slt", 0}},
+                   {"<=", {"sle", 1}},
+                   {">", {"sgt", 2}},
+                   {">=", {"sge", 3}}};
+    if (const auto predicate = predicates.find(expr.text);
+        predicate != predicates.end()) {
       const auto a = ConstantFloatingOperand(left);
       const auto b = ConstantFloatingOperand(right);
       if (a && b) {
@@ -432,16 +599,17 @@ Value Lowering::Expression(const Expr &expr, State &state) {
           return Boolean(Bool(*a > *b));
         return Boolean(Bool(*a >= *b));
       }
-      const std::map<std::string, int64_t> modes{
-          {"<", 0}, {"<=", 1}, {">", 2}, {">=", 3}};
-      return Boolean(Call("jinja.floating_order",
+      const auto integral = [](KnownKind kind) {
+        return kind == KnownKind::Integer || kind == KnownKind::Boolean;
+      };
+      if (integral(left.known) && integral(right.known))
+        return Boolean(Compare(std::string(predicate->second.first),
+                               ToInteger(left), ToInteger(right)));
+      return Boolean(Call("jinja.compare",
                           {Data(left), left.kind, Data(right), right.kind,
-                           I64(modes.at(expr.text))},
+                           I64(predicate->second.second)},
                           {"buffer", "i64", "buffer", "i64", "i64"}, "i1"));
     }
-    if (predicate != predicates.end())
-      return Boolean(
-          Compare(predicate->second, ToInteger(left), ToInteger(right)));
     if (expr.text == "-") {
       const auto a = ToInteger(left), b = ToInteger(right), result = Fresh();
       Line(result + " = scalar.subi " + a + ", " + b + " : i64");
@@ -514,36 +682,27 @@ Value Lowering::Expression(const Expr &expr, State &state) {
   }
   case Kind::Slice: {
     const auto value = Expression(expr.args[0], state);
-    const bool omitted_begin = expr.args[1].kind == Kind::None;
-    const bool omitted_end = expr.args[2].kind == Kind::None;
-    const auto begin = expr.args[1].kind == Kind::None
-                           ? I64(0)
-                           : ToInteger(Expression(expr.args[1], state));
-    const auto end = expr.args[2].kind == Kind::None
-                         ? I64(std::numeric_limits<int64_t>::max())
-                         : ToInteger(Expression(expr.args[2], state));
-    const bool reverse = expr.args[3].kind == Kind::Unary &&
-                         expr.args[3].text == "-" &&
-                         expr.args[3].args[0].kind == Kind::Integer &&
-                         expr.args[3].args[0].text == "1";
-    const bool forward = expr.args[3].kind == Kind::Unary &&
-                         expr.args[3].text == "+" &&
-                         expr.args[3].args[0].kind == Kind::Integer &&
-                         expr.args[3].args[0].text == "1";
-    if (expr.args[3].kind != Kind::None && !reverse && !forward &&
-        !(expr.args[3].kind == Kind::Integer && expr.args[3].text == "1")) {
-      Fail(
-          expr.offset,
-          "slice steps other than 1 or -1 are not supported by this compiler checkpoint");
-      return Undefined();
-    }
+    const auto begin = Expression(expr.args[1], state);
+    const auto end = Expression(expr.args[2], state);
+    const auto step = Expression(expr.args[3], state);
+    const auto begin_integer = ConstantIntegral(begin);
+    const auto end_integer = ConstantIntegral(end);
+    const bool contiguous =
+        (step.known == KnownKind::None || ConstantIntegral(step) == 1) &&
+        (begin.known == KnownKind::None || begin_integer) &&
+        (end.known == KnownKind::None || end_integer);
     auto result =
-        reverse ? Pair("jinja.reverse_slice",
-                       {Data(value), value.kind, begin, end, I64(-1),
-                        Bool(omitted_begin), Bool(omitted_end)},
-                       {"buffer", "i64", "i64", "i64", "i64", "i1", "i1"})
-                : Pair("jinja.slice", {Data(value), value.kind, begin, end},
-                       {"buffer", "i64", "i64", "i64"});
+        contiguous
+            ? Pair("jinja.slice",
+                   {Data(value), value.kind, I64(begin_integer.value_or(0)),
+                    I64(end_integer.value_or(
+                        std::numeric_limits<int64_t>::max()))},
+                   {"buffer", "i64", "i64", "i64"})
+            : Pair("jinja.slice_checked",
+                   {Data(value), value.kind, Data(begin), begin.kind, Data(end),
+                    end.kind, Data(step), step.kind},
+                   {"buffer", "i64", "buffer", "i64", "buffer", "i64", "buffer",
+                    "i64"});
     // A slice can only return the same supported sequence family or error.
     if (value.known == KnownKind::String || value.known == KnownKind::List ||
         value.known == KnownKind::Tuple)
@@ -715,75 +874,124 @@ Value Lowering::Test(const Expr &expr, State &state) {
   return Boolean(condition);
 }
 
+Value Lowering::CollectionConsumer(const Expr &expr, State &state) {
+  const auto &subject = expr.args[0];
+  if (subject.args.empty()) {
+    Fail(subject.offset, "collection filter needs a subject");
+    return Undefined();
+  }
+  const bool joined = expr.text == "join";
+  if ((!joined && expr.args.size() != 1) ||
+      (joined && (expr.args.size() > 2 ||
+                  (expr.args.size() == 2 && !KeywordAt(expr, 1).empty() &&
+                   KeywordAt(expr, 1) != "d")))) {
+    Fail(expr.offset, "collection consumer accepts only the join delimiter");
+    return Undefined();
+  }
+
+  const bool map = subject.text == "map";
+  const int64_t producer = map ? 0 : subject.text == "select" ? 1 : 2;
+  int64_t mode = 0;
+  std::optional<std::string> path;
+  const Expr *argument = nullptr;
+  const Expr *fallback = nullptr;
+  if (map) {
+    if (subject.args.size() == 2 && KeywordAt(subject, 1).empty() &&
+        subject.args[1].kind == Expr::Kind::String) {
+      static const std::map<std::string_view, int64_t> filters{
+          {"upper", 1}, {"lower", 2}, {"trim", 3}, {"string", 4}, {"float", 5}};
+      const auto filter = filters.find(subject.args[1].text);
+      if (filter == filters.end()) {
+        Fail(subject.offset,
+             "unsupported unary map filter: " + subject.args[1].text);
+        return Undefined();
+      }
+      mode = filter->second;
+    } else {
+      const Expr *attribute = nullptr;
+      for (size_t i = 1; i < subject.args.size(); ++i) {
+        const auto name = KeywordAt(subject, i);
+        auto **slot = name == "attribute" ? &attribute
+                      : name == "default" ? &fallback
+                                          : nullptr;
+        if (!slot || *slot) {
+          Fail(subject.offset,
+               "map requires a supported literal filter or attribute path");
+          return Undefined();
+        }
+        *slot = &subject.args[i];
+      }
+      if (!attribute || !(path = EncodeAttribute(*attribute, false))) {
+        Fail(subject.offset, "map requires a literal attribute path");
+        return Undefined();
+      }
+    }
+  } else if (subject.args.size() > 1) {
+    if (subject.args[1].kind != Expr::Kind::String ||
+        !KeywordAt(subject, 1).empty()) {
+      Fail(subject.offset, subject.text + " requires a literal test name");
+      return Undefined();
+    }
+    static const std::map<std::string_view, int64_t> tests{
+        {"equalto", 1}, {"defined", 2}, {"undefined", 3}, {"none", 4},
+        {"string", 5},  {"mapping", 6}, {"sequence", 7}};
+    const auto test = tests.find(subject.args[1].text);
+    if (test == tests.end()) {
+      Fail(subject.offset,
+           "unsupported " + subject.text + " test: " + subject.args[1].text);
+      return Undefined();
+    }
+    mode = test->second;
+    const bool equality = mode == 1;
+    if (subject.args.size() != (equality ? 3u : 2u) ||
+        (equality && !KeywordAt(subject, 2).empty())) {
+      Fail(subject.offset,
+           subject.text + " test argument count or keyword is unsupported");
+      return Undefined();
+    }
+    if (equality)
+      argument = &subject.args[2];
+  }
+
+  const Value absent{Literal(""), Tag(ValueTag::None), KnownKind::None};
+  const auto input = Expression(subject.args[0], state);
+  const auto arg = argument ? Expression(*argument, state)
+                   : path   ? String(*path)
+                            : absent;
+  const auto default_value = fallback ? Expression(*fallback, state) : absent;
+  const auto delimiter = joined && expr.args.size() == 2
+                             ? ToString(Expression(expr.args[1], state))
+                             : Literal("");
+  uses_collections_ |= !dormant_branch_;
+  const bool allow_containers = !input.tuple_data && !arg.tuple_data;
+  auto result =
+      Pair("jinja.consume_collection",
+           {Data(input), input.kind, I64(producer), I64(mode), Data(arg),
+            arg.kind, Data(default_value), default_value.kind,
+            Bool(allow_containers), Bool(joined), delimiter},
+           {"buffer", "i64", "i64", "i64", "buffer", "i64", "buffer", "i64",
+            "i1", "i1", "buffer"});
+  SetKnownResultKind(result, joined ? KnownKind::String : KnownKind::List);
+  if (!joined && (!map || path))
+    result.tuple_data = input.tuple_data || default_value.tuple_data;
+  return result;
+}
+
 Value Lowering::Filter(const Expr &expr, State &state) {
   if (expr.args.empty()) {
     Fail(expr.offset, "filter needs a subject");
     return Undefined();
   }
-  // reject is a source iterator, not an ordinary list-valued expression.
-  // Fuse only its immediate consumers and defer consumption until after
-  // join's delimiter expression and conversion, as Jinja's lazy iterator
-  // requires.
   const auto &subject = expr.args[0];
-  if (expr.text == "list" && subject.kind == Expr::Kind::Filter &&
-      subject.text == "map") {
-    if (expr.args.size() != 1 || subject.args.size() != 2 ||
-        subject.args[1].kind != Expr::Kind::String ||
-        subject.args[1].text != "upper" ||
-        std::any_of(subject.keywords.begin(), subject.keywords.end(),
-                    [](const auto &keyword) { return !keyword.empty(); })) {
-      Fail(
-          expr.offset,
-          "map supports literal positional 'upper' with an immediate explicit list consumer");
-      return Undefined();
-    }
-    const auto input = Expression(subject.args[0], state);
-    uses_collections_ |= !dormant_branch_;
-    auto result = Pair("jinja.map_upper_list", {Data(input), input.kind},
-                       {"buffer", "i64"});
-    SetKnownResultKind(result, KnownKind::List);
-    return result;
-  }
-  if (expr.text == "map") {
-    Fail(expr.offset,
-         "map iterator requires an immediate explicit list consumer");
-    return Undefined();
-  }
   if ((expr.text == "list" || expr.text == "join") &&
-      subject.kind == Expr::Kind::Filter && subject.text == "reject") {
-    if (subject.args.size() != 3 ||
-        subject.args[1].kind != Expr::Kind::String ||
-        subject.args[1].text != "equalto" ||
-        std::any_of(subject.keywords.begin(), subject.keywords.end(),
-                    [](const auto &keyword) { return !keyword.empty(); }) ||
-        (expr.text == "list" && expr.args.size() != 1) ||
-        (expr.text == "join" &&
-         (expr.args.size() > 2 ||
-          (expr.keywords.size() > 1 && !KeywordAt(expr, 1).empty() &&
-           KeywordAt(expr, 1) != "d")))) {
-      Fail(expr.offset,
-           "reject supports positional equalto with immediate join or list");
-      return Undefined();
-    }
-    const auto input = Expression(subject.args[0], state);
-    const auto rejected = Expression(subject.args[2], state);
-    ValueId delimiter;
-    if (expr.text == "join")
-      delimiter = ToString(
-          expr.args.size() == 2 ? Expression(expr.args[1], state) : String(""));
-    auto result = Pair("jinja.reject_equalto",
-                       {Data(input), input.kind, Data(rejected), rejected.kind,
-                        Bool(expr.text == "join"),
-                        expr.text == "join" ? delimiter : Literal("")},
-                       {"buffer", "i64", "buffer", "i64", "i1", "buffer"});
-    SetKnownResultKind(result, expr.text == "join" ? KnownKind::String
-                                                   : KnownKind::List);
-    return result;
-  }
-  if (expr.text == "reject") {
-    Fail(
-        expr.offset,
-        "reject iterator requires an immediate join or explicit list consumer");
+      subject.kind == Expr::Kind::Filter &&
+      (subject.text == "map" || subject.text == "select" ||
+       subject.text == "reject"))
+    return CollectionConsumer(expr, state);
+  if (expr.text == "map" || expr.text == "select" || expr.text == "reject") {
+    Fail(expr.offset,
+         expr.text +
+             " iterator requires an immediate join or explicit list consumer");
     return Undefined();
   }
   const auto value = Expression(expr.args[0], state);
@@ -811,17 +1019,46 @@ Value Lowering::Filter(const Expr &expr, State &state) {
             Tag(ValueTag::String), KnownKind::String};
   }
   if (expr.text == "sort") {
-    if (expr.args.size() != 2 || expr.keywords.size() != 2 ||
-        KeywordAt(expr, 1) != "attribute" ||
-        expr.args[1].kind != Expr::Kind::String ||
-        expr.args[1].text != "type") {
-      Fail(expr.offset,
-           "sort supports only literal attribute='type' with default ordering");
-      return Undefined();
+    static constexpr std::array<std::string_view, 3> names{
+        "reverse", "case_sensitive", "attribute"};
+    std::array<const Expr *, names.size()> bound{};
+    std::array<Value, names.size()> supplied;
+    size_t positional = 0;
+    bool named = false;
+    std::string paths = "[]";
+    for (size_t i = 1; i < expr.args.size(); ++i) {
+      const auto keyword = KeywordAt(expr, i);
+      size_t slot;
+      if (keyword.empty()) {
+        slot = named ? names.size() : positional++;
+      } else {
+        named = true;
+        slot = std::find(names.begin(), names.end(), keyword) - names.begin();
+      }
+      if (slot >= names.size() || bound[slot]) {
+        Fail(expr.offset, "invalid or repeated sort option");
+        return Undefined();
+      }
+      bound[slot] = &expr.args[i];
+      if (slot == 2) {
+        const auto encoded = EncodeAttribute(expr.args[i], true);
+        if (!encoded) {
+          Fail(expr.offset, "sort requires a literal attribute path");
+          return Undefined();
+        }
+        paths = *encoded;
+      } else {
+        supplied[slot] = Expression(expr.args[i], state);
+      }
     }
+    const auto reverse = bound[0] ? Truth(supplied[0]) : Bool(false);
+    const auto sensitive = bound[1] ? Truth(supplied[1]) : Bool(false);
     uses_collections_ |= !dormant_branch_;
     auto result = TupleResult(
-        Pair("jinja.sort_type", {Data(value), value.kind}, {"buffer", "i64"}),
+        Pair("jinja.sort",
+             {Data(value), value.kind, I64(paths == "[]" ? 0 : 1),
+              Literal(paths), sensitive, reverse, Bool(!value.tuple_data)},
+             {"buffer", "i64", "i64", "buffer", "i1", "i1", "i1"}),
         value);
     SetKnownResultKind(result, KnownKind::List);
     return result;

@@ -426,6 +426,7 @@ private:
   Value Test(const Expr &expr, State &state);
 
   Value Filter(const Expr &expr, State &state);
+  Value CollectionConsumer(const Expr &expr, State &state);
 
   Value Replace(const Value &subject, const std::vector<Value> &arguments,
                 bool method);
@@ -476,6 +477,7 @@ private:
   std::vector<std::pair<const Expr *, ValueId>> decision_facts_;
   bool failed_ = false;
   bool uses_casing_ = false;
+  bool uses_arithmetic_ = false;
   bool uses_collections_ = false;
   struct FunctionFrame {
     Value environment;

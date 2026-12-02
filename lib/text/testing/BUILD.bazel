@@ -51,6 +51,8 @@ iree_cc_library(
         "//lib/text/common:jinja.loom",
         "//lib/text/common:unicode_case_data.loom",
         "//lib/text/common:unicode_case.loom",
+        "//lib/text/common:jinja_float.loom",
+        "//lib/text/common:jinja_numeric.loom",
         "//lib/text/common:unicode_collections.loom",
         "//lib/text/generated_input:environment.loom",
         "//lib/text/generated_input:request.loom",

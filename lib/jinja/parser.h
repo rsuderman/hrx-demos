@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <cstdint>
 #include <string_view>
 #include <vector>
 
@@ -17,6 +18,7 @@ namespace hrx::jinja {
 namespace internal {
 // The first invalid UTF-8 byte sequence, or text.size() for valid text.
 size_t Utf8PrefixLength(std::string_view text);
+size_t Utf8CodePoint(std::string_view text, size_t position, uint32_t *value);
 } // namespace internal
 
 // Parses a complete template with HF chat whitespace settings. Failure leaves

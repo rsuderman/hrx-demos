@@ -1,0 +1,433 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+func.decl @jinja.check(%valid: i1)
+
+func.decl @jinja.integer(%value: i64) -> (buffer)
+
+func.decl @text.range(%text: buffer, %begin: i64, %length: i64) -> (buffer)
+
+// Exact binary64 rounding intervals need no more than 1,080 significant bits
+// after decimal normalization. Reserve 40 little-endian base-2^32 limbs.
+// Store each limb in i64 to keep carry and signed borrow in the same type.
+func.def @jinja.float_words(%value: i64, %shift: i64) -> (buffer) {
+  %length = index.constant 320 : offset
+  %out = buffer.alloca<private> align(8) %length : buffer
+  %origin = index.constant 0 : offset
+  %words = buffer.view %out[%origin] : buffer -> view<40xi64>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 40 : index
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %bits = scalar.constant 32 : i64
+  %mask = scalar.constant 4294967295 : i64
+  %word = scalar.divui %shift, %bits : i64
+  %shift_bits = scalar.remui %shift, %bits : i64
+  %second = scalar.addi %word, %one64 : i64
+  %third = scalar.addi %second, %one64 : i64
+  %lo = scalar.andi %value, %mask : i64
+  %hi = scalar.shrui %value, %bits : i64
+  %first_shifted = scalar.shli %lo, %shift_bits : i64
+  %high_shifted = scalar.shli %hi, %shift_bits : i64
+  %carry = scalar.shrui %first_shifted, %bits : i64
+  %upper = scalar.ori %high_shifted, %carry : i64
+  %first_digit = scalar.andi %first_shifted, %mask : i64
+  %second_digit = scalar.andi %upper, %mask : i64
+  %third_digit = scalar.shrui %upper, %bits : i64
+  scf.for %i = [%zero to %end step %one] {
+    %ordinal = index.cast %i : index to i64
+    %first_word = scalar.cmpi eq, %ordinal, %word : i64
+    %second_word = scalar.cmpi eq, %ordinal, %second : i64
+    %third_word = scalar.cmpi eq, %ordinal, %third : i64
+    %tail = scf.select %third_word, %third_digit, %zero64 : i64
+    %middle = scf.select %second_word, %second_digit, %tail : i64
+    %limb = scf.select %first_word, %first_digit, %middle : i64
+    view.store %limb, %words[%i] : i64, view<40xi64>
+  }
+  func.return %out : buffer
+}
+
+func.def @jinja.float_scale10(%value: buffer) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %value[%origin] : buffer -> view<40xi64>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 40 : index
+  %zero64 = scalar.constant 0 : i64
+  %ten = scalar.constant 10 : i64
+  %bits = scalar.constant 32 : i64
+  %mask = scalar.constant 4294967295 : i64
+  %overflow = scf.for %i = [%zero to %end step %one](%carry = %zero64 : i64) -> (i64) {
+    %limb = view.load %words[%i] : view<40xi64> -> i64
+    %scaled = scalar.muli %limb, %ten : i64
+    %sum = scalar.addi %scaled, %carry : i64
+    %digit = scalar.andi %sum, %mask : i64
+    view.store %digit, %words[%i] : i64, view<40xi64>
+    %next = scalar.shrui %sum, %bits : i64
+    scf.yield %next : i64
+  }
+  %fits = scalar.cmpi eq, %overflow, %zero64 : i64
+  func.call @jinja.check(%fits) : (i1)
+  func.return
+}
+
+func.def @jinja.float_words_compare(%a: buffer, %b: buffer) -> (i64) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %a[%origin] : buffer -> view<40xi64>
+  %right = buffer.view %b[%origin] : buffer -> view<40xi64>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 40 : index
+  %zero64 = scalar.constant 0 : i64
+  %result = scf.for %i = [%zero to %end step %one](%order = %zero64 : i64) -> (i64) {
+    // Higher limbs take precedence by replacing the lower nonzero comparison.
+    %x = view.load %left[%i] : view<40xi64> -> i64
+    %y = view.load %right[%i] : view<40xi64> -> i64
+    %delta = scalar.subi %x, %y : i64
+    %same = scalar.cmpi eq, %delta, %zero64 : i64
+    %next = scf.select %same, %order, %delta : i64
+    scf.yield %next : i64
+  }
+  func.return %result : i64
+}
+
+// out can alias either input. The caller has already established a >= b.
+func.def @jinja.float_words_subtract(%out: buffer, %a: buffer, %b: buffer) {
+  %origin = index.constant 0 : offset
+  %left = buffer.view %a[%origin] : buffer -> view<40xi64>
+  %right = buffer.view %b[%origin] : buffer -> view<40xi64>
+  %result = buffer.view %out[%origin] : buffer -> view<40xi64>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant 40 : index
+  %zero64 = scalar.constant 0 : i64
+  %mask = scalar.constant 4294967295 : i64
+  %underflow = scf.for %i = [%zero to %end step %one](%borrow = %zero64 : i64) -> (i64) {
+    %x = view.load %left[%i] : view<40xi64> -> i64
+    %y = view.load %right[%i] : view<40xi64> -> i64
+    %delta = scalar.subi %x, %y : i64
+    %value = scalar.subi %delta, %borrow : i64
+    %digit = scalar.andi %value, %mask : i64
+    view.store %digit, %result[%i] : i64, view<40xi64>
+    %negative = scalar.cmpi slt, %value, %zero64 : i64
+    %next = scalar.extui %negative : i1 to i64
+    scf.yield %next : i64
+  }
+  %valid = scalar.cmpi eq, %underflow, %zero64 : i64
+  func.call @jinja.check(%valid) : (i1)
+  func.return
+}
+
+func.def @jinja.float_exponent(%numerator: buffer, %denominator: buffer, %lower: buffer, %upper: buffer, %scratch: buffer) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %origin = index.constant 0 : offset
+  %length = index.constant 320 : offset
+  %small = scf.while(%exponent = %zero : i64) -> (i64) {
+    %order = func.call @jinja.float_words_compare(%numerator, %denominator) : (buffer, buffer) -> (i64)
+    %smaller = scalar.cmpi slt, %order, %zero : i64
+    scf.condition %smaller, %exponent : i1, i64
+  } do(%exponent: i64) {
+    func.call @jinja.float_scale10(%numerator) : (buffer)
+    func.call @jinja.float_scale10(%lower) : (buffer)
+    func.call @jinja.float_scale10(%upper) : (buffer)
+    %prior = scalar.subi %exponent, %one : i64
+    scf.yield %prior : i64
+  }
+  buffer.copy %denominator[%origin], %scratch[%origin], %length
+  func.call @jinja.float_scale10(%scratch) : (buffer)
+  %normalized = scf.while(%exponent = %small : i64) -> (i64) {
+    %order = func.call @jinja.float_words_compare(%numerator, %scratch) : (buffer, buffer) -> (i64)
+    %larger = scalar.cmpi sge, %order, %zero : i64
+    scf.condition %larger, %exponent : i1, i64
+  } do(%exponent: i64) {
+    buffer.copy %scratch[%origin], %denominator[%origin], %length
+    func.call @jinja.float_scale10(%scratch) : (buffer)
+    %next = scalar.addi %exponent, %one : i64
+    scf.yield %next : i64
+  }
+  func.return %normalized : i64
+}
+
+// One decimal digit is floor(numerator / denominator), in [0, 9]. Leave its
+// remainder in numerator, so all the subsequent midpoint tests stay exact.
+func.def @jinja.float_take_digit(%numerator: buffer, %denominator: buffer) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %digit = scf.while(%quotient = %zero : i64) -> (i64) {
+    %order = func.call @jinja.float_words_compare(%numerator, %denominator) : (buffer, buffer) -> (i64)
+    %more = scalar.cmpi sge, %order, %zero : i64
+    scf.condition %more, %quotient : i1, i64
+  } do(%quotient: i64) {
+    func.call @jinja.float_words_subtract(%numerator, %numerator, %denominator) : (buffer, buffer, buffer)
+    %next = scalar.addi %quotient, %one : i64
+    scf.yield %next : i64
+  }
+  func.return %digit : i64
+}
+
+func.def @jinja.float_shortest(%numerator: buffer, %denominator: buffer, %lower: buffer, %upper: buffer, %scratch: buffer, %inclusive: i1) -> (i64, i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %ten = scalar.constant 10 : i64
+  %true = scalar.constant true : i1
+  %digits, %count, %continue = scf.while(%prefix = %zero : i64, %count = %zero : i64, %continue = %true : i1) -> (i64, i64, i1) {
+    scf.condition %continue, %prefix, %count, %continue : i1, i64, i64, i1
+  } do(%prefix: i64, %count: i64, %continue: i1) {
+    %digit = func.call @jinja.float_take_digit(%numerator, %denominator) : (buffer, buffer) -> (i64)
+    func.call @jinja.float_words_subtract(%scratch, %denominator, %numerator) : (buffer, buffer, buffer)
+    %below_order = func.call @jinja.float_words_compare(%numerator, %lower) : (buffer, buffer) -> (i64)
+    %above_order = func.call @jinja.float_words_compare(%scratch, %upper) : (buffer, buffer) -> (i64)
+    %within_below = scalar.cmpi slt, %below_order, %zero : i64
+    %within_above = scalar.cmpi slt, %above_order, %zero : i64
+    %at_below = scalar.cmpi eq, %below_order, %zero : i64
+    %at_above = scalar.cmpi eq, %above_order, %zero : i64
+    %below_tie = scalar.andi %at_below, %inclusive : i1
+    %above_tie = scalar.andi %at_above, %inclusive : i1
+    %can_down = scalar.ori %within_below, %below_tie : i1
+    %can_up = scalar.ori %within_above, %above_tie : i1
+    %done = scalar.ori %can_down, %can_up : i1
+    %next = scalar.xori %done, %true : i1
+    %shifted = scalar.muli %prefix, %ten : i64
+    %appended = scalar.addi %shifted, %digit : i64
+    %next_prefix = scf.if %done -> (i64) {
+      %distance_order = func.call @jinja.float_words_compare(%numerator, %scratch) : (buffer, buffer) -> (i64)
+      %above_closer = scalar.cmpi sgt, %distance_order, %zero : i64
+      %same_distance = scalar.cmpi eq, %distance_order, %zero : i64
+      %parity = scalar.andi %digit, %one : i64
+      %odd = scalar.cmpi ne, %parity, %zero : i64
+      %away_tie = scalar.andi %same_distance, %odd : i1
+      %prefer_up = scalar.ori %above_closer, %away_tie : i1
+      %down_invalid = scalar.xori %can_down, %true : i1
+      %choose_up = scalar.ori %down_invalid, %prefer_up : i1
+      %round_up = scalar.andi %can_up, %choose_up : i1
+      %adjust = scalar.extui %round_up : i1 to i64
+      %rounded = scalar.addi %appended, %adjust : i64
+      scf.yield %rounded : i64
+    } else {
+      func.call @jinja.float_scale10(%numerator) : (buffer)
+      func.call @jinja.float_scale10(%lower) : (buffer)
+      func.call @jinja.float_scale10(%upper) : (buffer)
+      scf.yield %appended : i64
+    }
+    %next_count = scalar.addi %count, %one : i64
+    scf.yield %next_prefix, %next_count, %next : i64, i64, i1
+  }
+  func.return %digits, %count : i64, i64
+}
+
+func.def @jinja.float_trim_digits(%digits: buffer) -> (offset) {
+  %size = buffer.length %digits
+  %one = index.constant 1 : offset
+  %ascii_zero = scalar.constant 48 : i32
+  %keep = scalar.constant true : i1
+  %length, %again = scf.while(%length = %size : offset, %again = %keep : i1) -> (offset, i1) {
+    %longer = index.cmp ugt, %length, %one : offset
+    %active = scalar.andi %longer, %again : i1
+    scf.condition %active, %length, %again : i1, offset, i1
+  } do(%length: offset, %again: i1) {
+    %last = index.sub %length, %one : offset
+    %byte = buffer.load.i8.u %digits[%last]
+    %zero = scalar.cmpi eq, %byte, %ascii_zero : i32
+    %next = scf.select %zero, %last, %length : offset
+    scf.yield %next, %zero : offset, i1
+  }
+  func.return %length : offset
+}
+
+func.def @jinja.float_point(%out: buffer, %position: offset, %digits: buffer, %length: offset, %first: offset) -> (offset) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : offset
+  %dot = scalar.constant 46 : i32
+  buffer.copy %digits[%zero], %out[%position], %first
+  %point = index.add %position, %first : offset
+  buffer.store.i8 %dot, %out[%point]
+  %fraction = index.add %point, %one : offset
+  %remaining = index.sub %length, %first : offset
+  buffer.copy %digits[%first], %out[%fraction], %remaining
+  %end = index.add %fraction, %remaining : offset
+  func.return %end : offset
+}
+
+func.def @jinja.float_scientific(%out: buffer, %position: offset, %digits: buffer, %length: offset, %exponent: i64) -> (offset) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : offset
+  %two = index.constant 2 : offset
+  %longer = index.cmp ugt, %length, %one : offset
+  %end = scf.if %longer -> (offset) {
+    %next = func.call @jinja.float_point(%out, %position, %digits, %length, %one) : (buffer, offset, buffer, offset, offset) -> (offset)
+    scf.yield %next : offset
+  } else {
+    buffer.copy %digits[%zero], %out[%position], %one
+    %next = index.add %position, %one : offset
+    scf.yield %next : offset
+  }
+  %marker = scalar.constant 101 : i32
+  %minus = scalar.constant 45 : i32
+  %plus = scalar.constant 43 : i32
+  %ascii_zero = scalar.constant 48 : i32
+  %zero64 = scalar.constant 0 : i64
+  %negative = scalar.cmpi slt, %exponent, %zero64 : i64
+  %sign = scf.select %negative, %minus, %plus : i32
+  buffer.store.i8 %marker, %out[%end]
+  %sign_pos = index.add %end, %one : offset
+  buffer.store.i8 %sign, %out[%sign_pos]
+  %magnitude_start = index.add %end, %two : offset
+  %absolute = scalar.subi %zero64, %exponent : i64
+  %magnitude = scf.select %negative, %absolute, %exponent : i64
+  %scientific = func.call @jinja.integer(%magnitude) : (i64) -> (buffer)
+  %size = buffer.length %scientific
+  %single = index.cmp eq, %size, %one : offset
+  %copy_start = scf.if %single -> (offset) {
+    buffer.store.i8 %ascii_zero, %out[%magnitude_start]
+    %next = index.add %magnitude_start, %one : offset
+    scf.yield %next : offset
+  } else {
+    scf.yield %magnitude_start : offset
+  }
+  buffer.copy %scientific[%zero], %out[%copy_start], %size
+  %result = index.add %copy_start, %size : offset
+  func.return %result : offset
+}
+
+func.def @jinja.float_fixed(%out: buffer, %position: offset, %digits: buffer, %length: offset, %exponent: i64) -> (offset) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : offset
+  %two = index.constant 2 : offset
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %zeros = buffer.constant utf8("0000000000000000") : buffer
+  %point_zero = buffer.constant utf8(".0") : buffer
+  %zero_point = buffer.constant utf8("0.") : buffer
+  %negative = scalar.cmpi slt, %exponent, %zero64 : i64
+  %end = scf.if %negative -> (offset) {
+    %skip = scalar.subi %zero64, %exponent : i64
+    %padding_value = scalar.subi %skip, %one64 : i64
+    %padding = index.cast %padding_value : i64 to offset
+    buffer.copy %zero_point[%zero], %out[%position], %two
+    %after_point = index.add %position, %two : offset
+    buffer.copy %zeros[%zero], %out[%after_point], %padding
+    %start = index.add %after_point, %padding : offset
+    buffer.copy %digits[%zero], %out[%start], %length
+    %next = index.add %start, %length : offset
+    scf.yield %next : offset
+  } else {
+    %first_value = scalar.addi %exponent, %one64 : i64
+    %first = index.cast %first_value : i64 to offset
+    %has_fraction = index.cmp ugt, %length, %first : offset
+    %next = scf.if %has_fraction -> (offset) {
+      %after = func.call @jinja.float_point(%out, %position, %digits, %length, %first) : (buffer, offset, buffer, offset, offset) -> (offset)
+      scf.yield %after : offset
+    } else {
+      buffer.copy %digits[%zero], %out[%position], %length
+      %after_digits = index.add %position, %length : offset
+      %padding = index.sub %first, %length : offset
+      buffer.copy %zeros[%zero], %out[%after_digits], %padding
+      %start = index.add %after_digits, %padding : offset
+      buffer.copy %point_zero[%zero], %out[%start], %two
+      %after = index.add %start, %two : offset
+      scf.yield %after : offset
+    }
+    scf.yield %next : offset
+  }
+  func.return %end : offset
+}
+
+func.def @jinja.float_spell(%prefix: i64, %count: i64, %exponent: i64, %negative: i1) -> (buffer) {
+  %digits = func.call @jinja.integer(%prefix) : (i64) -> (buffer)
+  %raw_length = buffer.length %digits
+  %raw_count = index.cast %raw_length : offset to i64
+  // Rounding 99... up produces 100... and advances the exponent.
+  %carry = scalar.subi %raw_count, %count : i64
+  %power = scalar.addi %exponent, %carry : i64
+  %length = func.call @jinja.float_trim_digits(%digits) : (buffer) -> (offset)
+  %low = scalar.constant -4 : i64
+  %high = scalar.constant 16 : i64
+  %small = scalar.cmpi slt, %power, %low : i64
+  %large = scalar.cmpi sge, %power, %high : i64
+  %scientific = scalar.ori %small, %large : i1
+  %capacity = index.constant 32 : offset
+  %out = buffer.alloca<private> align(1) %capacity : buffer
+  %zero = index.constant 0 : offset
+  %minus = scalar.constant 45 : i32
+  // Positive results overwrite this byte at offset zero.
+  buffer.store.i8 %minus, %out[%zero]
+  %sign = scalar.extui %negative : i1 to i64
+  %position = index.cast %sign : i64 to offset
+  %end = scf.if %scientific -> (offset) {
+    %result = func.call @jinja.float_scientific(%out, %position, %digits, %length, %power) : (buffer, offset, buffer, offset, i64) -> (offset)
+    scf.yield %result : offset
+  } else {
+    %result = func.call @jinja.float_fixed(%out, %position, %digits, %length, %power) : (buffer, offset, buffer, offset, i64) -> (offset)
+    scf.yield %result : offset
+  }
+  %begin = scalar.constant 0 : i64
+  %size = index.cast %end : offset to i64
+  %text = func.call @text.range(%out, %begin, %size) : (buffer, i64, i64) -> (buffer)
+  func.return %text : buffer
+}
+
+func.def @jinja.float_finite_nonzero(%fraction: i64, %biased: i64, %negative: i1) -> (buffer) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %hidden = scalar.constant 4503599627370496 : i64
+  %bias = scalar.constant 1077 : i64
+  %subnormal = scalar.cmpi eq, %biased, %zero : i64
+  %normal_significand = scalar.ori %hidden, %fraction : i64
+  %significand = scf.select %subnormal, %fraction, %normal_significand : i64
+  %exponent_bits = scf.select %subnormal, %one, %biased : i64
+  %power = scalar.subi %exponent_bits, %bias : i64
+  %inverse = scalar.subi %zero, %power : i64
+  %positive_power = scalar.cmpi sgt, %power, %zero : i64
+  %numerator_shift = scf.select %positive_power, %power, %zero : i64
+  %denominator_shift = scf.select %positive_power, %zero, %inverse : i64
+  %numerator_value = scalar.shli %significand, %two : i64
+  %at_power = scalar.cmpi eq, %fraction, %zero : i64
+  %higher_normal = scalar.cmpi ugt, %biased, %one : i64
+  %asymmetric = scalar.andi %at_power, %higher_normal : i1
+  %low_margin = scf.select %asymmetric, %one, %two : i64
+  %parity = scalar.andi %significand, %one : i64
+  %inclusive = scalar.cmpi eq, %parity, %zero : i64
+  // Scale by four to keep the two half-ULP margins integral. Above the minimum
+  // normal, an exact power of two has a predecessor with half the spacing.
+  %numerator = func.call @jinja.float_words(%numerator_value, %numerator_shift) : (i64, i64) -> (buffer)
+  %denominator = func.call @jinja.float_words(%one, %denominator_shift) : (i64, i64) -> (buffer)
+  %lower = func.call @jinja.float_words(%low_margin, %numerator_shift) : (i64, i64) -> (buffer)
+  %upper = func.call @jinja.float_words(%two, %numerator_shift) : (i64, i64) -> (buffer)
+  %scratch_length = index.constant 320 : offset
+  %scratch = buffer.alloca<private> align(8) %scratch_length : buffer
+  %exponent = func.call @jinja.float_exponent(%numerator, %denominator, %lower, %upper, %scratch) : (buffer, buffer, buffer, buffer, buffer) -> (i64)
+  %prefix, %count = func.call @jinja.float_shortest(%numerator, %denominator, %lower, %upper, %scratch, %inclusive) : (buffer, buffer, buffer, buffer, buffer, i1) -> (i64, i64)
+  %text = func.call @jinja.float_spell(%prefix, %count, %exponent, %negative) : (i64, i64, i64, i1) -> (buffer)
+  func.return %text : buffer
+}
+
+// Convert one finite computed binary64 value to the shortest round-trippable
+// decimal spelling, with Python's fixed/scientific thresholds and signed zero.
+func.def public @jinja.format_binary64(%value: f64) -> (buffer) {
+  %bits = scalar.bitcast %value : f64 to i64
+  %zero = scalar.constant 0 : i64
+  %fraction_mask = scalar.constant 4503599627370495 : i64
+  %exponent_mask = scalar.constant 2047 : i64
+  %exponent_shift = scalar.constant 52 : i64
+  %negative = scalar.cmpi slt, %bits, %zero : i64
+  %fraction = scalar.andi %bits, %fraction_mask : i64
+  %exponent_bits = scalar.shrui %bits, %exponent_shift : i64
+  %biased = scalar.andi %exponent_bits, %exponent_mask : i64
+  %finite = scalar.cmpi ne, %biased, %exponent_mask : i64
+  func.call @jinja.check(%finite) : (i1)
+  %non_sign = scalar.ori %fraction, %biased : i64
+  %is_zero = scalar.cmpi eq, %non_sign, %zero : i64
+  %result = scf.if %is_zero -> (buffer) {
+    %positive_zero = buffer.constant utf8("0.0") : buffer
+    %negative_zero = buffer.constant utf8("-0.0") : buffer
+    %text = scf.select %negative, %negative_zero, %positive_zero : buffer
+    scf.yield %text : buffer
+  } else {
+    %text = func.call @jinja.float_finite_nonzero(%fraction, %biased, %negative) : (i64, i64, i1) -> (buffer)
+    scf.yield %text : buffer
+  }
+  func.return %result : buffer
+}

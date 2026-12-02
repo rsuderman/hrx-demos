@@ -10,7 +10,7 @@ func.decl import("json") @unescape(%source: buffer, %offset: i64, %length: i64, 
 
 global.rodata.def @text.empty = bytes("")
 
-func.def public @text.equal(%a: buffer, %b: buffer) -> (i1) {
+func.def public inline @text.equal(%a: buffer, %b: buffer) -> (i1) {
   %a_length = buffer.length %a
   %b_length = buffer.length %b
   %same_length = index.cmp eq, %a_length, %b_length : offset
@@ -96,7 +96,7 @@ func.def public @text.append(%output: buffer, %position: offset, %text: buffer) 
   func.return %end : offset
 }
 
-func.def public @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buffer) {
+func.def public inline @text.decode(%source: buffer, %begin: i64, %length: i64) -> (buffer) {
   %zero = index.constant 0 : offset
   %zero64 = scalar.constant 0 : i64
   %bounded = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
@@ -164,7 +164,7 @@ func.def public inline @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
   func.return %result, %present : buffer, i1
 }
 
-func.def public @text.at(%text: buffer, %position: offset, %marker: buffer) -> (i1) {
+func.def public inline @text.at(%text: buffer, %position: offset, %marker: buffer) -> (i1) {
   %zero = index.constant 0 : offset
   %length = buffer.length %text
   %size = buffer.length %marker

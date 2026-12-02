@@ -1,0 +1,245 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+func.decl @jinja.check(%valid: i1)
+
+func.decl @jinja.numeric_text(%value: buffer, %kind: i64) -> (buffer)
+
+func.decl @jinja.is_integer(%text: buffer) -> (i1)
+
+func.decl @jinja.tointeger(%value: buffer, %kind: i64) -> (i64)
+
+func.decl @jinja.integer(%value: i64) -> (buffer)
+
+func.decl @jinja.checked_floating(%value: buffer, %kind: i64) -> (f64)
+
+func.decl @jinja.format_binary64(%value: f64) -> (buffer)
+
+func.decl @jinja.is_numeric(%kind: i64) -> (i1)
+
+func.def @jinja.checked_multiply(%a: i64, %b: i64) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %minimum = scalar.constant -9223372036854775808 : i64
+  %maximum = scalar.constant 9223372036854775807 : i64
+  %an = scalar.cmpi slt, %a, %zero : i64
+  %bn = scalar.cmpi slt, %b, %zero : i64
+  %delta_a = scalar.subi %zero, %a : i64
+  %delta_b = scalar.subi %zero, %b : i64
+  %left = scf.select %an, %delta_a, %a : i64
+  %right = scf.select %bn, %delta_b, %b : i64
+  %negative = scalar.xori %an, %bn : i1
+  %limit = scf.select %negative, %minimum, %maximum : i64
+  %nonzero = scalar.cmpi ne, %right, %zero : i64
+  scf.if %nonzero {
+    %largest = scalar.divui %limit, %right : i64
+    %fits = scalar.cmpi ule, %left, %largest : i64
+    func.call @jinja.check(%fits) : (i1)
+  }
+  %result = scalar.muli %a, %b : i64
+  func.return %result : i64
+}
+
+func.def @jinja.checked_floor_integer(%a: i64, %b: i64) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %negative_one = scalar.constant -1 : i64
+  %minimum = scalar.constant -9223372036854775808 : i64
+  %false = scalar.constant false : i1
+  %nonzero = scalar.cmpi ne, %b, %zero : i64
+  %negative = scalar.cmpi eq, %b, %negative_one : i64
+  %limit = scalar.cmpi eq, %a, %minimum : i64
+  %overflow = scalar.andi %limit, %negative : i1
+  %fits = scalar.cmpi eq, %overflow, %false : i1
+  %valid = scalar.andi %nonzero, %fits : i1
+  func.call @jinja.check(%valid) : (i1)
+  // Keep integer division defined even if specialization sees a rejected pair.
+  %divisor = scf.select %valid, %b, %one : i64
+  %quotient = scalar.divsi %a, %divisor : i64
+  %remainder = scalar.remsi %a, %divisor : i64
+  %has_remainder = scalar.cmpi ne, %remainder, %zero : i64
+  %rn = scalar.cmpi slt, %remainder, %zero : i64
+  %bn = scalar.cmpi slt, %divisor, %zero : i64
+  %opposite = scalar.xori %rn, %bn : i1
+  %adjust = scalar.andi %has_remainder, %opposite : i1
+  %amount = scalar.extui %adjust : i1 to i64
+  %result = scalar.subi %quotient, %amount : i64
+  func.return %result : i64
+}
+
+func.def @jinja.checked_power_integer(%base: i64, %exponent: i64) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %remaining, %factor, %result = scf.while(%remaining = %exponent : i64, %factor = %base : i64, %product = %one : i64) -> (i64, i64, i64) {
+    %more = scalar.cmpi ne, %remaining, %zero : i64
+    scf.condition %more, %remaining, %factor, %product : i1, i64, i64, i64
+  } do(%remaining: i64, %factor: i64, %product: i64) {
+    %low_bit = scalar.andi %remaining, %one : i64
+    %multiply = scalar.cmpi ne, %low_bit, %zero : i64
+    %value = scf.if %multiply -> (i64) {
+      %next = func.call @jinja.checked_multiply(%product, %factor) : (i64, i64) -> (i64)
+      scf.yield %next : i64
+    } else {
+      scf.yield %product : i64
+    }
+    %next_remaining = scalar.shrui %remaining, %one : i64
+    %square = scalar.cmpi ne, %next_remaining, %zero : i64
+    %next_factor = scf.if %square -> (i64) {
+      %next = func.call @jinja.checked_multiply(%factor, %factor) : (i64, i64) -> (i64)
+      scf.yield %next : i64
+    } else {
+      // An unused square could overflow even though this result fits.
+      scf.yield %factor : i64
+    }
+    scf.yield %next_remaining, %next_factor, %value : i64, i64, i64
+  }
+  func.return %result : i64
+}
+
+func.def @jinja.arithmetic_float(%value: buffer, %kind: i64, %integer: i1) -> (f64) {
+  %parsed = func.call @jinja.checked_floating(%value, %kind) : (buffer, i64) -> (f64)
+  %zero = scalar.constant 0.0 : f64
+  // JSON integer -0 decodes as Python integer 0, while float -0.0 keeps its sign.
+  %is_zero = scalar.cmpf oeq, %parsed, %zero : f64
+  %integer_zero = scalar.andi %integer, %is_zero : i1
+  %result = scf.select %integer_zero, %zero, %parsed : f64
+  func.return %result : f64
+}
+
+// CPython derives the floating quotient from fmod and rounds that quotient.
+// floor(a / b) alone is wrong near a rounded integer (e.g. 1.0 // 0.1).
+func.def @jinja.floor_float(%a: f64, %b: f64) -> (f64) {
+  %zero = scalar.constant 0.0 : f64
+  %one = scalar.constant 1.0 : f64
+  %half = scalar.constant 0.5 : f64
+  %remainder = scalar.remf %a, %b : f64
+  %rounded = scalar.subf %a, %remainder : f64
+  %quotient = scalar.divf %rounded, %b : f64
+  %nonzero_remainder = scalar.cmpf one, %remainder, %zero : f64
+  %rn = scalar.cmpf olt, %remainder, %zero : f64
+  %bn = scalar.cmpf olt, %b, %zero : f64
+  %different_sign = scalar.xori %rn, %bn : i1
+  %adjust = scalar.andi %different_sign, %nonzero_remainder : i1
+  %lowered = scalar.subf %quotient, %one : f64
+  %adjusted = scf.select %adjust, %lowered, %quotient : f64
+  %no_quotient = scalar.cmpf oeq, %adjusted, %zero : f64
+  %result = scf.if %no_quotient -> (f64) {
+    %sign_mask = scalar.constant -9223372036854775808 : i64
+    %left = scalar.bitcast %a : f64 to i64
+    %right = scalar.bitcast %b : f64 to i64
+    %different = scalar.xori %left, %right : i64
+    %sign = scalar.andi %different, %sign_mask : i64
+    %signed_zero = scalar.bitcast %sign : i64 to f64
+    scf.yield %signed_zero : f64
+  } else {
+    %floor = scalar.floorf %adjusted : f64
+    %distance = scalar.subf %adjusted, %floor : f64
+    %from_rounding = scalar.cmpf ogt, %distance, %half : f64
+    %higher = scalar.addf %floor, %one : f64
+    %quotient = scf.select %from_rounding, %higher, %floor : f64
+    scf.yield %quotient : f64
+  }
+  func.return %result : f64
+}
+
+func.def @jinja.compute_float(%left: buffer, %lk: i64, %li: i1, %right: buffer, %rk: i64, %ri: i1, %operation: i64) -> (buffer) {
+  %a = func.call @jinja.arithmetic_float(%left, %lk, %li) : (buffer, i64, i1) -> (f64)
+  %b = func.call @jinja.arithmetic_float(%right, %rk, %ri) : (buffer, i64, i1) -> (f64)
+  %zero = scalar.constant 0.0 : f64
+  %zero64 = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %three = scalar.constant 3 : i64
+  %multiply = scalar.cmpi eq, %operation, %zero64 : i64
+  %divide = scalar.cmpi eq, %operation, %one : i64
+  %floor = scalar.cmpi eq, %operation, %two : i64
+  %power = scalar.cmpi eq, %operation, %three : i64
+  %result = scf.if %multiply -> (f64) {
+    %product = scalar.mulf %a, %b : f64
+    scf.yield %product : f64
+  } else {
+    %value = scf.if %power -> (f64) {
+      %base_nonzero = scalar.cmpf one, %a, %zero : f64
+      %exponent_nonnegative = scalar.cmpf oge, %b, %zero : f64
+      %defined = scalar.ori %base_nonzero, %exponent_nonnegative : i1
+      func.call @jinja.check(%defined) : (i1)
+      // A negative base with a fractional exponent would produce a complex value.
+      %base_nonnegative = scalar.cmpf oge, %a, %zero : f64
+      %truncated = scalar.truncf %b : f64
+      %exponent_integer = scalar.cmpf oeq, %b, %truncated : f64
+      %real = scalar.ori %base_nonnegative, %exponent_integer : i1
+      func.call @jinja.check(%real) : (i1)
+      %raised = scalar.powf %a, %b : f64
+      scf.yield %raised : f64
+    } else {
+      %quotient = scalar.ori %divide, %floor : i1
+      %divisor_nonzero = scalar.cmpf one, %b, %zero : f64
+      %valid = scalar.andi %quotient, %divisor_nonzero : i1
+      func.call @jinja.check(%valid) : (i1)
+      %value = scf.if %divide -> (f64) {
+        %divided = scalar.divf %a, %b : f64
+        scf.yield %divided : f64
+      } else {
+        %floored = func.call @jinja.floor_float(%a, %b) : (f64, f64) -> (f64)
+        scf.yield %floored : f64
+      }
+      scf.yield %value : f64
+    }
+    scf.yield %value : f64
+  }
+  %text = func.call @jinja.format_binary64(%result) : (f64) -> (buffer)
+  func.return %text : buffer
+}
+
+// Operation is a compiler-selected mode: multiply, divide, floor divide, power.
+func.def public @jinja.binary_number(%left: buffer, %lk: i64, %right: buffer, %rk: i64, %operation: i64) -> (buffer) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %three = scalar.constant 3 : i64
+  %ln = func.call @jinja.is_numeric(%lk) : (i64) -> (i1)
+  %rn = func.call @jinja.is_numeric(%rk) : (i64) -> (i1)
+  %numeric = scalar.andi %ln, %rn : i1
+  func.call @jinja.check(%numeric) : (i1)
+  %left_text = func.call @jinja.numeric_text(%left, %lk) : (buffer, i64) -> (buffer)
+  %right_text = func.call @jinja.numeric_text(%right, %rk) : (buffer, i64) -> (buffer)
+  %li = func.call @jinja.is_integer(%left_text) : (buffer) -> (i1)
+  %ri = func.call @jinja.is_integer(%right_text) : (buffer) -> (i1)
+  %integers = scalar.andi %li, %ri : i1
+  %not_divide = scalar.cmpi ne, %operation, %one : i64
+  %integers_possible = scalar.andi %integers, %not_divide : i1
+  %result = scf.if %integers_possible -> (buffer) {
+    %a = func.call @jinja.tointeger(%left, %lk) : (buffer, i64) -> (i64)
+    %b = func.call @jinja.tointeger(%right, %rk) : (buffer, i64) -> (i64)
+    %power = scalar.cmpi eq, %operation, %three : i64
+    %negative_exponent = scalar.cmpi slt, %b, %zero : i64
+    %floating_power = scalar.andi %power, %negative_exponent : i1
+    %text = scf.if %floating_power -> (buffer) {
+      %converted = func.call @jinja.compute_float(%left, %lk, %li, %right, %rk, %ri, %operation) : (buffer, i64, i1, buffer, i64, i1, i64) -> (buffer)
+      scf.yield %converted : buffer
+    } else {
+      %multiply = scalar.cmpi eq, %operation, %zero : i64
+      %floor = scalar.cmpi eq, %operation, %two : i64
+      %output = scf.if %multiply -> (i64) {
+        %product = func.call @jinja.checked_multiply(%a, %b) : (i64, i64) -> (i64)
+        scf.yield %product : i64
+      } else {
+        %other = scf.if %floor -> (i64) {
+          %quotient = func.call @jinja.checked_floor_integer(%a, %b) : (i64, i64) -> (i64)
+          scf.yield %quotient : i64
+        } else {
+          func.call @jinja.check(%power) : (i1)
+          %raised = func.call @jinja.checked_power_integer(%a, %b) : (i64, i64) -> (i64)
+          scf.yield %raised : i64
+        }
+        scf.yield %other : i64
+      }
+      %converted = func.call @jinja.integer(%output) : (i64) -> (buffer)
+      scf.yield %converted : buffer
+    }
+    scf.yield %text : buffer
+  } else {
+    %text = func.call @jinja.compute_float(%left, %lk, %li, %right, %rk, %ri, %operation) : (buffer, i64, i1, buffer, i64, i1, i64) -> (buffer)
+    scf.yield %text : buffer
+  }
+  func.return %result : buffer
+}

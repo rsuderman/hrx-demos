@@ -1116,6 +1116,11 @@ private:
 };
 } // namespace
 
+size_t internal::Utf8CodePoint(std::string_view text, size_t position,
+                               uint32_t *value) {
+  return CodePoint(text, position, value);
+}
+
 size_t internal::Utf8PrefixLength(std::string_view text) {
   size_t cursor = 0;
   while (cursor < text.size()) {

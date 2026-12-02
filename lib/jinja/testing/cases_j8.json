@@ -1,0 +1,235 @@
+[
+  {
+    "id": "j8-dynamic-integer-numeric-operators",
+    "source": "{{ a * b }}|{{ a / b }}|{{ a // b }}|{{ b // a }}|{{ b ** exponent }}|{{ enabled * b }}",
+    "environment": {"a": -7, "b": 3, "exponent": 4, "enabled": true}
+  },
+  {
+    "id": "j8-dynamic-floating-numeric-operators",
+    "source": "{{ a * b }}|{{ a / b }}|{{ a // b }}|{{ a // negative }}|{{ four ** half }}|{{ four ** negative_two }}",
+    "environment": {"a": 1.0, "b": 0.1, "negative": -0.1, "four": 4, "half": 0.5, "negative_two": -2}
+  },
+  {
+    "id": "j8-exact-computed-float-spelling-and-json",
+    "source": "{% for value in values %}[{{ value * one }}:{{ (value * one)|tojson }}]{% endfor %}",
+    "environment": {"values": [0.0, -0.0, 0.0001, 0.00001, 999999999999999.0, 1000000000000000.0, 10000000000000000.0, 5e-324, 1.7976931348623157e308, 1.0000000000000002], "one": 1.0}
+  },
+  {
+    "id": "j8-floating-floor-signed-zero",
+    "source": "{{ a // b }}|{{ a / b }}|{{ b // c }}|{{ (a // b)|tojson }}",
+    "environment": {"a": -0.0, "b": 2.0, "c": -1e100}
+  },
+  {
+    "id": "j8-verified-real-pow-adjacent-result",
+    "source": "power=[{{ base ** exponent }}]",
+    "environment": {"base": 2.903690489131052, "exponent": 4.341542713843996},
+    "deferred_float": {"prefix": "power=[", "suffix": "]", "adjacent": "down"}
+  },
+  {
+    "id": "j8-division-by-zero",
+    "source": "{{ value / zero }}",
+    "environment": {"value": 1, "zero": 0},
+    "error_contains": "division by zero"
+  },
+  {
+    "id": "j8-floor-division-by-negative-zero",
+    "source": "{{ value // zero }}",
+    "environment": {"value": 1.5, "zero": -0.0},
+    "error_contains": "division by zero"
+  },
+  {
+    "id": "j8-zero-to-negative-power",
+    "source": "{{ base ** exponent }}",
+    "environment": {"base": 0, "exponent": -1},
+    "error_contains": "negative power"
+  },
+  {
+    "id": "j8-finite-admission-excludes-complex",
+    "source": "{{ base ** exponent }}",
+    "environment": {"base": -4.0, "exponent": 0.5},
+    "native_unsupported": "A complex power result is outside finite real admission"
+  },
+  {
+    "id": "j8-finite-admission-excludes-infinity",
+    "source": "{{ value * value }}",
+    "environment": {"value": 1e300},
+    "native_unsupported": "An infinite product is outside finite real admission"
+  },
+  {
+    "id": "j8-large-int-float-admission-for-division",
+    "source": "{{ dividend / divisor }}",
+    "environment": {"dividend": 9007199254740993, "divisor": 3},
+    "native_unsupported": "Integer operands outside the exact-integer F64 range retain a checked admission boundary"
+  },
+  {
+    "id": "j8-dynamic-string-and-float-order",
+    "source": "{{ prefix < longer }}|{{ unicode_high > unicode_low }}|{{ prefix <= prefix }}|{{ f < n }}|{{ f >= low }}|{{ truth > low }}|{{ bigint >= n }}",
+    "environment": {"prefix": "é", "longer": "éa", "unicode_high": "界", "unicode_low": "é", "f": 0.3, "n": 1, "low": -0.5, "truth": true, "bigint": 9007199254740993}
+  },
+  {
+    "id": "j8-incomparable-string-and-number",
+    "source": "{{ text < number }}",
+    "environment": {"text": "1", "number": 2},
+    "error_contains": "not supported"
+  },
+  {
+    "id": "j8-none-orders-only-as-equal-sort-keys",
+    "source": "{{ value < value }}",
+    "environment": {"value": null},
+    "error_contains": "not supported"
+  },
+  {
+    "id": "j8-structural-array-and-object-equality",
+    "source": "{{ left == middle and middle == right }}|{{ first == second }}|{{ absent != different }}|{{ first != different }}|{{ value in arrays }}|{{ arrays|reject('equalto',value)|list|tojson }}",
+    "environment": {"left": [1], "middle": [1.0], "right": [true], "first": {"a": [1, {"x": false}], "é": true}, "second": {"é": 1.0, "a": [true, {"x": 0}]}, "absent": {}, "different": {"a": [1, {"z": false}], "é": true}, "value": [true], "arrays": [[1.0], [2], [true]]}
+  },
+  {
+    "id": "j8-membership-skips-later-checked-comparisons-after-match",
+    "source": "{{ [1.0] in values }}|{{ 1 in [true,(2,)] }}",
+    "environment": {"values": [[1], [9007199254740993]]}
+  },
+  {
+    "id": "j8-structural-equality-exits-before-later-mixed-number",
+    "source": "{{ a == b }}|{{ c != d }}",
+    "environment": {"a": [0, 9007199254740993], "b": [1, 9007199254740992.0], "c": {"first": 0, "last": 9007199254740993}, "d": {"first": 1, "last": 9007199254740992.0}}
+  },
+  {
+    "id": "j8-duplicate-literal-dict-keeps-last-value-and-effects",
+    "source": "{% set ns=namespace(n=0) %}{% macro touch() %}{% set ns.n=ns.n+1 %}old{% endmacro %}{{ {'a':touch(),'a':2} == {'a':2} }}|{{ ns.n }}",
+    "environment": {}
+  },
+  {
+    "id": "j8-raw-duplicate-dict-keys-in-nested-values",
+    "source": "{{ a == b }}|{{ a != c }}",
+    "environment": {"a": {"p": {"x": 2}}, "b": {"p": {"x": 2}}, "c": {"p": {"x": 1}}},
+    "environment_source": "{\"a\":{\"p\":{\"x\":1,\"\\u0078\":2}},\"b\":{\"p\":{\"x\":2}},\"c\":{\"p\":{\"x\":1}}}"
+  },
+  {
+    "id": "j8-checked-tuple-provenance-in-nested-equality",
+    "source": "{{ [(1,)] == [[1]] }}",
+    "environment": {},
+    "native_unsupported": "Tuple provenance remains outside native container equality"
+  },
+  {
+    "id": "j8-dynamic-unicode-and-array-slice",
+    "source": "{{ text[begin:end:step] }}|{{ text[::negative] }}|{{ items[begin:end:step]|tojson }}|{{ items[-2::-3]|tojson }}",
+    "environment": {"text": "aé🌍界bβ", "items": [1, "é", 3, "界", 5, 6], "begin": 1, "end": 6, "step": 2, "negative": -2}
+  },
+  {
+    "id": "j8-dynamic-none-and-extreme-slice-components",
+    "source": "{{ values[missing_bound:missing_bound:missing_bound]|tojson }}|{{ values[::huge]|tojson }}|{{ values[::tiny]|tojson }}|{{ values[tiny:huge:two]|tojson }}|{{ values[limit:-1:reverse]|tojson }}|{{ values[limit::reverse]|tojson }}",
+    "environment": {"values": [1, 2, 3, 4], "missing_bound": null, "huge": 1267650600228229401496703205376, "tiny": -1267650600228229401496703205376, "two": 2, "limit": 9223372036854775807, "reverse": -9223372036854775808}
+  },
+  {
+    "id": "j8-dynamic-zero-slice-step",
+    "source": "{{ values[::step]|tojson }}",
+    "environment": {"values": [1, 2, 3], "step": 0},
+    "error_contains": "slice step cannot be zero"
+  },
+  {
+    "id": "j8-dynamic-floating-slice-rejected",
+    "source": "{{ values[::step]|tojson }}",
+    "environment": {"values": [1, 2, 3], "step": 2.0},
+    "error_contains": "slice indices must be integers"
+  },
+  {
+    "id": "j8-natural-and-stable-reverse-sort",
+    "source": "{{ values|sort|tojson }}|{{ strings|sort(case_sensitive=true)|tojson }}|{{ records|sort(reverse=true,attribute='key')|map(attribute='label')|join('|') }}",
+    "environment": {"values": [3, true, 1.5, -1, 0, 2.1], "strings": ["é", "É", "a", "Z"], "records": [{"key": "b", "label": "first"}, {"key": "B", "label": "second"}, {"key": "a", "label": "third"}, {"key": "Z", "label": "fourth"}]}
+  },
+  {
+    "id": "j8-sort-positional-and-lexicographic-paths",
+    "source": "{{ records|sort(reverse,false,'grade.rank,labels.0')|map(attribute='id')|list|tojson }}",
+    "environment": {"reverse": true, "records": [{"id": "A", "grade": {"rank": 2}, "labels": ["b"]}, {"id": "B", "grade": {"rank": 2}, "labels": ["a"]}, {"id": "C", "grade": {"rank": 3}, "labels": ["z"]}, {"id": "D", "grade": {"rank": 3}, "labels": ["z"]}]}
+  },
+  {
+    "id": "j8-natural-sort-compares-list-values",
+    "source": "{{ rows|sort|tojson }}|{{ nested|sort(reverse=true)|tojson }}",
+    "environment": {"rows": [[2], [1, 3], [1, 2], [], [1], [true, 2]], "nested": [[[0]], [[2]], [[]], [[1]], []]}
+  },
+  {
+    "id": "j8-sort-null-and-undefined-ties",
+    "source": "{{ nulls|sort(attribute='key',reverse=true)|map(attribute='id')|join }}|{{ missings|sort(attribute='key',reverse=true)|map(attribute='id')|join }}",
+    "environment": {"nulls": [{"key": null, "id": "a"}, {"key": null, "id": "b"}], "missings": [{"id": "a"}, {"id": "b"}]}
+  },
+  {
+    "id": "j8-map-path-default-per-hop-and-undefined-join",
+    "source": "{{ records|map(attribute='x.y',default={'y':'Y'})|list|tojson }}",
+    "environment": {"records": [{}, {"x": {"y": "X"}}, {}]}
+  },
+  {
+    "id": "j8-unicode-decimal-attribute-indices",
+    "source": "{{ rows|map(attribute='٠')|list|tojson }}|{{ rows|sort(attribute='０')|tojson }}",
+    "environment": {
+      "rows": [
+        [
+          2
+        ],
+        [
+          1
+        ]
+      ]
+    }
+  },
+  {
+    "id": "j8-map-nondecimal-digit-prepares-on-demand",
+    "source": "{{ values|map(attribute='²')|list|tojson }}",
+    "environment": {"values": [{"²": "shadow"}]},
+    "error_contains": "invalid literal for int"
+  },
+  {
+    "id": "j8-empty-map-does-not-prepare-digit-path",
+    "source": "{{ values|map(attribute='²')|list|tojson }}",
+    "environment": {"values": []}
+  },
+  {
+    "id": "j8-join-delimiter-before-digit-path-preparation",
+    "source": "{{ values|map(attribute='²')|join(raise_exception('delimiter first')) }}",
+    "environment": {"values": [{"²": "shadow"}]},
+    "error_contains": "delimiter first"
+  },
+  {
+    "id": "j8-empty-sort-prepares-digit-path",
+    "source": "{{ values|sort(attribute='0²')|tojson }}",
+    "environment": {"values": []},
+    "error_contains": "invalid literal for int"
+  },
+  {
+    "id": "j8-map-missing-attribute-survives-join",
+    "source": "{{ values|map(attribute='name')|join('|') }}",
+    "environment": {"values": [{}, {"name": "a"}, {"name": null}, {}]}
+  },
+  {
+    "id": "j8-unresolved-undefined-list-is-checked",
+    "source": "{{ values|map(attribute='name')|list|length }}",
+    "environment": {"values": [{}, {"name": "a"}]},
+    "native_unsupported": "A materialized JSON array cannot encode an unresolved Undefined element"
+  },
+  {
+    "id": "j8-map-supported-filters",
+    "source": "{{ values|map('trim')|join(',') }}|{{ values|map('upper')|join(',') }}|{{ numbers|map('string')|list|tojson }}|{{ numbers|map('float')|list|tojson }}",
+    "environment": {"values": [" A ", " Straße ", " Ί "], "numbers": [2, true, 0.5]}
+  },
+  {
+    "id": "j8-select-and-reject-predicates",
+    "source": "{{ values|select|list|tojson }}|{{ values|reject|list|tojson }}|{{ values|select('none')|list|tojson }}|{{ values|reject('defined')|join }}|{{ values|select('undefined')|list|tojson }}|{{ values|select('string')|join }}|{{ values|select('mapping')|list|tojson }}|{{ values|select('sequence')|list|tojson }}|{{ values|select('equalto',true)|list|tojson }}",
+    "environment": {"values": [null, 0, 1, true, "a", "", {}, {"key": 1}, [], [1], false]}
+  },
+  {
+    "id": "j8-map-join-delimiter-before-iteration",
+    "source": "{{ value|map('lower')|join(raise_exception('delimiter first')) }}",
+    "environment": {"value": 1},
+    "error_contains": "delimiter first"
+  },
+  {
+    "id": "j8-select-join-delimiter-before-iteration",
+    "source": "{{ value|select('string')|join(raise_exception('delimiter first')) }}",
+    "environment": {"value": 1},
+    "error_contains": "delimiter first"
+  },
+  {
+    "id": "j8-generation-keeps-inner-assignments-scoped",
+    "source": "{% set old='out' %}{% generation %}{% set old='in' %}{% set created=3 %}{{ old }}{% endgeneration %}|{{ old }}|{{ created is defined }}",
+    "environment": {}
+  }
+]

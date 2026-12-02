@@ -9,6 +9,7 @@ import importlib.metadata
 import importlib.util
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import site
@@ -225,6 +226,18 @@ def main():
                 row["native_error_contains"] = str(error)
         else:
             assert not case.get("error") and not case.get("error_contains"), case["id"]
+            metadata = row.get("deferred_float")
+            if metadata and "adjacent" in metadata:
+                direction = metadata["adjacent"]
+                assert direction in ("down", "up")
+                prefix, suffix = metadata["prefix"], metadata["suffix"]
+                assert rendered.count(prefix) == 1
+                original = rendered.split(prefix, 1)[1].split(suffix, 1)[0]
+                near = math.nextafter(
+                    float(original), {"down": -math.inf, "up": math.inf}[direction]
+                )
+                assert math.isfinite(near)
+                metadata["expected_native"] = repr(near)
             data = rendered.encode("utf-8")
             row.update(
                 text=rendered,

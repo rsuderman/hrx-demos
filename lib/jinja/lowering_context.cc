@@ -108,6 +108,10 @@ bool Lowering::Run(const Template &ast, GeneratedTemplate *out,
   result.helper_requirements = {"lib/text/common/strings.loom",
                                 "lib/text/common/json.loom",
                                 "lib/text/common/jinja.loom"};
+  if (uses_arithmetic_) {
+    result.helper_requirements.push_back("lib/text/common/jinja_float.loom");
+    result.helper_requirements.push_back("lib/text/common/jinja_numeric.loom");
+  }
   if (uses_casing_ || uses_collections_) {
     result.helper_requirements.push_back(
         "lib/text/common/unicode_case_data.loom");
