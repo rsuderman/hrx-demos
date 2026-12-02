@@ -244,3 +244,28 @@ filegroup(
         "//lib/kernels/projection:scaled_f16_policy.loom",
     ],
 )
+
+exports_files(["grouped_generic_experts.loom"])
+
+filegroup(
+    name = "grouped_generic_experts_sources",
+    srcs = [
+        "grouped_generic_experts.loom",
+        ":grouped_half_experts_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_bindings",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
+        "//lib/kernels/projection:q5k_f16_staging.loom",
+        "//lib/kernels/projection:q5k_codec.loom",
+    ],
+)
+
+loom_merge(
+    name = "grouped_generic_experts_text",
+    srcs = [":grouped_generic_experts_sources"],
+    output_format = "text",
+)
+
+loom_merge(
+    name = "grouped_generic_experts",
+    srcs = [":grouped_generic_experts_sources"],
+)

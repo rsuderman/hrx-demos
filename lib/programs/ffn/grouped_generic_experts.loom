@@ -1,0 +1,153 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// General grouped scaled-F16 SwiGLU experts. This API returns slot products;
+// routing weights, combination and residual ordering remain caller-owned.
+// Count[0] outside [0,C] means empty. Selected IDs are clamped to [0,X-1].
+// Separate immutable gate/up/down banks must have exact packed extents. Output
+// is disjoint from operands. No model is adopted by defining this operation.
+kernel.decl @llm.experts.group64_scatter(%M$149: index, %G$150: index, %N$151: index, %T$152: index) launch(%M$153: index, %G$154: index, %N$155: index, %T$156: index, %count: buffer, %forward: buffer, %input: buffer, %output: buffer)
+
+template.decl @llm.ffn.grouped_half.workspace(%M: index, %X: index, %T: index, %K: index, %N: index) -> (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+
+template.decl @llm.ffn.grouped_half.equal(%actual: index, %expected: index)
+
+template.decl @llm.ffn.grouped_generic.experts_domain(%X: index)
+
+template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x32(%X: index) where [eq(%X, 32)] {
+  template.return
+}
+
+template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x64(%X: index) where [eq(%X, 64)] {
+  template.return
+}
+
+template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x128(%X: index) where [eq(%X, 128)] {
+  template.return
+}
+
+template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x256(%X: index) where [eq(%X, 256)] {
+  template.return
+}
+
+template.decl @llm.ffn.grouped_generic.fanout_domain(%T: index)
+
+template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t4(%T: index) where [eq(%T, 4)] {
+  template.return
+}
+
+template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t6(%T: index) where [eq(%T, 6)] {
+  template.return
+}
+
+template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t8(%T: index) where [eq(%T, 8)] {
+  template.return
+}
+
+template.decl @llm.ffn.grouped_generic.row_bytes(%tag: index, %width: index) -> (offset)
+
+template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_12(%tag: index, %width: index) -> (offset) where [eq(%tag, 12), range(%width, 512, 3072), multiple_of(%width, 256)] {
+  %block = index.constant 256 : index
+  %size = index.constant 144 : offset
+  %blocks = index.div %width, %block : index
+  %bytes = index.scale %blocks, %size : index, offset -> offset
+  template.return %bytes : offset
+}
+
+template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_13(%tag: index, %width: index) -> (offset) where [eq(%tag, 13), range(%width, 512, 3072), multiple_of(%width, 256)] {
+  %block = index.constant 256 : index
+  %size = index.constant 176 : offset
+  %blocks = index.div %width, %block : index
+  %bytes = index.scale %blocks, %size : index, offset -> offset
+  template.return %bytes : offset
+}
+
+template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_14(%tag: index, %width: index) -> (offset) where [eq(%tag, 14), range(%width, 512, 3072), multiple_of(%width, 256)] {
+  %block = index.constant 256 : index
+  %size = index.constant 210 : offset
+  %blocks = index.div %width, %block : index
+  %bytes = index.scale %blocks, %size : index, offset -> offset
+  template.return %bytes : offset
+}
+
+template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_8(%tag: index, %width: index) -> (offset) where [eq(%tag, 8), range(%width, 512, 3072), multiple_of(%width, 32)] {
+  %block = index.constant 32 : index
+  %size = index.constant 34 : offset
+  %blocks = index.div %width, %block : index
+  %bytes = index.scale %blocks, %size : index, offset -> offset
+  template.return %bytes : offset
+}
+
+template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_6(%tag: index, %width: index) -> (offset) where [eq(%tag, 6), range(%width, 512, 3072), multiple_of(%width, 32)] {
+  %block = index.constant 32 : index
+  %size = index.constant 22 : offset
+  %blocks = index.div %width, %block : index
+  %bytes = index.scale %blocks, %size : index, offset -> offset
+  template.return %bytes : offset
+}
+
+template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_39(%tag: index, %width: index) -> (offset) where [eq(%tag, 39), range(%width, 512, 3072), multiple_of(%width, 32)] {
+  %block = index.constant 32 : index
+  %size = index.constant 17 : offset
+  %blocks = index.div %width, %block : index
+  %bytes = index.scale %blocks, %size : index, offset -> offset
+  template.return %bytes : offset
+}
+
+template.decl @llm.ffn.grouped_generic.extent(%bytes: index, %expected: offset)
+
+template.def<@llm.ffn.grouped_generic.extent> @llm_grouped_generic_extent(%bytes: index, %expected: offset) {
+  %size = index.cast %expected : offset to index
+  template.apply<@llm.ffn.grouped_half.equal>(%bytes, %size) : (index, index)
+  template.return
+}
+
+template.decl @llm.ffn.grouped_generic.launch(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>)
+
+kernel.decl @llm.experts.group64_counts(%M$112: index, %X$113: index) launch(%M$114: index, %X$115: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+kernel.decl @llm.experts.group64_offsets(%M$120: index, %G$121: index) launch(%M$122: index, %G$123: index, %X: index, %T: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer)
+
+kernel.decl @llm.experts.group64_pack(%M$132: index, %G$133: index, %X$134: index) launch(%M$135: index, %G$136: index, %X$137: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.experts.prepare_half(%M$146: index, %R$147: index) launch(%M$148: index, %R$149: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %factors: buffer, %output: buffer)
+
+template.decl @llm.ffn.grouped_generic.swiglu(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>)
+
+template.def<@llm.ffn.grouped_generic.swiglu> @llm_grouped_generic_swiglu(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>) where [range(%C, 1, 512), range(%D, 512, 3072), multiple_of(%D, 64), range(%F, 512, 3072), multiple_of(%F, 64)] {
+  template.apply<@llm.ffn.grouped_generic.experts_domain>(%X) : (index)
+  template.apply<@llm.ffn.grouped_generic.fanout_domain>(%T) : (index)
+  %gate_row = template.apply<@llm.ffn.grouped_generic.row_bytes>(%gate_tag, %D) : (index, index) -> (offset)
+  %up_row = template.apply<@llm.ffn.grouped_generic.row_bytes>(%up_tag, %D) : (index, index) -> (offset)
+  %down_row = template.apply<@llm.ffn.grouped_generic.row_bytes>(%down_tag, %F) : (index, index) -> (offset)
+  %gate_rows = index.mul %X, %F : index
+  %down_rows = index.mul %X, %D : index
+  %gate_extent = index.scale %gate_rows, %gate_row : index, offset -> offset
+  %up_extent = index.scale %gate_rows, %up_row : index, offset -> offset
+  %down_extent = index.scale %down_rows, %down_row : index, offset -> offset
+  template.apply<@llm.ffn.grouped_generic.extent>(%GB, %gate_extent) : (index, offset)
+  template.apply<@llm.ffn.grouped_generic.extent>(%UB, %up_extent) : (index, offset)
+  template.apply<@llm.ffn.grouped_generic.extent>(%DB, %down_extent) : (index, offset)
+  %origin = index.constant 0 : offset
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  %kind = index.constant 4 : index
+  %plain = index.constant 0 : index
+  %G, %Q, %counts, %offsets, %inverse, %forward, %tiles, %occupied, %token_half, %token_factors, %activated, %down_half, %down_factors, %down_products = template.apply<@llm.ffn.grouped_half.workspace>(%C, %X, %T, %D, %F) : (index, index, index, index, index) -> (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.group64_counts[%C, %X](%C, %X, %T, %count, %ids, %counts) : [index, index](index, index, index, view<3xi32>, view<[%C]x[%T]xi32>, buffer)
+  kernel.launch @llm.experts.group64_offsets[%C, %G](%C, %G, %X, %T, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.group64_pack[%C, %G, %X](%C, %G, %X, %T, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index](index, index, index, index, view<3xi32>, view<[%C]x[%T]xi32>, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.experts.prepare_half[%C, %C](%C, %C, %D, %T, %no, %count, %count, %input, %token_factors, %token_half) : [index, index](index, index, index, index, i1, view<3xi32>, view<3xi32>, view<[%C]x[%D]xf32>, buffer, buffer)
+  %tile_view = buffer.view %tiles[%origin] : buffer -> view<[%Q]xi32>
+  %map_view = buffer.view %inverse[%origin] : buffer -> view<[%G]xi32>
+  %token_view = buffer.view %token_half[%origin] : buffer -> view<[%C]x[%D]xf16>
+  %token_factor_view = buffer.view %token_factors[%origin] : buffer -> view<[%C]x2xf32>
+  %activated_view = buffer.view %activated[%origin] : buffer -> view<[%G]x[%F]xf32>
+  template.apply<@llm.ffn.grouped_generic.launch>(%G, %C, %D, %F, %X, %T, %Q, %C, %GB, %UB, %gate_tag, %up_tag, %kind, %tile_view, %map_view, %token_view, %token_factor_view, %gate, %up, %activated_view) : (index, index, index, index, index, index, index, index, index, index, index, index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%C]x[%D]xf16>, view<[%C]x2xf32>, view<[%GB]xi8>, view<[%UB]xi8>, view<[%G]x[%F]xf32>)
+  kernel.launch @llm.experts.prepare_half[%C, %G](%C, %G, %F, %T, %yes, %count, %inverse, %activated, %down_factors, %down_half) : [index, index](index, index, index, index, i1, view<3xi32>, buffer, buffer, buffer, buffer)
+  %down_input_view = buffer.view %down_half[%origin] : buffer -> view<[%G]x[%F]xf16>
+  %down_factor_view = buffer.view %down_factors[%origin] : buffer -> view<[%G]x2xf32>
+  %down_output_view = buffer.view %down_products[%origin] : buffer -> view<[%G]x[%D]xf32>
+  template.apply<@llm.ffn.grouped_generic.launch>(%G, %C, %F, %D, %X, %T, %Q, %G, %DB, %DB, %down_tag, %down_tag, %plain, %tile_view, %map_view, %down_input_view, %down_factor_view, %down, %down, %down_output_view) : (index, index, index, index, index, index, index, index, index, index, index, index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%G]x[%F]xf16>, view<[%G]x2xf32>, view<[%DB]xi8>, view<[%DB]xi8>, view<[%G]x[%D]xf32>)
+  kernel.launch @llm.experts.group64_scatter[%C, %G, %D, %T](%C, %G, %D, %T, %count, %forward, %down_products, %output) : [index, index, index, index](index, index, index, index, view<3xi32>, buffer, buffer, view<[%C]x[%T]x[%D]xf32>)
+  template.return
+}

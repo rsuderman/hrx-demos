@@ -797,3 +797,37 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "baseline_provider",
 )
+
+genrule(
+    name = "grouped_generic_fixtures",
+    testonly = True,
+    srcs = [
+        "grouped_generic_fixtures.py",
+        "grouped_half_fixtures.py",
+        "baseline_fixtures.py",
+        "//lib/programs/ffn/testing/routed:fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["grouped_generic_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_generic_fixtures.py) $(SRCS) $@",
+)
+
+[loom_merge(
+    name = "grouped_generic_provider_" + format,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:grouped_generic_experts_sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "grouped_generic",
+    checks = [":grouped_generic_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "grouped_generic_provider",
+)

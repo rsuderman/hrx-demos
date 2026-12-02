@@ -20,11 +20,24 @@ def packed(values):
     return struct.pack("<" + "i" * len(values), *values)
 
 
-def case(h, raw, out, capacity, active, distribution, experts=128, fanout=8, block=16):
+def case(
+    h,
+    raw,
+    out,
+    capacity,
+    active,
+    distribution,
+    experts=128,
+    fanout=8,
+    block=16,
+    generic=False,
+):
     clamped = block == 64
     suffix = f"_g64_x{experts}_t{fanout}" if clamped else ""
+    suffix += "_general" if generic else ""
     name = f"group{suffix}_c{capacity}_a{'negative' if active < 0 else active}_{distribution}"
-    rows = (fanout * capacity + experts * (block - 1) + block - 1) // block * block
+    n = fanout * capacity
+    rows = (n + min(n, experts) * (block - 1) + block - 1) // block * block
     assignments = active * fanout if 0 <= active <= capacity else 0
     if distribution == "worst":
         ids = (
@@ -102,15 +115,22 @@ def case(h, raw, out, capacity, active, distribution, experts=128, fanout=8, blo
             "view<3xi32>",
             f"view<{capacity * fanout}xi32>",
         )
+    if generic:
+        launch = f"""  %X=index.constant {experts}:index
+  %K=index.constant {fanout}:index
+  kernel.launch @llm.experts.group64_counts[%T,%X](%T,%X,%K,{count_arg},{ids_arg},%counts):[index,index](index,index,index,{count_type},{ids_type},buffer)
+  kernel.launch @llm.experts.group64_offsets[%T,%R](%T,%R,%X,%K,%counts,%offsets,%inverse,%forward,%tiles,%occupied):[index,index](index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @llm.experts.group64_pack[%T,%R,%X](%T,%R,%X,%K,{count_arg},{ids_arg},%counts,%offsets,%inverse,%forward,%tiles):[index,index,index](index,index,index,index,{count_type},{ids_type},buffer,buffer,buffer,buffer,buffer)"""
+    else:
+        launch = f"""  kernel.launch @llm.experts.group_counts{suffix}[%T](%T,{count_arg},{ids_arg},%counts):[index](index,{count_type},{ids_type},buffer)
+  kernel.launch @llm.experts.group_offsets{suffix}[%T,%R](%T,%R,%counts,%offsets,%inverse,%forward,%tiles{',%occupied' if clamped else ''}):[index,index](index,index,buffer,buffer,buffer,buffer,buffer{',buffer' if clamped else ''})
+  kernel.launch @llm.experts.group_pack{suffix}[%T,%R](%T,%R,{count_arg},{ids_arg},%counts,%offsets,%inverse,%forward,%tiles):[index,index](index,index,{count_type},{ids_type},buffer,buffer,buffer,buffer,buffer)"""
     out.command(
         name + ".actual",
         args,
-        prefix
-        + f"""  %T=index.constant {capacity}:index
+        prefix + f"""  %T=index.constant {capacity}:index
   %R=index.constant {rows}:index
-  kernel.launch @llm.experts.group_counts{suffix}[%T](%T,{count_arg},{ids_arg},%counts):[index](index,{count_type},{ids_type},buffer)
-  kernel.launch @llm.experts.group_offsets{suffix}[%T,%R](%T,%R,%counts,%offsets,%inverse,%forward,%tiles{',%occupied' if clamped else ''}):[index,index](index,index,buffer,buffer,buffer,buffer,buffer{',buffer' if clamped else ''})
-  kernel.launch @llm.experts.group_pack{suffix}[%T,%R](%T,%R,{count_arg},{ids_arg},%counts,%offsets,%inverse,%forward,%tiles):[index,index](index,index,{count_type},{ids_type},buffer,buffer,buffer,buffer,buffer)""",
+""" + launch,
     )
     out.scenario(
         name, [(key, len(values), "i32", -99) for key, values in data.items()], outputs
@@ -128,6 +148,24 @@ def main():
 kernel.decl @llm.experts.group_offsets{suffix}(%T:index,%R:index) launch(%T:index,%R:index,%counts:buffer,%offsets:buffer,%inverse:buffer,%forward:buffer,%tiles:buffer{',%occupied:buffer' if suffix else ''})
 kernel.decl @llm.experts.group_pack{suffix}(%T:index,%R:index) launch(%T:index,%R:index,%count:buffer,%ids:buffer,%counts:buffer,%offsets:buffer,%inverse:buffer,%forward:buffer,%tiles:buffer)"""
         )
+    out.add(
+        """kernel.decl @llm.experts.group64_counts(%M:index,%X:index) launch(%M:index,%X:index,%T:index,%count:buffer,%ids:buffer,%counts:buffer)
+kernel.decl @llm.experts.group64_offsets(%M:index,%G:index) launch(%M:index,%G:index,%X:index,%T:index,%counts:buffer,%offsets:buffer,%inverse:buffer,%forward:buffer,%tiles:buffer,%occupied:buffer)
+kernel.decl @llm.experts.group64_pack(%M:index,%G:index,%X:index) launch(%M:index,%G:index,%X:index,%T:index,%count:buffer,%ids:buffer,%counts:buffer,%offsets:buffer,%inverse:buffer,%forward:buffer,%tiles:buffer)"""
+    )
+    # Exercise the fixed 256-thread offset dispatch with both smaller banks
+    # and the last expert, plus the full padded-capacity witness.
+    for experts, fanout, capacity, active, distribution in [
+        (32, 6, 1, 1, "balanced"),
+        (64, 6, 17, 16, "invalid_ids"),
+        (256, 6, 1, 1, "skew"),
+        (256, 6, 17, 17, "balanced"),
+        (256, 6, 17, 0, "empty"),
+        (256, 6, 17, -1, "invalid"),
+        (256, 6, 17, 18, "invalid"),
+        (256, 8, 512, 512, "worst"),
+    ]:
+        case(h, raw, out, capacity, active, distribution, experts, fanout, 64, True)
     for capacity, active, distribution in [
         (1, 1, "skew"),
         (17, 2, "invalid_ids"),

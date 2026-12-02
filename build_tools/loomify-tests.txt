@@ -27,3 +27,25 @@
 //benchmarks/attention:gemma3_model_bc_test
 //benchmarks/attention:spark2_5_model_text_test
 //benchmarks/attention:spark2_5_model_bc_test
+
+# Complete generic grouped SwiGLU regions live outside //lib/....
+//benchmarks/experts:qwen3moe_generic_c17_spread_text_test
+//benchmarks/experts:qwen3moe_generic_c17_spread_bc_test
+//benchmarks/experts:qwen3moe_generic_c32_spread_text_test
+//benchmarks/experts:qwen3moe_generic_c32_spread_bc_test
+//benchmarks/experts:qwen3moe_generic_c64_spread_text_test
+//benchmarks/experts:qwen3moe_generic_c64_spread_bc_test
+//benchmarks/experts:qwen3moe_generic_c256_spread_text_test
+//benchmarks/experts:qwen3moe_generic_c256_spread_bc_test
+//benchmarks/experts:qwen3moe_generic_c32_concentrated_text_test
+//benchmarks/experts:qwen3moe_generic_c32_concentrated_bc_test
+//benchmarks/experts:lfm2moe_generic_c17_spread_text_test
+//benchmarks/experts:lfm2moe_generic_c17_spread_bc_test
+//benchmarks/experts:lfm2moe_generic_c32_spread_text_test
+//benchmarks/experts:lfm2moe_generic_c32_spread_bc_test
+//benchmarks/experts:lfm2moe_generic_c64_spread_text_test
+//benchmarks/experts:lfm2moe_generic_c64_spread_bc_test
+//benchmarks/experts:lfm2moe_generic_c256_spread_text_test
+//benchmarks/experts:lfm2moe_generic_c256_spread_bc_test
+//benchmarks/experts:lfm2moe_generic_c32_concentrated_text_test
+//benchmarks/experts:lfm2moe_generic_c32_concentrated_bc_test

@@ -87,3 +87,43 @@ The public FFN operation continues to use minimum0. Choosing a crossover or
 composing a large producer is outside these benchmarks. Indexed bodies keep
 literal codec binding and fixed32/64/96-thread schedule adapters; split-Q8
 metadata and ordered wave reductions are shared across those adapters.
+
+## General grouped SwiGLU regions
+
+`<qwen3moe|lfm2moe>_generic_c<C>_<spread|concentrated>` compares the existing
+complete selected split-Q8 sequence with the general grouped scaled-F16 program,
+followed by the same production weighted combine. The maintained catalog
+geometries are Qwen3-MoE D=2048/F=768/X=128/topK=8 and LFM2-MoE
+D=2048/F=1536/X=64/topK=4, using separate Q4_K gate/up and Q6_K down banks.
+The component selection in these operation subjects does not adopt a caller or
+change a model's selection policy. The general API binds codecs 12/13/14/8/6/39
+(Q4_K/Q5_K/Q6_K/Q8_0/Q5_0/MXFP4); NVFP4 tag 40 remains unsupported.
+Routing, normalization and residual addition
+remain outside both arms.
+
+Capacities 17/32/64/256 use spread assignments. Concentrated C=32 uses exactly four
+experts. Each subject has `raw`, identical `same_raw`, and `grouped` scenarios,
+with benchmark names `bench_experts_generic_<family>_c<C>_<distribution>_<arm>`.
+The independent scalar references preserve each numerical path: original
+coefficients and split-Q8 quantization for the baseline; explicit decoded-weight
+and activation F16 rounding, row-factor restoration, ordinary SwiGLU and second
+preparation for grouped. Both use ordered F32 weighted combination. Whole-owner
+checks retain immutable operands and guards. Tolerance is fixed at absolute 0.002
+and relative 0.005; inactive output requires numeric exact zero.
+
+Both arms retain their production scratch allocation schedule. The authored
+region includes every required preparation, grouping/map, projection, activation,
+scatter and combine dispatch. Setup and
+independent expected values remain outside timing. Use the native tool's A/A
+comparison (`raw,same_raw`) before matched interleaved A/B (`raw,grouped`), and
+retain variance, mixed results and regressions without retry-to-win. Build each
+`_text_test_module` or `_bc_test_module` for SOURCE and true-bytecode validation.
+
+Request at least 67,108,864 input-ring bytes for streaming and inspect the actual
+ring. Concentrated subjects require eight physical binding sets and batch 8:
+four touched experts occupy 12,238,848 bytes for Qwen3-MoE or 24,477,696 bytes for
+LFM2-MoE per set, so eight sets exceed 64 MiB. Compare the ring 1 diagnostic at the
+same batch size. Spread may select ring 1 for both requested policies because
+its touched experts already exceed 64 MiB. Record active-expert counts and touched
+weight estimates; a large mostly unused weight binding alone is insufficient
+cache-residency evidence. These are operation results, not whole-model rates.

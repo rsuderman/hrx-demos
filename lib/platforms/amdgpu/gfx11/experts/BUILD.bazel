@@ -59,3 +59,11 @@ loom_merge(
     inline_callables = True,
     output_format = "text",
 )
+
+# Keep the finite codec cross-product as bindings rather than duplicated owners.
+genrule(
+    name = "grouped_generic_bindings",
+    srcs = ["grouped_generic.py"],
+    outs = ["grouped_generic_bindings.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location grouped_generic.py) $@",
+)

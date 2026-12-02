@@ -27,7 +27,7 @@ def connected(
     prep, mx, m, k, n, x, t, ids, inputs, hidden, down_half, products, shape, down_tag
 ):
     """Compose production suboperations; host partition/math own the oracle."""
-    g = 64 * ((m * t + x * 63 + 63) // 64)
+    g = 64 * ((m * t + min(m * t, x) * 63 + 63) // 64)
     q = g // 64
     a = m * t
     members = [

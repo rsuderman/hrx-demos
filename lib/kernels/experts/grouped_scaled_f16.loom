@@ -89,7 +89,7 @@ template.decl @llm.experts.prepare_half.body(%M_arg: index, %R_arg: index, %K: i
 
 template.def<@llm.experts.prepare_half.body> device @llm_prepare_half_body(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
-  %R = index.assume %R_arg [range(%R_arg, 1, 12160)] : index
+  %R = index.assume %R_arg [range(%R_arg, 1, 20224)] : index
   %row0 = kernel.workgroup.id<x> : index
   %row = index.assume %row0 [lt(%row0, %R)] : index
   %tid0 = kernel.workitem.id<x> : index
@@ -266,5 +266,15 @@ kernel.def @llm.experts.prepare_half_down_704_large(%M: index, %G: index, %minim
   %T = index.constant 8 : index
   %grouped = scalar.constant true : i1
   template.apply<@llm.experts.prepare_half.body>(%M_arg, %G_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// Generic preparation for either the token bank or the grouped down bank.
+kernel.def @llm.experts.prepare_half(%M: index, %R: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%R, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
+  template.apply<@llm.experts.prepare_half.body>(%M_arg, %R_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

@@ -218,3 +218,58 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "indexed_provider",
 )
+
+_GENERIC_GENERATORS = [
+    "//lib/kernels/experts/testing:grouped_generic_fixtures.py",
+    "//lib/kernels/experts/testing:grouped_half_fixtures.py",
+    "//lib/kernels/experts/testing:baseline_fixtures.py",
+    "//lib/programs/ffn/testing/routed:fixtures.py",
+    "//lib/programs/projection/testing/matrix:scenario_helpers",
+]
+
+[genrule(
+    name = family + "_generic_c" + str(rows) + "_" + distribution + "_fixtures",
+    testonly = True,
+    srcs = ["generic_fixtures.py"] + _GENERIC_GENERATORS,
+    outs = [family + "_generic_c" + str(rows) + "_" + distribution + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location generic_fixtures.py) $(locations " + ") $(locations ".join(_GENERIC_GENERATORS) + ") $@ " + family + " " + str(rows) + " " + distribution,
+) for family in [
+    "qwen3moe",
+    "lfm2moe",
+] for rows, distribution in [
+    (17, "spread"),
+    (32, "spread"),
+    (64, "spread"),
+    (256, "spread"),
+    (32, "concentrated"),
+]]
+
+[loom_merge(
+    name = "generic_provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:grouped_generic_experts_sources",
+        "//lib/programs/ffn:direct_routed_sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = family + "_generic_c" + str(rows) + "_" + distribution,
+    checks = [":" + family + "_generic_c" + str(rows) + "_" + distribution + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "generic_provider",
+) for family in [
+    "qwen3moe",
+    "lfm2moe",
+] for rows, distribution in [
+    (17, "spread"),
+    (32, "spread"),
+    (64, "spread"),
+    (256, "spread"),
+    (32, "concentrated"),
+]]

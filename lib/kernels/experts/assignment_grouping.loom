@@ -8,7 +8,10 @@ func.def public pure inline @llm.experts.group_capacity_for(%M: index, %X: index
   %one = index.constant 1 : index
   %padding = index.sub %B, %one : index
   %assignments = index.mul %M, %T : index
-  %slack = index.mul %X, %padding : index
+  // At most min(assignments, experts) partitions can be nonempty.
+  %fewer_assignments = index.cmp ult, %assignments, %X : index
+  %occupied_experts = scf.select %fewer_assignments, %assignments, %X : index
+  %slack = index.mul %occupied_experts, %padding : index
   %with_slack = index.add %assignments, %slack : index
   %rounded = index.add %with_slack, %padding : index
   %tiles = index.div %rounded, %B : index
@@ -66,7 +69,7 @@ template.def<@llm.experts.group_counts.body> device @llm_group_counts_body(%X: i
 
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %expert0 = kernel.workgroup.id<x> : index
-  %expert = index.assume %expert0 [range(%expert0, 0, 127), lt(%expert0, %X)] : index
+  %expert = index.assume %expert0 [range(%expert0, 0, 255), lt(%expert0, %X)] : index
   %expert32 = index.cast %expert : index to i32
   %lane = kernel.subgroup.lane.id : index
   %zero = index.constant 0 : index
@@ -103,58 +106,61 @@ template.def<@llm.experts.group_offsets.body> device @llm_group_offsets_body(%X:
 
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %required_rows = func.call @llm.experts.group_capacity_for(%tokens, %X, %T, %B) : (index, index, index, index) -> (index)
-  %rows = index.assume %rows_arg [range(%rows_arg, 16, 12160), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 16, 20224), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
   %thread0 = kernel.workitem.id<x> : index
-  %thread = index.assume %thread0 [range(%thread0, 0, 127), lt(%thread0, %X)] : index
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %capacity = index.mul %tokens, %T : index
-  %tiles = index.div %rows, %B : index
-  %origin = index.constant 0 : offset
-  %source = buffer.view %counts[%origin] : buffer -> view<[%X]xi32>
-  %destination = buffer.view %offsets[%origin] : buffer -> view<[%X]xi32>
-  %inverse = buffer.view %inverse_map[%origin] : buffer -> view<[%rows]xi32>
-  %forward = buffer.view %forward_map[%origin] : buffer -> view<[%capacity]xi32>
-  %tile_map = buffer.view %tile_experts[%origin] : buffer -> view<[%tiles]xi32>
-  %start = scf.for %e0 = [%zero to %thread step %one](%sum = %zero : index) -> (index) {
-    %e = index.assume %e0 [range(%e0, 0, 127)] : index
-    %n32 = view.load %source[%e] : view<[%X]xi32> -> i32
-    %n0 = index.cast %n32 : i32 to index
-    %n = index.assume %n0 [range(%n0, 0, 4096)] : index
-    %rounded = index.add %n, %padding : index
-    %chunks = index.div %rounded, %B : index
-    %padded = index.mul %chunks, %B : index
-    %next = index.add %sum, %padded : index
-    scf.yield %next : index
-  }
-  %start32 = index.cast %start : index to i32
-  view.store %start32, %destination[%thread] : i32, view<[%X]xi32>
-  %hole = scalar.constant -1 : i32
-  scf.for %r0 = [%thread to %rows step %X] {
-    %r = index.assume %r0 [lt(%r0, %rows)] : index
-    view.store %hole, %inverse[%r] : i32, view<[%rows]xi32>
-  }
-  scf.for %a0 = [%thread to %capacity step %X] {
-    %a = index.assume %a0 [lt(%a0, %capacity)] : index
-    view.store %hole, %forward[%a] : i32, view<[%capacity]xi32>
-  }
-  scf.for %t0 = [%thread to %tiles step %X] {
-    %t = index.assume %t0 [lt(%t0, %tiles)] : index
-    view.store %hole, %tile_map[%t] : i32, view<[%tiles]xi32>
-  }
-  scf.if %publish_occupied {
-    %last = index.sub %X, %one : index
-    %writer = index.cmp eq, %thread, %last : index
-    scf.if %writer {
-      %n32 = view.load %source[%thread] : view<[%X]xi32> -> i32
-      %n = index.cast %n32 : i32 to index
+  %inside = index.cmp ult, %thread0, %X : index
+  scf.if %inside {
+    %thread = index.assume %thread0 [range(%thread0, 0, 255), lt(%thread0, %X)] : index
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    %capacity = index.mul %tokens, %T : index
+    %tiles = index.div %rows, %B : index
+    %origin = index.constant 0 : offset
+    %source = buffer.view %counts[%origin] : buffer -> view<[%X]xi32>
+    %destination = buffer.view %offsets[%origin] : buffer -> view<[%X]xi32>
+    %inverse = buffer.view %inverse_map[%origin] : buffer -> view<[%rows]xi32>
+    %forward = buffer.view %forward_map[%origin] : buffer -> view<[%capacity]xi32>
+    %tile_map = buffer.view %tile_experts[%origin] : buffer -> view<[%tiles]xi32>
+    %start = scf.for %e0 = [%zero to %thread step %one](%sum = %zero : index) -> (index) {
+      %e = index.assume %e0 [range(%e0, 0, 255)] : index
+      %n32 = view.load %source[%e] : view<[%X]xi32> -> i32
+      %n0 = index.cast %n32 : i32 to index
+      %n = index.assume %n0 [range(%n0, 0, 4096)] : index
       %rounded = index.add %n, %padding : index
-      %groups = index.div %rounded, %B : index
-      %padded = index.mul %groups, %B : index
-      %end = index.add %start, %padded : index
-      %end32 = index.cast %end : index to i32
-      %result = buffer.view %occupied[%origin] : buffer -> view<1xi32>
-      view.store %end32, %result[%zero] : i32, view<1xi32>
+      %chunks = index.div %rounded, %B : index
+      %padded = index.mul %chunks, %B : index
+      %next = index.add %sum, %padded : index
+      scf.yield %next : index
+    }
+    %start32 = index.cast %start : index to i32
+    view.store %start32, %destination[%thread] : i32, view<[%X]xi32>
+    %hole = scalar.constant -1 : i32
+    scf.for %r0 = [%thread to %rows step %X] {
+      %r = index.assume %r0 [lt(%r0, %rows)] : index
+      view.store %hole, %inverse[%r] : i32, view<[%rows]xi32>
+    }
+    scf.for %a0 = [%thread to %capacity step %X] {
+      %a = index.assume %a0 [lt(%a0, %capacity)] : index
+      view.store %hole, %forward[%a] : i32, view<[%capacity]xi32>
+    }
+    scf.for %t0 = [%thread to %tiles step %X] {
+      %t = index.assume %t0 [lt(%t0, %tiles)] : index
+      view.store %hole, %tile_map[%t] : i32, view<[%tiles]xi32>
+    }
+    scf.if %publish_occupied {
+      %last = index.sub %X, %one : index
+      %writer = index.cmp eq, %thread, %last : index
+      scf.if %writer {
+        %n32 = view.load %source[%thread] : view<[%X]xi32> -> i32
+        %n = index.cast %n32 : i32 to index
+        %rounded = index.add %n, %padding : index
+        %groups = index.div %rounded, %B : index
+        %padded = index.mul %groups, %B : index
+        %end = index.add %start, %padded : index
+        %end32 = index.cast %end : index to i32
+        %result = buffer.view %occupied[%origin] : buffer -> view<1xi32>
+        view.store %end32, %result[%zero] : i32, view<1xi32>
+      }
     }
   }
   template.return
@@ -168,9 +174,9 @@ template.def<@llm.experts.group_pack.body> device @llm_group_pack_body(%X: index
 
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %required_rows = func.call @llm.experts.group_capacity_for(%tokens, %X, %T, %B) : (index, index, index, index) -> (index)
-  %rows = index.assume %rows_arg [range(%rows_arg, 16, 12160), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 16, 20224), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
   %expert0 = kernel.workgroup.id<x> : index
-  %expert = index.assume %expert0 [range(%expert0, 0, 127), lt(%expert0, %X)] : index
+  %expert = index.assume %expert0 [range(%expert0, 0, 255), lt(%expert0, %X)] : index
   %expert32 = index.cast %expert : index to i32
   %lane0 = kernel.subgroup.lane.id : index
   %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
@@ -189,7 +195,7 @@ template.def<@llm.experts.group_pack.body> device @llm_group_pack_body(%X: index
   %tile_map = buffer.view %tile_experts[%origin] : buffer -> view<[%tiles]xi32>
   %start32 = view.load %offset_view[%expert] : view<[%X]xi32> -> i32
   %start0 = index.cast %start32 : i32 to index
-  %start = index.assume %start0 [range(%start0, 0, 12160), le(%start0, %rows), multiple_of(%start0, 16)] : index
+  %start = index.assume %start0 [range(%start0, 0, 20224), le(%start0, %rows), multiple_of(%start0, 16)] : index
   %n32 = view.load %count_view[%expert] : view<[%X]xi32> -> i32
   %n0 = index.cast %n32 : i32 to index
   %n = index.assume %n0 [range(%n0, 0, 4096)] : index
@@ -230,7 +236,7 @@ template.def<@llm.experts.group_pack.body> device @llm_group_pack_body(%X: index
     scf.if %match {
       %relative = index.add %written, %rank : index
       %row0 = index.add %start, %relative : index
-      %row = index.assume %row0 [range(%row0, 0, 12159), lt(%row0, %rows)] : index
+      %row = index.assume %row0 [range(%row0, 0, 20223), lt(%row0, %rows)] : index
       %assignment = index.assume %assignment0 [lt(%assignment0, %capacity)] : index
       %assignment32 = index.cast %assignment : index to i32
       %row32 = index.cast %row : index to i32
@@ -375,9 +381,9 @@ template.decl @llm.experts.group64_scatter.body(%M_arg: index, %G_arg: index, %N
 
 template.def<@llm.experts.group64_scatter.body> device @llm_group64_scatter_body(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
-  %G = index.assume %G_arg [range(%G_arg, 64, 12160), multiple_of(%G_arg, 64)] : index
-  %N = index.assume %N_arg [range(%N_arg, 704, 2880), multiple_of(%N_arg, 64)] : index
-  %T = index.assume %T_arg [range(%T_arg, 4, 8), multiple_of(%T_arg, 4)] : index
+  %G = index.assume %G_arg [range(%G_arg, 64, 20224), multiple_of(%G_arg, 64)] : index
+  %N = index.assume %N_arg [range(%N_arg, 512, 3072), multiple_of(%N_arg, 64)] : index
+  %T = index.assume %T_arg [range(%T_arg, 4, 8), multiple_of(%T_arg, 2)] : index
   %threads = index.constant 256 : index
   %group = kernel.workgroup.id<x> : index
   %thread = kernel.workitem.id<x> : index
@@ -554,5 +560,43 @@ kernel.def @llm.experts.group64_scatter_large(%M: index, %G: index, %N: index, %
   kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
   template.apply<@llm.experts.group64_scatter.body>(%M_arg, %G_arg, %N_arg, %T_arg, %count, %forward, %grouped, %output) : (index, index, index, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// General group64 entry points. The typed program validates the finite X/T
+// domain; device geometry is explicit, never captured from workload SSA.
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_counts(%M: index, %X: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  kernel.launch.config workgroups(%experts, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %X: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer) {
+  %B = index.constant 64 : index
+  %clamp = scalar.constant true : i1
+  template.apply<@llm.experts.group_counts.body>(%X, %T, %B, %clamp, %M_arg, %count, %ids, %counts) : (index, index, index, i1, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.experts.group64_offsets(%M: index, %G: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %X: index, %T: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer) {
+  %B = index.constant 64 : index
+  %clamp = scalar.constant true : i1
+  %publish = scalar.constant true : i1
+  template.apply<@llm.experts.group_offsets.body>(%X, %T, %B, %clamp, %publish, %occupied, %M_arg, %G_arg, %counts, %offsets, %inverse, %forward, %tiles) : (index, index, index, i1, i1, buffer, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_pack(%M: index, %G: index, %X: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  kernel.launch.config workgroups(%experts, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %G_arg: index, %X: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer) {
+  %B = index.constant 64 : index
+  %clamp = scalar.constant true : i1
+  template.apply<@llm.experts.group_pack.body>(%X, %T, %B, %clamp, %M_arg, %G_arg, %count, %ids, %counts, %offsets, %inverse, %forward, %tiles) : (index, index, index, i1, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
