@@ -100,13 +100,77 @@ TEST(MellumConfiguration, PreservesOriginalRankThreeAndLayerSchedule) {
         DeriveConfiguration(m, "fixture.gguf", {rows, 1152}, &f, &error))
         << error;
     ExpectPreserved(c, f);
-    EXPECT_NE(f.source.find("@mellum.model.hidden_size = 2304"),
+    EXPECT_NE(f.source.find("@loomify.model.hidden_size = 2304"),
               std::string::npos);
-    EXPECT_NE(f.source.find("@mellum.model.rope_amplitude = 1.277"),
+    EXPECT_NE(f.source.find("@loomify.model.rope_amplitude = 1.277"),
               std::string::npos);
     EXPECT_NE(f.source.find("@loomify.config.layer_window"), std::string::npos);
     EXPECT_NE(f.source.find("@loomify.config.layer_experts"),
               std::string::npos);
+  }
+}
+TEST(MellumConfiguration, UnusedResolvedLayerAnnotationsKeepSameFacts) {
+  model::ModelDescriptor original;
+  std::string error;
+  ASSERT_TRUE(
+      model::LoadModelDescriptor(testing::mellum::Catalog(), &original, &error))
+      << error;
+  ConfigurationFacts expected;
+  ASSERT_TRUE(
+      DeriveConfiguration(original, "same", {17, 1152}, &expected, &error))
+      << error;
+  for (bool absent : {false, true}) {
+    auto descriptor = original;
+    descriptor.training_context = 0;
+    for (auto &layer : descriptor.layers) {
+      layer.rope_enabled = !absent;
+      if (absent) {
+        layer.attention_ordinal.reset();
+        layer.recurrent_ordinal.reset();
+        layer.convolution_ordinal.reset();
+      } else {
+        layer.attention_ordinal = layer.index + 42;
+        layer.recurrent_ordinal = layer.index + 43;
+        layer.convolution_ordinal = layer.index + 44;
+      }
+    }
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "same", {17, 1152}, &facts, &error))
+        << error;
+    EXPECT_EQ(facts.source, expected.source);
+    testing::CheckPlatformMaterialization(descriptor);
+  }
+}
+TEST(MellumConfiguration, OperationVariantsNeedOnlyCatalogFacts) {
+  for (bool larger : {false, true}) {
+    auto catalog = testing::mellum::Catalog(larger ? 6 : 2);
+    const uint64_t vocabulary = larger ? 262144 : 32768;
+    Field(catalog, "tokenizer.ggml.tokens").element_count = vocabulary;
+    uint64_t next = 4096;
+    for (auto &tensor : catalog.tensors) {
+      if (tensor.name == "token_embd.weight" ||
+          tensor.name == "output.weight") {
+        tensor.normalized_extents[1] = vocabulary;
+        if (tensor.name == "output.weight")
+          tensor.storage_type = larger ? 8 : 14;
+        ASSERT_TRUE(model::EncodedTensorByteSize(
+            tensor.storage_type, tensor.normalized_extents[0], vocabulary,
+            &tensor.byte_size));
+      }
+      tensor.absolute_offset = next;
+      next += (tensor.byte_size + 31) / 32 * 32;
+    }
+    model::ModelDescriptor descriptor;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+        << error;
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "variant", {17, 1152}, &facts, &error))
+        << error;
+    ExpectPreserved(catalog, facts);
+    testing::CheckPlatformMaterialization(descriptor);
   }
 }
 TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
@@ -114,7 +178,7 @@ TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
   model::ModelDescriptor original;
   std::string error;
   ASSERT_TRUE(model::LoadModelDescriptor(c, &original, &error)) << error;
-  for (int test = 0; test < 27; ++test) {
+  for (int test = 0; test < 30; ++test) {
     SCOPED_TRACE(test);
     auto m = original;
     ConfigurationSettings s{17, 1152};
@@ -200,6 +264,30 @@ TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
     case 26:
       m.rope.yarn_high = std::numeric_limits<float>::quiet_NaN();
       break;
+    case 27:
+      m.vocabulary_size = 262145;
+      for (auto &binding : m.globals)
+        if (binding.role == "token_embedding" || binding.role == "output") {
+          binding.tensor.normalized_extents[1] = m.vocabulary_size;
+          ASSERT_TRUE(model::EncodedTensorByteSize(
+              binding.tensor.storage_type, m.embedding_width, m.vocabulary_size,
+              &binding.tensor.byte_size));
+        }
+      break;
+    case 28:
+      for (auto &layer : m.layers)
+        if (layer.attention_window)
+          layer.rope_base = 1;
+      break;
+    case 29:
+      for (auto &binding : m.globals)
+        if (binding.role == "token_embedding") {
+          binding.tensor.storage_type = 14;
+          ASSERT_TRUE(model::EncodedTensorByteSize(14, m.embedding_width,
+                                                   m.vocabulary_size,
+                                                   &binding.tensor.byte_size));
+        }
+      break;
     }
     ConfigurationFacts f;
     f.source = "preserved";
@@ -209,7 +297,7 @@ TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
   }
 }
 TEST(MellumReader, RejectsMalformedScheduleRolesAndRoutingTransactionally) {
-  for (int test = 0; test < 12; ++test) {
+  for (int test = 0; test < 15; ++test) {
     SCOPED_TRACE(test);
     auto c = testing::mellum::Catalog();
     auto &pattern = Field(c, "mellum.attention.sliding_window_pattern");
@@ -257,6 +345,15 @@ TEST(MellumReader, RejectsMalformedScheduleRolesAndRoutingTransactionally) {
           std::find_if(c.tensors.begin(), c.tensors.end(), [](const auto &t) {
             return t.name == "blk.0.attn_q_norm.weight";
           }));
+      break;
+    case 12:
+      Field(c, "mellum.attention.sliding_window").key = "absent.window";
+      break;
+    case 13:
+      Field(c, "mellum.rope.freq_base_swa").key = "absent.local_base";
+      break;
+    case 14:
+      Field(c, "mellum.context_length").key = "absent.context";
       break;
     }
     model::ModelDescriptor m;

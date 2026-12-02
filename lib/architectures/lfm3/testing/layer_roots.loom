@@ -1,7 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.lfm3.prefill_token_count : index
-
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 command.decl @loomify.lfm3.layer(%layer: index, %rows: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
@@ -9,7 +7,7 @@ command.decl @loomify.lfm3.layer(%layer: index, %rows: index, %origin: offset) l
 command.def public @validated.lfm3.layer0() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 0 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.lfm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -21,7 +19,7 @@ command.def public @validated.lfm3.layer0() launch(%parameters: buffer, %residua
 command.def public @validated.lfm3.layer1() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 1 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.lfm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -33,7 +31,7 @@ command.def public @validated.lfm3.layer1() launch(%parameters: buffer, %residua
 command.def public @validated.lfm3.layer2() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 2 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.lfm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -45,7 +43,7 @@ command.def public @validated.lfm3.layer2() launch(%parameters: buffer, %residua
 command.def public @validated.lfm3.layer4() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %layer = index.constant 4 : index
   %phase = index.constant 0 : index
-  %rows = config.get @runner.lfm3.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer

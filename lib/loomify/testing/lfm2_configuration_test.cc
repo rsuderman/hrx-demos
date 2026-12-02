@@ -126,14 +126,14 @@ TEST(Lfm2Configuration, ExactFormatsFinalGammaAndStateExtent) {
   ASSERT_TRUE(DeriveConfiguration(m, "fixture.gguf", {8, 256}, &facts, &error))
       << error;
   for (const char *fragment :
-       {"@lfm2.model.hidden_size = 2048 : index",
-        "@lfm2.model.attention_layer_count = 6 : index",
-        "@lfm2.model.head_size = 64 : index",
-        "@lfm2.model.tied_output = 1 : index",
-        "@lfm2.model.output_tag = 14 : index",
-        "@lfm2.model.embedding_weight_bytes = 110100480 : index",
-        "@lfm2.model.attention_scale = 1.250000000e-01",
-        "@lfm2.shortconv.history_base = 1536 : offset",
+       {"@loomify.model.hidden_size = 2048 : index",
+        "@loomify.model.attention_layer_count = 6 : index",
+        "@loomify.model.head_size = 64 : index",
+        "@loomify.model.tie_word_embeddings = 1 : index",
+        "@loomify.model.output_tag = 14 : index",
+        "@loomify.model.embedding_weight_bytes = 110100480 : index",
+        "@loomify.model.attention_scale = 1.250000000e-01",
+        "@loomify.shortconv.history_base = 1536 : offset",
         "@loomify.serving.recurrent_bytes = 163840 : index"})
     EXPECT_NE(facts.source.find(fragment), std::string::npos) << fragment;
   EXPECT_EQ(facts.source.find("post_rms"), std::string::npos);
@@ -169,7 +169,7 @@ TEST(Lfm2Configuration, OverlapChecksUseTheOriginalSourceMember) {
   EXPECT_FALSE(
       DeriveConfiguration(m, "fixture.gguf", {8, 256}, &facts, &error));
   EXPECT_EQ(facts.source, "sentinel");
-  EXPECT_NE(error.find("overlapping LFM2"), std::string::npos);
+  EXPECT_NE(error.find("overlapping hybrid"), std::string::npos);
 }
 TEST(Lfm2Configuration, RejectsLateConvolutionBindingTransactionally) {
   model::ModelDescriptor good;
@@ -250,6 +250,7 @@ TEST(Lfm2Configuration, RejectsConstructedDescriptorErrorsTransactionally) {
 
 #ifdef LOOMIFY_LFM2_REAL_ASSETS
 #include "lib/loomify/gguf_model_builder.h"
+#include "lib/loomify/platforms.h"
 #include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
@@ -273,8 +274,13 @@ TEST(Lfm2Actual, BothCheckpointsNumericalOnlySourceAndBytecode) {
   const auto root = std::filesystem::path(runfiles) / workspace_name;
   // A public numerical build has no preparation/control/text companion inputs.
   const auto products = std::filesystem::path(temporary) / "numerical-only";
-  for (const auto *relative : {"lib/architectures/lfm2/implementation.loombc",
-                               "lib/platforms/amdgpu/gfx11/targets.loombc"}) {
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  std::vector<const char *> numerical_sources{
+      "lib/architectures/lfm2/implementation.loombc", platform->targets};
+  numerical_sources.insert(numerical_sources.end(), platform->products.begin(),
+                           platform->products.end());
+  for (const auto *relative : numerical_sources) {
     const auto destination = products / relative;
     std::filesystem::create_directories(destination.parent_path());
     std::filesystem::copy_file(root / relative, destination);
@@ -301,8 +307,10 @@ TEST(Lfm2Actual, BothCheckpointsNumericalOnlySourceAndBytecode) {
         << error;
     EXPECT_FALSE(configuration->has_package_configuration());
     EXPECT_TRUE(configuration->package_data_source().empty());
-    for (const auto *fragment : {"@lfm2.publication.end_text_id = 2 : i32",
-                                 "@lfm2.publication.end_turn_id = 7 : i32"})
+    for (const auto *fragment : {"@loomify.publication.terminal_id = 7 : i32",
+                                 "@loomify.publication.stop_count = 2 : index",
+                                 "@loomify.publication.stop_0 = 2 : i32",
+                                 "@loomify.publication.stop_1 = 7 : i32"})
       EXPECT_NE(configuration->configuration_source().find(fragment),
                 std::string::npos);
     loomc_target_environment_t *environment = nullptr;

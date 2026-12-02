@@ -47,7 +47,7 @@ TEST(D1Configuration, EmitsActualRolesTagsAndOnlyFiniteTaskState) {
             std::string::npos);
   EXPECT_NE(facts.source.find("@d1.model.temperature = "), std::string::npos);
   for (const char *absent :
-       {"lfm3.shortconv.history_base", "lfm3.attention.cache_capacity",
+       {"loomify.shortconv.history_base", "loomify.attention.cache_capacity",
         "loomify.serving.", "greedy_argmax"})
     EXPECT_EQ(facts.source.find(absent), std::string::npos) << absent;
   std::set<std::string> unique;

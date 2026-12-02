@@ -2,16 +2,12 @@
 // SPDX-License-Identifier: MIT
 template.decl @llm.projection.canonical_rows(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-config.decl @lfm3.model.hidden_size : index
-
-config.decl @lfm3.shortconv.history_base : offset
-
 func.decl pure @loomify.config.layer_conv(%layer: index) -> (index, index, index, index)
 
 kernel.decl @llm.convolution.shortconv7(%rows$16: index, %width$17: index) launch(%rows$18: index, %width$19: index, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %input: buffer, %weight: buffer, %state: buffer, %output: buffer)
 
 command.def @loomify.lfm3.shortconv(%layer: index, %ordinal: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %count: buffer, %epoch: buffer, %cache: buffer, %output: buffer) where [range(%rows, 1, 512)] {
-  %hidden = config.get @lfm3.model.hidden_size : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %it, %ib, %ot, %ob = func.call pure @loomify.config.layer_conv(%layer) : (index) -> (index, index, index, index)
   %in_weight = command.parameter %parameters, "blk.{}.shortconv.in_proj.weight"[%layer] : view<[%ib]xi8>
   %out_weight = command.parameter %parameters, "blk.{}.shortconv.out_proj.weight"[%layer] : view<[%ob]xi8>
@@ -28,7 +24,7 @@ command.def @loomify.lfm3.shortconv(%layer: index, %ordinal: index, %rows: index
   %convolved_elements = index.mul %rows, %hidden : index
   %convolved_bytes = index.scale %convolved_elements, %word : index, offset -> offset
   %convolved = buffer.alloca<global> align(256) %convolved_bytes : buffer
-  %history_base = config.get @lfm3.shortconv.history_base : offset
+  %history_base = config.get @loomify.shortconv.history_base : offset
   %history_elements = index.mul %hidden, %six : index
   %history_stride = index.scale %history_elements, %word : index, offset -> offset
   %history_offset = index.scale %ordinal, %history_stride : index, offset -> offset

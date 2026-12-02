@@ -1,7 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @laguna.model.rms_epsilon : f32
-
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index)
 
 func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
@@ -26,7 +24,7 @@ command.def @loomify.laguna.ffn(%layer: index, %phase: index, %rows: index) laun
   %bytes = index.scale %rows, %row_bytes : index, offset -> offset
   %normal = buffer.alloca<global> align(256) %bytes : buffer
   %result = buffer.alloca<global> align(256) %bytes : buffer
-  %epsilon = config.get @laguna.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<2048xf32>
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<2048xf32>, buffer)
   %dense = index.cmp eq, %layer, %zero : index

@@ -15,8 +15,8 @@ import sys
 
 # Actual fixture inputs, not production selection or a model registry.
 CASES = {
-    "qwen2_q6": (3584, 152064, 14, "qwen2"),
-    "mellum_q8": (2304, 98304, 8, "mellum"),
+    "qwen2_q6": (3584, 152064, 14),
+    "mellum_q8": (2304, 98304, 8),
 }
 CODES = [127, -63, 31, -7, 127, 63, -31, 7] * 2 + [63, -31, 15, -3, 63, 31, -15, 3] * 2
 
@@ -29,7 +29,7 @@ def load(path, name):
 
 
 def emit(prep, h, raw, family):
-    k, vocab, tag, architecture = CASES[family]
+    k, vocab, tag = CASES[family]
     block, block_bytes = (256, 210) if tag == 14 else (32, 34)
     row_bytes = k // block * block_bytes
     weight_bytes = vocab * row_bytes
@@ -69,7 +69,7 @@ def emit(prep, h, raw, family):
             groups=k // 128,
             overrides={"q6k" if tag == 14 else "q8_0": (1, vocab)},
         ),
-        f"config.def @{'loomify' if architecture == 'qwen2' else architecture}.model.rms_epsilon = 9.999999974752427e-7 : f32\n",
+        "config.def @loomify.model.rms_epsilon = 9.999999974752427e-7 : f32\n",
         f"config.def @qwen38.greedy_argmax.output_capacity = {vocab} : index\n",
         """template.decl @llm.output.norm_last(%capacity:index,%begin:index,%origin:offset,%hidden:index,%control:buffer,%input:buffer,%gamma:view<[%hidden]xf32>,%output:buffer)
 template.decl @llm.projection.project_prepared(%policy:index,%rows:index,%capacity:index,%hidden:index,%vocab:index,%tag:index,%bytes:index,%fixed:i32,%origin:offset,%count:buffer,%input:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%output:buffer)

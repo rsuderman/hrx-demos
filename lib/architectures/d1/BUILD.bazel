@@ -19,6 +19,7 @@ loom_merge(
         "model.loom",
         "//lib/programs/d1:implementation_sources",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 loom_merge(
@@ -28,6 +29,7 @@ loom_merge(
         "model.loom",
         "//lib/programs/d1:implementation_sources",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = "text",
 )
 
@@ -48,6 +50,7 @@ loom_merge(
         ":implementation",
         "testing/roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 loom_merge(
@@ -57,6 +60,7 @@ loom_merge(
         ":implementation_text",
         "testing/roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
     output_format = "text",
 )
 

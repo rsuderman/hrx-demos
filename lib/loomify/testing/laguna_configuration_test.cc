@@ -96,12 +96,38 @@ TEST(LagunaConfiguration, PreservesDenseRoutedSharedAndBothAttentionProfiles) {
   ASSERT_EQ(c.tensors.size(), 83u);
   CheckOriginal(c, m);
 }
+TEST(LagunaConfiguration, UnusedResolvedAnnotationsDoNotRestrictSelectedMath) {
+  model::ModelDescriptor original;
+  std::string error;
+  ASSERT_TRUE(
+      model::LoadModelDescriptor(testing::laguna::Catalog(), &original, &error))
+      << error;
+  ConfigurationFacts expected;
+  ASSERT_TRUE(DeriveConfiguration(original, "fixture.gguf", {17, 640},
+                                  &expected, &error))
+      << error;
+  for (uint64_t annotation : {0u, 7u}) {
+    auto m = original;
+    m.routed_experts->shared_expert_count = annotation;
+    m.training_context = annotation;
+    for (auto &l : m.layers) {
+      l.attention_ordinal = annotation;
+      l.rope_enabled = annotation != 0;
+    }
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(m, "fixture.gguf", {17, 640}, &facts, &error))
+        << error;
+    EXPECT_EQ(facts.source, expected.source);
+    EXPECT_EQ(facts.parameters.size(), expected.parameters.size());
+  }
+}
 TEST(LagunaConfiguration, RejectsMalformedFactsTransactionally) {
   const auto c = testing::laguna::Catalog();
   model::ModelDescriptor original;
   std::string error;
   ASSERT_TRUE(model::LoadModelDescriptor(c, &original, &error)) << error;
-  for (int test = 0; test < 25; ++test) {
+  for (int test = 0; test < 28; ++test) {
     SCOPED_TRACE(test);
     auto m = original;
     ConfigurationSettings s{17, 640};
@@ -180,6 +206,19 @@ TEST(LagunaConfiguration, RejectsMalformedFactsTransactionally) {
     case 23:
       s.context_capacity = 262145;
       break;
+    case 26:
+      m.layers[1].recurrent_ordinal = 0;
+      break;
+    case 27:
+      m.layers[1].convolution_ordinal = 0;
+      break;
+    case 25: {
+      auto &router = Binding(m, "expert_router").tensor;
+      router.storage_type = 30;
+      ASSERT_TRUE(
+          model::EncodedTensorByteSize(30, 2048, 256, &router.byte_size));
+      break;
+    }
     case 24:
       m.routed_experts->leading_dense_layers = 0;
       break;

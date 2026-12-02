@@ -1,37 +1,9 @@
-config.decl @laguna.model.rope_log_step : f32
-
-config.decl @laguna.model.rope_factor : f32
-
-config.decl @laguna.model.rope_correction_low : f32
-
-config.decl @laguna.model.rope_correction_high : f32
-
-config.decl @laguna.model.rope_amplitude : f32
-
-config.decl @laguna.model.layer_count : index
-
-config.decl @laguna.attention.cache_capacity : index
-
-config.decl @laguna.attention.pool_capacity : index
-
-config.decl @laguna.model.attention_scale : f32
-
-config.decl @laguna.attention.cache_base : offset
-
-config.decl @laguna.attention.map_origin : offset
-
 kernel.decl @laguna.prepare_qk_partial_yarn_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
 
 kernel.decl @laguna.attention_rows_h128(%rows: index, %heads: index, %key_heads$74: index) launch(%key_heads$75: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
 
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.laguna.prefill_token_count : index
-
-config.decl @laguna.model.hidden_size : index
-
-config.decl @laguna.model.rms_epsilon : f32
-
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$7: index, %width$8: index) launch(%rows$9: index, %width$10: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -44,7 +16,7 @@ command.decl @loomify.laguna.ffn(%layer: index, %phase: index, %rows: index) lau
 
 command.def @laguna.fixture.layer(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.laguna.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -55,7 +27,7 @@ command.def @laguna.fixture.layer(%layer: index) launch(%parameters: buffer, %re
 
 command.def @laguna.fixture.ffn(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.laguna.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -66,9 +38,9 @@ command.def @laguna.fixture.ffn(%layer: index) launch(%parameters: buffer, %resi
 
 command.def @laguna.fixture.attention(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.laguna.prefill_token_count : index
-  %hidden = config.get @laguna.model.hidden_size : index
-  %epsilon = config.get @laguna.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -141,12 +113,12 @@ command.def public @validated.laguna.qk8() launch(%epoch: buffer, %projection: b
   %rows = index.constant 3 : index
   %heads = index.constant 8 : index
   %capacity = index.constant 262144 : index
-  %epsilon = config.get @laguna.model.rms_epsilon : f32
-  %step = config.get @laguna.model.rope_log_step : f32
-  %factor = config.get @laguna.model.rope_factor : f32
-  %low = config.get @laguna.model.rope_correction_low : f32
-  %high = config.get @laguna.model.rope_correction_high : f32
-  %amplitude = config.get @laguna.model.rope_amplitude : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %step = config.get @loomify.model.rope_log_step : f32
+  %factor = config.get @loomify.model.rope_factor : f32
+  %low = config.get @loomify.model.rope_correction_low : f32
+  %high = config.get @loomify.model.rope_correction_high : f32
+  %amplitude = config.get @loomify.model.rope_amplitude : f32
   %origin = index.constant 12 : offset
   kernel.launch @laguna.prepare_qk_partial_yarn_h128[%rows, %heads](%capacity, %epsilon, %step, %factor, %low, %high, %amplitude, %origin, %epoch, %projection, %gamma, %output) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, buffer, buffer)
   command.return
@@ -156,12 +128,12 @@ command.def public @validated.laguna.qk48() launch(%epoch: buffer, %projection: 
   %rows = index.constant 3 : index
   %heads = index.constant 48 : index
   %capacity = index.constant 262144 : index
-  %epsilon = config.get @laguna.model.rms_epsilon : f32
-  %step = config.get @laguna.model.rope_log_step : f32
-  %factor = config.get @laguna.model.rope_factor : f32
-  %low = config.get @laguna.model.rope_correction_low : f32
-  %high = config.get @laguna.model.rope_correction_high : f32
-  %amplitude = config.get @laguna.model.rope_amplitude : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %step = config.get @loomify.model.rope_log_step : f32
+  %factor = config.get @loomify.model.rope_factor : f32
+  %low = config.get @loomify.model.rope_correction_low : f32
+  %high = config.get @loomify.model.rope_correction_high : f32
+  %amplitude = config.get @loomify.model.rope_amplitude : f32
   %origin = index.constant 12 : offset
   kernel.launch @laguna.prepare_qk_partial_yarn_h128[%rows, %heads](%capacity, %epsilon, %step, %factor, %low, %high, %amplitude, %origin, %epoch, %projection, %gamma, %output) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, buffer, buffer)
   command.return
@@ -172,13 +144,13 @@ command.def public @validated.laguna.window0() launch(%epoch: buffer, %map: buff
   %heads = index.constant 48 : index
   %kh = index.constant 8 : index
   %layer = index.constant 0 : index
-  %layers = config.get @laguna.model.layer_count : index
-  %capacity = config.get @laguna.attention.cache_capacity : index
-  %pool = config.get @laguna.attention.pool_capacity : index
-  %scale = config.get @laguna.model.attention_scale : f32
-  %base = config.get @laguna.attention.cache_base : offset
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %scale = config.get @loomify.model.attention_scale : f32
+  %base = config.get @loomify.attention.cache_base : offset
   %origin = index.constant 12 : offset
-  %map_origin = config.get @laguna.attention.map_origin : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
   kernel.launch @laguna.attention_rows_h128[%rows, %heads, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %base, %origin, %map_origin, %epoch, %map, %query, %logits, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
@@ -188,13 +160,13 @@ command.def public @validated.laguna.window1() launch(%epoch: buffer, %map: buff
   %heads = index.constant 64 : index
   %kh = index.constant 8 : index
   %layer = index.constant 1 : index
-  %layers = config.get @laguna.model.layer_count : index
-  %capacity = config.get @laguna.attention.cache_capacity : index
-  %pool = config.get @laguna.attention.pool_capacity : index
-  %scale = config.get @laguna.model.attention_scale : f32
-  %base = config.get @laguna.attention.cache_base : offset
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %scale = config.get @loomify.model.attention_scale : f32
+  %base = config.get @loomify.attention.cache_base : offset
   %origin = index.constant 12 : offset
-  %map_origin = config.get @laguna.attention.map_origin : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
   kernel.launch @laguna.attention_rows_h128[%rows, %heads, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %base, %origin, %map_origin, %epoch, %map, %query, %logits, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

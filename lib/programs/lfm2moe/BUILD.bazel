@@ -4,13 +4,11 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "ffn.loom",
-    "publication.loom",
 ])
 
 filegroup(
     name = "implementation_sources",
     srcs = [
         "ffn.loom",
-        "publication.loom",
     ],
 )

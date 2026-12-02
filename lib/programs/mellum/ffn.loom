@@ -1,9 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @mellum.model.hidden_size : index
-
-config.decl @mellum.model.rms_epsilon : f32
-
 func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -17,7 +13,7 @@ command.def @loomify.mellum.ffn(%layer: index, %phase: index, %rows: index) laun
   %F = index.constant 896 : index
   %X = index.constant 64 : index
   %T = index.constant 8 : index
-  %epsilon = config.get @mellum.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %elements = index.mul %rows, %D : index
   %bytes = index.scale %elements, %word : index, offset -> offset

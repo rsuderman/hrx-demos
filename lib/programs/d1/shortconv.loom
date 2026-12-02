@@ -4,14 +4,12 @@ kernel.decl @d1.clear_hidden(%rows$0: index) launch(%rows$1: index, %output: buf
 
 template.decl @llm.projection.canonical_rows(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-config.decl @lfm3.model.hidden_size : index
-
 func.decl pure @loomify.config.layer_conv(%layer: index) -> (index, index, index, index)
 
 kernel.decl @d1.shortconv7(%rows: index) launch(%count: buffer, %ranges: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 command.def @loomify.d1.shortconv(%layer: index, %rows: index) launch(%parameters: buffer, %normalized: buffer, %count: buffer, %ranges: buffer, %output: buffer) where [range(%rows, 1, 512)] {
-  %hidden = config.get @lfm3.model.hidden_size : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %it, %ib, %ot, %ob = func.call pure @loomify.config.layer_conv(%layer) : (index) -> (index, index, index, index)
   %in_weight = command.parameter %parameters, "blk.{}.shortconv.in_proj.weight"[%layer] : view<[%ib]xi8>
   %out_weight = command.parameter %parameters, "blk.{}.shortconv.out_proj.weight"[%layer] : view<[%ob]xi8>

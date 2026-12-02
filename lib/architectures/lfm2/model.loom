@@ -1,18 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Architecture order lives here; generated configuration contains facts only.
-config.decl @runner.lfm2.prefill_token_count : index
-
-config.decl @lfm2.model.hidden_size : index
-
-config.decl @lfm2.model.vocabulary_size : index
-
-config.decl @lfm2.model.layer_count : index
-
-config.decl @lfm2.model.embedding_weight_bytes : index
-
-config.decl @lfm2.model.embedding_tag : index
-
 command.decl @loomify.lfm2.layer(%layer: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
 
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
@@ -23,8 +11,6 @@ command.decl @loomify.lfm2.head(%rows: index) launch(%parameters: buffer, %resid
 
 kernel.decl @loomify.lfm2.validate_chunk(%rows$35: index, %capacity$36: index) launch(%rows$37: index, %capacity$38: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer)
 
-config.decl @lfm2.attention.cache_capacity : index
-
 command.def @loomify.lfm2.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer) {
   %phase = index.constant 0 : index
   %descriptor_origin = index.constant 12 : offset
@@ -34,21 +20,21 @@ command.def @loomify.lfm2.execute(%rows: index) launch(%parameters: buffer, %res
   %count_bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %count_bytes : buffer
   kernel.launch @llm.epoch.snapshot_count(%phase, %descriptor_origin, %epoch, %count) : (index, offset, buffer, buffer)
-  %capacity = config.get @lfm2.attention.cache_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %count_size = index.constant 12 : offset
   %packet_size = index.constant 20 : offset
   %epoch_bytes = index.add %descriptor_origin, %packet_size : offset
   %checked_count = buffer.alloca<global> align(256) %count_size : buffer
   %checked_epoch = buffer.alloca<global> align(256) %epoch_bytes : buffer
   kernel.launch @loomify.lfm2.validate_chunk[%rows, %capacity](%rows, %capacity, %descriptor_origin, %count, %epoch, %checked_count, %checked_epoch) : [index, index](index, index, offset, buffer, buffer, buffer, buffer)
-  %embedding_bytes = config.get @lfm2.model.embedding_weight_bytes : index
+  %embedding_bytes = config.get @loomify.model.embedding_weight_bytes : index
   %embedding = command.parameter %parameters, "token_embd.weight" : view<[%embedding_bytes]xi8>
-  %embedding_width = config.get @lfm2.model.hidden_size : index
-  %embedding_vocab = config.get @lfm2.model.vocabulary_size : index
-  %embedding_tag = config.get @lfm2.model.embedding_tag : index
+  %embedding_width = config.get @loomify.model.hidden_size : index
+  %embedding_vocab = config.get @loomify.model.vocabulary_size : index
+  %embedding_tag = config.get @loomify.model.embedding_tag : index
   %embedding_output = buffer.view %residual[%zero_offset] : buffer -> view<[%rows]x[%embedding_width]xf32>
   template.apply<@llm.embedding.ordinary_f32>(%rows, %embedding_width, %embedding_vocab, %embedding_tag, %embedding_bytes, %descriptor_origin, %checked_epoch, %checked_count, %input_ids, %embedding, %embedding_output) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%embedding_bytes]xi8>, view<[%rows]x[%embedding_width]xf32>)
-  %layers = config.get @lfm2.model.layer_count : index
+  %layers = config.get @loomify.model.layer_count : index
   scf.for %layer = [%zero to %layers step %one] unroll {
     command.launch @loomify.lfm2.layer[%layer, %rows, %descriptor_origin](%parameters, %residual, %checked_epoch, %map, %cache, %checked_count) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
   }
@@ -57,7 +43,7 @@ command.def @loomify.lfm2.execute(%rows: index) launch(%parameters: buffer, %res
 }
 
 command.def @loomify.lfm2.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer) {
-  %rows = config.get @runner.lfm2.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   command.launch @loomify.lfm2.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

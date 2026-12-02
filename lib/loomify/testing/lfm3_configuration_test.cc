@@ -83,17 +83,17 @@ TEST(Lfm3Configuration, DerivesVaryingShapesMixedFormatsAndHybridStorage) {
       ASSERT_TRUE(
           DeriveConfiguration(m, "fixture.gguf", {8, 256}, &facts, &error))
           << error;
-      EXPECT_NE(facts.source.find("@lfm3.model.layer_count = 3 : index"),
+      EXPECT_NE(facts.source.find("@loomify.model.layer_count = 3 : index"),
                 std::string::npos);
       EXPECT_NE(
-          facts.source.find("@lfm3.model.attention_layer_count = 2 : index"),
+          facts.source.find("@loomify.model.attention_layer_count = 2 : index"),
           std::string::npos);
-      EXPECT_NE(facts.source.find("@lfm3.model.hidden_size = " +
+      EXPECT_NE(facts.source.find("@loomify.model.hidden_size = " +
                                   std::to_string(hidden)),
                 std::string::npos);
-      EXPECT_NE(facts.source.find("@lfm3.model.embedding_tag = 13 : index"),
+      EXPECT_NE(facts.source.find("@loomify.model.embedding_tag = 13 : index"),
                 std::string::npos);
-      EXPECT_NE(facts.source.find("@lfm3.model.tied_output = " +
+      EXPECT_NE(facts.source.find("@loomify.model.tie_word_embeddings = " +
                                   std::to_string(tied)),
                 std::string::npos);
       EXPECT_NE(facts.source.find("@loomify.serving.layer_count = 2 : index"),
@@ -102,7 +102,7 @@ TEST(Lfm3Configuration, DerivesVaryingShapesMixedFormatsAndHybridStorage) {
                                   std::to_string(6 * hidden * 4)),
                 std::string::npos);
       EXPECT_NE(
-          facts.source.find("@lfm3.shortconv.history_base = 1536 : offset"),
+          facts.source.find("@loomify.shortconv.history_base = 1536 : offset"),
           std::string::npos);
       EXPECT_NE(facts.source.find("@loomify.config.layer_info"),
                 std::string::npos);
@@ -144,7 +144,7 @@ TEST(Lfm3Configuration, UsesCheckedOperandAndEmbeddingTags) {
     ASSERT_TRUE(
         DeriveConfiguration(m, "fixture.gguf", {8, 256}, &facts, &error))
         << error;
-    EXPECT_NE(facts.source.find("@lfm3.model.embedding_tag = " +
+    EXPECT_NE(facts.source.find("@loomify.model.embedding_tag = " +
                                 std::to_string(tag) + " : index"),
               std::string::npos);
     for (auto &binding : layer.tensors) {
@@ -229,7 +229,9 @@ TEST(Lfm3Configuration, RejectsUnsupportedFactsTransactionally) {
       DeriveConfiguration(bad, "fixture.gguf", {8, 256}, &facts, &error));
   EXPECT_EQ(facts.source, "preserve");
   bad = m;
-  auto &ffn_gate = bad.layers[0].tensors[4];
+  auto &ffn_gate =
+      *std::find_if(bad.layers[0].tensors.begin(), bad.layers[0].tensors.end(),
+                    [](const auto &b) { return b.role == "ffn_gate"; });
   ASSERT_EQ(ffn_gate.role, "ffn_gate");
   // MXFP4 has a valid catalog extent but no canonical FFN path.
   ffn_gate.tensor.storage_type = 39;
@@ -414,12 +416,13 @@ TEST(Lfm3Configuration, ActualPinnedHeaderGeneratesAllConsumedBindings) {
       << error;
   EXPECT_EQ(m.layers.size(), 24u);
   EXPECT_EQ(m.embedding_width, 2048u);
-  EXPECT_NE(facts.source.find("@lfm3.model.attention_layer_count = 11 : index"),
-            std::string::npos);
+  EXPECT_NE(
+      facts.source.find("@loomify.model.attention_layer_count = 11 : index"),
+      std::string::npos);
   EXPECT_NE(
       facts.source.find("@loomify.serving.recurrent_bytes = 638976 : index"),
       std::string::npos);
-  EXPECT_NE(facts.source.find("@lfm3.model.embedding_tag = 13 : index"),
+  EXPECT_NE(facts.source.find("@loomify.model.embedding_tag = 13 : index"),
             std::string::npos);
   EXPECT_GT(facts.parameters.size(), 200u);
 }

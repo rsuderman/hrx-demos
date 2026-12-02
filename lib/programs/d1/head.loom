@@ -1,11 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @lfm3.model.hidden_size : index
-
-config.decl @lfm3.model.rms_epsilon : f32
-
-config.decl @lfm3.model.embedding_weight_bytes : index
-
 config.decl @d1.model.question_capacity : index
 
 config.decl @d1.model.group_capacity : index
@@ -21,9 +15,9 @@ kernel.decl @d1.label_logits_q6(%labels: index) launch(%rows: index, %count: buf
 kernel.decl @llm.decision.grouped_probabilities(%questions: index) launch(%groups: index, %labels: index, %temperature: f32, %count: buffer, %qr: buffer, %gr: buffer, %logits: buffer, %output: buffer)
 
 command.def @loomify.d1.head(%rows: index) launch(%parameters: buffer, %residual: buffer, %tokens: buffer, %labels_count: buffer, %groups_count: buffer, %questions: buffer, %groups: buffer, %labels: buffer, %output: buffer) where [range(%rows, 1, 512)] {
-  %hidden = config.get @lfm3.model.hidden_size : index
-  %epsilon = config.get @lfm3.model.rms_epsilon : f32
-  %weight_bytes = config.get @lfm3.model.embedding_weight_bytes : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %weight_bytes = config.get @loomify.model.embedding_weight_bytes : index
   %Q = config.get @d1.model.question_capacity : index
   %G = config.get @d1.model.group_capacity : index
   %L = config.get @d1.model.label_capacity : index

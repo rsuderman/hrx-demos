@@ -19,6 +19,7 @@ loom_merge(
         "testing/layer_roots.loom",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 cc_test(
@@ -36,6 +37,7 @@ cc_test(
     linkstatic = True,
     deps = [
         "//lib/loomify:configuration",
+        "//lib/loomify:configuration_fixture",
         "//lib/loomify:native_linking",
         "//lib/loomify/testing:lfm2moe_fixture",
         "//tools/model:model_descriptor",

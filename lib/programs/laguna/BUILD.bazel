@@ -9,8 +9,6 @@ _SOURCES = [
     "window.loom",
     "rotary.loom",
     "ffn.loom",
-    "output.loom",
-    "publication.loom",
 ]
 
 exports_files(_SOURCES)
@@ -20,6 +18,7 @@ filegroup(
     srcs = _SOURCES + [
         "//lib/kernels/embedding:ordinary_f32_sources",
         "//lib/programs/output:last_greedy.loom",
+        "//lib/programs/output:configured_norm.loom",
         "//lib/kernels/publication:epoch_two_stops.loom",
         "//lib/programs/ffn:direct_routed_sources",
         "//lib/programs/ffn:routed_selection_sources",

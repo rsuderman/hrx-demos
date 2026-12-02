@@ -1,42 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-config.decl @laguna.model.hidden_size : index
-
-config.decl @laguna.model.query_size : index
-
-config.decl @laguna.model.kv_size : index
-
-config.decl @laguna.model.query_heads : index
-
-config.decl @laguna.model.kv_heads : index
-
-config.decl @laguna.model.layer_count : index
-
-config.decl @laguna.model.rms_epsilon : f32
-
-config.decl @laguna.model.rope_log_step : f32
-
-config.decl @laguna.model.rope_log_step_local : f32
-
 func.decl pure @loomify.config.layer_info(%layer: index) -> (index, index, index, index)
-
-config.decl @laguna.model.rope_factor : f32
-
-config.decl @laguna.model.rope_correction_low : f32
-
-config.decl @laguna.model.rope_correction_high : f32
-
-config.decl @laguna.model.rope_amplitude : f32
-
-config.decl @laguna.model.attention_scale : f32
-
-config.decl @laguna.attention.cache_capacity : index
-
-config.decl @laguna.attention.pool_capacity : index
-
-config.decl @laguna.attention.cache_base : offset
-
-config.decl @laguna.attention.map_origin : offset
 
 template.decl @laguna.matrix_attention(%layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 
@@ -54,10 +18,10 @@ template.def<@llm.decoder.prepare_qkv> @laguna_prepare_qkv(%layer: index, %rows:
   %zero = index.constant 0 : index
   %yarn = index.cmp eq, %local, %zero : index
   scf.if %yarn {
-    %factor = config.get @laguna.model.rope_factor : f32
-    %low = config.get @laguna.model.rope_correction_low : f32
-    %high = config.get @laguna.model.rope_correction_high : f32
-    %amplitude = config.get @laguna.model.rope_amplitude : f32
+    %factor = config.get @loomify.model.rope_factor : f32
+    %low = config.get @loomify.model.rope_correction_low : f32
+    %high = config.get @loomify.model.rope_correction_high : f32
+    %amplitude = config.get @loomify.model.rope_amplitude : f32
     kernel.launch @laguna.prepare_qk_partial_yarn_h128[%rows, %qh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
     kernel.launch @laguna.prepare_qk_partial_yarn_h128[%rows, %kh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
   } else {
@@ -68,22 +32,22 @@ template.def<@llm.decoder.prepare_qkv> @laguna_prepare_qkv(%layer: index, %rows:
 }
 
 command.def @loomify.laguna.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @laguna.model.hidden_size : index
-  %kv = config.get @laguna.model.kv_size : index
-  %kh = config.get @laguna.model.kv_heads : index
-  %layers = config.get @laguna.model.layer_count : index
-  %capacity = config.get @laguna.attention.cache_capacity : index
-  %pool = config.get @laguna.attention.pool_capacity : index
-  %cache_base = config.get @laguna.attention.cache_base : offset
-  %map_origin = config.get @laguna.attention.map_origin : offset
-  %epsilon = config.get @laguna.model.rms_epsilon : f32
-  %global_step = config.get @laguna.model.rope_log_step : f32
-  %local_step = config.get @laguna.model.rope_log_step_local : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %kv = config.get @loomify.model.kv_size : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %global_step = config.get @loomify.model.rope_log_step : f32
+  %local_step = config.get @loomify.model.rope_log_step_local : f32
   %qh, %qwidth, %window, %local = func.call pure @loomify.config.layer_info(%layer) : (index) -> (index, index, index, index)
   %zero = index.constant 0 : index
   %is_local = index.cmp ne, %local, %zero : index
   %rope_step = scf.select %is_local, %local_step, %global_step : f32
-  %scale = config.get @laguna.model.attention_scale : f32
+  %scale = config.get @loomify.model.attention_scale : f32
   template.apply<@laguna.matrix_attention>(%layer, %rows, %control_origin, %hidden, %qwidth, %kv, %qh, %kh, %layers, %capacity, %pool, %cache_base, %map_origin, %rope_step, %epsilon, %scale, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, offset, index, index, index, index, index, index, index, index, offset, offset, f32, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

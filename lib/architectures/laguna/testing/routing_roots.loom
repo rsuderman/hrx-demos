@@ -1,11 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.laguna.prefill_token_count : index
-
 template.decl @llm.routing.sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
 
 command.def @laguna.fixture.route(%layer: index) launch(%parameters: buffer, %input: buffer, %count: buffer, %ids: buffer, %weights: buffer) {
-  %rows = config.get @runner.laguna.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %hidden = index.constant 2048 : index
   %experts = index.constant 256 : index
   %top = index.constant 8 : index

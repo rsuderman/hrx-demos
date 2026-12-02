@@ -6,7 +6,8 @@
 namespace hrx::model::internal {
 namespace {
 const char *D1TensorSuffix(std::string_view role, bool is_layer) {
-  return kLfm3Architecture.extra_tensor_name(role, is_layer);
+  const auto *spec = FindArchitectureSpec("lfm3");
+  return DecoderTensorSuffix(role, is_layer, spec->attention, spec);
 }
 void LoadD1(const Loader &l, ModelDescriptor &m) {
   const auto *type = l.Field("decision.type");
@@ -30,7 +31,8 @@ void LoadD1(const Loader &l, ModelDescriptor &m) {
   decision.score_temperature = temperature("decision.temperature.score");
   m.family = "lfm3-d1";
   m.decision = std::move(decision);
-  LoadLfm3Backbone(l, m, DecoderCausality::kNoncausal);
+  ReadArchitecture(l, m, *FindArchitectureSpec("lfm3"),
+                   DecoderCausality::kNoncausal);
 }
 } // namespace
 const ModelArchitecture kD1Architecture{"lfm3-d1", LoadD1, D1TensorSuffix};

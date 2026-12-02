@@ -86,3 +86,9 @@ config.decl @loomify.model.expert_count : index
 config.decl @loomify.model.expert_width : index
 
 config.decl @loomify.model.experts_per_token : index
+
+config.decl @loomify.model.attention_layer_count : index
+
+config.decl @loomify.shortconv.taps : index
+
+config.decl @loomify.shortconv.history_base : offset

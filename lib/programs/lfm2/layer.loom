@@ -4,10 +4,6 @@ kernel.decl @llm.decoder.rmsnorm_active(%rows$0: index, %width$1: index) launch(
 
 kernel.decl @llm.decoder.residual(%rows: index, %width$10: index) launch(%width$11: index, %count: buffer, %source: buffer, %residual: buffer)
 
-config.decl @lfm2.model.hidden_size : index
-
-config.decl @lfm2.model.rms_epsilon : f32
-
 func.decl pure @loomify.config.layer_info(%layer: index) -> (index, index, index)
 
 command.decl @loomify.lfm2.shortconv(%layer: index, %ordinal: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %count: buffer, %epoch: buffer, %cache: buffer, %output: buffer)
@@ -18,14 +14,12 @@ command.decl @loomify.lfm2.ffn(%layer: index, %rows: index) launch(%parameters: 
 
 kernel.decl @loomify.lfm2.validate_chunk(%rows$48: index, %capacity$49: index) launch(%rows$50: index, %capacity$51: index, %origin: offset, %count: buffer, %epoch: buffer, %checked_count: buffer, %checked_epoch: buffer)
 
-config.decl @lfm2.attention.cache_capacity : index
-
 command.def @loomify.lfm2.layer(%layer: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512)] {
-  %hidden = config.get @lfm2.model.hidden_size : index
-  %rms_epsilon = config.get @lfm2.model.rms_epsilon : f32
+  %hidden = config.get @loomify.model.hidden_size : index
+  %rms_epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %zero = index.constant 0 : index
-  %capacity = config.get @lfm2.attention.cache_capacity : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
   %count_size = index.constant 12 : offset
   %packet_size = index.constant 20 : offset
   %epoch_bytes = index.add %control_origin, %packet_size : offset

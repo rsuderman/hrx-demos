@@ -131,7 +131,6 @@ void ReadDecoderDimensions(const Loader &, ModelDescriptor &,
                            bool allow_zero_kv = false,
                            bool allow_auxiliary_tail = false,
                            DecoderCausality = DecoderCausality::kCausal);
-void LoadLfm3Backbone(const Loader &, ModelDescriptor &, DecoderCausality);
 const char *Qwen35TensorSuffix(std::string_view role, bool is_layer);
 void LoadQwen35Backbone(const Loader &, ModelDescriptor &, bool routed);
 void ReadDecoderGeometry(const Loader &, ModelDescriptor &,
@@ -161,9 +160,8 @@ void BindDecoderAttentionLayers(const Loader &, ModelDescriptor &,
                                 DecoderAttention,
                                 const ArchitectureSpec * = nullptr);
 void ReadArchitecture(const Loader &, ModelDescriptor &,
-                      const ArchitectureSpec &);
-const char *Lfm2TensorSuffix(std::string_view role, bool is_layer);
-void BindLfm2Backbone(const Loader &, ModelDescriptor &);
+                      const ArchitectureSpec &,
+                      DecoderCausality = DecoderCausality::kCausal);
 
 void ReadVisionLanguageTextFacts(const Loader &, ModelDescriptor &,
                                  bool interleaved);

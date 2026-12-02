@@ -19,16 +19,6 @@ config.decl @d1.packet.group_ranges_origin : offset
 
 config.decl @d1.packet.label_records_origin : offset
 
-config.decl @lfm3.model.hidden_size : index
-
-config.decl @lfm3.model.vocabulary_size : index
-
-config.decl @lfm3.model.layer_count : index
-
-config.decl @lfm3.model.embedding_tag : index
-
-config.decl @lfm3.model.embedding_weight_bytes : index
-
 kernel.decl @d1.prepare_counts() launch(%rows: index, %input: buffer, %output: buffer)
 
 template.decl @llm.embedding.table_contract(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index)
@@ -44,11 +34,11 @@ command.def @loomify.d1.model() launch(%parameters: buffer, %input: buffer, %out
   %Q = config.get @d1.model.question_capacity : index
   %G = config.get @d1.model.group_capacity : index
   %L = config.get @d1.model.label_capacity : index
-  %E = config.get @lfm3.model.hidden_size : index
-  %V = config.get @lfm3.model.vocabulary_size : index
-  %layers = config.get @lfm3.model.layer_count : index
-  %tag = config.get @lfm3.model.embedding_tag : index
-  %weight_bytes = config.get @lfm3.model.embedding_weight_bytes : index
+  %E = config.get @loomify.model.hidden_size : index
+  %V = config.get @loomify.model.vocabulary_size : index
+  %layers = config.get @loomify.model.layer_count : index
+  %tag = config.get @loomify.model.embedding_tag : index
+  %weight_bytes = config.get @loomify.model.embedding_weight_bytes : index
   %ids_origin = config.get @d1.packet.ids_origin : offset
   %ranges_origin = config.get @d1.packet.token_ranges_origin : offset
   %questions_origin = config.get @d1.packet.question_ranges_origin : offset

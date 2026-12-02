@@ -13,7 +13,6 @@ _SOURCES = [
 
 exports_files(_SOURCES + [
     "ffn.loom",
-    "publication.loom",
 ])
 
 filegroup(
@@ -27,6 +26,7 @@ filegroup(
         "//lib/programs/ffn:canonical_swiglu.loom",
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/output:last_greedy.loom",
+        "//lib/programs/output:configured_norm.loom",
         "//lib/programs/projection:packed_sources",
     ],
 )
@@ -36,6 +36,5 @@ filegroup(
     srcs = [
         ":backbone_sources",
         "ffn.loom",
-        "publication.loom",
     ],
 )

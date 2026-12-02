@@ -8,8 +8,6 @@ _SOURCES = [
     "shortconv.loom",
     "ffn.loom",
     "layer.loom",
-    "output.loom",
-    "publication.loom",
 ]
 
 exports_files(_SOURCES)
@@ -25,6 +23,7 @@ filegroup(
         "//lib/programs/ffn:canonical_swiglu.loom",
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/output:last_greedy.loom",
+        "//lib/programs/output:configured_norm.loom",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/decoder:attention_workspace.loom",
     ],

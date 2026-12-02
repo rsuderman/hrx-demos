@@ -819,8 +819,8 @@ context support. The shared head consumes the generated physical output
 tag and existing policy selector: Q6_K retains compatible policy0 and Q8_0 uses
 canonical policy1.
 
-Mellum2.1 has a separate [reader](../../tools/model/architectures/mellum.cc),
-[mapper](../loomify/architectures/mellum.cc) and maintained
+Mellum2.1 uses the shared [architecture specification](../../tools/model/architecture_spec.cc),
+[reader](../../tools/model/architecture_spec.cc), [mapper](../loomify/architectures/ordinary_decoder.cc) and maintained
 [layer sequence](../programs/mellum/layer.loom). Its bounded profile is
 E2304/Q4096/KV512/H128, routed F896/64 experts/top8, Q8_0 dense projections
 and independent output, with original rank3 expert ranges and independent
@@ -840,8 +840,8 @@ numerical components; unsupported custom tool-result content parts remain a
 native host admission boundary. These checks do not establish broad model
 accuracy, performance, media support or a different device backend.
 
-Laguna XS uses its [reader](../../tools/model/architectures/laguna.cc),
-[mapper](../loomify/architectures/laguna.cc) and authored
+Laguna XS uses the shared [architecture spec and reader](../../tools/model/architecture_spec.cc),
+[numerical configuration](../loomify/architectures/ordinary_decoder.cc) and authored
 [family sequence](../architectures/laguna/model.loom). Per-layer facts preserve
 E2048/H128/KV8 with global QH48/partialR64/YaRN32 and local
 QH64/fullR128/plain rotary/window512. Weighted Q/K head RMS covers all128
@@ -1139,8 +1139,8 @@ F16 native64-page publication and plain causal attention. Their
 [fixtures](../kernels/decoder/testing/BUILD.bazel) use Q32/KV8, boundary positions,
 page63/64 and invalid-packet no-mutation checks.
 
-The [LFM2 descriptor](../../tools/model/architectures/lfm2.cc),
-[mapper](../loomify/architectures/lfm2.cc) and
+The shared [descriptor reader](../../tools/model/architecture_spec.cc),
+[numerical configuration](../loomify/architectures/ordinary_decoder.cc) and
 [model](../architectures/lfm2/model.loom) assemble these pieces with ordinary
 embedding, canonical projection/FFN and a tied Q6 head. The final stored gamma
 comes from `token_embd_norm.weight`, after all layers. Attention and convolution
@@ -1170,8 +1170,8 @@ enable new chat-template policies or establish independent whole-model fidelity.
 
 ### LFM2.5MoE assembly and bounded serving
 
-The [LFM2MoE reader](../../tools/model/architectures/lfm2moe.cc) and
-[configuration adapter](../loomify/architectures/lfm2moe.cc) retain the actual
+The shared [architecture spec and reader](../../tools/model/architecture_spec.cc) and
+[numerical configuration](../loomify/architectures/ordinary_decoder.cc) retain the actual
 40-layer schedule, two leading dense FFNs, 38 rank3 expert sets, F32 router and
 correction bias. The [FFN provider](../programs/lfm2moe/ffn.loom) reuses the
 LFM2 model, layer, attention, convolution and dense FFN bodies. It selects shared
@@ -1233,16 +1233,23 @@ checker, including each format's block/extent rules and Q6_K's input limit27648.
 Sharing activation packing does not make weight encodings interchangeable or
 qualify a complete model using that encoding.
 
-The LFM3 reader and [data-only mapper](../loomify/architectures/lfm3.cc)
-derive layer kinds, compact attention/convolution ordinals, actual tensor tags
+The shared [architecture spec and reader](../../tools/model/architecture_spec.cc) and
+[numerical configuration](../loomify/architectures/ordinary_decoder.cc) derive layer kinds, compact attention/convolution ordinals, actual tensor tags
 and ranges, rotary/window facts and history extent. The [model](../architectures/lfm3/model.loom)
 and [layer](../programs/lfm3/layer.loom) retain the maintained operation order.
-The initial mapper admits hidden widths1024..8192 in multiples1024, H128,
+Numerical admission retains hidden widths1024..8192 in multiples1024, H128,
 FFN widths256..32768 in multiples256, seven-tap short convolution, and rows1..512;
 individual operations retain their own format/geometry contracts, including Q6_K down-input<=27648.
 It uses canonical quantized projection separately for mixed gate/up/down tags,
 without requiring another matrix or fused mixed-format provider.
 See [descriptor/configuration tests](../loomify/testing/lfm3_configuration_test.cc).
+
+Mellum, Laguna and these ShortConv families share canonical model, attention,
+state and effective-stop publication facts. Their distinct authored numerical
+sequences remain separate. Any present LFM3 `decision.type` still dispatches to
+the separate [noncausal D1 policy](../../tools/model/architectures/lfm3-d1.cc);
+its finite task admission and packet geometry remain separate from ordinary
+causal preparation and publication, while numerical backbone binding is shared.
 
 | Reusable piece | Owner and contract | Proof entrypoint |
 |---|---|---|

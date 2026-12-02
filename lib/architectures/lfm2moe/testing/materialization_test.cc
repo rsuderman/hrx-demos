@@ -3,6 +3,7 @@
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/lfm2moe_fixture.h"
+#include "lib/loomify/testing/publication_fixture.h"
 #include "tools/model/model_descriptor.h"
 #include "gtest/gtest.h"
 #include "loomc/source.h"
@@ -27,11 +28,7 @@ void CheckPublicEpoch(loomc_context_t *context, loomc_workspace_t *workspace,
                       const std::filesystem::path &runfiles,
                       const ConfigurationFacts &configuration,
                       const char *epoch_root) {
-  const std::string source =
-      configuration.source +
-      "config.def @loomify.publication.terminal_id = 4 : i32\n"
-      "config.def @lfm2moe.publication.end_text_id = 2 : i32\n"
-      "config.def @lfm2moe.publication.end_turn_id = 4 : i32\n";
+  const std::string source = configuration.source + testing::StopFacts({2, 4});
   for (bool bytecode : {false, true}) {
     SCOPED_TRACE(bytecode);
     const auto product =
@@ -58,7 +55,7 @@ void CheckPublicEpoch(loomc_context_t *context, loomc_workspace_t *workspace,
     EXPECT_NE(text.find(std::string("@") + epoch_root), std::string::npos);
     EXPECT_NE(text.find("kernel.launch @llm.routing.sigmoid_bias_top4_kernel["),
               std::string::npos);
-    EXPECT_NE(text.find("kernel.launch @lfm2moe_publish_epoch_id"),
+    EXPECT_NE(text.find("kernel.launch @loomify_publish_epoch_id"),
               std::string::npos);
   }
 }

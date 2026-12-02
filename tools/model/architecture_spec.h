@@ -12,8 +12,10 @@ enum class DecoderWindow {
   kNone,
   kUniform,
   kBooleanMap,
+  kBooleanWindow,
   kPeriodicNoRope,
   kPeriodicRope,
+  kPeriodicPartial,
   kIndependentMap,
   kAlternating
 };
@@ -26,6 +28,8 @@ struct DecoderLayout {
   bool canonical_qkv = false;
   const char *post_norm_suffix = "ffn_norm.weight";
   bool attention_sink = false, output_bias = false;
+  const char *post_norm_role = "post_norm";
+  const char *output_norm_suffix = nullptr;
 };
 enum class ArithmeticMode {
   kCompatibleQ8,
@@ -41,8 +45,11 @@ enum class FeedForward { kDense, kRouted };
 enum class DecoderRouting {
   kNone,
   kNormalizedSoftmax,
+  kDirectNormalizedSoftmax,
   kNormalizedSigmoid,
-  kSelectedLogits
+  kSelectedLogits,
+  kCorrectedSigmoidTop8,
+  kCorrectedSigmoidTop4
 };
 
 enum class SourcePublication { kEos, kTextAndTurn, kThreeStops, kEosAndTurn };
@@ -51,6 +58,13 @@ struct DecoderGeometry {
   uint32_t head_width = 128, alternate_head_width = 0;
   uint32_t vocabulary_limit = 262208;
   uint32_t query_heads_limit = 128;
+  uint32_t hidden_max = 32768;
+};
+struct DecoderMixer {
+  uint32_t shortconv_taps = 0;
+  bool required_frequencies = false;
+  bool require_all_tensors = false;
+  bool decision_policy = false;
 };
 enum class TextVision { kNone, kSections, kInterleavedSections };
 // Semantic differences of the ordinary causal RMS/SwiGLU sequence. Product
@@ -77,6 +91,9 @@ struct ArchitectureSpec {
   bool expert_bias = false;
   bool sqrt_embedding = false;
   bool required_routing_metadata = false, required_window = false;
+  bool untied_output_required = false;
+  const char *expert_correction_role = nullptr;
+  DecoderMixer mixer;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
 } // namespace hrx::model

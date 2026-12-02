@@ -1610,9 +1610,16 @@ TEST_F(TokenPolicyTest, LagunaSourceStopsKeepDeclaredEosAndTurnDistinct) {
   EXPECT_EQ(facts->raw_stops[1].id, 6);
   EXPECT_EQ(facts->raw_stops[1].piece, "</assistant>");
   EXPECT_EQ(facts->terminal_index, 1u);
-  EXPECT_EQ(facts->configuration_source,
-            "config.def @laguna.publication.end_text_id = 4 : i32\n"
-            "config.def @laguna.publication.end_turn_id = 6 : i32\n");
+  EXPECT_TRUE(facts->configuration_source.empty());
+  ASSERT_TRUE(facts->canonical_terminal);
+  EXPECT_EQ(facts->canonical_terminal->id, 6);
+  for (const auto *fragment : {"@loomify.publication.terminal_id = 6 : i32",
+                               "@loomify.publication.stop_count = 4 : index",
+                               "@loomify.publication.stop_0 = 2 : i32",
+                               "@loomify.publication.stop_1 = 3 : i32",
+                               "@loomify.publication.stop_2 = 4 : i32",
+                               "@loomify.publication.stop_3 = 6 : i32"})
+    EXPECT_NE(facts->effective_source.find(fragment), std::string::npos);
   BoundTokenPolicy bound;
   ASSERT_TRUE(BindAnalyzedFrame(file.get(), {"eos_token"}, {"</assistant>\n"},
                                 text, facts, {"</assistant>"}, Json(), &bound,

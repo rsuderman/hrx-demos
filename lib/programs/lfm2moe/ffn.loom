@@ -1,12 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Exactly one FFN hook for the shared LFM2 backbone.
-config.decl @lfm2.model.hidden_size : index
-
-config.decl @lfm2.model.rms_epsilon : f32
-
-config.decl @lfm2moe.model.leading_dense_layers : index
-
 func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
 
 command.decl @loomify.lfm2.dense_ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
@@ -20,13 +14,13 @@ template.decl @llm.routing.sigmoid_bias_top4(%C: index, %D: index, %X: index, %T
 template.decl @llm.ffn.selected_experts(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer)
 
 command.def @loomify.lfm2.ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
-  %leading = config.get @lfm2moe.model.leading_dense_layers : index
+  %leading = config.get @loomify.model.leading_dense_layers : index
   %dense = index.cmp ult, %layer, %leading : index
   scf.if %dense {
     command.launch @loomify.lfm2.dense_ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
   } else {
-    %hidden = config.get @lfm2.model.hidden_size : index
-    %epsilon = config.get @lfm2.model.rms_epsilon : f32
+    %hidden = config.get @loomify.model.hidden_size : index
+    %epsilon = config.get @loomify.model.rms_epsilon : f32
     %F = index.constant 1536 : index
     %X = index.constant 64 : index
     %T = index.constant 4 : index

@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-#include "lib/loomify/architectures/lfm3_internal.h"
+#include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/configuration_internal.h"
 namespace hrx::loomify_gguf::internal {
 bool EmitD1(const model::ModelDescriptor &m, const std::string &asset,
@@ -34,6 +34,37 @@ bool EmitD1(const model::ModelDescriptor &m, const std::string &asset,
         (attention && l.rope_base != (window ? 1e4 : 1e6)))
       return Fail(error, "unsupported finite D1 layer order or geometry");
   }
-  return EmitLfm3Family(m, asset, s, Lfm3Execution::kD1Decision, out, error);
+  ConfigurationFacts facts;
+  if (!out || !EmitDecisionBackbone(m, asset, s, &facts, error))
+    return false;
+  Producer p(s);
+  p.error = error;
+  uint64_t ids_bytes, ranges_bytes, ranges_origin, questions_origin,
+      groups_origin, labels_origin, input_bytes;
+  if (!Product(s.context_capacity, 4, &ids_bytes) ||
+      !Product(s.context_capacity, 12, &ranges_bytes) ||
+      !Sum(16, ids_bytes, &ranges_origin) ||
+      !Sum(ranges_origin, ranges_bytes, &questions_origin) ||
+      !Sum(questions_origin, 32 * 12, &groups_origin) ||
+      !Sum(groups_origin, 256 * 8, &labels_origin) ||
+      !Sum(labels_origin, 2048 * 8, &input_bytes))
+    return Fail(error, "D1 packet extent overflow");
+  p.Index("d1.model.token_capacity", s.context_capacity);
+  p.Index("d1.model.question_capacity", 32);
+  p.Index("d1.model.group_capacity", 256);
+  p.Index("d1.model.label_capacity", 2048);
+  p.Real("d1.model.temperature", float(m.decision->noul_temperature));
+  p.Index("d1.packet.ids_origin", 16, "offset");
+  p.Index("d1.packet.token_ranges_origin", ranges_origin, "offset");
+  p.Index("d1.packet.question_ranges_origin", questions_origin, "offset");
+  p.Index("d1.packet.group_ranges_origin", groups_origin, "offset");
+  p.Index("d1.packet.label_records_origin", labels_origin, "offset");
+  p.Index("d1.packet.input_bytes", input_bytes, "offset");
+  p.Index("d1.packet.output_bytes", 256 * 4, "offset");
+  facts.source += p.text.str();
+  *out = std::move(facts);
+  if (error)
+    error->clear();
+  return true;
 }
 } // namespace hrx::loomify_gguf::internal

@@ -101,10 +101,8 @@ iree_cc_library(
         "architectures/ffn_binding.h",
         "architectures/ordinary_decoder.cc",
         "architectures/ordinary_decoder.h",
-        "architectures/lfm2.h",
         "architectures/inkling2_loop.h",
         "configuration_internal.h",
-        "architectures/lfm3_internal.h",
         "publication.cc",
         "token_conventions.cc",
         ":assembly_registry",
@@ -175,6 +173,7 @@ iree_cc_library(
     ],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//lib/architectures/lfm2moe:__pkg__",
         "//benchmarks/experts:__pkg__",
         "//lib/architectures/gpt-oss:__pkg__",
         "//lib/architectures/qwen3moe:__pkg__",

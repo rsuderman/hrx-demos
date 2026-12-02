@@ -17,6 +17,7 @@ loom_merge(
         ":implementation",
         "testing/layer_roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 loom_merge(
@@ -26,4 +27,5 @@ loom_merge(
         ":implementation",
         "testing/routing_roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )

@@ -1,11 +1,5 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @runner.mellum.prefill_token_count : index
-
-config.decl @mellum.model.hidden_size : index
-
-config.decl @mellum.model.rms_epsilon : f32
-
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$7: index, %width$8: index) launch(%rows$9: index, %width$10: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -18,7 +12,7 @@ command.decl @loomify.mellum.ffn(%layer: index, %phase: index, %rows: index) lau
 
 command.def @mellum.fixture.layer(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mellum.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -29,7 +23,7 @@ command.def @mellum.fixture.layer(%layer: index) launch(%parameters: buffer, %re
 
 command.def @mellum.fixture.ffn(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mellum.prefill_token_count : index
+  %rows = config.get @loomify.serving.token_capacity : index
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
   %count = buffer.alloca<global> align(256) %bytes : buffer
@@ -40,9 +34,9 @@ command.def @mellum.fixture.ffn(%layer: index) launch(%parameters: buffer, %resi
 
 command.def @mellum.fixture.attention(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   %phase = index.constant 0 : index
-  %rows = config.get @runner.mellum.prefill_token_count : index
-  %hidden = config.get @mellum.model.hidden_size : index
-  %epsilon = config.get @mellum.model.rms_epsilon : f32
+  %rows = config.get @loomify.serving.token_capacity : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
   %origin = index.constant 12 : offset
   %bytes = index.constant 12 : offset
@@ -165,31 +159,19 @@ command.def public @validated.mellum.attention27() launch(%parameters: buffer, %
   command.return
 }
 
-config.decl @mellum.model.layer_count : index
-
-config.decl @mellum.attention.cache_capacity : index
-
-config.decl @mellum.attention.pool_capacity : index
-
-config.decl @mellum.attention.cache_base : offset
-
-config.decl @mellum.attention.map_origin : offset
-
-config.decl @mellum.model.attention_scale : f32
-
 kernel.decl @mellum.attention_rows_h128(%rows: index, %heads: index, %key_heads: index) launch(%kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 command.def @mellum.fixture.window(%layer: index) launch(%epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %rows = index.constant 3 : index
   %qh = index.constant 32 : index
   %kh = index.constant 4 : index
-  %layers = config.get @mellum.model.layer_count : index
-  %capacity = config.get @mellum.attention.cache_capacity : index
-  %pool = config.get @mellum.attention.pool_capacity : index
-  %base = config.get @mellum.attention.cache_base : offset
-  %map_origin = config.get @mellum.attention.map_origin : offset
+  %layers = config.get @loomify.model.layer_count : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
   %origin = index.constant 12 : offset
-  %scale = config.get @mellum.model.attention_scale : f32
+  %scale = config.get @loomify.model.attention_scale : f32
   kernel.launch @mellum.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %base, %origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

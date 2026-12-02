@@ -130,12 +130,10 @@ command.def public @validated.d1.attention22() launch(%parameters: buffer, %norm
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
-config.decl @lfm3.model.rms_epsilon : f32
-
 command.def public @validated.d1.pre_norm22() launch(%parameters: buffer, %input: buffer, %count: buffer, %output: buffer) {
   %rows = config.get @d1.model.token_capacity : index
   %width = index.constant 2048 : index
-  %epsilon = config.get @lfm3.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.22.attn_norm.weight" : view<2048xf32>
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %width](%rows, %width, %epsilon, %count, %input, %gamma, %output) : [index, index](index, index, f32, buffer, buffer, view<2048xf32>, buffer)
   command.return
@@ -144,7 +142,7 @@ command.def public @validated.d1.pre_norm22() launch(%parameters: buffer, %input
 command.def public @validated.d1.post_norm22() launch(%parameters: buffer, %input: buffer, %count: buffer, %output: buffer) {
   %rows = config.get @d1.model.token_capacity : index
   %width = index.constant 2048 : index
-  %epsilon = config.get @lfm3.model.rms_epsilon : f32
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.22.post_attention_norm.weight" : view<2048xf32>
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %width](%rows, %width, %epsilon, %count, %input, %gamma, %output) : [index, index](index, index, f32, buffer, buffer, view<2048xf32>, buffer)
   command.return

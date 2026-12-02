@@ -68,11 +68,28 @@ void Check(const model::GgufCatalog &c) {
         << error;
     EXPECT_EQ(facts.parameters.size(), 429u);
     EXPECT_NE(
-        facts.source.find("@lfm2moe.model.leading_dense_layers = 2 : index"),
+        facts.source.find("@loomify.model.leading_dense_layers = 2 : index"),
         std::string::npos);
-    EXPECT_NE(facts.source.find("@lfm2.shortconv.history_base"),
+    EXPECT_NE(facts.source.find("@loomify.shortconv.history_base"),
               std::string::npos);
   }
+}
+TEST(Lfm2MoeFacts, UnusedResolvedSharedCountDoesNotChangeTheHybridPlan) {
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(testing::Lfm2MoeCatalog(), &m, &error))
+      << error;
+  ConfigurationFacts expected;
+  ASSERT_TRUE(
+      DeriveConfiguration(m, "fixture.gguf", {17, 1024}, &expected, &error))
+      << error;
+  m.routed_experts->shared_expert_count = 7;
+  ConfigurationFacts actual;
+  ASSERT_TRUE(
+      DeriveConfiguration(m, "fixture.gguf", {17, 1024}, &actual, &error))
+      << error;
+  EXPECT_EQ(actual.source, expected.source);
+  EXPECT_EQ(actual.parameters.size(), expected.parameters.size());
 }
 TEST(PlatformMaterialization, lfm2moe) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(

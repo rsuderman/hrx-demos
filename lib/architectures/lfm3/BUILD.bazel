@@ -21,6 +21,7 @@ loom_merge(
         ":implementation",
         "testing/layer_roots.loom",
     ],
+    declarations = "//lib/serving:model_config.loom",
 )
 
 cc_test(

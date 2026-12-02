@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "tools/model/architecture_spec.h"
 #include "tools/model/model_descriptor_internal.h"
+#include "tools/model/assembly_registry.h"
 namespace hrx::model {
 namespace {
 // Still-imperative entries expose only shared feature eligibility here. Their
@@ -20,6 +21,37 @@ Custom(const char *family, FeedForward ffn = FeedForward::kDense,
           0,
           ffn,
           false};
+}
+constexpr ArchitectureSpec
+ShortConvDecoder(const char *family, const char *backbone, uint32_t taps,
+                 uint64_t context, FeedForward ffn = FeedForward::kDense) {
+  ArchitectureSpec s{family,
+                     backbone,
+                     DecoderAttention::kHeadNorm,
+                     DecoderRotary::kPlain,
+                     TextVision::kNone,
+                     std::nullopt};
+  s.context_limit = context;
+  s.ffn = ffn;
+  s.layout.post_norm_role = "ffn_norm";
+  s.geometry = taps == 3
+                   ? DecoderGeometry{2048, 2048, 64, 0, 262144, 128, 2048}
+                   : DecoderGeometry{1024, 1024, 128, 0, 262144, 128, 8192};
+  s.output.arithmetic = ArithmeticMode::kCanonicalQ8;
+  s.mixer = {taps, taps == 7, taps == 3, taps == 7};
+  if (taps == 3)
+    s.layout.output_norm_suffix = "token_embd_norm.weight";
+  else {
+    s.layout.sandwich_norm = true;
+    s.layout.gate = AttentionGate::kPerHead;
+    s.window = DecoderWindow::kBooleanWindow;
+    s.required_window = true;
+  }
+  if (ffn == FeedForward::kRouted) {
+    s.routing = DecoderRouting::kCorrectedSigmoidTop4;
+    s.expert_correction_role = "expert_correction_bias";
+  }
+  return s;
 }
 } // namespace
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
@@ -96,8 +128,53 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        false,
        true,
        true},
-      Custom("mellum", FeedForward::kRouted),
-      Custom("laguna", FeedForward::kRouted),
+      {"mellum",
+       "mellum",
+       DecoderAttention::kHeadNorm,
+       DecoderRotary::kYarn,
+       TextVision::kNone,
+       std::nullopt,
+       SourcePublication::kTextAndTurn,
+       131072,
+       FeedForward::kRouted,
+       true,
+       0,
+       false,
+       {},
+       DecoderWindow::kBooleanWindow,
+       {128, 32, 128, 0, 262144},
+       {0, 1, 0, ArithmeticMode::kCanonicalQ8},
+       DecoderRouting::kDirectNormalizedSoftmax,
+       false,
+       false,
+       false,
+       false,
+       true,
+       true},
+      {"laguna",
+       "laguna",
+       DecoderAttention::kHeadNorm,
+       DecoderRotary::kYarn,
+       TextVision::kNone,
+       std::nullopt,
+       SourcePublication::kTextAndTurn,
+       262144,
+       FeedForward::kRouted,
+       true,
+       4,
+       false,
+       {nullptr, false, AttentionGate::kPerHead},
+       DecoderWindow::kPeriodicPartial,
+       {2048, 2048, 128, 0, 262144},
+       {},
+       DecoderRouting::kCorrectedSigmoidTop8,
+       true,
+       false,
+       false,
+       true,
+       true,
+       true,
+       "expert_bias"},
       {"phi3",
        "phi3",
        DecoderAttention::kPlain,
@@ -112,8 +189,8 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        true,
        {"qkv", true},
        DecoderWindow::kUniform},
-      Custom("lfm2"),
-      Custom("lfm2moe", FeedForward::kRouted),
+      ShortConvDecoder("lfm2", "lfm2", 3, 128000),
+      ShortConvDecoder("lfm2moe", "lfm2", 3, 131072, FeedForward::kRouted),
       {"spark2_5",
        "spark2_5",
        DecoderAttention::kPlain,
@@ -130,7 +207,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        DecoderWindow::kBooleanMap,
        {128, 32, 256},
        {0, 1, 0, ArithmeticMode::kCanonicalQ8}},
-      Custom("lfm3"),
+      ShortConvDecoder("lfm3", "lfm3", 7, 262144),
       {"qwen3moe",
        "qwen3",
        DecoderAttention::kHeadNorm,
@@ -207,7 +284,11 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
                                 DecoderAttention attention,
                                 const ArchitectureSpec *spec) {
   if (!layer) {
-    if (spec && spec->rotary == DecoderRotary::kAdjacent &&
+    if (spec && role == "output_norm" && spec->layout.output_norm_suffix)
+      return spec->layout.output_norm_suffix;
+    if (spec &&
+        (spec->rotary == DecoderRotary::kAdjacent ||
+         spec->mixer.required_frequencies) &&
         role == "rope_frequencies")
       return "rope_freqs.weight";
     if (spec && spec->rotary == DecoderRotary::kLongRope &&
@@ -218,13 +299,23 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
       return "rope_factors_long.weight";
     return nullptr;
   }
-  if (role == "post_norm")
+  if (spec && spec->mixer.shortconv_taps) {
+    if (role == "convolution")
+      return "shortconv.conv.weight";
+    if (role == "convolution_input")
+      return "shortconv.in_proj.weight";
+    if (role == "convolution_output")
+      return "shortconv.out_proj.weight";
+  }
+  if (role == (spec ? spec->layout.post_norm_role : "post_norm"))
     return spec ? spec->layout.post_norm_suffix : "ffn_norm.weight";
   if (spec && spec->layout.attention_sink && role == "attention_sink")
     return "attn_sinks.weight";
   if (spec && spec->layout.output_bias && role == "attention_output_bias")
     return "attn_output.bias";
   if (spec && spec->ffn == FeedForward::kRouted) {
+    if (spec->expert_correction_role && role == spec->expert_correction_role)
+      return "exp_probs_b.bias";
     if (const auto *suffix = RoutedExpertWeightSuffix(role))
       return suffix;
     if (role == "shared_gate")
@@ -269,15 +360,28 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
                                 DecoderAttention attention,
                                 const ArchitectureSpec *spec) {
   const auto layout = spec ? spec->layout : DecoderLayout{};
+  const auto taps = spec ? spec->mixer.shortconv_taps : 0;
+  uint32_t attention_count = 0, convolution_count = 0;
   for (auto &d : m.layers) {
-    d.attention_ordinal = d.index;
     l.Bind(m, d.tensors, "input_norm", {m.embedding_width}, d.index);
-    l.Bind(m, d.tensors, "post_norm", {m.embedding_width}, d.index);
-    const auto q = Product(m.key_head_width, d.query_heads);
+    l.Bind(m, d.tensors, layout.post_norm_role, {m.embedding_width}, d.index);
     if (layout.sandwich_norm) {
       l.Bind(m, d.tensors, "attention_post_norm", {m.embedding_width}, d.index);
       l.Bind(m, d.tensors, "ffn_post_norm", {m.embedding_width}, d.index);
     }
+    if (taps && !d.kv_heads) {
+      d.kind = LayerKind::kShortConvolution;
+      d.convolution_ordinal = convolution_count++;
+      l.Bind(m, d.tensors, "convolution",
+             {m.short_convolution->kernel, m.embedding_width}, d.index);
+      l.Bind(m, d.tensors, "convolution_input",
+             {m.embedding_width, Product(m.embedding_width, 3)}, d.index);
+      l.Bind(m, d.tensors, "convolution_output",
+             {m.embedding_width, m.embedding_width}, d.index);
+      continue;
+    }
+    d.attention_ordinal = attention_count++;
+    const auto q = Product(m.key_head_width, d.query_heads);
     if (layout.qkv_role) {
       const auto kv2 = Product(2, Product(m.key_head_width, d.kv_heads));
       if (q > uint64_t(INT64_MAX) - kv2)
@@ -307,6 +411,8 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
       l.Bind(m, d.tensors, "value_bias", {kv}, d.index);
     }
   }
+  if (taps && (!attention_count || !convolution_count))
+    l.Fail("hybrid decoder requires attention and short-convolution layers");
 }
 namespace {
 // These policies describe actual routing math. Common metadata checks, tensor
@@ -319,36 +425,50 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
   e.feed_forward_width = l.Int("expert_feed_forward_length");
   e.shared_feed_forward_width =
       l.Int("expert_shared_feed_forward_length", 0, false);
-  e.shared_expert_count = l.Int("expert_shared_count", 0, false);
-  e.leading_dense_layers = l.Int("leading_dense_block_count", 0, false);
+  const bool corrected = spec.routing == DecoderRouting::kCorrectedSigmoidTop8;
+  const bool corrected4 = spec.routing == DecoderRouting::kCorrectedSigmoidTop4;
+  e.shared_expert_count =
+      l.Int("expert_shared_count", corrected ? 1 : 0, false);
+  e.leading_dense_layers = l.Int(
+      "leading_dense_block_count",
+      (corrected || corrected4) ? std::nullopt : std::optional<uint64_t>(0),
+      false);
+  if (corrected && (e.shared_expert_count != 1 || e.leading_dense_layers != 1))
+    l.Fail("unsupported corrected sigmoid shared/dense structure");
   if (e.experts_per_token > e.expert_count ||
       e.leading_dense_layers >= m.layers.size() ||
       (spec.shared_experts
            ? (!e.shared_expert_count || !e.shared_feed_forward_width ||
               e.shared_feed_forward_width % e.shared_expert_count)
            : (e.shared_expert_count || e.shared_feed_forward_width ||
-              e.leading_dense_layers)))
+              (!corrected4 && e.leading_dense_layers))))
     l.Fail("unsupported decoder shared/dense expert structure");
-  const bool sigmoid = spec.routing == DecoderRouting::kNormalizedSigmoid;
+  const bool sigmoid = spec.routing == DecoderRouting::kNormalizedSigmoid ||
+                       corrected || corrected4;
   const bool selected = spec.routing == DecoderRouting::kSelectedLogits;
   const uint64_t function = sigmoid ? 2 : selected ? 3 : 1;
-  if (l.Int("expert_gating_func", spec.required_routing_metadata
+  if (l.Int("expert_gating_func", (spec.required_routing_metadata || corrected4)
                                       ? std::nullopt
                                       : std::optional<uint64_t>(function)) !=
           function ||
       l.Real("expert_weights_scale", spec.required_routing_metadata
                                          ? std::nullopt
-                                         : std::optional<double>(1)) != 1)
+                                         : std::optional<double>(1)) !=
+          (corrected ? 2.5 : 1))
     l.Fail("unsupported decoder routing policy");
   const auto *field = l.Field("expert_weights_norm");
   const auto *normalized = field ? std::get_if<bool>(&field->scalar) : nullptr;
-  if ((sigmoid && !field) ||
+  if (((sigmoid && !corrected4) && !field) ||
       (field &&
        (field->source_type != 7 || !normalized || *normalized == selected)))
     l.Fail("unsupported selected expert normalization policy");
   for (const char *key : {"expert_group_count", "expert_group_used_count"})
     if (l.Int(key, 0, false))
       l.Fail(std::string("unsupported expert grouping: ") + key);
+  if (!spec.expert_bias && !spec.expert_correction_role)
+    for (const auto &t : l.catalog.tensors)
+      if (t.name.find("exp_probs_b") != std::string::npos)
+        l.Fail("unsupported expert correction tensor: " + t.name);
   if (!spec.shared_experts)
     for (const auto &t : l.catalog.tensors)
       if (t.name.find("_shexp") != std::string::npos)
@@ -362,9 +482,12 @@ void BindDecoderExperts(const Loader &l, const ModelDescriptor &m,
     BindFeedForward(l, m, d);
     return;
   }
-  if (spec.shared_experts)
+  if (spec.shared_experts && !spec.expert_correction_role)
     d.feed_forward_width = e.feed_forward_width;
   BindRoutedExpertWeights(l, m, e, d);
+  if (spec.expert_correction_role)
+    l.Bind(m, d.tensors, spec.expert_correction_role, {e.expert_count},
+           d.index);
   const auto E = m.embedding_width, F = e.feed_forward_width,
              X = e.expert_count;
   if (spec.shared_experts) {
@@ -382,13 +505,23 @@ void BindDecoderExperts(const Loader &l, const ModelDescriptor &m,
 }
 } // namespace
 void ReadArchitecture(const Loader &l, ModelDescriptor &m,
-                      const ArchitectureSpec &spec) {
+                      const ArchitectureSpec &spec,
+                      DecoderCausality causality) {
+  if (spec.mixer.decision_policy && causality == DecoderCausality::kCausal &&
+      l.Field("decision.type")) {
+    kD1Architecture.load(l, m);
+    return;
+  }
+  const auto taps = spec.mixer.shortconv_taps;
   if (spec.window == DecoderWindow::kNone)
     l.Unsupported("attention.sliding_window");
   if (spec.ffn == FeedForward::kRouted)
-    ReadDecoderGeometry(l, m);
+    ReadDecoderGeometry(l, m, taps != 0, false, "feed_forward_length", false,
+                        causality);
   else
-    ReadDecoderDimensions(l, m);
+    ReadDecoderDimensions(l, m, taps != 0, false, causality);
+  if (taps && spec.window == DecoderWindow::kNone)
+    l.Unsupported("attention.sliding_window_pattern");
   if (spec.ffn == FeedForward::kRouted)
     ReadDecoderExperts(l, m, spec);
   if (spec.window == DecoderWindow::kPeriodicRope &&
@@ -405,7 +538,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       l.Fail("unsupported LongRoPE factor geometry");
   } else {
     if (m.rope.width != m.key_head_width &&
-        spec.window != DecoderWindow::kBooleanMap)
+        spec.window != DecoderWindow::kBooleanMap &&
+        spec.window != DecoderWindow::kPeriodicPartial)
       l.Fail("invalid RoPE width");
     ReadRope(l, m, l.Real("rope.freq_base", spec.default_rope_base));
     if (spec.rotary == DecoderRotary::kPlain && m.rope.scaling_kind == "yarn")
@@ -439,23 +573,27 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
                                        : std::optional<uint64_t>(0),
                   spec.required_window);
   const bool boolean_map = spec.window == DecoderWindow::kBooleanMap;
+  const bool boolean_window = spec.window == DecoderWindow::kBooleanWindow;
+  const bool window_map = boolean_map || boolean_window;
   const bool periodic = spec.window == DecoderWindow::kPeriodicNoRope;
   const bool independent = spec.window == DecoderWindow::kIndependentMap;
   const bool periodic_rope = spec.window == DecoderWindow::kPeriodicRope;
+  const bool partial = spec.window == DecoderWindow::kPeriodicPartial;
   const bool alternating = spec.window == DecoderWindow::kAlternating;
-  const auto period = periodic_rope ? l.Int("attention.sliding_window_pattern",
-                                            spec.no_rope_interval, false)
-                      : alternating ? l.Int("attention.sliding_window_pattern",
-                                            spec.no_rope_interval)
-                                    : 0;
-  if (alternating && period != spec.no_rope_interval)
+  const auto period =
+      (periodic_rope || partial) ? l.Int("attention.sliding_window_pattern",
+                                         spec.no_rope_interval, false)
+      : alternating
+          ? l.Int("attention.sliding_window_pattern", spec.no_rope_interval)
+          : 0;
+  if ((alternating || partial) && period != spec.no_rope_interval)
     l.Fail("unsupported decoder alternating attention pattern");
-  const auto *pattern = (boolean_map || periodic || independent)
+  const auto *pattern = (window_map || periodic || independent)
                             ? l.Field("attention.sliding_window_pattern")
                             : nullptr;
   const bool array = pattern && pattern->source_type == 9;
-  if ((boolean_map || periodic || independent) &&
-      (!pattern || ((boolean_map || independent) && !array) ||
+  if ((window_map || periodic || independent) &&
+      (!pattern || ((window_map || independent) && !array) ||
        (array && (pattern->element_type != 7 || pattern->elements_omitted ||
                   pattern->element_count != m.layers.size() ||
                   pattern->elements.size() != m.layers.size())) ||
@@ -470,14 +608,26 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        rope_pattern->element_count != m.layers.size() ||
        rope_pattern->elements.size() != m.layers.size()))
     l.Fail("invalid decoder independent rotary schedule");
-  const auto localbase = boolean_map     ? l.Real("rope.freq_base_swa")
+  const auto localbase = (window_map || partial) ? l.Real("rope.freq_base_swa")
                          : periodic_rope ? l.Real("rope.freq_base_swa", 10000)
                                          : m.rope.base;
-  const auto localwidth =
-      boolean_map ? l.Int("rope.dimension_count_swa") : m.rope.width;
+  const auto localwidth = (boolean_map || partial)
+                              ? l.Int("rope.dimension_count_swa")
+                              : m.rope.width;
   if (localwidth > m.key_head_width || localwidth % 2)
     l.Fail("invalid local RoPE width");
   BindGlobals(l, m);
+  if (taps) {
+    ShortConvolutionDescriptor conv;
+    conv.width = m.embedding_width;
+    conv.kernel = l.Int("shortconv.l_cache");
+    if (conv.kernel < 2)
+      l.Fail("short convolution requires at least two taps");
+    conv.history_rows = conv.kernel - 1;
+    m.short_convolution = conv;
+  }
+  if (spec.mixer.required_frequencies)
+    l.Bind(m, m.globals, "rope_frequencies", {m.key_head_width / 2});
   if (spec.rotary == DecoderRotary::kLongRope)
     for (const char *role : {"rope_factors_short", "rope_factors_long"})
       l.Bind(m, m.globals, role, {m.rope.width / 2});
@@ -486,8 +636,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
            true);
   BindDecoderAttentionLayers(l, m, spec.attention, &spec);
   for (auto &d : m.layers) {
-    bool scheduled = !spec.no_rope_interval || periodic_rope || alternating ||
-                     (d.index + 1) % spec.no_rope_interval != 0;
+    bool scheduled = !spec.no_rope_interval || periodic_rope || partial ||
+                     alternating || (d.index + 1) % spec.no_rope_interval != 0;
     if (independent) {
       const auto *flag = std::get_if<bool>(&rope_pattern->elements[d.index]);
       if (!flag)
@@ -495,6 +645,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       scheduled = *flag;
     }
     bool local = periodic && scheduled;
+    if (partial)
+      local = d.index % period != 0;
     if (periodic_rope)
       local = window && (!period || d.index % period < period - 1);
     if (alternating)
@@ -505,6 +657,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
         l.Fail("invalid decoder window flag");
       local = *flag;
     }
+    if (d.kind == LayerKind::kShortConvolution && local)
+      l.Fail("short convolution cannot have an attention window");
     if (local && !window)
       l.Fail("local layer requires positive sliding window");
     d.attention_window =
@@ -525,6 +679,16 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     }
   }
   for (const auto &t : l.catalog.tensors) {
+    if (spec.mixer.require_all_tensors) {
+      bool bound = false;
+      for (const auto &b : m.globals)
+        bound |= b.tensor.name == t.name;
+      for (const auto &layer : m.layers)
+        for (const auto &b : layer.tensors)
+          bound |= b.tensor.name == t.name;
+      if (!bound)
+        l.Fail("unsupported hybrid decoder tensor: " + t.name);
+    }
     if (spec.layout.sandwich_norm && t.name.find(".bias") != std::string::npos)
       l.Fail("unsupported decoder bias tensor: " + t.name);
     if (spec.layout.qkv_role && spec.layout.gate == AttentionGate::kPerHead &&
