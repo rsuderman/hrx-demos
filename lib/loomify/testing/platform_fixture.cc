@@ -27,13 +27,15 @@ bool Ok(loomc_status_t status) {
   return ok;
 }
 } // namespace
-void CheckPlatformMaterialization(const model::GgufCatalog &catalog) {
+void CheckPlatformMaterialization(const model::GgufCatalog &catalog,
+                                  std::string *materialized) {
   model::ModelDescriptor m;
   std::string error;
   ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
-  CheckPlatformMaterialization(m);
+  CheckPlatformMaterialization(m, materialized);
 }
-void CheckPlatformMaterialization(const model::ModelDescriptor &m) {
+void CheckPlatformMaterialization(const model::ModelDescriptor &m,
+                                  std::string *materialized) {
   SCOPED_TRACE(m.family);
   const auto *arch = SelectArchitecture(m.family);
   const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
@@ -96,6 +98,8 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m) {
   const auto bytes = loomc_source_contents(text);
   const std::string ir(reinterpret_cast<const char *>(bytes.data),
                        bytes.data_length);
+  if (materialized)
+    *materialized = ir;
   EXPECT_EQ(ir.find("kernel.decl"), std::string::npos);
   EXPECT_EQ(ir.find("kernel.template"), std::string::npos);
   if (const char *out = std::getenv("LOOMIFY_PLATFORM_MATERIALIZATION_DIR")) {

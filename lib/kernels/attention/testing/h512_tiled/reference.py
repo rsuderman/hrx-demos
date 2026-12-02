@@ -82,7 +82,7 @@ def reference(query, keys, values, *, tiled, key_origin=0):
     )
 
 
-def bounds(query, keys, values, *, key_origin=0, key_count=None):
+def bounds(query, keys, values, *, key_origin=0, key_count=None, scale=1.0):
     assert all(abs(x) <= 8 for x in query)
     assert all(abs(x) <= 2 for k in keys for x in k)
     vmax = max(abs(x) for v in values for x in v)
@@ -96,6 +96,10 @@ def bounds(query, keys, values, *, key_origin=0, key_count=None):
     width = len(query)
     assert width in (256, 512)
     score_round = (gamma(width) + gamma(width // 128 - 1)) * sums
+    if scale != 1.0:
+        cast *= abs(scale)
+        score_round = abs(scale) * (score_round + gamma(1) * (sums + score_round))
+        sums *= abs(scale)
     # A fixture may provide each distinct logical row once for maxima, but
     # error propagation still uses the full visible multiplicity and alignment.
     key_count = len(keys) if key_count is None else key_count

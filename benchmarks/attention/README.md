@@ -1,4 +1,4 @@
-# H128 GQA2 attention
+# Attention hot regions
 
 `h128_gqa2_complete_text` and `_bc` expose the maintained decoder attention
 fixture without copying its provider or independent F64 oracle. `regression`
@@ -36,3 +36,54 @@ physical cache plus query/output storage per arm; check available memory before
 running matched comparisons. Use count1 for cache-hot diagnostics. Short-history
 results remain dispatch/control evidence; this table alone establishes no memory
 bandwidth or model throughput claim.
+
+
+## Scaled H256 prefill
+
+`scaled_h256_<profile>_c<rows>_b<base>_{text,bc}_test_module` exposes a complete
+prepared evaluator comparison. Profiles carry workload provenance, not a
+production dispatch key:
+
+| Profile | Concrete geometry provenance | QH / KH | Window | Gate |
+| --- | --- | ---: | ---: | --- |
+| `gemma3_1b` | Gemma 3 1B IT | 4 / 1 | 512 | none |
+| `gemma3_12b` | Gemma 3 12B IT | 16 / 8 | 1024 | none |
+| `spark2_5` | Spark X2.6 4B, admitted `spark2_5` family | 16 / 4 | 512 | head sigmoid |
+| `gemma3_1b_global` | Gemma 3 1B global layers | 4 / 1 | 0 | none |
+| `spark2_5_global` | Spark X2.6 4B global layers | 16 / 4 | 0 | head sigmoid |
+
+All use H256, F32 prepared queries/output and F16 KV. `scaled_raw` is the shared
+scalar F32 row traversal and original head-gate epilogue; `scaled_selected` uses
+the production selector, including its scalar-tail/bulk dispatches and sigmoid.
+Q/K preparation, KV publication, output projection and whole-model work are
+outside this cut. Cached-model headers establish geometry provenance; the input
+recipe is deterministic synthetic nonuniform data, not checkpoint activations.
+
+Cases cover C17/32/64/256 at base63 and1088. The short cases use the supported
+context `max(128,ceil((base+C)/64)*64)`; long cases retain context2112. Physical
+pool capacity is context+128 with a nonidentity page map. The generated
+`.bounds.json` records exact dimensions, numerical budgets, visible KV union,
+benchmark names and the explicit ring count needed to touch at least64MiB.
+Use that count and a batch at least as large; allocation size alone is not the
+KV reuse policy. Use ring1 separately for the cache-hot diagnostic.
+
+For example, build
+`//benchmarks/attention:scaled_h256_spark2_5_c64_b1088_text_test_module`, then run
+native `loom-benchmark` with
+`--compare=@bench_h256_spark2_5_c64_b1088_scaled_raw,@bench_h256_spark2_5_c64_b1088_scaled_selected`.
+Add matched warmup/batching/interleaving under the shared benchmark contract;
+use the `_control` alias of the raw benchmark for A/A. No native timing loop or
+runner is implemented by this folder.
+
+`scaled_shapes_{text,bc}_test` aggregates the representative local/global shape
+cuts into two correctness invocations. `gemma3_model_{text,bc}_test` and
+`spark2_5_model_{text,bc}_test` additionally execute the actual attention commands
+at their real hidden/head geometries and a bounded layer subset, including
+projection, Q/K preparation, paged KV publication and final output. Independent
+sparse BF16/Q8 coefficients make expected uniform attention, canonical Q8
+packing, sigmoid and RMS/residual results tractable. Local/global, nonzero
+layer/control/map/cache origins, counts17/1/0 and dirty storage are covered.
+Parameters and inputs remain immutable; V/cache/guards are exact. Only signs of
+newly published expected-zero K are ignored because the unchanged RoPE producer
+explicitly uses `nsz`; all15 magnitude bits are still checked. These are bounded
+composition checks, not checkpoint accuracy or whole-model throughput claims.

@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "fixtures.py",
+    "h256_fixtures.py",
     "reference.py",
 ])
 
@@ -73,6 +74,8 @@ loom_checks(
         "//lib/programs/decoder:padded_attention_sources",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/decoder:scaled_attention.loom",
+        "//lib/kernels/attention:scaled_rows.loom",
     ],
     output_format = format,
 ) for format in [
@@ -200,3 +203,29 @@ loom_checks(
     "primary",
     "secondary",
 ]]
+
+genrule(
+    name = "scaled_fixtures",
+    testonly = True,
+    srcs = [
+        "scaled_fixtures.py",
+        "h256_fixtures.py",
+        "reference.py",
+        "//lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = [
+        "scaled_checks.loom",
+        "scaled_checks.loom.bounds.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location scaled_fixtures.py) $(location //lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py) $(location scaled_checks.loom) && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location scaled_checks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+)
+
+loom_checks(
+    name = "scaled",
+    checks = [":scaled_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "tiled_provider",
+)

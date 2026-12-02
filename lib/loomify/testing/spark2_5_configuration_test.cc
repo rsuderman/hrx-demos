@@ -29,8 +29,18 @@ model::TensorRecord &Tensor(model::ModelDescriptor &m, size_t layer,
   std::abort();
 }
 TEST(PlatformMaterialization, spark2_5) {
+  std::string ir;
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
-      testing::Spark25Catalog());
+      testing::Spark25Catalog(), &ir);
+  EXPECT_NE(
+      ir.find("kernel.launch @llm.attention.attend_padded_h256_scaled_bulk["),
+      std::string::npos);
+  EXPECT_NE(ir.find("kernel.launch @llm.attention.attend_h256_scaled_small["),
+            std::string::npos);
+  EXPECT_NE(ir.find("kernel.launch @llm.attention.attend_h256_scaled_rows["),
+            std::string::npos);
+  EXPECT_EQ(ir.find("kernel.launch @llm.attention.gated_window_rows_h256["),
+            std::string::npos);
 }
 TEST(SparkDescriptor, ExtractsSourceProfilesFusedRolesAndTiedIdentity) {
   auto c = testing::Spark25Catalog();

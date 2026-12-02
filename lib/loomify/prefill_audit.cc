@@ -126,7 +126,9 @@ std::optional<Mapping> Classify(const std::string &name) {
     return Mapping{"scalar_attention", 3, 0, -1, -1};
   if (name == "llama32_attention_rows" || name == "gemma3_attention_rows")
     return Mapping{"scalar_attention", 1, 0, -1, -1};
-  if (name == "llm.attention.attend_padded_h256" ||
+  if (name == "llm.attention.attend_h256_scaled_rows" ||
+      name == "llm.attention.attend_h256_scaled_small" ||
+      name == "llm.attention.attend_padded_h256" ||
       name == "llm.attention.attend_padded_h512" ||
       name == "llm.attention.attend_padded_h256_small" ||
       name == "llm.attention.attend_padded_h512_small" ||

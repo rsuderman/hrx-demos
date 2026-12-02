@@ -1224,6 +1224,30 @@ full token IDs. Rich dynamic tool extensions outside the admitted request domain
 are rejected rather than silently ignored. Original GGUF facts supply IDs and
 source literals; no numerical family branch selects formatting.
 
+### Shared scaled H256 attention
+
+The [ordinary evaluator](../programs/decoder/scaled_attention.loom) owns static
+small/bulk selection and complementary signed runtime-count guards. The gfx11
+[H256/H512 tiled body](../platforms/amdgpu/gfx11/attention_h512.loom) reuses the
+maintained sixteen-query/sixteen-key online WMMA algorithm with explicit F32
+score scale and an optional per-head sigmoid after normalization. Gemma3 and
+Spark callers supply their existing cache planes, KV row stride, page/control
+origins, window and scale. They retain projection, rotary/norm, publication,
+output projection and residual behavior. Gemma3 preserves its positive count>C
+packet policy, while the physical query/tile span stays bounded by C and the
+remaining context. Spark and padded Gemma4 retain strict count<=C. Inactive
+attended scratch is zero-defined without loading inactive Q/gates/maps.
+
+Existing Gemma4 H256/H512 wrappers keep literal scale1 and no gate. The scalar
+F32 traversal remains for counts<=16 and singleton decode. The shared selector
+admits divisible positive GQA groups through128 heads, C1..512, global or
+positive windows, and explicit dense or64-token-page layouts; it contains no
+checkpoint-name routing. Numerical fixtures cover nonunit scale, cancellation,
+half-probability underflow, ragged/window/page edges, invalid packets and guards.
+[Attention benchmarks](../../benchmarks/attention/README.md) cover actual model
+geometries and complete prepared evaluators; separate actual-command SOURCE/BC
+checks cover both new callers. Operation gains do not establish whole-model rates.
+
 ### Gemma3 geometry and physical vocabulary
 
 The [Gemma mapper](../loomify/architectures/gemma3.cc) derives hidden width,

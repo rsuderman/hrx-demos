@@ -600,6 +600,7 @@ exports_files(
         "//lib/kernels/qwen/testing/output:__pkg__",
         "//lib/programs/ffn/testing:__pkg__",
         "//lib/kernels/attention/testing/h512_tiled:__pkg__",
+        "//benchmarks/attention:__pkg__",
     ],
 )
 
@@ -982,6 +983,7 @@ filegroup(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     visibility = [
+        "//benchmarks/attention:__pkg__",
         "//benchmarks/experts:__pkg__",
         "//lib/kernels/experts/testing:__pkg__",
         "//lib/programs/output/testing:__pkg__",

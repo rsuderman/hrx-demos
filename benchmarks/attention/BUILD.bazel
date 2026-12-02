@@ -1,3 +1,7 @@
+load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
@@ -20,4 +24,165 @@ test_suite(
         "//lib/kernels/attention/testing/split_context:context_text_test",
         "//lib/kernels/attention/testing/split_context:context_bc_test",
     ],
+)
+
+[genrule(
+    name = "scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + "_fixture",
+    testonly = True,
+    srcs = [
+        "scaled_h256.py",
+        "//lib/kernels/attention/testing/h512_tiled:h256_fixtures.py",
+        "//lib/kernels/attention/testing/h512_tiled:reference.py",
+        "//lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py",
+        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
+        "//lib/programs/projection/testing:fixture_config.py",
+    ],
+    outs = [
+        "scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + ".loom",
+        "scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + ".loom.bounds.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location scaled_h256.py) $(location //lib/kernels/attention/testing/h512_tiled:h256_fixtures.py) $(location //lib/programs/projection/testing/matrix:preparation_subjects_fixtures.py) $(location scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + ".loom) " + profile + " " + str(rows) + " " + str(base) + " && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + ".loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for profile in [
+    "gemma3_1b",
+    "gemma3_12b",
+    "spark2_5",
+    "gemma3_1b_global",
+    "spark2_5_global",
+] for rows in [
+    17,
+    32,
+    64,
+    256,
+] for base in [
+    63,
+    1088,
+]]
+
+[loom_checks(
+    name = "scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base),
+    checks = [":scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + ".loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "scaled_provider",
+) for profile in [
+    "gemma3_1b",
+    "gemma3_12b",
+    "spark2_5",
+    "gemma3_1b_global",
+    "spark2_5_global",
+] for rows in [
+    17,
+    32,
+    64,
+    256,
+] for base in [
+    63,
+    1088,
+]]
+
+[alias(
+    name = "scaled_provider_" + form,
+    testonly = True,
+    actual = "//lib/kernels/attention/testing/h512_tiled:tiled_provider_" + form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+cc_binary(
+    name = "emit_configuration",
+    testonly = True,
+    srcs = ["emit_configuration.cc"],
+    copts = ["-std=c++17"],
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify/testing:gemma3_fixture",
+        "//lib/loomify/testing:spark2_5_fixture",
+        "//tools/model:model_descriptor",
+    ],
+)
+
+[genrule(
+    name = family + "_configuration",
+    testonly = True,
+    outs = [family + "_configuration.loom"],
+    cmd = "$(location :emit_configuration) " + family + " $@",
+    tools = [":emit_configuration"],
+) for family in [
+    "gemma3",
+    "spark2_5",
+]]
+
+[genrule(
+    name = family + "_model_fixtures",
+    testonly = True,
+    srcs = [
+        "model_fixtures.py",
+        ":" + family + "_configuration",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = [
+        family + "_model_checks.loom",
+        family + "_model_checks.loom.oracle.json",
+    ],
+    cmd = "$(LOOMIFY_PYTHON) $(location model_fixtures.py) $(locations //lib/programs/projection/testing/matrix:scenario_helpers) $(location :" + family + "_configuration) " + family + " $(location " + family + "_model_checks.loom) && $(execpath @hrx_system//loom/src/loom/tools/loom-format) --in-place $(location " + family + "_model_checks.loom)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-format"],
+) for family in [
+    "gemma3",
+    "spark2_5",
+]]
+
+[loom_merge(
+    name = family + "_model_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":" + family + "_configuration",
+        "//lib/architectures/" + family + ":implementation_text" if form == "text" else "//lib/architectures/" + family + ":implementation",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h512.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation_text" if form == "text" else "//lib/platforms/amdgpu/gfx11/projection:implementation",
+    ],
+    output_format = form,
+) for family in [
+    "gemma3",
+    "spark2_5",
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = family + "_model",
+    checks = [":" + family + "_model_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = family + "_model_provider",
+) for family in [
+    "gemma3",
+    "spark2_5",
+]]
+
+_SCALED_REGRESSION_CASES = [(profile, rows, base) for profile in [
+    "gemma3_1b",
+    "spark2_5",
+] for rows in [
+    17,
+    32,
+    64,
+    256,
+] for base in [
+    63,
+    1088,
+]] + [("gemma3_12b", 64, base) for base in [
+    63,
+    1088,
+]] + [(profile, 64, 1088) for profile in [
+    "gemma3_1b_global",
+    "spark2_5_global",
+]]
+
+loom_checks(
+    name = "scaled_shapes",
+    checks = [":scaled_h256_" + profile + "_c" + str(rows) + "_b" + str(base) + ".loom" for profile, rows, base in _SCALED_REGRESSION_CASES],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "scaled_provider",
 )

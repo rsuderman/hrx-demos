@@ -134,6 +134,7 @@ iree_cc_library(
     srcs = ["configuration.cc"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//benchmarks/attention:__pkg__",
         "//benchmarks/experts:__pkg__",
         "//lib/architectures/d1:__pkg__",
         "//lib/architectures/lfm2:__pkg__",

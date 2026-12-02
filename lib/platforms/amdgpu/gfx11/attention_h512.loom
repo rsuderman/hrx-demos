@@ -28,11 +28,18 @@ template.def<@llm.platform.attention.prepare_query_fragment> device @llm_platfor
 }
 
 // Store one fragment within the caller's admitted logical row.
-template.decl @llm.platform.attention.store_normalized_fragment(%C: index, %qwidth: index, %out: view<[%C]x[%qwidth]xf32>, %row: index, %out_base: index, %dim: index, %valid: i1, %acc: vector<8xf32>, %inverse: vector<8xf32>, %zero8: vector<8xf32>, %c0: index, %c8: index, %c1: index, %c2: index)
+template.decl @llm.platform.attention.store_normalized_fragment(%C: index, %qwidth: index, %out: view<[%C]x[%qwidth]xf32>, %row: index, %out_base: index, %dim: index, %valid: i1, %acc: vector<8xf32>, %inverse: vector<8xf32>, %zero8: vector<8xf32>, %c0: index, %c8: index, %c1: index, %c2: index, %factor: f32, %head_gate: i1)
 
-template.def<@llm.platform.attention.store_normalized_fragment> device @llm_platform_attention_store_normalized_fragment(%C: index, %qwidth: index, %out: view<[%C]x[%qwidth]xf32>, %row: index, %out_base: index, %dim: index, %valid: i1, %acc: vector<8xf32>, %inverse: vector<8xf32>, %zero8: vector<8xf32>, %c0: index, %c8: index, %c1: index, %c2: index) {
+template.def<@llm.platform.attention.store_normalized_fragment> device @llm_platform_attention_store_normalized_fragment(%C: index, %qwidth: index, %out: view<[%C]x[%qwidth]xf32>, %row: index, %out_base: index, %dim: index, %valid: i1, %acc: vector<8xf32>, %inverse: vector<8xf32>, %zero8: vector<8xf32>, %c0: index, %c8: index, %c1: index, %c2: index, %factor: f32, %head_gate: i1) {
   %normalized = vector.mulf %acc, %inverse : vector<8xf32>
-  %result = scf.select %valid, %normalized, %zero8 : vector<8xf32>
+  %weighted = scf.if %head_gate -> (vector<8xf32>) {
+    %factors = vector.splat %factor : vector<8xf32>
+    %product = vector.mulf %normalized, %factors : vector<8xf32>
+    scf.yield %product : vector<8xf32>
+  } else {
+    scf.yield %normalized : vector<8xf32>
+  }
+  %result = scf.select %valid, %weighted, %zero8 : vector<8xf32>
   scf.for %j = [%c0 to %c8 step %c1] unroll {
     %x = vector.extract %result[%j] : vector<8xf32> -> f32
     %twice = index.mul %j, %c2 : index
@@ -43,7 +50,7 @@ template.def<@llm.platform.attention.store_normalized_fragment> device @llm_plat
   template.return
 }
 
-func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer) {
   %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
   %four = index.constant 4 : index
   %wave_width = index.constant 128 : index
@@ -88,7 +95,10 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
   %last_row = index.sub %C, %c1 : index
   %clamped = index.min %row0, %last_row : index
   %row = index.assume %clamped [range(%clamped, 0, 511), lt(%clamped, %C)] : index
-  %valid0, %position = func.call @llm.decoder.position(%row, %C, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  // Gemma3 accepts any positive i32 count; other packets require count<=C.
+  %max_count = index.constant 2147483647 : index
+  %admission_rows = scf.select %strict_count, %C, %max_count : index
+  %valid0, %position = func.call @llm.decoder.position(%row, %admission_rows, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
   %valid = scalar.andi %inside, %valid0 : i1
   %qwidth = index.mul %heads, %H : index
   %head_col = index.mul %head, %H : index
@@ -96,19 +106,35 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
   %query_view = buffer.view %query[%qo] : buffer -> view<[%C]x[%qwidth]xf32>
   %out = buffer.view %output[%oo] : buffer -> view<[%C]x[%qwidth]xf32>
   // Uniform tile admission; descriptor validation stays in the shared helper.
-  %tile_valid, %first_position = func.call @llm.decoder.position(%first, %C, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  %tile_valid, %first_position = func.call @llm.decoder.position(%first, %admission_rows, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
   scf.if %tile_valid {
+    %read_gate = scalar.andi %head_gate, %valid : i1
+    %factor = scf.if %read_gate -> (f32) {
+      %gates = buffer.view %gate[%gate_origin] : buffer -> view<[%C]x[%heads]xf32>
+      %logit = view.load %gates[%row, %head] : view<[%C]x[%heads]xf32> -> f32
+      %negative = scalar.negf %logit : f32
+      %exponential = scalar.expf<afn> %negative : f32
+      %denominator = scalar.addf %one, %exponential : f32
+      %sigmoid = scalar.divf %one, %denominator : f32
+      scf.yield %sigmoid : f32
+    } else {
+      scf.yield %one : f32
+    }
     %descriptor = buffer.view %control[%co] : buffer -> view<5xi32>
     %count32 = view.load %descriptor[0] : view<5xi32> -> i32
     %base32 = view.load %descriptor[1] : view<5xi32> -> i32
     %count = index.cast %count32 : i32 to index
-    %base = index.cast %base32 : i32 to index
+    %base0 = index.cast %base32 : i32 to index
+    %base = index.assume %base0 [range(%base0, 0, 262143), lt(%base0, %capacity)] : index
     %available = index.sub %capacity, %base : index
-    %active = index.min %count, %available : index
+    %bounded_count = index.min %count, %C : index
+    %active0 = index.min %bounded_count, %available : index
+    %active = index.assume %active0 [range(%active0, 1, 512), le(%active0, %C), le(%active0, %available)] : index
     %active_last = index.sub %active, %c1 : index
     %tile_last0 = index.add %first, %c15 : index
     %tile_last = index.min %tile_last0, %active_last : index
-    %last_position = index.add %base, %tile_last : index
+    %last_position0 = index.add %base, %tile_last : index
+    %last_position = index.assume %last_position0 [range(%last_position0, 0, 262143), lt(%last_position0, %capacity)] : index
     // Clamp before subtraction. The first aligned tile may contain evicted
     // keys; both cache loads and each query's probabilities mask them.
     %global_window = index.cmp eq, %window, %c0 : index
@@ -130,8 +156,10 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
     %key_count = index.add %last_position, %c1 : index
     %key_round = index.add %key_count, %c15 : index
     %key_tiles = index.div %key_round, %c16 : index
-    %per_kv = index.div %heads, %kh : index
-    %kv_head = index.div %head, %per_kv : index
+    %per_kv0 = index.div %heads, %kh : index
+    %per_kv = index.assume %per_kv0 [range(%per_kv0, 1, 128)] : index
+    %kv_head0 = index.div %head, %per_kv : index
+    %kv_head = index.assume %kv_head0 [range(%kv_head0, 0, 127), lt(%kv_head0, %kh)] : index
     %paged = index.cmp ne, %pool, %c0 : index
     %half_bytes = index.constant 2 : offset
     %c24 = index.constant 24 : index
@@ -196,11 +224,13 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
         %dim0 = index.mul %seg, %c16 : index
         %dim = index.assume %dim0 [range(%dim0, 0, 496), multiple_of(%dim0, 16), lt(%dim0, %H)] : index
         %kval, %vval = scf.if %key_live -> (vector<16xf16>, vector<16xf16>) {
+          // key_live bounds this logical row before any page-map/cache access.
+          %live_logical = index.assume %logical [range(%logical, 0, 262143), lt(%logical, %capacity)] : index
           %physical = scf.if %paged -> (index) {
-            %mapped = func.call @qwen38_kv_position(%capacity, %map, %mo, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
+            %mapped = func.call @qwen38_kv_position(%capacity, %map, %mo, %live_logical, %pool) : (index, buffer, offset, index, index) -> (index)
             scf.yield %mapped : index
           } else {
-            scf.yield %logical : index
+            scf.yield %live_logical : index
           }
           %row_bytes = index.scale %physical, %stride : index, offset -> offset
           %key_at = index.add %ko, %row_bytes : offset
@@ -265,7 +295,9 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
       %retained = vector.cmpi sge, %key_positions, %row_begins : vector<8xi32> -> vector<8xi1>
       %visible = vector.andi %causal, %retained : vector<8xi1>
       %allowed = vector.andi %visible, %query_valid : vector<8xi1>
-      %masked = vector.select %allowed, %score, %neg8 : vector<8xf32>
+      %scale_v = vector.splat %scale : vector<8xf32>
+      %scaled_score = vector.mulf %score, %scale_v : vector<8xf32>
+      %masked = vector.select %allowed, %scaled_score, %neg8 : vector<8xf32>
       %local_max = vector.reduce<maxnumf> %masked, %neg : vector<8xf32>, f32
       %other_max, %unused_max = kernel.subgroup.shuffle<xor> %local_max, %exchange, %width : f32, i32, i32
       %tile_max = scalar.maxnumf %local_max, %other_max : f32
@@ -346,14 +378,14 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
       %inverse_v = vector.splat %inverse : vector<8xf32>
       %out_base0 = index.add %head_col, %dim_base : index
       %out_base = index.add %out_base0, %half : index
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d0, %valid, %final_a0, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d1, %valid, %final_a1, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d2, %valid, %final_a2, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d3, %valid, %final_a3, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d4, %valid, %final_a4, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d5, %valid, %final_a5, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d6, %valid, %final_a6, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
-      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d7, %valid, %final_a7, %inverse_v, %zero8, %c0, %c8, %c1, %c2) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d0, %valid, %final_a0, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d1, %valid, %final_a1, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d2, %valid, %final_a2, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d3, %valid, %final_a3, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d4, %valid, %final_a4, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d5, %valid, %final_a5, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d6, %valid, %final_a6, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
+      template.apply<@llm.platform.attention.store_normalized_fragment>(%C, %qwidth, %out, %row, %out_base, %d7, %valid, %final_a7, %inverse_v, %zero8, %c0, %c8, %c1, %c2, %factor, %head_gate) : (index, index, view<[%C]x[%qwidth]xf32>, index, index, index, i1, vector<8xf32>, vector<8xf32>, vector<8xf32>, index, index, index, index, f32, i1)
     }
   } else {
     // Uniform empty/invalid tile: zero all logical rows without touching Q/K/V.
@@ -374,14 +406,22 @@ func.def inline @llm.platform.attention.padded_tiled_body(%H0: index, %C0: index
 func.def inline @llm.platform.attention.h512_tiled_body(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %H = index.constant 512 : index
   %global_window = index.constant 0 : index
-  func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %global_window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  %strict_count = scalar.constant true : i1
+  %head_gate = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  %scale = scalar.constant 1.0 : f32
+  func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %global_window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %query) : (index, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
   func.return
 }
 
 func.def inline @llm.platform.attention.h256_tiled_body(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %H = index.constant 256 : index
   %local_window = index.assume %window [range(%window, 512, 1024), multiple_of(%window, 512)] : index
-  func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %local_window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  %strict_count = scalar.constant true : i1
+  %head_gate = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  %scale = scalar.constant 1.0 : f32
+  func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %local_window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %query) : (index, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
   func.return
 }
 
@@ -454,5 +494,43 @@ kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.at
   scf.if %bulk {
     func.call @llm.platform.attention.h256_tiled_body(%C0, %heads0, %kh0, %capacity0, %window, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output) : (index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.attend_padded_h256_scaled_bulk(%C0: index, %heads0: index) {
+  %C = index.assume %C0 [range(%C0, 17, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %c1 = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %c64 = index.constant 64 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %heads, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer) {
+  %descriptor = buffer.view %control[%co] : buffer -> view<5xi32>
+  %count = view.load %descriptor[0] : view<5xi32> -> i32
+  %sixteen = scalar.constant 16 : i32
+  %bulk = scalar.cmpi sgt, %count, %sixteen : i32
+  scf.if %bulk {
+    %H = index.constant 256 : index
+    func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %gate) : (index, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.attend_padded_h256_scaled_tiled(%C0: index, %heads0: index) {
+  %C = index.assume %C0 [range(%C0, 17, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %c1 = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %c64 = index.constant 64 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %heads, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%C0: index, %heads0: index, %kh0: index, %capacity0: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer) {
+  %H = index.constant 256 : index
+  func.call @llm.platform.attention.padded_tiled_body(%H, %C0, %heads0, %kh0, %capacity0, %window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %gate) : (index, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
   kernel.return
 }

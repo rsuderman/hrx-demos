@@ -27,8 +27,20 @@ void SetInteger(model::GgufCatalog &c, const char *key, uint64_t value) {
   Integer(c, key, value);
 }
 TEST(PlatformMaterialization, gemma3) {
-  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
-      testing::gemma3::ModelFacts());
+  for (const auto &catalog :
+       {testing::gemma3::Catalog(), testing::gemma3::LargeCatalog()}) {
+    std::string ir;
+    ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(catalog, &ir);
+    EXPECT_NE(
+        ir.find("kernel.launch @llm.attention.attend_padded_h256_scaled_bulk["),
+        std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.attention.attend_h256_scaled_small["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.attention.attend_h256_scaled_rows["),
+              std::string::npos);
+    EXPECT_EQ(ir.find("kernel.launch @gemma3_attention_rows["),
+              std::string::npos);
+  }
 }
 TEST(Gemma3Configuration,
      DerivesDistinctQueryWidthMixedFormatsAndTiedIdentity) {

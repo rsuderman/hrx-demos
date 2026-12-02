@@ -107,6 +107,7 @@ iree_cc_library(
     hdrs = ["spark2_5_fixture.h"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//benchmarks/attention:__pkg__",
         "//lib/loomify:__pkg__",
         "//lib/architectures/spark2_5:__pkg__",
     ],
@@ -184,6 +185,7 @@ iree_cc_library(
     hdrs = ["gemma3_fixture.h"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//benchmarks/attention:__pkg__",
         "//lib/loomify:__pkg__",
         "//lib/architectures/gemma3:__pkg__",
     ],

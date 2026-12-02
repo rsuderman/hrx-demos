@@ -109,11 +109,7 @@ def state_digest(state):
 
 
 def gemma_window_witness(module, windows):
-    """Check this finite materialization's actual all-layer window consumer.
-
-    This is a representation witness for the maintained constructor, not an IR
-    interpreter or a substitute for the separate independent window math oracle.
-    """
+    """Follow each generated layer's actual window operand to shared evaluators."""
     text = module.read_text()
     roots = dict(
         re.findall(
@@ -123,80 +119,86 @@ def gemma_window_witness(module, windows):
         )
     )
     assert "generated.gemma3_epoch" in roots
-    launches = {
-        name: len(re.findall(r"kernel.launch @gemma3_attention_rows\[", body))
-        for name, body in roots.items()
-    }
-    assert all(count == len(windows) for count in launches.values()), launches
-    assert len(re.findall(r"kernel.launch @gemma3_attention_rows\[", text)) == sum(
-        launches.values()
-    )
-    match = re.search(
-        r"^kernel.def @gemma3_attention_rows\b.*?(?=^kernel.def |\Z)", text, re.M | re.S
-    )
-    assert match, "missing actual Gemma attention consumer"
-    body = match.group()
-    # Lookup starts with the final layer's fallback and selects each earlier
-    # layer in order. Native LINK may fold only its initial no-op selections:
-    # 1B ends in a local layer, whereas 12B ends in a global layer.
-    assert windows and windows[0] > 0 and 0 in windows
-    last = len(windows) - 1
-    fallback = windows[last]
-    constants = {
-        name: int(value)
-        for name, value in re.findall(r"(%[\w$]+) = index.constant (\d+) : index", body)
-    }
-    selections = {
-        int(layer): (int(result), selected, previous)
-        for result, layer, selected, previous in re.findall(
-            r"%v(\d+)_0 = scf.select %is(\d+), (%[\w$]+), (%[\w$]+) : index", body
+    pattern = r"kernel.launch @(llm\.attention\.attend_(?:h256_scaled_(?:rows|small)|padded_h256_scaled_bulk))\[[^\]]*\]\(([^)]*)\)"
+    launches = {}
+    selected = set()
+    for root, body in roots.items():
+        constants = dict(
+            (name, int(value))
+            for name, value in re.findall(
+                r"(%[\w.$-]+) = index.constant (\d+) : index", body
+            )
         )
-    }
-    assert selections, "missing per-layer Gemma window selections"
-    first = min(selections)
-    assert 0 <= first < last
-    assert all(value == fallback for value in windows[:first]), windows[:first]
-    assert set(selections) == set(range(first, last)), selections
-    assert constants.get(f"%v{first}_0") == fallback
-    for i in range(first, last):
-        assert constants.get(f"%l{i}") == i
-        assert f"%is{i} = index.cmp eq, %layer, %l{i} : index" in body
-        result, selected, previous = selections[i]
-        assert result == i + 1 and previous == f"%v{i}_0", (
-            i,
-            "disconnected layer window selection",
+        records = [
+            (name, [arg.strip() for arg in args.split(",")])
+            for name, args in re.findall(pattern, body)
+        ]
+        assert records, (root, "missing actual attention launches")
+        windows_by_layer = []
+        index = 0
+        while index < len(records):
+            name, args = records[index]
+            assert len(args) == 23 and args[0] in constants, (root, name, args)
+            capacity = constants[args[0]]
+            if capacity > 16:
+                assert name.endswith("_small"), (root, name)
+                assert index + 1 < len(records)
+                other, other_args = records[index + 1]
+                assert other.endswith("_bulk") and args == other_args, (root, other)
+                selected.update((name, other))
+                index += 2
+            else:
+                assert name.endswith("_rows"), (root, name)
+                selected.add(name)
+                index += 1
+            assert args[4] in constants, (root, "unresolved window", args[4])
+            windows_by_layer.append(constants[args[4]])
+        assert windows_by_layer == windows, (root, windows_by_layer, windows)
+        launches[root] = len(records)
+    assert len(re.findall(pattern, text)) == sum(launches.values())
+    hashes = {}
+    for symbol in selected:
+        match = re.search(
+            r"^kernel.def[^\n]*@" + re.escape(symbol) + r"\b.*?(?=^kernel.def |\Z)",
+            text,
+            re.M | re.S,
         )
-        # Native CSE may share each equal window constant across many arms.
-        assert constants.get(selected) == windows[i], (i, selected)
-    # Check the complete actual window consumer, including the global fallback,
-    # bounded local retention and the causal loop's exclusive upper bound.
-    windowed = re.search(
-        rf"%windowed = index.cmp ne, %v{last}_0, (%[\w$]+) : index", body
+        assert match, ("missing selected evaluator", symbol)
+        body = match.group()
+        if symbol.endswith("_bulk"):
+            # The tile traversal and per-query mask both use the passed window.
+            for fragment in (
+                "%global_window = index.cmp eq, %window, %c0",
+                "%first_keep = index.min %window, %first_end",
+                "%row_keep = index.min %window, %row_end",
+                "%row_begin = scf.select %global_window, %c0, %row_window_begin",
+                "%retained = vector.cmpi sge, %key_positions, %row_begins",
+                "%bulk = scalar.cmpi sgt, %count, %sixteen",
+            ):
+                assert fragment in body, (symbol, fragment)
+        else:
+            for fragment in (
+                "%windowed = index.cmp ne, %window, %c0",
+                "%requested = scf.select %windowed, %window, %context_count",
+                "%shorter = index.cmp ult, %requested, %context_count",
+                "%retained = scf.select %shorter, %requested, %context_count",
+                "%key_begin = index.sub %context_count, %retained",
+            ):
+                assert fragment in body, (symbol, fragment)
+            assert re.search(
+                r"scf.for %token(?:\$\d+)? = \[%key_begin to %context_count step %c1\]",
+                body,
+            )
+            if symbol.endswith("_small"):
+                assert "%small = scalar.cmpi sle, %count, %sixteen" in body
+        hashes[symbol] = h.digest(body.encode())
+    return dict(
+        module_sha256=h.digest(module.read_bytes()),
+        evaluator_kernel_sha256=hashes,
+        actual_attention_launches=sum(launches.values()),
+        attention_launches_by_root=launches,
+        effective_windows=windows,
     )
-    assert windowed and constants.get(windowed[1]) == 0
-    assert (
-        f"%requested = scf.select %windowed, %v{last}_0, %context_count : index" in body
-    )
-    assert "%shorter = index.cmp ult, %requested, %context_count : index" in body
-    assert "%retained = scf.select %shorter, %requested, %context_count : index" in body
-    assert "%key_begin = index.sub %context_count, %retained : index" in body
-    traversal = re.search(
-        r"scf.for %token(?:\$\d+)? = \[%key_begin to %context_count step (%[\w$]+)\]",
-        body,
-    )
-    assert (
-        traversal and constants.get(traversal[1]) == 1
-    ), "window retention does not feed actual attention traversal"
-    return {
-        "module_sha256": h.digest(module.read_bytes()),
-        "attention_kernel_sha256": h.digest(body.encode()),
-        "actual_attention_launches": sum(launches.values()),
-        "attention_launches_by_root": launches,
-        "effective_windows": windows,
-        "explicit_window_layers": list(range(first, last)),
-        "folded_prefix_layers": list(range(first)),
-        "fallback_layer": last,
-    }
 
 
 def main():

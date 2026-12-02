@@ -39,3 +39,14 @@ filegroup(
     "bc",
     "text",
 ]]
+
+exports_files(["scaled_attention.loom"])
+
+filegroup(
+    name = "scaled_attention_sources",
+    srcs = [
+        "scaled_attention.loom",
+        "//lib/kernels/attention:scaled_rows.loom",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+)

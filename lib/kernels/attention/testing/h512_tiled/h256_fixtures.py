@@ -16,16 +16,40 @@ def pack(values, kind="f"):
     return struct.pack("<" + kind * len(values), *values)
 
 
-def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selected"):
-    H, capacity = 256, 2112
+def fixture(
+    scenario,
+    bank,
+    profile,
+    C,
+    count,
+    base,
+    kind,
+    paged,
+    route="selected",
+    *,
+    scale=1.0,
+    window_override=None,
+    strict_count=True,
+    head_gate=False,
+    geometry=None,
+    capacity_override=None,
+):
+    scaled = route.startswith("scaled")
+    H, capacity = 256, 2112 if capacity_override is None else capacity_override
     QH, KH, M, window = (
         (16, 8, 2048, 1024) if profile == "primary" else (8, 2, 1024, 512)
     )
-    physical = 2240 if paged else capacity
+    if geometry is not None:
+        QH, KH, M, window = geometry
+    if window_override is not None:
+        window = window_override
+    physical = capacity + 128 if paged else capacity
     live = (
-        min(count, capacity - base) if 0 <= count <= C and 0 <= base < capacity else 0
+        min(count, C, capacity - base)
+        if 0 <= count and (count <= C or not strict_count) and 0 <= base < capacity
+        else 0
     )
-    cutoff = max(0, base + 1 - window) if live else 0
+    cutoff = max(0, base + 1 - window) if live and window else 0
     end = base + live - 1
     pages = capacity // 64
     mapping = [(p * 3 + 1) % (physical // 64) if paged else p for p in range(pages)]
@@ -39,7 +63,9 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
     )
     ko, vo = 64, 64 + physical * M * 2
     cache_bytes = vo + physical * M * 2 + 64
-    tiled = route == "tiled" or (route == "selected" and C > 16 and count > 16)
+    tiled = route in ("tiled", "scaled") or (
+        route in ("selected", "scaled_selected") and C > 16 and count > 16
+    )
     keys = [
         [ref.f16(((i % 128 * 3 + p) % 9 - 4) / 64) for i in range(H)] for p in range(9)
     ]
@@ -50,7 +76,14 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
         values = [[0.0] * H, [ref.f16(((d % 11 * 7) % 17 - 8) / 8) for d in range(H)]]
     if kind == "tail":
         keys = [[0.0] * H for _ in range(2)]
-        keys[1][0] = keys[1][128] = -2.0
+        # Preserve a final scaled logit of -32, including nonunit scale.
+        tail_width = round(2 / scale)
+        assert 0 < tail_width <= H and tail_width % 2 == 0
+        tail_dims = [
+            i + part * 128 for part in range(2) for i in range(tail_width // 2)
+        ]
+        for d in tail_dims:
+            keys[1][d] = -2.0
         values = [[0.0] * H, [1.0] * H]
 
     def key_phase(t, h):
@@ -79,25 +112,34 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
                 ]
             if kind == "tail":
                 q = [0.0] * H
-                q[0] = q[128] = 8.0
+                for d in tail_dims:
+                    q[d] = 8.0
             query.extend(q if row < live else [math.nan] * H)
             if row >= live:
                 gold.extend([0.0] * H)
                 continue
             kh = head // (QH // KH)
-            first, last = max(0, base + row + 1 - window), base + row + 1
+            first, last = (
+                max(0, base + row + 1 - window) if window else 0
+            ), base + row + 1
             key_ids = [key_phase(t, kh) for t in range(first, last)]
             value_ids = [value_phase(t, kh) for t in range(first, last)]
             cache_key = (tuple(q), tiled)
             if cache_key not in logits_cache:
                 operands = list(map(ref.f16, q)) if tiled else q
                 logits_cache[cache_key] = [ref.dot(operands, k) for k in keys]
-            scores = [logits_cache[cache_key][p] for p in key_ids]
+            scores = [ref.f32(logits_cache[cache_key][p] * scale) for p in key_ids]
             vs = [values[p] for p in value_ids]
             result = ref.online_values(
                 scores, vs, tiled=tiled, key_origin=first, columns=range(11)
             )
-            gold.extend(result[d % 11] for d in range(H))
+            gate_logit = ((row + head) % 7 - 3) * 0.5
+            gate_factor = (
+                ref.f32(1.0 / ref.f32(1.0 + ref.f32(math.exp(-gate_logit))))
+                if head_gate
+                else 1.0
+            )
+            gold.extend(ref.f32(result[d % 11] * gate_factor) for d in range(H))
             budgets.append(
                 ref.bounds(
                     q,
@@ -105,6 +147,7 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
                     [values[p] for p in sorted(set(value_ids))],
                     key_count=last - first,
                     key_origin=first,
+                    scale=scale,
                 )
             )
             if (
@@ -114,14 +157,14 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
                 and row in (0, min(15, live - 1), live - 1)
             ):
                 raw_scores_by_seed = [ref.dot(q, k) for k in keys]
-                raw_scores = [raw_scores_by_seed[p] for p in key_ids]
+                raw_scores = [ref.f32(raw_scores_by_seed[p] * scale) for p in key_ids]
                 scalar = ref.online_values(
                     raw_scores, vs, tiled=False, columns=range(11)
                 )
                 math_scores_by_seed = [
                     math.fsum(a * b for a, b in zip(q, k)) for k in keys
                 ]
-                math_scores = [math_scores_by_seed[p] for p in key_ids]
+                math_scores = [math_scores_by_seed[p] * scale for p in key_ids]
                 maximum = max(math_scores)
                 probabilities = [math.exp(s - maximum) for s in math_scores]
                 denominator = math.fsum(probabilities)
@@ -202,6 +245,14 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
         "map": pack([99] * 4 + mapping + [99] * 4, "i"),
         "query": pack([77.0] * 3 + query + [77.0] * 5),
     }
+    if scaled:
+        buffers.append(("gate", "f32", C * QH + 8, 88.0))
+        logits = [
+            ((row + head) % 7 - 3) * 0.5 if row < live else math.nan
+            for row in range(C)
+            for head in range(QH)
+        ]
+        inputs["gate"] = pack([88.0] * 2 + logits + [88.0] * 6)
     outputs = {"product": pack([99.0] * 5 + gold + [99.0] * 7)}
     constants = [
         ("C", C, "index"),
@@ -222,14 +273,36 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
         "\n".join(f"  %{k} = index.constant {v} : {typ}" for k, v, typ in constants)
         + "\n"
     )
-    suffixes = (
-        ("small", "bulk")
-        if route == "selected" and C > 16
-        else (("tiled",) if route == "tiled" else ("",))
-    )
-    for suffix in suffixes:
-        symbol = "llm.attention.attend_padded_h256" + ("_" + suffix if suffix else "")
-        command += f"  kernel.launch @{symbol}[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%stride,%ko,%vo,%mo,%co,%qo,%oo,%control,%map,%query,%cache,%product) : [index,index](index,index,index,index,index,index,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+    command += f"  %scale = scalar.constant {scale} : f32\n"
+    if scaled:
+        command += f"  %strict = scalar.constant {str(strict_count).lower()} : i1\n"
+        command += f"  %head_gate = scalar.constant {str(head_gate).lower()} : i1\n"
+        command += "  %go = index.constant 8 : offset\n"
+    args = "%C,%QH,%KH,%capacity,%window,%scale,%pool,%stride,%ko,%vo,%mo,%co,%qo,%oo,%control,%map,%query,%cache,%product,%strict,%head_gate,%go,%gate"
+    types = "index,index,index,index,index,f32,index,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,i1,i1,offset,buffer"
+    if scaled:
+        if route == "scaled_selected":
+            command += (
+                f"  template.apply<@llm.attention.attend_h256>({args}) : ({types})\n"
+            )
+        else:
+            symbol = (
+                "attend_h256_scaled_rows"
+                if route == "scaled_raw"
+                else "attend_padded_h256_scaled_tiled"
+            )
+            command += f"  kernel.launch @llm.attention.{symbol}[%C,%QH]({args}) : [index,index]({types})\n"
+    else:
+        suffixes = (
+            ("small", "bulk")
+            if route == "selected" and C > 16
+            else (("tiled",) if route == "tiled" else ("",))
+        )
+        for suffix in suffixes:
+            symbol = "llm.attention.attend_padded_h256" + (
+                "_" + suffix if suffix else ""
+            )
+            command += f"  kernel.launch @{symbol}[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%stride,%ko,%vo,%mo,%co,%qo,%oo,%control,%map,%query,%cache,%product) : [index,index](index,index,index,index,index,index,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
     text = scenario(
         name,
         buffers,
@@ -289,9 +362,14 @@ def fixture(scenario, bank, profile, C, count, base, kind, paged, route="selecte
     return seed + text, dict(
         name=name,
         C=C,
+        capacity=capacity,
+        physical_capacity=physical,
         count=count,
         base=base,
         window=window,
+        scale=scale,
+        strict_count=strict_count,
+        head_gate=head_gate,
         profile=profile,
         route=route,
         paged=paged,
