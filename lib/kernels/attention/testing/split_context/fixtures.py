@@ -274,9 +274,19 @@ def half_probability_anchors(length, kh, gqa, head_size):
     return result
 
 
-def fixtures(decode_state=False, generalized=False, region=False, adapters=False):
+def fixtures(
+    decode_state=False,
+    generalized=False,
+    region=False,
+    adapters=False,
+    projection=False,
+    partitions=False,
+    native_adapters=False,
+):
+    projection = projection or partitions
+    adapters = adapters or native_adapters
     region = region or adapters
-    generalized = generalized or region
+    generalized = generalized or region or projection
     decode_state = decode_state or generalized
     lines = [
         "// Generated independent F64 anchors.\n",
@@ -422,6 +432,53 @@ template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%
             3
         ] += """template.decl @llm.decoder.attend_h64(%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)
 """
+    if projection:
+        cases = [
+            (f"adapter_qwen2_{tag}", 4096, 4096, base, count, 2, dirty, 7, 64, 0, 0)
+            for tag, base, count, dirty in [
+                ("short32", 31, 1, False),
+                ("page64", 63, 1, False),
+                ("p255", 255, 1, False),
+                ("p256", 256, 1, False),
+                ("before_split", 2046, 1, False),
+                ("long2048", 2047, 1, False),
+                ("after_split", 2048, 1, False),
+                ("long4096", 4095, 1, False),
+                ("zero", 0, 0, False),
+                ("negative_count", 0, -1, False),
+                ("negative_base", -1, 1, False),
+                ("capacity", 4096, 1, False),
+                ("too_many", 0, 2, False),
+                ("dirty", 255, 1, True),
+            ]
+        ]
+        lines[
+            3
+        ] = """kernel.decl @llm.platform.attention.native_state_h64(%QH:index,%KH:index) launch(%KH:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%so:offset,%oo:offset,%control:buffer,%map:buffer,%q:buffer,%cache:buffer,%state:buffer,%out:buffer)
+"""
+    if partitions:
+        cases += [
+            ("native_parts2", 4096, 4096, 32, 1, 2, False, 7, 64, 0, 0),
+            ("native_parts63", 4096, 4096, 1984, 1, 2, False, 7, 64, 0, 0),
+            ("native_empty_last", 4096, 4096, 2048, 1, 2, False, 7, 64, 0, 0),
+            ("native_seven_slots", 4096, 4096, 256, 1, 2, False, 7, 64, 0, 0),
+            ("native_one_slot", 4096, 4096, 4095, 1, 2, False, 7, 64, 0, 0),
+        ]
+        lines[
+            3
+        ] = """func.decl readonly @llm.attention.decode_counts(%capacity:index,%window:index,%heads:index,%slots:index,%co:offset,%control:buffer) -> (index,index)
+kernel.decl @llm.platform.attention.native_partition_h64(%QH:index,%parts:index) launch(%KH:index,%C:index,%P:index,%S:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%so:offset,%oo:offset,%control:buffer,%map:buffer,%q:buffer,%cache:buffer,%state:buffer,%out:buffer)
+kernel.decl @llm.platform.attention.combine_decode_state(%heads:index) launch(%H:index,%QH:index,%capacity:index,%window:index,%slots:index,%co:offset,%so:offset,%oo:offset,%has_sink:i1,%sink_origin:offset,%control:buffer,%state:buffer,%sinks:buffer,%out:buffer)
+"""
+    if native_adapters:
+        cases = [case for case in cases if case[0].startswith("adapter_qwen2_")]
+        cases.append(
+            ("adapter_qwen2_long4096", 4096, 4096, 4095, 1, 2, False, 7, 64, 0, 0)
+        )
+        lines[
+            3
+        ] += """template.decl @llm.attention.decode_native_h64(%H:index,%QH:index,%KH:index,%layer:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%q:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%out:buffer)
+"""
     for case in cases:
         tag, C, P, position, count, kh, dirty = case[:7]
         gqa = case[7] if len(case) >= 8 else 2
@@ -432,8 +489,9 @@ template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%
         maximum_parts = (
             (
                 1
-                if tag in ("state_one_slot", "general_one_slot")
-                else 7 if tag == "general_seven_slots" else 64
+                if (projection and not partitions)
+                or tag in ("state_one_slot", "general_one_slot", "native_one_slot")
+                else 7 if tag in ("general_seven_slots", "native_seven_slots") else 64
             )
             if decode_state
             else (64 if adaptive else 8)
@@ -492,7 +550,7 @@ template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%
         # their separate one-token publication/reset checks.
         initial_length = (
             max(base + 1 for base, active in stages if active == 1)
-            if tag == "adaptive_dirty" or (adapters and dirty)
+            if tag == "adaptive_dirty" or ((adapters or projection) and dirty)
             else position + 1 if count == 1 and 0 <= position < C else 0
         )
         outs, partials, empties = [], [], []
@@ -747,6 +805,14 @@ kernel.def @{n}.snapshot() {{
             if region
             else ["state"] if decode_state else [baseline, "split", "selected"]
         )
+        if (
+            partitions
+            and not dirty
+            and count == 1
+            and position >= 32
+            and maximum_parts > 1
+        ):
+            arms.append("producer")
         if adaptive:
             arms.append("fixed8")
         if (
@@ -779,7 +845,36 @@ kernel.def @{n}.snapshot() {{
                     lines.append(
                         f"  %b{stage} = index.constant {base} : index\n  %c{stage} = scalar.constant {active} : i32\n  %a{stage} = scalar.constant {'true' if stage==1 or (tag in ('dirty_context', 'dirty_threshold', 'dirty_small128', 'dirty_small256', 'parity_gqa3_dirty', 'parity_gqa6_dirty', 'adaptive_c512_dirty') and stage==3) else 'false'} : i1\n  kernel.launch @{n}.advance(%b{stage},%c{stage},%a{stage},%epoch,%cache) : (index,i32,i1,buffer,buffer)\n"
                     )
-                if arm == "baseline" and region:
+                if partitions:
+                    lines.append(
+                        f"  %H{stage} = index.constant 64 : index\n"
+                        f"  %window{stage} = index.constant 0 : index\n"
+                        f"  %S{stage} = index.constant {maximum_parts} : index\n"
+                        f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %qo{stage} = index.constant 12 : offset\n"
+                        f"  %so{stage} = index.constant 20 : offset\n"
+                        f"  %oo{stage} = index.constant 28 : offset\n"
+                        f"  %no{stage} = scalar.constant false : i1\n"
+                        f"  %parts{stage},%combine{stage} = func.call readonly @llm.attention.decode_counts(%C,%window{stage},%QH,%S{stage},%co,%epoch) : (index,index,index,index,offset,buffer) -> (index,index)\n"
+                        f"  kernel.launch @llm.platform.attention.native_partition_h64[%QH,%parts{stage}](%KH,%C,%P,%S{stage},%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                    )
+                    if arm != "producer":
+                        lines.append(
+                            f"  kernel.launch @llm.platform.attention.combine_decode_state[%combine{stage}](%H{stage},%QH,%C,%window{stage},%S{stage},%co,%so{stage},%oo{stage},%no{stage},%qo{stage},%epoch,%workspace,%sinks,%out) : [index](index,index,index,index,index,offset,offset,offset,i1,offset,buffer,buffer,buffer,buffer)\n"
+                        )
+                elif projection:
+                    lines.append(
+                        f"  %stride{stage} = index.constant {row_halves*2} : offset\n"
+                        f"  %ko{stage} = index.constant {cb+4*physical*row_halves} : offset\n"
+                        f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
+                        f"  %qo{stage} = index.constant 12 : offset\n"
+                        f"  %so{stage} = index.constant 20 : offset\n"
+                        f"  %oo{stage} = index.constant 28 : offset\n"
+                        f"  kernel.launch @llm.platform.attention.native_state_h64[%QH,%KH](%KH,%C,%P,%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                    )
+                elif arm == "baseline" and region:
                     if head_size == 64:
                         lines.append(
                             "  kernel.launch @llm.decoder.attention_rows_h64[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
@@ -789,6 +884,11 @@ kernel.def @{n}.snapshot() {{
                             f"  %phase0_{stage} = index.constant 0 : index\n"
                             f"  template.apply<@check.llama.baseline_rows>(%layer,%phase0_{stage},%R,%co,%cb,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
+                elif native_adapters and arm == "grouped":
+                    lines.append(
+                        f"  %H{stage} = index.constant 64 : index\n"
+                        f"  template.apply<@llm.attention.decode_native_h64>(%H{stage},%QH,%KH,%layer,%C,%P,%scale,%cb,%co,%mo,%q,%epoch,%map,%cache,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                    )
                 elif adapters and arm == "grouped":
                     if head_size == 64:
                         lines.append(
@@ -882,11 +982,11 @@ kernel.def @{n}.snapshot() {{
   %expected = buffer.view %obank[%origin] : buffer -> view<{outsize}xf32>
   %output = buffer.view %out[%origin] : buffer -> view<{outsize}xf32>
   scf.for %i = [%zero to %O step %one] {{
-    %v = view.load %expected[%i] : view<{outsize}xf32> -> f32
+    {"%v = scalar.constant -991.0 : f32" if arm == "producer" and count == 1 and 0 <= position < C else f"%v = view.load %expected[%i] : view<{outsize}xf32> -> f32"}
     view.store %v,%output[%i] : f32,view<{outsize}xf32>
   }}
 """)
-            if arm in ("split", "state"):
+            if arm in ("split", "state", "producer"):
                 lines.append(f"""  %W = index.constant {worksize} : index
   %wbank = global.load @{n}.partial : buffer
   %wexpected = buffer.view %wbank[%origin] : buffer -> view<{worksize}xf32>
@@ -934,7 +1034,7 @@ kernel.def @{n}.snapshot() {{
                     lines.append(
                         f"    %inactive{bank_id} = check.tensor.view %out offset({(bank_id*output_width + (7 if decode_state and not region else 0))*4}) : tensor<{outsize}xf32> -> tensor<{width}xf32>\n"
                     )
-                if arm in ("split", "state"):
+                if arm in ("split", "state", "producer"):
                     for j, start in enumerate(empties[bank_id]):
                         lines.append(
                             f"    %empty{bank_id}_{j} = check.tensor.view %workspace offset({4*(bank_id*scratch+start)}) : tensor<{worksize}xf32> -> tensor<{head_size+2}xf32>\n"
@@ -942,7 +1042,7 @@ kernel.def @{n}.snapshot() {{
             lines.append(
                 f"    check.compare<@{n}.{arm},@{n}.expected_{arm}>(%epoch,%map,%q,%cache,%workspace,%out{",%sinks" if generalized else ""}) : ({types}) -> () {{\n      check.expect.approximate actual(%out) expected(%out) atol(0.00001) rtol(0.0) nan(same) : tensor<{outsize}xf32>,tensor<{outsize}xf32>\n"
             )
-            if arm in ("split", "state"):
+            if arm in ("split", "state", "producer"):
                 lines.append(
                     f"      check.expect.approximate actual(%workspace) expected(%workspace) atol(0.002) rtol(0.002) nan(same) : tensor<{worksize}xf32>,tensor<{worksize}xf32>\n"
                 )
@@ -968,7 +1068,7 @@ kernel.def @{n}.snapshot() {{
                     lines.append(
                         f"      check.expect.bitwise actual(%inactive{bank_id}) expected(%inactive{bank_id}) : tensor<{width}xf32>\n"
                     )
-                if arm in ("split", "state"):
+                if arm in ("split", "state", "producer"):
                     for j in range(len(empties[bank_id])):
                         lines.append(
                             f"      check.expect.bitwise actual(%empty{bank_id}_{j}) expected(%empty{bank_id}_{j}) : tensor<{head_size+2}xf32>\n"
@@ -1018,7 +1118,7 @@ kernel.def @{n}.snapshot() {{
                     )
     if decode_state:
         result = "".join(lines)
-        if adapters:
+        if adapters or projection:
             result = (
                 result.replace("tensor<12xi32>", "tensor<7xi32>")
                 .replace("tensor<10xi32>", "tensor<5xi32>")
@@ -1342,5 +1442,8 @@ if __name__ == "__main__":
             generalized="--generalized-decode" in sys.argv[2:],
             region="--region-benchmarks" in sys.argv[2:],
             adapters="--nongated-adapters" in sys.argv[2:],
+            projection="--native-projection" in sys.argv[2:],
+            partitions="--native-partitions" in sys.argv[2:],
+            native_adapters="--native-adapters" in sys.argv[2:],
         )
     )

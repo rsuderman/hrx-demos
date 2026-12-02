@@ -220,3 +220,12 @@ test_suite(
         "//lib/kernels/attention/testing/split_context:adapter_bc_test",
     ],
 )
+
+# Complete native H64 preparation/partition/combine boundary.
+[alias(
+    name = "decode_native_h64_" + form,
+    actual = "//lib/kernels/attention/testing/split_context:native_adapter_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

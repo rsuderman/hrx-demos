@@ -162,8 +162,15 @@ body and [nongated global singleton adapter](../programs/attention/decode_global
 It consumes the common descriptor below, preserves the actual two-word count/base
 prefix, and owns private64-slot state plus grid-only dynamic partition counts.
 The [Qwen2 candidate](../kernels/attention/testing/split_context/qwen2_candidate.loom)
-remains test-only after a meaningful short-control regression; production Qwen2
-and Qwen2VL retain their scalar/default owners. The
+remains test-only after its meaningful short-control regression. The distinct
+[native H64 partition path](../platforms/amdgpu/gfx11/attention_decode_native.loom)
+reuses the existing 64-workitem per-head scan and shared raw-state/combiner policy.
+Its [Qwen2 selector](../programs/qwen2/decode_attention.loom) admits only singleton
+QH14/KH2/H64 at C4096/P4096; other geometry/capacities, multirow and Qwen2VL keep
+the scalar/default owner. The physical-pool guard remains live until serving
+binds its ordinary late configuration. The accepted prepared-operation tradeoff retains a
++2.226us/+16.02% short regression alongside 15.17x hot and 17.42x streaming long4096
+gains; these are not full-model throughput claims. The
 [Llama phase0 adapter](../programs/llama/attention_rows.loom) preserves native
 short-prefix precision, the existing visible2048 split policy and the original
 QH24/KH8/H128 production selector. Generalized component geometry does not grant

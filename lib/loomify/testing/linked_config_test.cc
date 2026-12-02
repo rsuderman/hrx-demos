@@ -19,6 +19,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loomc/module.h"
+#include "loomc/module_config.h"
 #include "loomc/result.h"
 #include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
@@ -1312,7 +1313,7 @@ TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
 
 // Actual generated model roots; synthetic admitted model facts, not checkpoint
 // fidelity.
-TEST_P(LinkedConfigTest, LlamaSingletonSelectsGroupedAndQwenRetainsScalar) {
+TEST_P(LinkedConfigTest, LlamaGroupedAndUnqualifiedQwenRetainsScalar) {
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
   for (auto &metadata : catalog.metadata)
     if (metadata.key == "qwen2.attention.head_count")
@@ -1383,6 +1384,142 @@ TEST_P(LinkedConfigTest, LlamaSingletonSelectsGroupedAndQwenRetainsScalar) {
         Observe(module.get(), "nongated-" + descriptor.family + "-decode",
                 false, {}, root_name);
     }
+  }
+}
+
+// Match the qualified checkpoint geometry without claiming synthetic weights
+// reproduce its answers. F16 keeps the non-block-aligned hidden width admitted.
+TEST_P(LinkedConfigTest, Qwen2NativeH64SingletonIsNarrowlySelected) {
+  auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
+  for (auto &metadata : catalog.metadata) {
+    if (metadata.key == "qwen2.embedding_length")
+      metadata.scalar = uint64_t{896};
+    if (metadata.key == "qwen2.attention.head_count")
+      metadata.scalar = uint64_t{14};
+  }
+  uint64_t offset = 4096;
+  for (auto &tensor : catalog.tensors) {
+    for (auto &extent : tensor.normalized_extents)
+      if (extent == 1536)
+        extent = 896;
+    if (tensor.name.find("attn_k.") != std::string::npos ||
+        tensor.name.find("attn_v.") != std::string::npos)
+      tensor.normalized_extents[tensor.rank == 2 ? 1 : 0] = 128;
+    if (tensor.rank == 2)
+      tensor.storage_type = 1;
+    ASSERT_TRUE(hrx::model::EncodedTensorByteSize(
+        tensor.storage_type, tensor.normalized_extents[0],
+        tensor.rank == 2 ? tensor.normalized_extents[1] : 1,
+        &tensor.byte_size));
+    tensor.absolute_offset = offset;
+    offset += (tensor.byte_size + 31) / 32 * 32;
+  }
+  hrx::model::ModelDescriptor qwen;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(catalog, &qwen, &error)) << error;
+  // The maintained VL contract admits H128; do not invent H64 M-RoPE support.
+  auto alias = hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
+  alias.family = "qwen2vl";
+  alias.vision_language.emplace();
+  alias.vision_language->rope_sections = {16, 16, 16, 16};
+  alias.vision_language->interleaved_rope = false;
+  struct Route {
+    bool vision;
+    bool singleton;
+    uint32_t context;
+    uint32_t pool;
+    bool late = false;
+  };
+  for (const auto &route : std::array<Route, 6>{{
+           {false, true, 4096, 4096},
+           {false, false, 4096, 4096},
+           {false, true, 8192, 8192},
+           {false, true, 4096, 8192},
+           {true, true, 4096, 4096},
+           {false, true, 4096, 4096, true},
+       }}) {
+    const auto &descriptor = route.vision ? alias : qwen;
+    SCOPED_TRACE(descriptor.family);
+    SCOPED_TRACE(route.singleton);
+    SCOPED_TRACE(route.context);
+    SCOPED_TRACE(route.pool);
+    ConfigurationFacts facts;
+    ConfigurationSettings settings{17, route.context};
+    if (route.late)
+      settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+        << error;
+    if (route.pool != route.context) {
+      const std::string key = "@loomify.attention.pool_capacity = 4096 : index";
+      const auto at = facts.source.find(key);
+      ASSERT_NE(at, std::string::npos);
+      facts.source.replace(at, key.size(),
+                           "@loomify.attention.pool_capacity = 8192 : index");
+    }
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    const auto root = "generated." + descriptor.family +
+                      (route.singleton ? "_decode_epoch" : "_epoch");
+    const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+    ASSERT_NE(platform, nullptr);
+    std::vector<std::string> products{
+        Fragment(("lib/architectures/" + descriptor.family).c_str(),
+                 "implementation"),
+        Product(platform->targets)};
+    for (const auto *provider : platform->products)
+      products.push_back(Product(provider));
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source, products, {root.c_str()},
+        true, &raw, &error, nullptr, nullptr, facts.runtime_pool_defaults))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    const bool selected = !route.vision && route.singleton &&
+                          route.context == 4096 && route.pool == 4096;
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.native_partition_h64[") !=
+            std::string::npos,
+        selected);
+    if (!route.vision)
+      EXPECT_EQ(text.find("kernel.launch @llm.decoder.attention_rows_h64[") !=
+                    std::string::npos,
+                !selected || route.late);
+    if (route.late) {
+      EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
+                std::string::npos);
+      for (const char *pool : {"4096", "8192"}) {
+        ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+            context.get(), workspace.get(), module.get(),
+            {{"loomify.attention.pool_capacity", pool}}, &error))
+            << error;
+        loomc_module_t *copy = nullptr;
+        ASSERT_TRUE(Ok(loomc_module_clone(module.get(), workspace.get(),
+                                          loomc_allocator_system(), &copy)));
+        Module bound(copy, loomc_module_release);
+        loomc_config_binding_t binding{
+            loomc_make_cstring_view("loomify.attention.pool_capacity"),
+            loomc_make_cstring_view(pool)};
+        loomc_module_config_options_t options{};
+        options.config.bindings = &binding;
+        options.config.binding_count = 1;
+        options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+        loomc_result_t *configured = nullptr;
+        ASSERT_TRUE(Ok(
+            loomc_module_apply_config(bound.get(), workspace.get(), &options,
+                                      loomc_allocator_system(), &configured)));
+        Owner<loomc_result_t, loomc_result_release> configured_result(
+            configured, loomc_result_release);
+        ASSERT_TRUE(configured && loomc_result_succeeded(configured))
+            << Diagnostics(configured);
+        Observe(bound.get(), std::string("qwen2-native-h64-pool-") + pool, true,
+                {}, root);
+      }
+    }
+    CheckExecutionRows(module.get(), route.singleton ? 1 : 17);
+    if (selected && !route.late)
+      Observe(module.get(), "qwen2-native-h64-decode", true, {}, root);
   }
 }
 

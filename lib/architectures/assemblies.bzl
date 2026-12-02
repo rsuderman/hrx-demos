@@ -363,11 +363,13 @@ ASSEMBLIES = [
         unsupported = "Qwen2 requires ordinary greedy stages and matching generated capacities",
         backbone_excluded_srcs = [
             "//lib/programs/decoder:attention_split.loom",
+            "//lib/programs/qwen2:decode_attention.loom",
         ],
         architecture_srcs = [
             "//lib/architectures/qwen2:model.loom",
             "//lib/programs/qwen2:implementation_sources",
             "//lib/programs/decoder:attention_split.loom",
+            "//lib/programs/qwen2:decode_attention.loom",
         ],
         implementation_srcs = [
             "//lib/kernels/decoder:implementation_sources",

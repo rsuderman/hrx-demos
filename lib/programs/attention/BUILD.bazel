@@ -2,4 +2,7 @@
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["decode_global.loom"])
+exports_files([
+    "decode_global.loom",
+    "decode_native_h64.loom",
+])

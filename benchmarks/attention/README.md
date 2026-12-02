@@ -138,8 +138,8 @@ composition checks, not checkpoint accuracy or whole-model throughput claims.
 ## Nongated singleton caller adapters
 
 `decode_nongated_adapters_text` and `_bc` retain the unadopted Qwen2 H64
-candidate alongside the Llama phase0 singleton adapter. Qwen2 production keeps
-its original scalar route after the short-control regression. `decode_nongated_adapter_regression`
+candidate alongside the Llama phase0 singleton adapter. This grouped Qwen2
+prototype remains unadopted; the distinct native H64 path is described below. `decode_nongated_adapter_regression`
 checks SOURCE/BC with access guards, minimal two-word packet suffixes,
 255/256 and2047/2048 boundaries and dirty native/grouped/reset transitions.
 Short Llama anchors explicitly narrow normalized probabilities and products to
@@ -157,3 +157,23 @@ producer/combine; Llama also includes its complementary native fallback command.
 These caller boundaries must not inherit a three-command component score without
 exact lowered-boundary evidence. This pack reports no universal crossover,
 submission elimination, bandwidth or whole-model throughput guarantee.
+
+
+## Native H64 partition caller
+
+`decode_native_h64_text` and `_bc` expose the native 64-workitem-per-head scan
+through the shared A3 partition/state/combiner contract. The actual Qwen2
+singleton selector is limited to QH14/KH2/H64, logical4096 and physical4096;
+other capacities, shapes, multirow and other families retain their default owner.
+The pool guard stays ordinary configuration until serving binds its late key.
+The original grouped and static-single-part negative studies remain distinct.
+
+Use `bench_adapter_qwen2_{short32,long4096}_{baseline,baseline_control,grouped}`
+with this pack. The complete candidate includes count preparation, private64-slot
+state, native head/part producer and the existing combiner, including zero-grid
+command overhead. The accepted finite tradeoff is short13.896→16.122us (+16.02%),
+long4096hot1182.864→77.996us and longstream1805.488→103.635us. These are native
+host queue-completion operation scores, not full-model throughput or bandwidth.
+Short ring1 touches16KiB; long ring1 touches2MiB, and ring32 touches64MiB with
+batch64. State/origin/invalid/empty/padding/output-ownership proofs live in the
+existing native projection/partition/adapter SOURCE/BC access fixtures.
