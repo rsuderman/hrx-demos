@@ -25,8 +25,10 @@ bool Ok(loomc_status_t status) {
 }
 } // namespace
 int main(int argc, char **argv) {
-  if (argc != 4) {
-    std::fprintf(stderr, "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY\n");
+  if (argc != 4 && argc != 5) {
+    std::fprintf(
+        stderr,
+        "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY [ROWS:1|4|17]\n");
     return 1;
   }
   std::filesystem::create_directories(argv[3]);
@@ -44,7 +46,10 @@ int main(int argc, char **argv) {
     return 1;
   }
   ConfigurationFacts config;
-  if (!DeriveConfiguration(descriptor, argv[2], {4, 256}, &config, &error)) {
+  const uint64_t rows = argc == 5 ? std::stoull(argv[4]) : 4;
+  if (rows != 1 && rows != 4 && rows != 17)
+    return 1;
+  if (!DeriveConfiguration(descriptor, argv[2], {rows, 256}, &config, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -75,9 +80,13 @@ int main(int argc, char **argv) {
   loomc_module_t *module = nullptr;
   if (!LinkConfiguredProducts(
           context, workspace, config.source,
-          {product, (std::filesystem::path(argv[1]) /
-                     "lib/platforms/amdgpu/gfx11/targets.loombc")
-                        .string()},
+          {product,
+           (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/targets.loombc")
+               .string(),
+           (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+               .string()},
           roots, true, &module, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
@@ -94,7 +103,8 @@ int main(int argc, char **argv) {
          ok;
   }
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
-  layout << "{\"rows\":4,\"layers\":16,\"pool\":256,\"hidden\":2048,"
+  layout << "{\"rows\":" << rows
+         << ",\"layers\":16,\"pool\":256,\"hidden\":2048,"
             "\"kv\":512,\"cache_base\":165376,\"history_base\":1536,"
             "\"map_origin\":2048,\"cache_bytes\":3311104,\"map_bytes\":2064}\n";
   ok = bool(layout) && ok;

@@ -22,7 +22,7 @@ filegroup(
         "//lib/kernels/publication:epoch_two_stops.loom",
         "//lib/programs/ffn:direct_routed_sources",
         "//lib/programs/ffn:routed_selection_sources",
-        "//lib/programs/ffn:canonical_swiglu.loom",
+        "//lib/programs/ffn:matrix_products_sources",
         "//lib/programs/ffn:gate_up_sources",
     ],
 )

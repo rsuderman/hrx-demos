@@ -61,3 +61,27 @@ kernel.def @gemma3_geglu(%rows0: index, %width0: index) {
   }
   kernel.return
 }
+
+// Only newly promoted FFN legacy consumers use this snapshot. Common typed
+// products keep the original count, logical C and their own rejection policy.
+kernel.def @gemma3_ffn_consumer_count(%C: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%logical: index, %original: buffer, %checked: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %original[%origin] : buffer -> view<3xi32>
+  %output = buffer.view %checked[%origin] : buffer -> view<3xi32>
+  %n = view.load %source[0] : view<3xi32> -> i32
+  %a = view.load %source[1] : view<3xi32> -> i32
+  %b = view.load %source[2] : view<3xi32> -> i32
+  %zero = scalar.constant 0 : i32
+  %positive = scalar.cmpi sge, %n, %zero : i32
+  %count = index.cast %n : i32 to index
+  %fits = index.cmp ule, %count, %logical : index
+  %valid = scalar.andi %positive, %fits : i1
+  %safe = scf.select %valid, %n, %zero : i32
+  view.store %safe, %output[0] : i32, view<3xi32>
+  view.store %a, %output[1] : i32, view<3xi32>
+  view.store %b, %output[2] : i32, view<3xi32>
+  kernel.return
+}

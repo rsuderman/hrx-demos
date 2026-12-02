@@ -1,0 +1,70 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Ordinary normalized-input SwiGLU products. Callers retain normalization,
+// residual/combine order and logical publication, and provide P(C)*hidden output.
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
+func.decl pure @llm.projection.regular_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
+
+template.decl @llm.ffn.canonical_swiglu(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer)
+
+template.decl @llm.projection.gated_matrix(%C: index, %D: index, %F: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.decl @llm.projection.canonical_rows(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.decl @llm.projection.pack_input(%policy: index, %launch: index, %capacity: index, %width: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer)
+
+template.decl @llm.ffn.swiglu_packed(%policy: index, %launch: index, %capacity: index, %D: index, %F: index, %gt: index, %ut: index, %GB: index, %UB: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %packed: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+kernel.decl @llm.ffn.define_fallback_rows(%C: index, %F: index) launch(%logical: index, %width: index, %output: buffer)
+
+template.decl @llm.ffn.matrix_swiglu_products(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer)
+
+template.def<@llm.ffn.matrix_swiglu_products> @llm_ffn_matrix_swiglu_products(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer) where [range(%C, 1, 512)] {
+  %pair = func.call pure @llm.projection.regular_pair_eligible(%C, %D, %F, %gt, %ut) : (index, index, index, index, index) -> (i1)
+  %matrix_down = func.call pure @llm.projection.regular_eligible(%C, %F, %D, %dt) : (index, index, index, index) -> (i1)
+  %promoted = scalar.ori %pair, %matrix_down : i1
+  scf.if %promoted {
+    %P = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+    %word = index.constant 4 : offset
+    %elements = index.mul %P, %F : index
+    %bytes = index.scale %elements, %word : index, offset -> offset
+    %active = buffer.alloca<global> align(256) %bytes : buffer
+    scf.if %pair {
+      scf.if %matrix_down {
+      } else {
+        // Invalid typed producers deliberately leave output untouched. Retained
+        // canonical preparation may still read every C row for that count.
+        kernel.launch @llm.ffn.define_fallback_rows[%C, %F](%C, %F, %active) : [index, index](index, index, buffer)
+      }
+      template.apply<@llm.projection.gated_matrix>(%C, %D, %F, %gt, %ut, %GB, %UB, %count, %input, %gate, %up, %active) : (index, index, index, index, index, index, index, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+    } else {
+      // The retained canonical operation owns this numerical body. Only its
+      // literal allocation/launch glue is needed for an independent down route.
+      %canonical = index.constant 1 : index
+      %zero = index.constant 0 : index
+      %origin = index.constant 0 : offset
+      %dynamic = scalar.constant -1 : i32
+      %block = index.constant 128 : index
+      %packet = index.constant 144 : offset
+      %input_elements = index.mul %C, %D : index
+      %groups = index.div %input_elements, %block : index
+      %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+      %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+      template.apply<@llm.projection.pack_input>(%canonical, %C, %C, %D, %zero, %dynamic, %origin, %count, %input, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+      template.apply<@llm.ffn.swiglu_packed>(%canonical, %C, %C, %D, %F, %gt, %ut, %GB, %UB, %zero, %dynamic, %origin, %count, %packed, %gate, %up, %active) : (index, index, index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+    }
+    scf.if %matrix_down {
+      template.apply<@llm.projection.matrix>(%C, %F, %D, %dt, %DB, %count, %active, %down, %output) : (index, index, index, index, index, buffer, buffer, view<[%DB]xi8>, buffer)
+    } else {
+      template.apply<@llm.projection.canonical_rows>(%C, %F, %D, %dt, %DB, %count, %active, %down, %output) : (index, index, index, index, index, buffer, buffer, view<[%DB]xi8>, buffer)
+    }
+  } else {
+    template.apply<@llm.ffn.canonical_swiglu>(%C, %D, %F, %gt, %ut, %dt, %GB, %UB, %DB, %count, %input, %gate, %up, %down, %output) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, view<[%DB]xi8>, buffer)
+  }
+  template.return
+}

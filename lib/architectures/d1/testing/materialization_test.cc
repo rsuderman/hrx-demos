@@ -6,6 +6,8 @@
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <gtest/gtest.h>
 namespace hrx::loomify_gguf {
@@ -46,7 +48,7 @@ TEST(D1Materialization,
   ASSERT_TRUE(model::LoadModelDescriptor(model::testing::D1Catalog(),
                                          &descriptor, &error))
       << error;
-  for (uint64_t rows : {1, 17, 512}) {
+  for (uint64_t rows : {1, 17, 64, 129, 512}) {
     ConfigurationFacts configuration;
     ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture.gguf", {1, rows},
                                     &configuration, &error))
@@ -57,7 +59,10 @@ TEST(D1Materialization,
       ASSERT_TRUE(LinkConfiguredProducts(
           context, workspace, configuration.source,
           {(root / "lib/architectures/d1" / product).string(),
-           (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string()},
+           (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+           (root /
+            "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+               .string()},
           {"generated.d1_decide", "validated.d1.attention22",
            "validated.d1.pre_norm22", "validated.d1.post_norm22",
            "validated.d1.mixer0", "validated.d1.mixer2", "validated.d1.mixer4",
@@ -81,6 +86,17 @@ TEST(D1Materialization,
             module, &serialize, loomc_make_cstring_view(path.c_str()),
             loomc_allocator_system())));
         EXPECT_GT(std::filesystem::file_size(path), 0u);
+        if (format == LOOMC_SOURCE_FORMAT_TEXT) {
+          std::ifstream stream(path);
+          const std::string ir((std::istreambuf_iterator<char>(stream)), {});
+          EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
+                        std::string::npos,
+                    rows > 16);
+          EXPECT_EQ(
+              ir.find("kernel.launch @llm.platform.regular_projection.") !=
+                  std::string::npos,
+              rows > 16);
+        }
       }
       loomc_module_release(module);
     }

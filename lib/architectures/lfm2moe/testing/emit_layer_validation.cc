@@ -25,8 +25,10 @@ bool Ok(loomc_status_t status) {
 }
 } // namespace
 int main(int argc, char **argv) {
-  if (argc != 4) {
-    std::fprintf(stderr, "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY\n");
+  if (argc != 4 && argc != 5) {
+    std::fprintf(
+        stderr,
+        "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY [ROWS:1|4|17]\n");
     return 1;
   }
   std::filesystem::create_directories(argv[3]);
@@ -43,8 +45,11 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
+  const uint64_t rows = argc == 5 ? std::stoull(argv[4]) : 4;
+  if (rows != 1 && rows != 4 && rows != 17)
+    return 1;
   ConfigurationFacts config;
-  if (!DeriveConfiguration(descriptor, argv[2], {4, 256}, &config, &error)) {
+  if (!DeriveConfiguration(descriptor, argv[2], {rows, 256}, &config, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -94,10 +99,40 @@ int main(int argc, char **argv) {
              loomc_allocator_system())) &&
          ok;
   }
+  auto fact = [&](const char *name) {
+    const std::string prefix = std::string("config.def @") + name + " = ";
+    auto at = config.source.find(prefix);
+    if (at == std::string::npos)
+      throw std::runtime_error(std::string("missing emitted fact: ") + name);
+    return std::stoull(config.source.substr(at + prefix.size()));
+  };
+  const auto base = fact("loomify.serving.cache_base");
+  const auto history = fact("loomify.serving.recurrent_origin");
+  const auto history_bytes = fact("loomify.serving.recurrent_bytes");
+  const auto layers = fact("loomify.serving.layer_count");
+  const auto kv = fact("loomify.serving.kv_size");
+  const auto pool = fact("loomify.serving.pool_capacity");
+  std::ofstream(std::string(argv[3]) + "/configuration.loom") << config.source;
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
-  layout << "{\"rows\":4,\"layers\":40,\"pool\":256,\"hidden\":2048,"
-            "\"kv\":512,\"cache_base\":493056,\"history_base\":1536,"
-            "\"map_origin\":2048,\"cache_bytes\":5735936,\"map_bytes\":2064}\n";
+  layout << "{\"family\":\"lfm2moe\",\"module_stem\":\"configured_layer\","
+            "\"rows\":"
+         << rows << ",\"layers\":40,\"pool\":" << pool
+         << ",\"hidden\":2048,\"history_taps\":2,\"kv\":" << kv
+         << ",\"cache_base\":" << base << ",\"history_base\":" << history
+         << ",\"state_bytes\":"
+         << std::max(base + layers * 2 * pool * kv * 2, history + history_bytes)
+         << ",\"blocks\":[{\"layer\":0,\"convolution\":true,\"ordinal\":0,"
+            "\"window\":0,\"bindings\":[";
+  bool first = true;
+  for (const auto &binding : config.parameters) {
+    if (binding.layer != 0)
+      continue;
+    if (!first)
+      layout << ",";
+    first = false;
+    layout << "\"" << binding.tensor.name << "\"";
+  }
+  layout << "]}]}\n";
   ok = bool(layout) && ok;
   loomc_module_release(module);
   loomc_workspace_release(workspace);

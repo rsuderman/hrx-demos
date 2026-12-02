@@ -142,7 +142,14 @@ void Relayout(model::GgufCatalog &c) {
 }
 
 TEST(PlatformMaterialization, qwen35moe) {
-  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog());
+  for (uint64_t rows : {1, 17, 64, 129, 512}) {
+    std::string ir;
+    ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog(), &ir,
+                                                               rows);
+    EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
+                  std::string::npos,
+              rows > 16);
+  }
 }
 TEST(PlatformMaterialization, qwen35moeGroupedPrefillPreservesSmallDecode) {
   {
@@ -614,6 +621,9 @@ TEST(Qwen35Moe, NonCheckpointShapesMaterializeCompleteSourceAndBytecodeRoots) {
                 (bc ? "implementation.loombc" : "implementation_text.loom"))
                    .string(),
                (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+               (root /
+                "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+                   .string(),
                (root /
                 "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc")
                    .string()},

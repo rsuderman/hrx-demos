@@ -1,3 +1,4 @@
+load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
 load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("//build_tools:model_assembly.bzl", "ordinary_products")
 load("//lib/architectures:assemblies.bzl", "assembly")
@@ -13,6 +14,24 @@ exports_files([
     "model.loom",
 ])
 
+cc_binary(
+    name = "emit_ffn_validation",
+    testonly = True,
+    srcs = ["testing/emit_ffn_validation.cc"],
+    cxxopts = ["-std=c++17"],
+    data = [
+        ":implementation",
+        "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
+    ],
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
+        "//lib/loomify:gguf_model_builder",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
 cc_test(
     name = "prepare_test",
     size = "small",
@@ -20,14 +39,20 @@ cc_test(
     copts = ["-std=c++17"],
     data = [
         ":ordinary_prepare_source",
+        ":implementation",
         ":prepare_library",
         "//lib/serving:ordinary_prepare.loom",
+        "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,
     deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:native_linking",
         "//lib/serving/testing:ordinary_prepare_harness",
         "//lib/loomify/testing:gemma3_fixture",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c/target/amdgpu",
     ],
 )

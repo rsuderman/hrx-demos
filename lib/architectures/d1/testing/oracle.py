@@ -1,6 +1,6 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
-"""Independent actual Q4/Q6 canonical-Q8 math; scalar-anchored wire decode.
+"""Independent actual Q4/Q6 arithmetic policies; scalar-anchored wire decode.
 
 The stored Q8_1 sum has its own half rounding and is retained separately.
 Callers provide only immutable GGUF bytes and frozen CPU input arrays.
@@ -58,8 +58,16 @@ def decode(wire, tag, width, rows, h):
     return values.reshape(rows, width)
 
 
-def matrix(inputs, wire, tag, width, outputs, scalar):
+def matrix(inputs, wire, tag, width, outputs, scalar, scaled_half=False):
     decoded = decode(wire, tag, width, outputs, scalar)
+    if scaled_half:
+        # Selected ordinary arithmetic1 stages BOTH activations and decoded
+        # weights to half. These bounded layer activations need no range scale.
+        assert np.max(np.abs(inputs)) < 16384 and np.max(np.abs(decoded)) < 65504
+        return (
+            np.asarray(inputs, np.float16).astype(np.float64)
+            @ decoded.astype(np.float16).astype(np.float64).T
+        ).astype(np.float32)
     operands, corrections = [], []
     for row in inputs:
         row = list(map(float, row))
@@ -166,8 +174,9 @@ def attend(query, key, value, gate, groups, window):
 class ActualModel:
     """Bounded CPU model over original GGUF ranges, without runtime imports."""
 
-    def __init__(self, asset, records, scalar):
+    def __init__(self, asset, records, scalar, static_capacity=1):
         self.asset, self.records, self.scalar = asset, records, scalar
+        self.static_capacity = static_capacity
 
     def read(self, name):
         record = self.records[name]
@@ -189,8 +198,25 @@ class ActualModel:
     def matrix(self, inputs, name):
         record = self.records[name]
         width, outputs = record["dims"]
+        # Mirrors the source-backed selection for this admitted Q4/Q6 fixture;
+        # static capacity, rather than the current active prefix, chooses policy.
+        regular = (
+            16 < self.static_capacity <= 512
+            and 64 <= width <= 32768
+            and width % 64 == 0
+            and 64 <= outputs <= 32768
+            and outputs % 64 == 0
+            and record["type"] in (12, 14)
+            and width % 256 == 0
+        )
         return matrix(
-            inputs, self.read(name), record["type"], width, outputs, self.scalar
+            inputs,
+            self.read(name),
+            record["type"],
+            width,
+            outputs,
+            self.scalar,
+            scaled_half=regular,
         )
 
     def norm(self, inputs, name):

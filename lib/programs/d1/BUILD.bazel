@@ -14,7 +14,7 @@ filegroup(
         "//lib/kernels/attention:decision_rows.loom",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/kernels/embedding:ordinary_f32_sources",
-        "//lib/programs/ffn:canonical_swiglu.loom",
+        "//lib/programs/ffn:matrix_products_sources",
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/projection:packed_sources",
     ],

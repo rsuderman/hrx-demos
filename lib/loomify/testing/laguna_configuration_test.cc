@@ -71,8 +71,14 @@ void CheckOriginal(const model::GgufCatalog &c,
 }
 #ifndef LOOMIFY_LAGUNA_REAL_ASSETS
 TEST(PlatformMaterialization, laguna) {
-  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
-      testing::laguna::Catalog());
+  for (uint64_t rows : {1, 17, 64, 129, 512}) {
+    std::string ir;
+    ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
+        testing::laguna::Catalog(), &ir, rows);
+    EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
+                  std::string::npos,
+              rows > 16);
+  }
 }
 TEST(PlatformMaterialization, lagunaGroupedPrefillPreservesSmallDecode) {
   {

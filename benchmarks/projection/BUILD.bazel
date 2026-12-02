@@ -7,6 +7,35 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["cases.json"])
 
+# External-data fixtures preserve full model shapes without embedding payloads
+# in source. The existing native tools own correctness and timing execution.
+exports_files([
+    "caller_cases.json",
+    "caller_fixtures.py",
+    "shortconv_caller_fixture.py",
+])
+
+[loom_merge(
+    name = "caller_provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/programs/projection/testing/matrix:matrix_provider_sources",
+        "//lib/kernels/gemma3:elementwise.loom",
+        "//lib/programs/gemma4:elementwise.loom",
+        "//lib/kernels/elementwise:geglu_row.loom",
+        "//lib/kernels/elementwise:residual_row.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+        "//lib/kernels/qwen/gdn:common.loom",
+        "//lib/kernels/qwen/gdn:prefill.loom",
+        "//lib/kernels/convolution:shortconv3.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
 genrule(
     name = "fixtures",
     testonly = True,

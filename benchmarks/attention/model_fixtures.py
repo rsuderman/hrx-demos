@@ -57,6 +57,9 @@ def emit(helper, configuration, family, output):
     )
     layers = fact("model.layer_count")
     qh, kh, H, C, capacity, base = Q // 256, KV // 256, 256, 17, 640, 575
+    # The direct Spark attention command exposes its typed matrix product;
+    # unlike Gemma's residual command, its output owner must cover P(C).
+    P = ((C + 63) // 64) * 64 if family == "spark2_5" else C
     cache_base = fact("attention.cache_base")
     cache_bytes = cache_base + 2 * layers * capacity * KV * 2 + 64
     bank = 67108864
@@ -285,8 +288,9 @@ kernel.def @attention_fixture.sparse(%n:index) {
                             F(value * 0.5) if family == "spark2_5" else value
                         )
                 if family == "spark2_5":
-                    # The maintained canonical Q8 output path consumes this
-                    # packed activation; account for it in the independent oracle.
+                    # Retain the independent legacy Q8 numerical anchor and
+                    # its original budget. The current wide output stages half;
+                    # this publication-only repair does not change live golds.
                     attended = canonical_q8(attended)
                 projected = [
                     F(attended[(i % qh) * H + i % 16] * (-0.5 if i % 2 else 1.0))
@@ -305,11 +309,13 @@ kernel.def @attention_fixture.sparse(%n:index) {
                     ]
                 else:
                     gold += projected
+            product_initial = initial + [99.0] * ((P - C) * E)
+            gold += [0.0] * ((P - C) * E)
             buffers = [
                 ("root", "i8", bank, 77),
                 ("root_copy", "i8", bank, -11),
                 ("normalized", "f32", C * E, 0.0),
-                ("product", "f32", C * E, 99.0),
+                ("product", "f32", P * E, 99.0),
                 ("count", "i32", 3, 99),
                 ("epoch", "i32", 13, 99),
                 ("map", "i32", 18, 99),
@@ -326,7 +332,7 @@ kernel.def @attention_fixture.sparse(%n:index) {
             ]
             inputs = dict(
                 normalized=prep.bytes_of(normalized, "f"),
-                product=prep.bytes_of(initial, "f"),
+                product=prep.bytes_of(product_initial, "f"),
                 count=prep.bytes_of([count, 0, 0], "i"),
                 epoch=prep.bytes_of(
                     [99] * 4 + [count, base, 31, 37, 41] + [99] * 4, "i"
@@ -389,6 +395,8 @@ kernel.def @attention_fixture.sparse(%n:index) {
                     outputs,
                     command,
                     approximate=["product"],
+                    inactive=(P - count) * E if family == "spark2_5" else 0,
+                    inactive_numeric_zero=True,
                     tolerances={"product": (0.002, 0.002)},
                     unchecked=["root", "root_copy", "cache"],
                 )
@@ -399,6 +407,9 @@ kernel.def @attention_fixture.sparse(%n:index) {
                     layer=layer,
                     window=window,
                     count=count,
+                    logical_rows=C,
+                    output_storage_rows=P,
+                    inactive_zero_rows=P - count if family == "spark2_5" else 0,
                     head_size=H,
                     query_heads=qh,
                     kv_heads=kh,

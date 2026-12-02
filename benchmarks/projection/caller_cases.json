@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "qwen35_gdn_norm_output",
+      "architecture": "qwen35_gdn",
+      "model": "Qwen3.5-0.8B-UD-Q5_K_XL",
+      "rows": 128,
+      "input_width": 2048,
+      "storage_rows": 512,
+      "operands": [["single", 1024, 13]],
+      "boundary": "Raw GDN result, Z and gamma through the unchanged 128-lane normalization/gating body, all conversion/preparation and output projection. Roomy original 512-row norm bank retained.",
+      "baseline": "Production qwen38_gdn_norm_gate_q8_prefill followed by canonical project_packed.",
+      "candidate": "Production qwen38_gdn_norm_gate_prefill F32 followed by ordinary dense arithmetic1.",
+      "provenance": "Actual default cached model layer0 GDN width2048/head128/heads16/output1024/Q5_K13; synthetic nonconstant raw/Z inputs and independently encoded weight payload. Independent policy-specific expected products.",
+      "streaming_ring_count": 19
+    },
+    {
+      "id": "qwen35_attention_qkv",
+      "architecture": "qwen35",
+      "model": "Qwen3.5-0.8B-UD-Q5_K_XL",
+      "rows": 128,
+      "input_width": 1024,
+      "storage_rows": 512,
+      "operands": [["query", 4096, 14], ["key", 512, 14], ["value", 512, 14]],
+      "boundary": "Post-RMS F32 through required preparation and packed Q+gate, K and V products; original roomy 512-row backing retained in both arms.",
+      "baseline": "Original attention canonical pack_input followed by three project_packed calls, not matrix_qkv_fallback.",
+      "candidate": "Production matrix_qkv with asymmetric packed Q+gate and independent K/V widths.",
+      "provenance": "Actual default cached model layer3 configuration; synthetic independently encoded payload at those exact shapes and codecs.",
+      "streaming_ring_count": 14
+    },
+    {
+      "id": "gemma3_geglu_pair",
+      "architecture": "gemma3",
+      "model": "gemma-3-1b-it-Q4_K_M",
+      "gguf_sha256": "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135",
+      "rows": 128,
+      "input_width": 1152,
+      "storage_rows": 128,
+      "operands": [["gate", 6912, 6], ["up", 6912, 6]],
+      "boundary": "Post-RMS F32 through all gate/up preparation, both products and unchanged tanh-GeGLU. Candidate also includes the new logical-count consumer snapshot.",
+      "baseline": "Original shared canonical pack_input and two bulk_prepared products, then production gemma3_geglu.",
+      "candidate": "Production matrix_pair and gemma3_geglu, retaining original count for products and checked count for the legacy activation consumer.",
+      "provenance": "Actual cached model layer0 gate/up Q5_0 shapes; synthetic independently encoded payload, no checkpoint payload committed.",
+      "streaming_ring_count": 6
+    },
+    {
+      "id": "gemma4_geglu_pair",
+      "architecture": "gemma4",
+      "model": "gemma-4-12b-it-Q8_0",
+      "gguf_sha256": "f20e7ff1be28c283eeeb18fc895733791c56a5851d5cd3fe9691b7f7d12afa72",
+      "rows": 128,
+      "input_width": 3840,
+      "storage_rows": 128,
+      "operands": [["gate", 15360, 8], ["up", 15360, 8]],
+      "boundary": "Post-RMS F32 through both preparations/products and unchanged tanh-GeGLU. Down, nonnegative arithmetic2 and PLE are outside this unchanged boundary.",
+      "baseline": "Original two independent production matrix calls, then production gemma4_geglu.",
+      "candidate": "Production matrix_pair, then the same gemma4_geglu.",
+      "provenance": "Actual cached model layer0 gate/up Q8_0 shapes; synthetic independently encoded payload, no checkpoint payload committed.",
+      "streaming_ring_count": 2
+    }
+  ]
+}

@@ -249,3 +249,320 @@ func.def public @route_expected_reset(%epoch: buffer, %rows: buffer, %qkv: buffe
   func.call @route_expected(%n, %epoch, %rows, %qkv, %inverse, %alpha, %beta, %a, %bias, %state, %raw, %key, %value, %gamma, %cache) : (index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   func.return
 }
+
+// Packed-prefix/state-addressing witnesses. The current model plan still admits
+// one served span; these roots exercise existing numerical children, not a new
+// full-layer or matrix admission. All indices here are authored fixture facts.
+func.def pure inline @span_layout.binding(%spans: index, %gap: index, %epoch: index, %span: index) -> (index, index, index, index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %five = index.constant 5 : index
+  %seven = index.constant 7 : index
+  %sixty = index.constant 60 : index
+  %single = index.cmp eq, %spans, %one : index
+  %first = index.cmp eq, %span, %zero : index
+  %later = index.cmp eq, %epoch, %one : index
+  %gapped = index.cmp eq, %gap, %one : index
+  %a_count = scf.select %later, %three, %two : index
+  %b_count = scf.select %later, %two, %three : index
+  %count0 = scf.select %first, %a_count, %b_count : index
+  %count = scf.select %single, %five, %count0 : index
+  %a_advance = scf.select %later, %two, %zero : index
+  %a_position = index.add %sixty, %a_advance : index
+  %b_position = scf.select %later, %three, %zero : index
+  %position0 = scf.select %first, %a_position, %b_position : index
+  %position = scf.select %single, %sixty, %position0 : index
+  %b_begin = scf.select %later, %three, %two : index
+  %prefix_begin = scf.select %first, %zero, %b_begin : index
+  %gap_begin = scf.select %first, %one, %five : index
+  %begin = scf.select %gapped, %gap_begin, %prefix_begin : index
+  %row = scf.select %first, %three, %seven : index
+  func.return %count, %position, %begin, %row : index, index, index, index
+}
+
+func.def @span_layout.epoch(%spans: index, %gap: index, %step: index, %epoch: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %five = index.constant 5 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %z32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %seven32 = scalar.constant 7 : i32
+  %minus = scalar.constant -1 : i32
+  %words = buffer.view %epoch[%origin] : buffer -> view<1048xi32>
+  // Inactive descriptors are bounded poison: an erroneous read/write would hit
+  // unowned row0/guard storage instead of requiring a deliberately wild address.
+  scf.for %i = [%zero to %four step %one] {
+    %relative = index.mul %i, %five : index
+    %at = index.add %relative, %three : index
+    %p = index.add %at, %one : index
+    %b = index.add %at, %two : index
+    %r = index.add %at, %three : index
+    %s = index.add %at, %four : index
+    view.store %one32, %words[%at] : i32, view<1048xi32>
+    view.store %z32, %words[%p] : i32, view<1048xi32>
+    view.store %seven32, %words[%b] : i32, view<1048xi32>
+    view.store %z32, %words[%r] : i32, view<1048xi32>
+    view.store %minus, %words[%s] : i32, view<1048xi32>
+  }
+  %gapped = index.cmp eq, %gap, %one : index
+  %nonempty = index.cmp ne, %spans, %zero : index
+  %extent0 = scf.select %gapped, %eight, %five : index
+  %extent = scf.select %nonempty, %extent0, %zero : index
+  %extent32 = index.cast %extent : index to i32
+  %spans32 = index.cast %spans : index to i32
+  view.store %extent32, %words[%zero] : i32, view<1048xi32>
+  view.store %spans32, %words[%one] : i32, view<1048xi32>
+  view.store %z32, %words[%two] : i32, view<1048xi32>
+  scf.for %i = [%zero to %spans step %one] {
+    %count, %position, %begin, %row = func.call pure @span_layout.binding(%spans, %gap, %step, %i) : (index, index, index, index) -> (index, index, index, index)
+    %relative = index.mul %i, %five : index
+    %at = index.add %relative, %three : index
+    %p = index.add %at, %one : index
+    %b = index.add %at, %two : index
+    %r = index.add %at, %three : index
+    %n32 = index.cast %count : index to i32
+    %p32 = index.cast %position : index to i32
+    %b32 = index.cast %begin : index to i32
+    %r32 = index.cast %row : index to i32
+    view.store %n32, %words[%at] : i32, view<1048xi32>
+    view.store %p32, %words[%p] : i32, view<1048xi32>
+    view.store %b32, %words[%b] : i32, view<1048xi32>
+    view.store %r32, %words[%r] : i32, view<1048xi32>
+  }
+  func.return
+}
+
+func.def public @span_layout.initialize(%spans: index, %gap: index, %epoch0: buffer, %epoch1: buffer, %rows: buffer, %qkv: buffer, %state: buffer, %value: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %channels = index.constant 512 : index
+  %vbase = index.constant 4096 : index
+  %qkv_width = index.constant 6144 : index
+  %matrix_count = index.constant 262144 : index
+  %origin = index.constant 0 : offset
+  %prefix = index.constant 256 : offset
+  %cohort_stride = index.constant 4489216 : offset
+  %layer_stride = index.constant 1122304 : offset
+  func.call @span_layout.epoch(%spans, %gap, %zero, %epoch0) : (index, index, index, buffer)
+  func.call @span_layout.epoch(%spans, %gap, %one, %epoch1) : (index, index, index, buffer)
+  %table = buffer.view %rows[%origin] : buffer -> view<64x4xi64>
+  %i0 = scalar.constant 256 : i64
+  %i1 = scalar.constant 4489472 : i64
+  %i2 = scalar.constant 8978688 : i64
+  %i3 = scalar.constant 13467904 : i64
+  %cache1 = scalar.constant 1048832 : i64
+  %frontier = scalar.constant 60 : i64
+  %z64 = scalar.constant 0 : i64
+  %two = index.constant 2 : index
+  view.store %i0, %table[%three, %zero] : i64, view<64x4xi64>
+  view.store %i1, %table[%three, %one] : i64, view<64x4xi64>
+  view.store %i0, %table[%three, %two] : i64, view<64x4xi64>
+  view.store %frontier, %table[%three, %three] : i64, view<64x4xi64>
+  view.store %i2, %table[%seven, %zero] : i64, view<64x4xi64>
+  view.store %i3, %table[%seven, %one] : i64, view<64x4xi64>
+  view.store %cache1, %table[%seven, %two] : i64, view<64x4xi64>
+  view.store %z64, %table[%seven, %three] : i64, view<64x4xi64>
+  %map_origin = index.constant 2048 : offset
+  %maps = buffer.view %rows[%map_origin] : buffer -> view<64x2xi32>
+  %z32 = scalar.constant 0 : i32
+  %o32 = scalar.constant 1 : i32
+  view.store %o32, %maps[%three, %zero] : i32, view<64x2xi32>
+  view.store %z32, %maps[%three, %one] : i32, view<64x2xi32>
+  view.store %z32, %maps[%seven, %zero] : i32, view<64x2xi32>
+  view.store %o32, %maps[%seven, %one] : i32, view<64x2xi32>
+  %eighth = scalar.constant 0.125 : f32
+  scf.for %cohort = [%zero to %four step %one] {
+    %cohort_origin = index.scale %cohort, %cohort_stride : index, offset -> offset
+    %cohort_at = index.add %prefix, %cohort_origin : offset
+    scf.for %ordinal = [%zero to %four step %one] {
+      %relative = index.scale %ordinal, %layer_stride : index, offset -> offset
+      %at = index.add %cohort_at, %relative : offset
+      %matrix = buffer.view %state[%at] : buffer -> view<262144xf32>
+      %group = index.mul %cohort, %four : index
+      %number0 = index.add %group, %ordinal : index
+      %number = index.add %number0, %one : index
+      %number32 = index.cast %number : index to i32
+      %number_f = scalar.uitofp %number32 : i32 to f32
+      %initial = scalar.mulf %number_f, %eighth : f32
+      scf.for %c = [%zero to %matrix_count step %one] {
+        view.store %initial, %matrix[%c] : f32, view<262144xf32>
+      }
+    }
+  }
+  %qkv_view = buffer.view %qkv[%origin] : buffer -> view<8x6144xf32>
+  %values = buffer.view %value[%origin] : buffer -> view<8x512xf32>
+  scf.for %row = [%zero to %eight step %one] {
+    %number = index.add %row, %one : index
+    %number32 = index.cast %number : index to i32
+    %number_f = scalar.uitofp %number32 : i32 to f32
+    scf.for %c = [%vbase to %qkv_width step %one] {
+      view.store %number_f, %qkv_view[%row, %c] : f32, view<8x6144xf32>
+    }
+    scf.for %c = [%zero to %channels step %one] {
+      view.store %number_f, %values[%row, %c] : f32, view<8x512xf32>
+    }
+  }
+  func.return
+}
+
+command.def @span_layout.step() launch(%epoch: buffer, %rows: buffer, %qkv: buffer, %inverse: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %raw: buffer, %key: buffer, %value: buffer, %gamma: buffer, %cache: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %span_capacity = index.constant 4 : index
+  %layers = config.get @qwen.model.base_layers : index
+  %gdn_stride = config.get @qwen.model.gdn_layer_bytes : index
+  %gdn_bytes = index.cast %gdn_stride : index to offset
+  %pool = config.get @qwen38.attention.pool_capacity : index
+  %plane = config.get @qwen.model.kv_plane_token_bytes : index
+  %two = index.constant 2 : index
+  %plane_bytes = index.mul %pool, %plane : index
+  %cache_stride = index.mul %plane_bytes, %two : index
+  %cache_bytes = index.cast %cache_stride : index to offset
+  %epsilon = config.get @qwen.model.rms_epsilon : f32
+  scf.for %slot = [%zero to %layers step %one] unroll {
+    %kind, %original, %ordinal = func.call pure @loomify.config.layer_route(%slot) : (index) -> (index, index, index)
+    %attention = index.cmp eq, %kind, %zero : index
+    scf.if %attention {
+      %origin = index.scale %ordinal, %cache_bytes : index, offset -> offset
+      kernel.launch @qwen38_attention_kv_prepare_spans[%eight, %span_capacity](%epoch, %rows, %origin, %epsilon, %key, %value, %gamma, %cache) : [index, index](buffer, buffer, offset, f32, buffer, buffer, buffer, buffer)
+    } else {
+      %origin = index.scale %ordinal, %gdn_bytes : index, offset -> offset
+      kernel.launch @qwen08_gdn_clear_raw[%eight](%eight, %raw) : [index](index, buffer)
+      kernel.launch @qwen38_gdn_recurrent_spans[%span_capacity](%epoch, %rows, %origin, %qkv, %inverse, %alpha, %beta, %a, %bias, %state, %raw) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    }
+  }
+  command.return
+}
+
+command.def public @span_layout.run(%steps: index, %repeats: index) launch(%epoch0: buffer, %epoch1: buffer, %rows: buffer, %qkv: buffer, %inverse: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %raw: buffer, %key: buffer, %value: buffer, %gamma: buffer, %cache: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %has_next = index.cmp eq, %steps, %two : index
+  // Repeating starts again at the immutable anchors without resetting writers.
+  // A stale-writer read or an accidental anchor write is therefore observable.
+  scf.for %repeat = [%zero to %repeats step %one] unroll {
+    command.launch @span_layout.step(%epoch0, %rows, %qkv, %inverse, %alpha, %beta, %a, %bias, %state, %raw, %key, %value, %gamma, %cache) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %has_next {
+      command.launch @span_layout.step(%epoch1, %rows, %qkv, %inverse, %alpha, %beta, %a, %bias, %state, %raw, %key, %value, %gamma, %cache) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    }
+  }
+  command.return
+}
+
+// The same independent closed form as route_expected, extended to authored
+// nonconstant V rows. This is not a copy of the production recurrent body.
+func.def pure inline @span_layout.advance(%old: f32, %value: f32) -> (f32) {
+  %quarter = scalar.constant 0.25 : f32
+  %increment = scalar.constant 0.044194173824159223 : f32
+  %decayed = scalar.mulf %old, %quarter : f32
+  %added = scalar.mulf %value, %increment : f32
+  %next = scalar.addf %decayed, %added : f32
+  func.return %next : f32
+}
+
+func.def public @span_layout.expected(%spans: index, %steps: index, %gap: index, %epoch0: buffer, %epoch1: buffer, %rows: buffer, %qkv: buffer, %inverse: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %raw: buffer, %key: buffer, %value: buffer, %gamma: buffer, %cache: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %sixty_four = index.constant 64 : index
+  %width = index.constant 2048 : index
+  %channels = index.constant 512 : index
+  %matrix_count = index.constant 262144 : index
+  %origin = index.constant 0 : offset
+  %prefix = index.constant 256 : offset
+  %cohort_stride = index.constant 4489216 : offset
+  %layer_stride = index.constant 1122304 : offset
+  %raw_view = buffer.view %raw[%origin] : buffer -> view<8x2048xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  scf.for %r = [%zero to %eight step %one] {
+    scf.for %c = [%zero to %width step %one] {
+      view.store %zero_f, %raw_view[%r, %c] : f32, view<8x2048xf32>
+    }
+  }
+  %last_epoch = index.sub %steps, %one : index
+  scf.for %span = [%zero to %spans step %one] {
+    %anchor_cohort = index.mul %span, %two : index
+    %writer_cohort = index.add %anchor_cohort, %one : index
+    %anchor_relative = index.scale %anchor_cohort, %cohort_stride : index, offset -> offset
+    %writer_relative = index.scale %writer_cohort, %cohort_stride : index, offset -> offset
+    %anchor_at = index.add %prefix, %anchor_relative : offset
+    %writer_at = index.add %prefix, %writer_relative : offset
+    scf.for %ordinal = [%zero to %four step %one] {
+      %relative = index.scale %ordinal, %layer_stride : index, offset -> offset
+      %read_at = index.add %anchor_at, %relative : offset
+      %write_at = index.add %writer_at, %relative : offset
+      %anchor = buffer.view %state[%read_at] : buffer -> view<262144xf32>
+      %writer = buffer.view %state[%write_at] : buffer -> view<262144xf32>
+      %initial = view.load %anchor[%zero] : view<262144xf32> -> f32
+      %last_ordinal = index.cmp eq, %ordinal, %three : index
+      %last = scf.for %step = [%zero to %steps step %one](%current = %initial : f32) -> (f32) {
+        %count, %position, %begin, %resident = func.call pure @span_layout.binding(%spans, %gap, %step, %span) : (index, index, index, index) -> (index, index, index, index)
+        %last_step = index.cmp eq, %step, %last_epoch : index
+        %publish_raw = scalar.andi %last_step, %last_ordinal : i1
+        %after = scf.for %token = [%zero to %count step %one](%previous = %current : f32) -> (f32) {
+          %row = index.add %begin, %token : index
+          %number = index.add %row, %one : index
+          %number32 = index.cast %number : index to i32
+          %number_f = scalar.uitofp %number32 : i32 to f32
+          %next = func.call pure @span_layout.advance(%previous, %number_f) : (f32, f32) -> (f32)
+          scf.if %publish_raw {
+            scf.for %c = [%zero to %width step %one] {
+              view.store %next, %raw_view[%row, %c] : f32, view<8x2048xf32>
+            }
+          }
+          scf.yield %next : f32
+        }
+        scf.yield %after : f32
+      }
+      scf.for %c = [%zero to %matrix_count step %one] {
+        view.store %last, %writer[%c] : f32, view<262144xf32>
+      }
+    }
+  }
+  %cached = buffer.view %cache[%prefix] : buffer -> view<2x4x2x128x512xf16>
+  %key_zero = scalar.constant 0.0 : f16
+  scf.for %span = [%zero to %spans step %one] {
+    %first_resident = index.cmp eq, %span, %zero : index
+    scf.for %step = [%zero to %steps step %one] {
+      %count, %position, %begin, %resident = func.call pure @span_layout.binding(%spans, %gap, %step, %span) : (index, index, index, index) -> (index, index, index, index)
+      scf.for %token = [%zero to %count step %one] {
+        %logical_position = index.add %position, %token : index
+        %page = index.div %logical_position, %sixty_four : index
+        %in_page = index.rem %logical_position, %sixty_four : index
+        %swapped_page = index.sub %one, %page : index
+        %physical_page = scf.select %first_resident, %swapped_page, %page : index
+        %page_base = index.mul %physical_page, %sixty_four : index
+        %physical = index.add %page_base, %in_page : index
+        %row = index.add %begin, %token : index
+        %number = index.add %row, %one : index
+        %number32 = index.cast %number : index to i32
+        %number_f = scalar.uitofp %number32 : i32 to f32
+        %number_h = scalar.fptrunc %number_f : f32 to f16
+        scf.for %ordinal = [%zero to %four step %one] {
+          scf.for %c = [%zero to %channels step %one] {
+            view.store %key_zero, %cached[%span, %ordinal, %zero, %physical, %c] : f16, view<2x4x2x128x512xf16>
+            view.store %number_h, %cached[%span, %ordinal, %one, %physical, %c] : f16, view<2x4x2x128x512xf16>
+          }
+        }
+      }
+    }
+  }
+  func.return
+}

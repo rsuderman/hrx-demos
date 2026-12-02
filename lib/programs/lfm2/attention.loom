@@ -1,3 +1,11 @@
+func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
+
+template.decl @llm.projection.matrix(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix_qkv(%C: index, %K: index, %Q: index, %KV: index, %qt: index, %kt: index, %vt: index, %QB: index, %KB: index, %VB: index, %count: buffer, %input: buffer, %qw: view<[%QB]xi8>, %kw: view<[%KB]xi8>, %vw: view<[%VB]xi8>, %q: buffer, %k: buffer, %v: buffer)
+
+template.decl @llm.projection.matrix_attention_inputs(%parameters: buffer, %layer: index, %C: index, %Q: index, %KV: index, %word: offset, %QB: index, %KB: index, %VB: index, %OB: index) -> (index, offset, view<[%QB]xi8>, view<[%KB]xi8>, view<[%VB]xi8>, view<[%OB]xi8>, buffer, buffer, buffer)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.attention.f32_workspace(%rows: index, %qwidth: index, %kv: index, %word: offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)
@@ -30,20 +38,38 @@ command.def @loomify.lfm2.attention(%layer: index, %ordinal: index, %window: ind
   %head = index.constant 64 : index
   %rope_step = config.get @loomify.model.rope_log_step : f32
   %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
-  %qw = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%qb]xi8>
-  %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
-  %vw = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%vb]xi8>
-  %ow = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%ob]xi8>
   %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
   %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
-  %q, %k, %v, %query, %key, %attended = template.apply<@llm.attention.f32_workspace>(%rows, %qwidth, %kv, %word) : (index, index, index, offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)
-  template.apply<@llm.projection.canonical_rows>(%rows, %hidden, %qwidth, %qt, %qb, %count, %normalized, %qw, %q) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
-  template.apply<@llm.projection.canonical_rows>(%rows, %hidden, %kv, %kt, %kb, %count, %normalized, %kw, %k) : (index, index, index, index, index, buffer, buffer, view<[%kb]xi8>, buffer)
-  template.apply<@llm.projection.canonical_rows>(%rows, %hidden, %kv, %vt, %vb, %count, %normalized, %vw, %v) : (index, index, index, index, index, buffer, buffer, view<[%vb]xi8>, buffer)
+  %physical, %projection_bytes, %qw, %kw, %vw, %ow, %q, %k, %v = template.apply<@llm.projection.matrix_attention_inputs>(%parameters, %layer, %rows, %qwidth, %kv, %word, %qb, %kb, %vb, %ob) : (buffer, index, index, index, index, offset, index, index, index, index) -> (index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer)
+  // Prepared rows remain logical C; only raw projection stores own padded P.
+  %query_elements = index.mul %rows, %qwidth : index
+  %query_bytes = index.scale %query_elements, %word : index, offset -> offset
+  %key_elements = index.mul %rows, %kv : index
+  %key_bytes = index.scale %key_elements, %word : index, offset -> offset
+  %query = buffer.alloca<global> align(256) %query_bytes : buffer
+  %key = buffer.alloca<global> align(256) %key_bytes : buffer
+  %attended = buffer.alloca<global> align(256) %query_bytes : buffer
+  %qr = func.call pure @llm.projection.regular_eligible(%rows, %hidden, %qwidth, %qt) : (index, index, index, index) -> (i1)
+  %kr = func.call pure @llm.projection.regular_eligible(%rows, %hidden, %kv, %kt) : (index, index, index, index) -> (i1)
+  %vr = func.call pure @llm.projection.regular_eligible(%rows, %hidden, %kv, %vt) : (index, index, index, index) -> (i1)
+  %qk = scalar.ori %qr, %kr : i1
+  %any_regular = scalar.ori %qk, %vr : i1
+  scf.if %any_regular {
+    template.apply<@llm.projection.matrix_qkv>(%rows, %hidden, %qwidth, %kv, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normalized, %qw, %kw, %vw, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
+  } else {
+    template.apply<@llm.projection.canonical_rows>(%rows, %hidden, %qwidth, %qt, %qb, %count, %normalized, %qw, %q) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
+    template.apply<@llm.projection.canonical_rows>(%rows, %hidden, %kv, %kt, %kb, %count, %normalized, %kw, %k) : (index, index, index, index, index, buffer, buffer, view<[%kb]xi8>, buffer)
+    template.apply<@llm.projection.canonical_rows>(%rows, %hidden, %kv, %vt, %vb, %count, %normalized, %vw, %v) : (index, index, index, index, index, buffer, buffer, view<[%vb]xi8>, buffer)
+  }
   kernel.launch @llm.decoder.prepare_qk_h64[%rows, %qh](%capacity, %rms_epsilon, %rope_step, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
   kernel.launch @llm.decoder.prepare_qk_h64[%rows, %kh](%capacity, %rms_epsilon, %rope_step, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, offset, buffer, buffer, view<[%head]xf32>, buffer)
   kernel.launch @llm.decoder.publish_kv_h64[%rows, %kh](%ordinal, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.decoder.attention_rows_h64[%rows, %qh, %kh](%kh, %ordinal, %layers, %capacity, %pool, %attention_scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-  template.apply<@llm.projection.canonical_rows>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  %out_regular = func.call pure @llm.projection.regular_eligible(%rows, %qwidth, %hidden, %ot) : (index, index, index, index) -> (i1)
+  scf.if %out_regular {
+    template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  } else {
+    template.apply<@llm.projection.canonical_rows>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  }
   command.return
 }

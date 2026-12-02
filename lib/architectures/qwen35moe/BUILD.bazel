@@ -49,6 +49,7 @@ loom_merge(
         ":implementation",
         "//lib/architectures/qwen35/testing:configured_block_roots.loom",
         "//lib/architectures/qwen35moe/testing:extra_block_roots.loom",
+        "//lib/kernels/epoch:count.loom",
     ],
 )
 

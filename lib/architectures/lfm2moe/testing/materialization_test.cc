@@ -10,6 +10,8 @@
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 namespace hrx::loomify_gguf {
@@ -36,11 +38,15 @@ void CheckPublicEpoch(loomc_context_t *context, loomc_workspace_t *workspace,
         (bytecode ? "implementation.loombc" : "implementation_text.loom");
     const auto targets = runfiles / "lib/platforms/amdgpu/gfx11" /
                          (bytecode ? "targets.loombc" : "targets.loom");
+    const auto projection =
+        runfiles / "lib/platforms/amdgpu/gfx11/projection" /
+        (bytecode ? "implementation.loombc" : "implementation_text.loom");
     loomc_module_t *raw_module = nullptr;
     std::string error;
-    ASSERT_TRUE(LinkConfiguredProducts(context, workspace, source,
-                                       {product.string(), targets.string()},
-                                       {epoch_root}, true, &raw_module, &error))
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context, workspace, source,
+        {product.string(), targets.string(), projection.string()}, {epoch_root},
+        true, &raw_module, &error))
         << error;
     std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
         raw_module, loomc_module_release);
@@ -82,7 +88,7 @@ TEST(Lfm2MoeMaterialization, AllActualLayerTuplesAndBoundaryHaveOneFfnHook) {
   ASSERT_TRUE(Ok(
       loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace)));
   for (uint64_t hidden : {2048}) {
-    for (uint64_t rows : {1, 17, 512}) {
+    for (uint64_t rows : {1, 17, 64, 129, 512}) {
       auto catalog = testing::Lfm2MoeCatalog();
       model::ModelDescriptor descriptor;
       std::string error;
@@ -127,6 +133,17 @@ TEST(Lfm2MoeMaterialization, AllActualLayerTuplesAndBoundaryHaveOneFfnHook) {
             module, &serialization, loomc_make_cstring_view(path.c_str()),
             loomc_allocator_system())));
         EXPECT_GT(std::filesystem::file_size(path), 0u);
+        if (format == LOOMC_SOURCE_FORMAT_TEXT) {
+          std::ifstream stream(path);
+          const std::string ir((std::istreambuf_iterator<char>(stream)), {});
+          EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
+                        std::string::npos,
+                    rows > 16);
+          EXPECT_EQ(
+              ir.find("kernel.launch @llm.platform.regular_projection.") !=
+                  std::string::npos,
+              rows > 16);
+        }
       }
       loomc_module_release(module);
     }

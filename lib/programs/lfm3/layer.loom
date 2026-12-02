@@ -1,3 +1,5 @@
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 kernel.decl @llm.decoder.rmsnorm_active(%rows$0: index, %width$1: index) launch(%rows$2: index, %width$3: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -24,7 +26,8 @@ command.def @loomify.lfm3.layer(%layer: index, %rows: index, %control_origin: of
   %normal_elements = index.mul %rows, %hidden : index
   %normal_bytes = index.scale %normal_elements, %word : index, offset -> offset
   %normal = buffer.alloca<global> align(256) %normal_bytes : buffer
-  %mixed_elements = index.mul %rows, %hidden : index
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %mixed_elements = index.mul %physical, %hidden : index
   %mixed_bytes = index.scale %mixed_elements, %word : index, offset -> offset
   %mixed = buffer.alloca<global> align(256) %mixed_bytes : buffer
   %post_elements = index.mul %rows, %hidden : index

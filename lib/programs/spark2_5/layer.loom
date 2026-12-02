@@ -1,3 +1,5 @@
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Spark uses pre-norm attention and FFN with raw branch residual additions.
@@ -17,7 +19,10 @@ command.def @loomify.spark2_5.layer(%layer: index, %rows: index, %control_origin
   %elements = index.mul %rows, %hidden : index
   %bytes = index.scale %elements, %word : index, offset -> offset
   %normal = buffer.alloca<global> align(256) %bytes : buffer
-  %mixed = buffer.alloca<global> align(256) %bytes : buffer
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %mixed_elements = index.mul %physical, %hidden : index
+  %mixed_bytes = index.scale %mixed_elements, %word : index, offset -> offset
+  %mixed = buffer.alloca<global> align(256) %mixed_bytes : buffer
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
   command.launch @loomify.spark2_5.attention[%layer, %rows, %control_origin](%parameters, %normal, %count, %epoch, %map, %cache, %mixed) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %mixed, %residual) : [index, index](index, buffer, buffer, buffer)

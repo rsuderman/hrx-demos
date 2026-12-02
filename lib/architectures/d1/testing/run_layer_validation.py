@@ -50,8 +50,18 @@ env = dict(os.environ, PARAMETER_GGUF=str(asset))
 out = args.output
 out.mkdir(parents=True, exist_ok=True)
 assert args.output.is_absolute() and os.environ.get("LOOM_SERVE_DIR")
-ts = {t["name"]: t for t in json.loads(args.tensor_facts.read_text())["tensors"]}
-model = o.ActualModel(asset, ts, h)
+facts = json.loads(args.tensor_facts.read_text())["tensors"]
+if isinstance(facts, dict):
+    # Current maintained emitter records normalized extents and wire fields.
+    ts = {
+        name: dict(
+            t, type=t["tag"], absolute_offset=t["offset"], dims=t["dims"][: t["rank"]]
+        )
+        for name, t in facts.items()
+    }
+else:
+    ts = {t["name"]: t for t in facts}
+model = o.ActualModel(asset, ts, h, static_capacity=C)
 inputs = np.array(
     [[((j * 7 + r * 3) % 23 - 11) * 0.25 for j in range(E)] for r in range(C)],
     dtype="<f4",
@@ -133,27 +143,42 @@ def run(module, root, arrays, writes, work):
     for i, tensor in enumerate(tensors):
         if i not in writes:
             text += f"check.expect.bitwise actual(%a{i}) expected(%a{i}) : {tensor}\n"
+    for i in writes:
+        text += f'check.file.write.npy value(%a{i}) path("product0_call0_after_arg{i}.npy") mode(always) : {tensors[i]}\n'
     text += "}\n}\ncheck.return\n}\n"
     (work / "check.loom").write_text(text)
     command = [
-        str(T / "observe_command_scenario"),
+        str(T / "loom-test"),
         str(work / "check.loom"),
         "--library=" + str(module),
         "--case=@actual_layer",
         "--device=amdgpu",
-        "--capture-output-root=" + str(capture),
-    ] + ["--capture-argument=" + str(i) for i in writes]
+        "--target=amdgpu:gfx11-generic",
+        "--file-output-root=" + str(capture.resolve()),
+    ]
     start = time.monotonic()
-    with args.gpu_lock.open("a") as lock, (work / "execution.log").open("w") as log:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (work / "execution.log").open("w") as log:
         completed = subprocess.run(
-            command, env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=(fd,)
+            command,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            pass_fds=(fd,),
+            timeout=300,
         )
     os.close(fd)
     assert completed.returncode == 0, (root, work / "execution.log")
-    return {
-        i: raw.load(capture / f"product0_call0_after_arg{i}.npy") for i in writes
-    }, {
+
+    def captured(i):
+        paths = [
+            p
+            for p in capture.rglob(f"product0_call0_after_arg{i}.npy")
+            if p.parent.name == "actual"
+        ]
+        assert len(paths) == 1, (i, paths)
+        return raw.load(paths[0])
+
+    return {i: captured(i) for i in writes}, {
         "seconds_including_lock": time.monotonic() - start,
         "weights_sha256": hashes,
         "module_sha256": raw.sha(module.read_bytes()),
@@ -190,77 +215,81 @@ for layer in args.layers:
     publish()
     if args.phase == "prepare":
         continue
-    pair = {}
-    for form in ["loom", "loombc"]:
-        module = args.provider_directory / ("configured_family." + form)
-        for active in [17, 3, 0, -1, 18]:
-            n = active if 0 < active <= C else 0
-            r = bytearray(inputs.tobytes() + bytes([0x65]) * 64)
-            if n < C:
-                r[n * E * 4 : C * E * 4] = struct.pack("<I", 0x7FC33445) * ((C - n) * E)
-            count = struct.pack("<3i", active, 23, 29) + bytes([0x35]) * 64
-            rr = (ranges[n] if n else ranges[17]) + bytes([0x49]) * 64
-            y = bytes([0x67]) * (C * E * 4 + 64)
-            work = out / f"layer{layer}-{form}-n{active}"
-            work.mkdir(exist_ok=True)
-            mixed, mixreceipt = run(
-                module,
-                f"validated.d1.mixer{layer}",
-                [r, count, rr, y],
-                {4},
-                work / "mixer",
-            )
-            final, receipt = run(
-                module,
-                f"validated.d1.layer{layer}",
-                [r, count, rr],
-                {1},
-                work / "layer",
-            )
-            mixed = mixed[4]
-            final = final[1]
-            assert mixed[C * E * 4 :] == y[C * E * 4 :] and not np.any(
-                np.frombuffer(mixed[n * E * 4 : C * E * 4], "<f4")
-            )
-            assert final[n * E * 4 :] == r[n * E * 4 :]
-            checks = []
-            if n:
-                a = np.frombuffer(mixed[: n * E * 4], "<f4").reshape(n, E)
-                b = np.frombuffer(final[: n * E * 4], "<f4").reshape(n, E)
-                checks = [
-                    compare(a, expected[n][0], "first branch delta"),
-                    compare(b, expected[n][2], "final residual"),
-                    compare(
-                        b.astype(np.float64) - inputs[:n].astype(np.float64),
-                        expected[n][2].astype(np.float64)
-                        - inputs[:n].astype(np.float64),
-                        "final layer delta",
-                    ),
-                    compare(
-                        b.astype(np.float64)
-                        - (inputs[:n] + a).astype(np.float32).astype(np.float64),
-                        expected[n][1],
-                        "second branch delta",
-                    ),
-                ]
-            digests = [raw.sha(mixed), raw.sha(final)]
-            if form == "loom":
-                pair[active] = digests
-            else:
-                assert pair[active] == digests, ("SOURCEBC", layer, active)
-            item["runs"].append(
-                {
-                    "form": form,
-                    "active": active,
-                    "status": "PASS",
-                    "checks": checks,
-                    "outputs_sha256": digests,
-                    "mixer_receipt": mixreceipt,
-                    "layer_receipt": receipt,
-                    "inactive_and_guards_exact": True,
-                }
-            )
-            publish()
-            print("PASS", layer, form, active, checks, flush=True)
+    with args.gpu_lock.open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        pair = {}
+        for form in ["loom", "loombc"]:
+            module = args.provider_directory / ("configured_family." + form)
+            for active in [17, 3, 0, -1, 18]:
+                n = active if 0 < active <= C else 0
+                r = bytearray(inputs.tobytes() + bytes([0x65]) * 64)
+                if n < C:
+                    r[n * E * 4 : C * E * 4] = struct.pack("<I", 0x7FC33445) * (
+                        (C - n) * E
+                    )
+                count = struct.pack("<3i", active, 23, 29) + bytes([0x35]) * 64
+                rr = (ranges[n] if n else ranges[17]) + bytes([0x49]) * 64
+                y = bytes([0x67]) * (C * E * 4 + 64)
+                work = out / f"layer{layer}-{form}-n{active}"
+                work.mkdir(exist_ok=True)
+                mixed, mixreceipt = run(
+                    module,
+                    f"validated.d1.mixer{layer}",
+                    [r, count, rr, y],
+                    {4},
+                    work / "mixer",
+                )
+                final, receipt = run(
+                    module,
+                    f"validated.d1.layer{layer}",
+                    [r, count, rr],
+                    {1},
+                    work / "layer",
+                )
+                mixed = mixed[4]
+                final = final[1]
+                assert mixed[C * E * 4 :] == y[C * E * 4 :] and not np.any(
+                    np.frombuffer(mixed[n * E * 4 : C * E * 4], "<f4")
+                )
+                assert final[n * E * 4 :] == r[n * E * 4 :]
+                checks = []
+                if n:
+                    a = np.frombuffer(mixed[: n * E * 4], "<f4").reshape(n, E)
+                    b = np.frombuffer(final[: n * E * 4], "<f4").reshape(n, E)
+                    checks = [
+                        compare(a, expected[n][0], "first branch delta"),
+                        compare(b, expected[n][2], "final residual"),
+                        compare(
+                            b.astype(np.float64) - inputs[:n].astype(np.float64),
+                            expected[n][2].astype(np.float64)
+                            - inputs[:n].astype(np.float64),
+                            "final layer delta",
+                        ),
+                        compare(
+                            b.astype(np.float64)
+                            - (inputs[:n] + a).astype(np.float32).astype(np.float64),
+                            expected[n][1],
+                            "second branch delta",
+                        ),
+                    ]
+                digests = [raw.sha(mixed), raw.sha(final)]
+                if form == "loom":
+                    pair[active] = digests
+                else:
+                    assert pair[active] == digests, ("SOURCEBC", layer, active)
+                item["runs"].append(
+                    {
+                        "form": form,
+                        "active": active,
+                        "status": "PASS",
+                        "checks": checks,
+                        "outputs_sha256": digests,
+                        "mixer_receipt": mixreceipt,
+                        "layer_receipt": receipt,
+                        "inactive_and_guards_exact": True,
+                    }
+                )
+                publish()
+                print("PASS", layer, form, active, checks, flush=True)
 result["status"] = "CPU_FROZEN" if args.phase == "prepare" else "PASS"
 publish()

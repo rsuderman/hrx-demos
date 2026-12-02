@@ -1,3 +1,11 @@
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
+func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
+
+func.decl pure @llm.projection.raw_tag(%tag: index) -> (i1)
+
+template.decl @llm.projection.matrix(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.attention.f32_workspace(%rows: index, %qwidth: index, %kv: index, %word: offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)
@@ -50,7 +58,8 @@ command.def @loomify.spark2_5.attention(%layer: index, %rows: index, %control_or
   %two = index.constant 2 : index
   %twokv = index.mul %kv, %two : index
   %qkvwidth = index.add %qwidth, %twokv : index
-  %qkv_elements = index.mul %rows, %qkvwidth : index
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %qkv_elements = index.mul %physical, %qkvwidth : index
   %qkv_bytes = index.scale %qkv_elements, %word : index, offset -> offset
   %qkv = buffer.alloca<global> align(256) %qkv_bytes : buffer
   // Expose the same canonical QKV packing for the independently tagged gate.
@@ -58,14 +67,26 @@ command.def @loomify.spark2_5.attention(%layer: index, %rows: index, %control_or
   %canonical = index.constant 1 : index
   %origin = index.constant 0 : offset
   %dynamic = scalar.constant -1 : i32
-  %block = index.constant 128 : index
-  %packet = index.constant 144 : offset
-  %input_elements = index.mul %rows, %hidden : index
-  %groups = index.div %input_elements, %block : index
-  %packed_bytes = index.scale %groups, %packet : index, offset -> offset
-  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
-  template.apply<@llm.projection.pack_input>(%canonical, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
-  template.apply<@llm.projection.project_packed>(%canonical, %qkvt, %rows, %rows, %hidden, %qkvwidth, %qkvb, %zero, %dynamic, %origin, %count, %packed, %qkv_weight, %qkv) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%qkvb]xi8>, buffer)
+  %qkv_regular = func.call pure @llm.projection.regular_eligible(%rows, %hidden, %qkvwidth, %qkvt) : (index, index, index, index) -> (i1)
+  %gate_raw = func.call pure @llm.projection.raw_tag(%gt) : (index) -> (i1)
+  %unpacked = scalar.andi %qkv_regular, %gate_raw : i1
+  %packed = scf.if %unpacked -> (buffer) {
+    scf.yield %normalized : buffer
+  } else {
+    %block = index.constant 128 : index
+    %packet = index.constant 144 : offset
+    %input_elements = index.mul %rows, %hidden : index
+    %groups = index.div %input_elements, %block : index
+    %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+    %storage = buffer.alloca<global> align(256) %packed_bytes : buffer
+    template.apply<@llm.projection.pack_input>(%canonical, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normalized, %storage) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    scf.yield %storage : buffer
+  }
+  scf.if %qkv_regular {
+    template.apply<@llm.projection.matrix>(%rows, %hidden, %qkvwidth, %qkvt, %qkvb, %count, %normalized, %qkv_weight, %qkv) : (index, index, index, index, index, buffer, buffer, view<[%qkvb]xi8>, buffer)
+  } else {
+    template.apply<@llm.projection.project_packed>(%canonical, %qkvt, %rows, %rows, %hidden, %qkvwidth, %qkvb, %zero, %dynamic, %origin, %count, %packed, %qkv_weight, %qkv) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%qkvb]xi8>, buffer)
+  }
   kernel.launch @llm.decoder.split_qkv[%rows, %qwidth, %kv](%qwidth, %kv, %count, %qkv, %q, %k, %v) : [index, index, index](index, index, buffer, buffer, buffer, buffer, buffer)
   template.apply<@llm.projection.canonical_rows_prepacked>(%rows, %rows, %hidden, %qh, %gt, %gb, %count, %normalized, %packed, %gate_weight, %gate) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
   kernel.launch @llm.attention.prepare_qk_raw_h256[%rows, %qh](%capacity, %rope_width, %rope_step, %control_origin, %epoch, %q, %query) : [index, index](index, index, f32, offset, buffer, buffer, buffer)
@@ -87,6 +108,11 @@ command.def @loomify.spark2_5.attention(%layer: index, %rows: index, %control_or
   %strict_count = scalar.constant true : i1
   %head_gate = scalar.constant true : i1
   template.apply<@llm.attention.attend_h256>(%rows, %qh, %kh, %capacity, %window, %attention_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %gate) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
-  template.apply<@llm.projection.canonical_rows>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  %out_regular = func.call pure @llm.projection.regular_eligible(%rows, %qwidth, %hidden, %ot) : (index, index, index, index) -> (i1)
+  scf.if %out_regular {
+    template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  } else {
+    template.apply<@llm.projection.canonical_rows>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  }
   command.return
 }

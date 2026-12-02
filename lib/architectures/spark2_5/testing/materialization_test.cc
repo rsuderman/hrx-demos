@@ -9,6 +9,8 @@
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 namespace hrx::loomify_gguf {
 namespace {
@@ -44,7 +46,7 @@ TEST(Spark25Materialization,
   ASSERT_TRUE(Ok(
       loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace)));
   for (uint64_t hidden : {1024, 2560}) {
-    for (uint64_t rows : {8, 17}) {
+    for (uint64_t rows : {1, 8, 17, 64, 129, 512}) {
       for (uint32_t gate_tag : {0u, 6u, 8u, 12u, 13u, 14u}) {
         auto catalog =
             testing::Spark25Catalog(hidden, 3, 16, 4, 10240, hidden == 2560);
@@ -82,7 +84,10 @@ TEST(Spark25Materialization,
                 "config.def @spark2_5.publication.eos_id = 1337 : i32\n",
             {(root / "lib/architectures/spark2_5/layer_fixture.loombc")
                  .string(),
-             (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string()},
+             (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+             (root /
+              "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+                 .string()},
             {"validated.spark2_5.layer0", "validated.spark2_5.layer1",
              "generated.spark2_5_epoch"},
             true, &module, &error))
@@ -101,6 +106,18 @@ TEST(Spark25Materialization,
               module, &serialization, loomc_make_cstring_view(path.c_str()),
               loomc_allocator_system())));
           EXPECT_GT(std::filesystem::file_size(path), 0u);
+          if (format == LOOMC_SOURCE_FORMAT_TEXT) {
+            std::ifstream stream(path);
+            const std::string ir((std::istreambuf_iterator<char>(stream)), {});
+            EXPECT_EQ(
+                ir.find("kernel.launch @llm.platform.paired_projection[") !=
+                    std::string::npos,
+                rows > 16);
+            EXPECT_EQ(
+                ir.find("kernel.launch @llm.platform.regular_projection.") !=
+                    std::string::npos,
+                rows > 16);
+          }
         }
         loomc_module_release(module);
       }

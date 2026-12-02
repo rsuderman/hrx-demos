@@ -25,6 +25,8 @@ bool Ok(loomc_status_t status) {
 }
 } // namespace
 int main(int argc, char **argv) {
+  const bool span_validation =
+      argc == 5 && std::string(argv[4]) == "--span-validation";
   const bool four_billion =
       argc == 5 && std::string(argv[4]) == "--four-billion";
   const bool attention_partial =
@@ -37,10 +39,10 @@ int main(int argc, char **argv) {
       attention_partial ||
       (argc == 5 && std::string(argv[4]) == "--partial-active");
   if (argc != 4 && !partial && !four_billion && !decode_comparison &&
-      !ffn_validation) {
+      !ffn_validation && !span_validation) {
     std::fprintf(
         stderr,
-        "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY [--partial-active | --attention-partial | --four-billion | --decode-comparison | --ffn-validation]\n");
+        "usage: emitter LIBRARY_ROOT GGUF OUTPUT_DIRECTORY [--partial-active | --attention-partial | --four-billion | --decode-comparison | --ffn-validation | --span-validation]\n");
     return 1;
   }
   std::filesystem::create_directories(argv[3]);
@@ -64,12 +66,20 @@ int main(int argc, char **argv) {
   }
   ConfigurationFacts config;
   if (!DeriveConfiguration(descriptor, argv[2],
-                           {(decode_comparison || ffn_validation) ? 128u
-                            : (partial || four_billion)           ? 3u
-                                                                  : 1u,
-                            (decode_comparison || ffn_validation) ? 512u : 64u},
+                           {span_validation                         ? 17u
+                            : (decode_comparison || ffn_validation) ? 128u
+                            : (partial || four_billion)             ? 3u
+                                                                    : 1u,
+                            span_validation                         ? 65u
+                            : (decode_comparison || ffn_validation) ? 512u
+                                                                    : 64u},
                            &config, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
+    return 1;
+  }
+  if (span_validation && descriptor.embedding_width != 1024) {
+    std::fprintf(
+        stderr, "--span-validation requires the bounded default1024 fixture\n");
     return 1;
   }
   if (decode_comparison && !config.specialized_decode) {
@@ -108,6 +118,10 @@ int main(int argc, char **argv) {
              "validated.qwen.attention19", "validated.qwen.attention19_t3"};
   if (ffn_validation)
     roots = {"validated.qwen.ffn0_t128"};
+  if (span_validation)
+    roots = {"validated.qwen.gdn0_t17_s1", "validated.qwen.gdn0_t17_s2",
+             "validated.qwen.attention3_t17_s1",
+             "validated.qwen.attention3_t17_s2"};
   auto product = (std::filesystem::path(argv[1]) /
                   "lib/architectures/qwen35/block_fixture.loombc")
                      .string();
@@ -157,8 +171,10 @@ int main(int argc, char **argv) {
          << ",\"gdn_history_bytes\":" << history
          << ",\"gdn_recurrent_bytes\":" << recurrent
          << ",\"gdn_state_bytes\":" << history + recurrent
-         << ",\"plane_token_bytes\":" << plane
-         << ",\"pool\":" << ((decode_comparison || ffn_validation) ? 512 : 64)
+         << ",\"plane_token_bytes\":" << plane << ",\"pool\":"
+         << (span_validation
+                 ? 128
+                 : ((decode_comparison || ffn_validation) ? 512 : 64))
          << ",\"map_origin\":2048,\"state_origin\":256,\"capture_bytes\":"
          << 512 *
                 (attention_partial ? attention_width
@@ -166,6 +182,8 @@ int main(int argc, char **argv) {
                 4;
   if (attention_partial)
     layout << ",\"attention_width\":" << attention_width;
+  if (span_validation)
+    layout << ",\"span_rows\":17,\"span_capacity\":2";
   if (ffn_validation)
     layout << ",\"ffn_rows\":128,\"ffn_layer\":0";
   layout << ",\"bindings\":{";

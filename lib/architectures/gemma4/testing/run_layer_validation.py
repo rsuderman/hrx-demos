@@ -169,6 +169,23 @@ def oracle(pairs, layers, histories, base, rows):
     return result, history
 
 
+def ffn_oracle(pairs, rows):
+    result = []
+    for pair in pairs:
+        normal = norm_pair(pair, GAMMA["ffn_norm"])[0]
+        gate, up = project(normal, 1.0, rows), project(normal, 0.5, rows)
+        inner = F(
+            F(math.sqrt(2 / math.pi))
+            * F(gate + F(F(0.044715) * F(F(gate * gate) * gate)))
+        )
+        gelu = F(F(F(0.5) * gate) * F(1 + F(math.tanh(inner))))
+        active = F(gelu * up)
+        down = project(active, 1.0, rows)
+        addition = norm_pair((down, down), GAMMA["post_ffw_norm"])
+        result.append(tuple(F(x + y) for x, y in zip(pair, addition)))
+    return result
+
+
 def write_recipe(fd, origin, name, size, tensors):
     tensor = tensors[name]
     dims, tag = tensor["dims"], tensor["type"]
@@ -184,9 +201,19 @@ def write_recipe(fd, origin, name, size, tensors):
         assert len(data) == size
         os.pwrite(fd, data, origin)
     else:
-        stride = dims[0] // 256 * {12: 144, 14: 210}[tag]
+        block, width = (32, 22) if tag == 6 else (256, {12: 144, 14: 210}[tag])
+        stride = dims[0] // block * width
         assert len(dims) == 2 and size == stride * dims[1]
-        wire = RAW.block(tag, COEFFICIENT[role])
+        # Independent Q5_0 first-block coefficients: code17 - zero-point16.
+        wire = (
+            (
+                struct.pack("<e", COEFFICIENT[role] / 32)
+                + bytes([255]) * 4
+                + bytes([17]) * 16
+            )
+            if tag == 6
+            else RAW.block(tag, COEFFICIENT[role])
+        )
         for row in range(dims[1]):
             os.pwrite(fd, wire, origin + row * stride)
 
@@ -224,11 +251,25 @@ def main():
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert not os.environ.get("PYTHONPATH") and not os.environ.get("PYTHONHOME")
     args.output.mkdir(parents=True, exist_ok=True)
+    # Keep the whole SOURCE/BC state/reset comparison under one shared lease.
+    with args.gpu_lock.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        validate(args)
+
+
+def validate(args):
+    global E, EPS
     tensors = {t["name"]: t for t in json.loads(args.header.read_text())["tensors"]}
+    for tensor in tensors.values():
+        tensor.setdefault("dims", tensor.get("dimensions"))
+        tensor.setdefault("type", tensor.get("storage_type"))
     layout = json.loads((args.emitted / "layout.json").read_text())
     C, P, KV, B = layout["rows"], layout["pool"], layout["kv"], layout["cache_base"]
     E, EPS = layout["hidden"], F(layout["epsilon"])
-    assert (
+    family = layout.get("family", "gemma4")
+    ffn_only = layout.get("ffn_only", False)
+    assert family in ("gemma3", "gemma4")
+    assert ffn_only or (
         C in (1, 17) and P == 128 and KV == (4096 if E == 5376 else 2048) and B == 1284
     )
     env = dict(os.environ, PARAMETER_GGUF=str(args.gguf))
@@ -244,8 +285,12 @@ def main():
     for extension in ("loom", "loombc"):
         module = args.emitted / ("configured_layer." + extension)
         for suffix in args.roots.split(","):
-            layers = [4, 5, 6] if suffix == "boundary" else [int(suffix[5:])]
-            root = "validated.gemma4." + suffix
+            layers = (
+                []
+                if ffn_only
+                else [4, 5, 6] if suffix == "boundary" else [int(suffix[5:])]
+            )
+            root = f"validated.{family}." + suffix
             reflection = subprocess.run(
                 [str(args.reflector), root, str(module)],
                 env=env,
@@ -312,8 +357,16 @@ def main():
                 ("inactive", 0, C),
                 ("negative", -1, C),
                 ("oversize", C + 1, 0),
-                ("outside", 1, 128),
-                ("crossing", C, 128 - C + 1),
+                *(
+                    []
+                    if ffn_only
+                    else [("outside", 1, 128), ("crossing", C, 128 - C + 1)]
+                ),
+                *(
+                    [("physical-limit", 64, 0), ("beyond-physical", 65, 0)]
+                    if ffn_only and C == 17
+                    else []
+                ),
             ]
             for label, active, base in cases:
                 work = args.output / (prefix.name + "-" + label)
@@ -323,6 +376,10 @@ def main():
                     if 0 <= active <= C and 0 <= base and base + active <= 128
                     else 0
                 )
+                if ffn_only and C <= 16:
+                    # Retained small Gemma3 consumers use the legacy positive
+                    # prefix contract, which has no logical-C rejection.
+                    effective = max(0, min(C, active))
                 pairs = [
                     (
                         F(
@@ -349,9 +406,13 @@ def main():
                 if base == 0:
                     histories = {}
                 expected, next_history = (
-                    oracle(pairs[:effective], layers, histories, base, C)
-                    if effective and not args.actual_weights
-                    else ([], histories)
+                    (ffn_oracle(pairs[:effective], C), histories)
+                    if effective and not args.actual_weights and ffn_only
+                    else (
+                        oracle(pairs[:effective], layers, histories, base, C)
+                        if effective and not args.actual_weights
+                        else ([], histories)
+                    )
                 )
                 frozen_sha = sha(
                     json.dumps(
@@ -361,7 +422,8 @@ def main():
                 control = bytearray([0x71]) * 64
                 struct.pack_into("<5i", control, 12, active, base, 0, 0, 0)
                 page_map = bytearray([0x59]) * (layout["map_bytes"] + 64)
-                struct.pack_into("<2i", page_map, 2048, 1, 0)
+                if not ffn_only:
+                    struct.pack_into("<2i", page_map, 2048, 1, 0)
                 names = ["p", "r", "c", "m", "k"]
                 data = [None, residual, bytes(control), bytes(page_map), before]
                 sizes = [length] + [len(x) for x in data[1:]]
@@ -380,6 +442,8 @@ def main():
                 for n in ("p", "c", "m"):
                     size = sizes[names.index(n)]
                     fixture += f"   check.expect.bitwise actual(%{n}) expected(%{n}) : tensor<{size}xi8>\n"
+                for index in (1, 4):
+                    fixture += f'   check.file.write.npy value(%{names[index]}) path("product0_call0_after_arg{index}.npy") mode(always) : tensor<{sizes[index]}xi8>\n'
                 fixture += "  }\n }\n check.return\n}\n"
                 (work / "fixture.loom").write_text(fixture)
                 capture = work / "capture"
@@ -390,25 +454,31 @@ def main():
                     "--library=" + str(module),
                     "--case=@gemma4_layer",
                     "--device=amdgpu",
-                    "--capture-output-root=" + str(capture.resolve()),
-                    "--capture-argument=1",
-                    "--capture-argument=4",
+                    "--file-output-root=" + str(capture.resolve()),
                 ]
-                with (
-                    args.gpu_lock.open("a") as lock,
-                    (work / "execution.log").open("w") as log,
-                ):
-                    fcntl.flock(lock, fcntl.LOCK_EX)
+                with (work / "execution.log").open("w") as log:
                     run = subprocess.run(
                         command,
                         env=env,
                         pass_fds=(fd,),
                         stdout=log,
                         stderr=subprocess.STDOUT,
+                        timeout=300,
                     )
                 assert run.returncode == 0, (root, extension, label, work)
-                output = RAW.load(capture / "product0_call0_after_arg1.npy")
-                cache = RAW.load(capture / "product0_call0_after_arg4.npy")
+
+                def captured(index):
+                    paths = [
+                        path
+                        for path in capture.rglob(
+                            f"product0_call0_after_arg{index}.npy"
+                        )
+                        if path.parent.name == "actual"
+                    ]
+                    assert len(paths) == 1, (index, paths)
+                    return RAW.load(paths[0])
+
+                output, cache = captured(1), captured(4)
                 assert output[effective * E * 4 :] == residual[effective * E * 4 :], (
                     root,
                     label,

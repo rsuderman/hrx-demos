@@ -155,6 +155,14 @@ genrule(
     tools = [":emit_alternating_config"],
 )
 
+genrule(
+    name = "span_layout_checks",
+    testonly = True,
+    srcs = ["span_layout_checks.py"],
+    outs = ["span_layout_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location span_layout_checks.py) $@",
+)
+
 loom_merge(
     name = "alternating_state_text",
     testonly = True,
@@ -172,6 +180,7 @@ loom_test(
     name = "alternating_state_text_test",
     srcs = [
         "alternating_state_checks.loom",
+        ":span_layout_checks",
         ":alternating_state_text",
     ],
     benchmark_smoke = False,
@@ -195,8 +204,46 @@ loom_test(
     name = "alternating_state_bc_test",
     srcs = [
         "alternating_state_checks.loom",
+        ":span_layout_checks",
         ":alternating_state_bc",
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 )
+
+genrule(
+    name = "flat_continuation_checks",
+    testonly = True,
+    srcs = [
+        "flat_continuation_fixtures.py",
+        "//lib/kernels/qwen/testing/common:fixture_helpers.py",
+    ],
+    outs = ["flat_continuation_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location flat_continuation_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) $@",
+)
+
+[loom_merge(
+    name = "flat_continuation_" + format,
+    testonly = True,
+    srcs = [
+        ":flat_continuation_checks",
+        ":alternating_config",
+        "//lib/architectures/qwen35:implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_h256_schedule",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
+    ],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "flat_continuation_" + format + "_test",
+    srcs = [":flat_continuation_" + format],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for format in [
+    "text",
+    "bc",
+]]

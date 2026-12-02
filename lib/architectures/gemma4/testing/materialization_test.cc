@@ -47,7 +47,7 @@ TEST(Gemma4Materialization,
   for (int profile : {-1, 0, 1, 2, 3, 4}) {
     const bool large = profile == 1;
     for (uint32_t tag : {12, 30, 8}) {
-      for (uint64_t rows : {1, 17, 64, 512})
+      for (uint64_t rows : {1, 17, 64, 129, 512})
         for (bool late_pool : {false, true}) {
           if ((profile == -1 && (tag != 12 || late_pool)) ||
               (profile != -1 && rows == 64))

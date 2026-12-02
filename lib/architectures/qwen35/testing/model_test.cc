@@ -554,7 +554,8 @@ protected:
       } else if (name == "qwen38_gdn_conv_spans") {
         epsilon_arg = 3;
         ++l2_calls;
-      } else if (name == "qwen38_gdn_norm_gate_q8_prefill") {
+      } else if (name == "qwen38_gdn_norm_gate_q8_prefill" ||
+                 name == "qwen38_gdn_norm_gate_prefill") {
         epsilon_arg = 1;
         ++gated_calls;
       } else
@@ -676,7 +677,8 @@ protected:
                           const char *provider) {
     ConfigurationFacts configuration;
     std::string error;
-    EXPECT_TRUE(DeriveConfiguration(facts, "immutable-gguf", {tokens, 128},
+    EXPECT_TRUE(DeriveConfiguration(facts, "immutable-gguf",
+                                    {tokens, std::max<uint64_t>(tokens, 128)},
                                     &configuration, &error))
         << error;
     loomc_module_t *module = nullptr;
@@ -693,7 +695,8 @@ protected:
     return Module(module, loomc_module_release);
   }
   void InspectGdnGateInputs(loomc_module_t *module,
-                            const model::ModelDescriptor &facts) {
+                            const model::ModelDescriptor &facts,
+                            uint64_t tokens = 3) {
     loomc_module_t *raw = nullptr;
     ASSERT_TRUE(Ok(
         loomc_module_clone(module, workspace, loomc_allocator_system(), &raw)));
@@ -710,12 +713,13 @@ protected:
     ASSERT_TRUE(definition && loom_command_def_isa(definition));
     struct Projection {
       std::string kernel;
-      loom_value_id_t normalized, count, output;
+      loom_value_id_t normalized, count, output, prepared, scales;
     };
     std::map<std::string, Projection> projections;
     std::map<loom_value_id_t, loom_value_id_t> packed_inputs;
     std::set<loom_value_id_t> normalized_outputs;
     std::vector<const loom_op_t *> recurrences;
+    size_t canonical_preparations = 0;
     Walk(loom_command_def_body(definition), [&](const loom_op_t *op) {
       if (!loom_kernel_launch_isa(op))
         return;
@@ -728,6 +732,7 @@ protected:
         ASSERT_EQ(args.count, 5u);
         normalized_outputs.insert(args.values[4]);
       } else if (kernel == "ggml_quantize_q8_1_x4_f32") {
+        ++canonical_preparations;
         ASSERT_EQ(args.count, 4u);
         packed_inputs.emplace(args.values[3], args.values[2]);
       } else if (kernel == "qwen38_output_normalize_q8") {
@@ -737,17 +742,41 @@ protected:
         ASSERT_EQ(args.count, 6u);
         // Fused preparation consumes the recurrent readout directly.
         packed_inputs.emplace(args.values[5], args.values[2]);
+      } else if (kernel == "qwen38_gdn_norm_gate_prefill") {
+        ASSERT_EQ(args.count, 6u);
+        packed_inputs.emplace(args.values[5], args.values[2]);
+      } else if (kernel == "llm.projection.prepare_scaled_f16") {
+        ASSERT_EQ(args.count, 8u);
+        EXPECT_EQ(Constant(view.module, args.values[0]), int64_t(tokens));
+        const auto physical = Constant(view.module, args.values[1]);
+        EXPECT_GE(physical, int64_t(tokens));
+        EXPECT_LE(physical, 512);
+        EXPECT_EQ(physical % 64, 0);
+        packed_inputs.emplace(args.values[7], args.values[5]);
       } else if (kernel == "qwen38_gdn_recurrent_spans") {
         recurrences.push_back(op);
       }
       const bool raw = kernel == "llm.projection.f32_rows_kernel";
-      if (args.count != (raw ? 8u : 6u) ||
-          (!raw && kernel.find("ggml_linear_") != 0))
+      const bool regular =
+          kernel.find("llm.platform.regular_projection.codec") == 0;
+      if (args.count != (regular ? 9u : (raw ? 8u : 6u)) ||
+          (!raw && !regular && kernel.find("ggml_linear_") != 0))
         return;
-      const size_t count_index = raw ? 4u : 2u;
-      const size_t input_index = raw ? 5u : 3u;
-      const size_t weight_index = raw ? 6u : 4u;
-      const size_t output_index = raw ? 7u : 5u;
+      const size_t count_index = regular || raw ? 4u : 2u;
+      const size_t input_index = regular || raw ? 5u : 3u;
+      const size_t weight_index = regular ? 7u : (raw ? 6u : 4u);
+      const size_t output_index = regular ? 8u : (raw ? 7u : 5u);
+      if (regular) {
+        EXPECT_EQ(Constant(view.module, args.values[0]), int64_t(tokens));
+        const auto physical = Constant(view.module, args.values[1]);
+        const auto columns = Constant(view.module, args.values[3]);
+        const auto *allocation = loom_value_def_op(
+            loom_module_value(view.module, args.values[output_index]));
+        ASSERT_TRUE(allocation && loom_buffer_alloca_isa(allocation));
+        EXPECT_GE(
+            Constant(view.module, loom_buffer_alloca_byte_length(allocation)),
+            physical * columns * 4);
+      }
       const auto *weight = loom_value_def_op(
           loom_module_value(view.module, args.values[weight_index]));
       ASSERT_TRUE(weight && loom_command_parameter_isa(weight));
@@ -767,15 +796,21 @@ protected:
         auto packed = packed_inputs.find(normalized);
         ASSERT_NE(packed, packed_inputs.end()) << name << kernel;
         normalized = packed->second;
+        // GDN's F32 publication then scaled packet has two producer edges.
+        auto publication = packed_inputs.find(normalized);
+        if (publication != packed_inputs.end())
+          normalized = publication->second;
       } else {
         EXPECT_EQ(packed_inputs.count(normalized), 0u) << name;
         EXPECT_EQ(normalized_outputs.count(normalized), 1u) << name;
       }
-      projections.emplace(name, Projection{kernel, normalized,
-                                           args.values[count_index],
-                                           args.values[output_index]});
+      projections.emplace(
+          name, Projection{kernel, normalized, args.values[count_index],
+                           args.values[output_index], args.values[input_index],
+                           regular ? args.values[6] : LOOM_VALUE_ID_INVALID});
     });
     size_t ordinal = 0;
+    size_t expected_canonical_preparations = 0;
     for (const auto &layer : facts.layers) {
       if (layer.kind != model::LayerKind::kGatedDeltaNet)
         continue;
@@ -789,6 +824,28 @@ protected:
       const auto output = projections.find(prefix + "ssm_out.weight");
       ASSERT_NE(output, projections.end());
       EXPECT_EQ(output->second.normalized, recurrent.values[10]);
+      if (tokens > 16) {
+        EXPECT_EQ(
+            qkv->second.kernel.find("llm.platform.regular_projection.codec"),
+            0u);
+        EXPECT_EQ(
+            output->second.kernel.find("llm.platform.regular_projection.codec"),
+            0u);
+        const auto gate = projections.find(prefix + "attn_gate.weight");
+        ASSERT_NE(gate, projections.end());
+        EXPECT_EQ(
+            gate->second.kernel.find("llm.platform.regular_projection.codec"),
+            0u);
+        EXPECT_EQ(qkv->second.prepared, gate->second.prepared);
+        EXPECT_EQ(qkv->second.scales, gate->second.scales);
+        EXPECT_EQ(qkv->second.count, gate->second.count);
+        bool all_raw = true;
+        for (const auto &binding : layer.tensors)
+          if ((binding.role == "alpha" || binding.role == "beta") &&
+              binding.tensor.storage_type != 0)
+            all_raw = false;
+        expected_canonical_preparations += !all_raw;
+      }
       for (const char *role : {"alpha", "beta"}) {
         const auto binding = std::find_if(
             layer.tensors.begin(), layer.tensors.end(),
@@ -811,6 +868,28 @@ protected:
       }
     }
     EXPECT_EQ(ordinal, recurrences.size());
+    if (tokens > 16) {
+      EXPECT_EQ(canonical_preparations, expected_canonical_preparations);
+      for (const auto &layer : facts.layers) {
+        if (layer.kind == model::LayerKind::kGatedDeltaNet)
+          continue;
+        const auto prefix = "blk." + std::to_string(layer.index) + ".";
+        const auto q = projections.find(prefix + "attn_q.weight");
+        const auto k = projections.find(prefix + "attn_k.weight");
+        const auto v = projections.find(prefix + "attn_v.weight");
+        ASSERT_NE(q, projections.end());
+        ASSERT_NE(k, projections.end());
+        ASSERT_NE(v, projections.end());
+        for (const auto *projection : {&q->second, &k->second, &v->second}) {
+          EXPECT_EQ(
+              projection->kernel.find("llm.platform.regular_projection.codec"),
+              0u);
+          EXPECT_EQ(projection->prepared, q->second.prepared);
+          EXPECT_EQ(projection->scales, q->second.scales);
+          EXPECT_EQ(projection->count, q->second.count);
+        }
+      }
+    }
   }
   loomc_target_environment_t *environment = nullptr;
   loomc_context_t *context = nullptr;
@@ -973,6 +1052,28 @@ TEST_F(QwenModelTest, F32GdnGatesSelectOriginalNormalizedInputsIndependently) {
       InspectGdnGateInputs(module.get(), facts);
       if (alpha == beta)
         Compile(module.get());
+    }
+  }
+}
+TEST_F(QwenModelTest, WideGdnUsesFlatInputsAndLogicalMatrixCapacity) {
+  model::ModelDescriptor original;
+  std::string error;
+  ASSERT_TRUE(testing::LoadAlternatingQwenFixture(&original, nullptr, &error))
+      << error;
+  for (const bool raw_gates : {false, true}) {
+    const auto facts = testing::WithGdnGateFormats(original, raw_gates ? 0 : 13,
+                                                   raw_gates ? 0 : 13);
+    for (const uint64_t tokens : {17u, 64u, 129u, 512u}) {
+      SCOPED_TRACE(tokens);
+      SCOPED_TRACE(raw_gates);
+      for (const char *provider :
+           {"implementation_text.loom", "implementation.loombc"}) {
+        SCOPED_TRACE(provider);
+        auto module = MaterializeGates(facts, tokens, provider);
+        ASSERT_TRUE(module);
+        InspectGdnGateInputs(module.get(), facts, tokens);
+        Compile(module.get());
+      }
     }
   }
 }

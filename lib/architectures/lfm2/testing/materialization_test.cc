@@ -8,6 +8,8 @@
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 namespace hrx::loomify_gguf {
 namespace {
@@ -42,21 +44,25 @@ TEST(Lfm2Materialization, ConvAndH64AttentionBlocksUseExactMixedFormats) {
   ASSERT_TRUE(Ok(
       loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace)));
   for (uint64_t hidden : {2048}) {
-    for (uint64_t rows : {8, 17}) {
+    for (uint64_t rows : {1, 8, 17, 64, 129, 512}) {
       auto catalog = testing::Lfm2Catalog();
       model::ModelDescriptor descriptor;
       std::string error;
       ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
           << error;
       ConfigurationFacts configuration;
-      ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture.gguf", {rows, 256},
+      ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture.gguf",
+                                      {rows, rows > 256 ? rows : 256},
                                       &configuration, &error))
           << error;
       loomc_module_t *module = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(
           context, workspace, configuration.source,
           {(root / "lib/architectures/lfm2/layer_fixture.loombc").string(),
-           (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string()},
+           (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+           (root /
+            "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+               .string()},
           {"validated.lfm2.layer0", "validated.lfm2.layer1",
            "validated.lfm2.layer2", "validated.lfm2.layer8",
            "validated.lfm2.layer14", "validated.lfm2.conv_attention_conv"},
@@ -76,6 +82,17 @@ TEST(Lfm2Materialization, ConvAndH64AttentionBlocksUseExactMixedFormats) {
             module, &serialization, loomc_make_cstring_view(path.c_str()),
             loomc_allocator_system())));
         EXPECT_GT(std::filesystem::file_size(path), 0u);
+        if (format == LOOMC_SOURCE_FORMAT_TEXT) {
+          std::ifstream stream(path);
+          const std::string ir((std::istreambuf_iterator<char>(stream)), {});
+          EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
+                        std::string::npos,
+                    rows > 16);
+          EXPECT_EQ(
+              ir.find("kernel.launch @llm.platform.regular_projection.") !=
+                  std::string::npos,
+              rows > 16);
+        }
       }
       loomc_module_release(module);
     }

@@ -15,7 +15,21 @@ exports_files([
     "canonical_swiglu.loom",
     "gate_up.loom",
     "matrix_gate_up.loom",
+    "matrix_products.loom",
 ])
+
+filegroup(
+    name = "matrix_products_sources",
+    srcs = [
+        "matrix_products.loom",
+        "canonical_swiglu.loom",
+        ":gate_up_sources",
+        ":matrix_gate_up_sources",
+        "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:prepared_rows_sources",
+        "//lib/kernels/elementwise:zero_rows.loom",
+    ],
+)
 
 loom_library(
     name = "interface",

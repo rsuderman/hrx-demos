@@ -1,0 +1,83 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Ordinary two-output composition; activation and residuals stay with callers.
+func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
+
+func.decl pure @llm.projection.raw_tag(%tag: index) -> (i1)
+
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
+func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
+
+kernel.decl @llm.projection.prepare_scaled_f16(%C: index, %P: index, %K: index) launch(%logical: index, %physical: index, %width: index, %origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+template.decl @llm.projection.regular_store(%C: index, %P: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.decl @llm.projection.bulk_prepared(%policy: index, %rows: index, %capacity: index, %K: index, %N: index, %tag: index, %B: index, %fixed: i32, %origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.decl @llm.projection.prepare_canonical_prefix(%C: index, %K: index, %count: buffer, %input: buffer, %packed: buffer)
+
+template.decl @llm.projection.matrix_pair(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer)
+
+// The canonical packet describes this same F32 input/C/K/count at origin0.
+// It is data already needed by other consumers, never a precision/tile option.
+// Raw or regular operands do not inspect it. Each output owns its own extent:
+// P*N for regular, and the retained logical-C contract for its fallback.
+template.decl @llm.projection.matrix_pair_prepacked(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %canonical: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer)
+
+template.def<@llm.projection.matrix_pair_prepacked> @llm_projection_matrix_pair_prepacked(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %canonical: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer) where [range(%C, 1, 512)] {
+  %l_regular = func.call pure @llm.projection.regular_eligible(%C, %K, %LN, %lt) : (index, index, index, index) -> (i1)
+  %r_regular = func.call pure @llm.projection.regular_eligible(%C, %K, %RN, %rt) : (index, index, index, index) -> (i1)
+  %any_regular = scalar.ori %l_regular, %r_regular : i1
+  %origin = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %dynamic = scalar.constant -1 : i32
+  %prepared, %scales, %P = scf.if %any_regular -> (buffer, buffer, index) {
+    %rows = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+    %half = index.constant 2 : offset
+    %pair = index.constant 8 : offset
+    %elements = index.mul %rows, %K : index
+    %bytes = index.scale %elements, %half : index, offset -> offset
+    %scale_bytes = index.scale %rows, %pair : index, offset -> offset
+    %half_input = buffer.alloca<global> align(256) %bytes : buffer
+    %input_scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+    kernel.launch @llm.projection.prepare_scaled_f16[%C, %rows, %K](%C, %rows, %K, %origin, %count, %input, %input_scales, %half_input) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+    scf.yield %half_input, %input_scales, %rows : buffer, buffer, index
+  } else {
+    scf.yield %input, %input, %C : buffer, buffer, index
+  }
+  scf.if %l_regular {
+    template.apply<@llm.projection.regular_store>(%C, %P, %K, %LN, %lt, %LB, %count, %prepared, %scales, %lw, %left) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%LB]xi8>, buffer)
+  } else {
+    template.apply<@llm.projection.bulk_prepared>(%one, %C, %C, %K, %LN, %lt, %LB, %dynamic, %origin, %count, %input, %canonical, %lw, %left) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%LB]xi8>, buffer)
+  }
+  scf.if %r_regular {
+    template.apply<@llm.projection.regular_store>(%C, %P, %K, %RN, %rt, %RB, %count, %prepared, %scales, %rw, %right) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%RB]xi8>, buffer)
+  } else {
+    template.apply<@llm.projection.bulk_prepared>(%one, %C, %C, %K, %RN, %rt, %RB, %dynamic, %origin, %count, %input, %canonical, %rw, %right) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%RB]xi8>, buffer)
+  }
+  template.return
+}
+
+template.def<@llm.projection.matrix_pair> @llm_projection_matrix_pair(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer) where [range(%C, 1, 512)] {
+  %l_regular = func.call pure @llm.projection.regular_eligible(%C, %K, %LN, %lt) : (index, index, index, index) -> (i1)
+  %r_regular = func.call pure @llm.projection.regular_eligible(%C, %K, %RN, %rt) : (index, index, index, index) -> (i1)
+  %l_raw = func.call pure @llm.projection.raw_tag(%lt) : (index) -> (i1)
+  %r_raw = func.call pure @llm.projection.raw_tag(%rt) : (index) -> (i1)
+  %l_unpacked = scalar.ori %l_regular, %l_raw : i1
+  %r_unpacked = scalar.ori %r_regular, %r_raw : i1
+  %both_unpacked = scalar.andi %l_unpacked, %r_unpacked : i1
+  %canonical = scf.if %both_unpacked -> (buffer) {
+    scf.yield %input : buffer
+  } else {
+    %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%K) : (index) -> (index)
+    %packet = index.constant 144 : offset
+    %groups = index.mul %C, %per_row : index
+    %bytes = index.scale %groups, %packet : index, offset -> offset
+    %packed = buffer.alloca<global> align(256) %bytes : buffer
+    template.apply<@llm.projection.prepare_canonical_prefix>(%C, %K, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
+    scf.yield %packed : buffer
+  }
+  template.apply<@llm.projection.matrix_pair_prepacked>(%C, %K, %LN, %RN, %lt, %rt, %LB, %RB, %count, %input, %canonical, %lw, %rw, %left, %right) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%LB]xi8>, view<[%RB]xi8>, buffer, buffer)
+  template.return
+}

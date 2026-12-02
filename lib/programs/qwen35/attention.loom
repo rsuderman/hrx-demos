@@ -2,6 +2,12 @@ template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %r
 
 template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
+func.decl pure @llm.projection.regular_eligible(%capacity: index, %width: index, %columns: index, %tag: index) -> (i1)
+
+template.decl @llm.projection.matrix_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer)
+
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/qwen/programs/qwen38/attention_layer_prefill.loom.
@@ -71,26 +77,39 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
   %value_weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%value_bytes]xi8>
   %output_weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%output_bytes]xi8>
   %hidden_capacity = config.get @qwen.model.hidden_capacity_bytes : index
-  %hidden_q8_capacity = config.get @qwen.model.hidden_q8_capacity_bytes : index
   %query_gate_capacity = config.get @qwen.model.query_gate_capacity_bytes : index
   %kv_capacity = config.get @qwen.model.kv_capacity_bytes : index
   %attention_capacity = config.get @qwen.model.projection_capacity_bytes : index
   %hidden_allocation = index.cast %hidden_capacity : index to offset
-  %hidden_q8_allocation = index.cast %hidden_q8_capacity : index to offset
   %query_gate_allocation = index.cast %query_gate_capacity : index to offset
   %kv_allocation = index.cast %kv_capacity : index to offset
   %attention_allocation = index.cast %attention_capacity : index to offset
   %capacity = index.constant 512 : index
   %normalized = buffer.alloca<global> align(256) %hidden_allocation : buffer
-  %normalized_q8 = buffer.alloca<global> align(256) %hidden_q8_allocation : buffer
   %query_gate_projection = buffer.alloca<global> align(256) %query_gate_allocation : buffer
   %key_projection = buffer.alloca<global> align(256) %kv_allocation : buffer
   %value_projection = buffer.alloca<global> align(256) %kv_allocation : buffer
   kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%capacity, %epsilon, %residual, %input_norm_weight, %normalized) : [index](index, f32, buffer, view<[%hidden_size]xf32>, buffer)
-  template.apply<@llm.projection.pack_input>(%canonical, %token_count, %capacity, %hidden_size, %zero, %fixed_count, %origin, %control, %normalized, %normalized_q8) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
-  template.apply<@llm.projection.project_packed>(%canonical, %query_tag, %token_count, %capacity, %hidden_size, %query_gate_size, %query_bytes, %zero, %fixed_count, %origin, %control, %normalized_q8, %query_weight, %query_gate_projection) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%query_bytes]xi8>, buffer)
-  template.apply<@llm.projection.project_packed>(%canonical, %key_tag, %token_count, %capacity, %hidden_size, %kv_size, %key_bytes, %zero, %fixed_count, %origin, %control, %normalized_q8, %key_weight, %key_projection) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%key_bytes]xi8>, buffer)
-  template.apply<@llm.projection.project_packed>(%canonical, %value_tag, %token_count, %capacity, %hidden_size, %kv_size, %value_bytes, %zero, %fixed_count, %origin, %control, %normalized_q8, %value_weight, %value_projection) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%value_bytes]xi8>, buffer)
+  %q_regular = func.call pure @llm.projection.regular_eligible(%token_count, %hidden_size, %query_gate_size, %query_tag) : (index, index, index, index) -> (i1)
+  %k_regular = func.call pure @llm.projection.regular_eligible(%token_count, %hidden_size, %kv_size, %key_tag) : (index, index, index, index) -> (i1)
+  %v_regular = func.call pure @llm.projection.regular_eligible(%token_count, %hidden_size, %kv_size, %value_tag) : (index, index, index, index) -> (i1)
+  %qk_regular = scalar.ori %q_regular, %k_regular : i1
+  %any_regular = scalar.ori %qk_regular, %v_regular : i1
+  scf.if %any_regular {
+    // Q is the actual packed Q+gate width; K/V keep their independent width.
+    // These fixed512 banks cover P(C)<=512. The common operation owns shared
+    // preparation and per-operand eligibility, not span count or resident rows.
+    template.apply<@llm.projection.matrix_qkv>(%token_count, %hidden_size, %query_gate_size, %kv_size, %query_tag, %key_tag, %value_tag, %query_bytes, %key_bytes, %value_bytes, %control, %normalized, %query_weight, %key_weight, %value_weight, %query_gate_projection, %key_projection, %value_projection) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%query_bytes]xi8>, view<[%key_bytes]xi8>, view<[%value_bytes]xi8>, buffer, buffer, buffer)
+  } else {
+    // Retain exact small/all-ineligible caller admission and canonical packet.
+    %hidden_q8_capacity = config.get @qwen.model.hidden_q8_capacity_bytes : index
+    %hidden_q8_allocation = index.cast %hidden_q8_capacity : index to offset
+    %normalized_q8 = buffer.alloca<global> align(256) %hidden_q8_allocation : buffer
+    template.apply<@llm.projection.pack_input>(%canonical, %token_count, %capacity, %hidden_size, %zero, %fixed_count, %origin, %control, %normalized, %normalized_q8) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    template.apply<@llm.projection.project_packed>(%canonical, %query_tag, %token_count, %capacity, %hidden_size, %query_gate_size, %query_bytes, %zero, %fixed_count, %origin, %control, %normalized_q8, %query_weight, %query_gate_projection) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%query_bytes]xi8>, buffer)
+    template.apply<@llm.projection.project_packed>(%canonical, %key_tag, %token_count, %capacity, %hidden_size, %kv_size, %key_bytes, %zero, %fixed_count, %origin, %control, %normalized_q8, %key_weight, %key_projection) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%key_bytes]xi8>, buffer)
+    template.apply<@llm.projection.project_packed>(%canonical, %value_tag, %token_count, %capacity, %hidden_size, %kv_size, %value_bytes, %zero, %fixed_count, %origin, %control, %normalized_q8, %value_weight, %value_projection) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%value_bytes]xi8>, buffer)
+  }
   %query = buffer.alloca<global> align(256) %attention_allocation : buffer
   %gate = buffer.alloca<global> align(256) %attention_allocation : buffer
   %pool = config.get @qwen38.attention.pool_capacity : index
@@ -108,11 +127,16 @@ command.def public @qwen38_attention_layer_prefill(%token_count: index, %schedul
     kernel.launch @qwen38_attention_kv_prepare_spans[%token_count, %span_capacity](%control, %rows, %layer_origin, %epsilon, %key_projection, %value_projection, %key_norm_weight, %attention_cache) : [index, index](buffer, buffer, offset, f32, buffer, buffer, view<[%head_size]xf32>, buffer)
   }
   kernel.launch @qwen38_attention_spans_f16_wmma[%token_count, %span_capacity](%control, %rows, %layer_origin, %query, %gate, %attention_cache, %attention_output) : [index, index](buffer, buffer, offset, buffer, buffer, buffer, buffer)
-  // Preserve the canonical seed's roomy attention allocation for Q8 packing.
-  %packed_attention = buffer.alloca<global> align(256) %attention_allocation : buffer
   %projected = buffer.alloca<global> align(256) %hidden_allocation : buffer
-  template.apply<@llm.projection.pack_input>(%canonical, %token_count, %capacity, %attention_size, %zero, %fixed_count, %origin, %control, %attention_output, %packed_attention) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
-  template.apply<@llm.projection.project_packed>(%canonical, %output_tag, %token_count, %capacity, %attention_size, %hidden_size, %output_bytes, %zero, %fixed_count, %origin, %control, %packed_attention, %output_weight, %projected) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%output_bytes]xi8>, buffer)
+  %output_regular = func.call pure @llm.projection.regular_eligible(%token_count, %attention_size, %hidden_size, %output_tag) : (index, index, index, index) -> (i1)
+  scf.if %output_regular {
+    template.apply<@llm.projection.dense>(%canonical, %token_count, %attention_size, %hidden_size, %output_tag, %output_bytes, %control, %attention_output, %output_weight, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%output_bytes]xi8>, buffer)
+  } else {
+    // Preserve the canonical seed's roomy attention allocation for Q8 packing.
+    %packed_attention = buffer.alloca<global> align(256) %attention_allocation : buffer
+    template.apply<@llm.projection.pack_input>(%canonical, %token_count, %capacity, %attention_size, %zero, %fixed_count, %origin, %control, %attention_output, %packed_attention) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    template.apply<@llm.projection.project_packed>(%canonical, %output_tag, %token_count, %capacity, %attention_size, %hidden_size, %output_bytes, %zero, %fixed_count, %origin, %control, %packed_attention, %output_weight, %projected) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%output_bytes]xi8>, buffer)
+  }
   kernel.launch @qwen38_residual_add_f32_prefill[%token_count](%capacity, %residual, %projected, %residual) : [index](index, buffer, buffer, buffer)
   command.launch @loomify.qwen.ffn_continuation[%token_count, %schedule_token_count, %layer, %verification_depth, %span_capacity](%parameters, %residual, %control) : [index, index, index, index, index](buffer, buffer, buffer)
   command.return

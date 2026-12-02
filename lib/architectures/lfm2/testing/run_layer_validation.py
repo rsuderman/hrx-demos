@@ -112,7 +112,7 @@ def weight_recipe(fd, origin, name, size):
 def projected(x):
     # Uniform positive activation in the first256 columns: canonical Q8_1
     # scale rounds to F16; code127, zero dmin and weight coefficient1/256.
-    return f32(127 * f16(f32(x / 127)))
+    return f32(f16(x)) if ROWS > 16 else f32(127 * f16(f32(x / 127)))
 
 
 def normalized_first(pair, gamma):
@@ -187,13 +187,33 @@ def main():
         action="store_true",
         help="Read actual reflected GGUF ranges; state/ABI execution, no fidelity oracle",
     )
+    parser.add_argument(
+        "--roots", default="layer0,layer2,layer8,layer14,conv_attention_conv,head"
+    )
     args = parser.parse_args()
+    selected = args.roots.split(",")
+    allowed = {"layer0", "layer2", "layer8", "layer14", "conv_attention_conv", "head"}
+    if (
+        not selected
+        or len(set(selected)) != len(selected)
+        or not set(selected) <= allowed
+    ):
+        parser.error("--roots must select unique supported validation roots")
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert not os.environ.get("PYTHONPATH") and not os.environ.get("PYTHONHOME")
     args.output.mkdir(parents=True, exist_ok=True)
+    with args.gpu_lock.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        validate(args)
+
+
+def validate(args):
+    global ROWS
     geometry = json.loads((args.emitted / "layout.json").read_text())
+    ROWS = geometry["rows"]
+    assert ROWS in (1, 4, 17)
     assert geometry == {
-        "rows": 4,
+        "rows": ROWS,
         "layers": 16,
         "pool": 256,
         "hidden": 2048,
@@ -228,6 +248,8 @@ def main():
             ("conv_attention_conv", [1, 2, 3]),
             ("head", []),
         ]:
+            if suffix not in args.roots.split(","):
+                continue
             root = "validated.lfm2." + suffix
             prefix = args.output / (module.suffix[1:] + "-" + suffix)
             command = [str(args.reflector), root, str(module)]
@@ -280,17 +302,35 @@ def main():
             histories, attention_history = {}, {}
             fresh_state = None
             cases = (
-                [("head", 3, 0)]
+                [("head", min(3, ROWS), 0)]
                 if suffix == "head"
                 else [
-                    ("fresh", 3, 0),
-                    ("append", 1, 3),
-                    ("reset", 3, 0),
-                    ("inactive", 0, 4),
+                    ("fresh", ROWS if ROWS > 16 else min(3, ROWS), 0),
+                    *(
+                        [
+                            ("chunk17", 17, 17),
+                            ("chunk34", 17, 34),
+                            ("page-crossing", 17, 51),
+                        ]
+                        if ROWS == 17
+                        else []
+                    ),
+                    ("append", 1, 68 if ROWS == 17 else min(3, ROWS)),
+                    *([("dirty-reset", 17, 0)] if ROWS == 17 else []),
+                    ("reset", ROWS if ROWS > 16 else min(3, ROWS), 0),
+                    *(
+                        [("partial", 3, 17), ("negative", -1, 0), ("oversize", 18, 0)]
+                        if ROWS == 17
+                        else []
+                    ),
+                    ("inactive", 0, ROWS + 1),
                 ]
             )
             if suffix in ("layer0", "layer2", "conv_attention_conv"):
-                cases += [("out-of-context", 1, 256), ("cross-context", 3, 254)]
+                cases += [
+                    ("out-of-context", 1, 256),
+                    ("cross-context", min(3, ROWS), 257 - min(3, ROWS)),
+                ]
             for label, active, base in cases:
                 work = args.output / (prefix.name + "-" + label)
                 work.mkdir(exist_ok=True)
@@ -354,6 +394,8 @@ def main():
                 for name in (["p", "r", "c"] if suffix == "head" else ["p", "c", "m"]):
                     size = sizes[names.index(name)]
                     fixture += f"   check.expect.bitwise actual(%{name}) expected(%{name}) : tensor<{size}xi8>\n"
+                for index in ([3] if suffix == "head" else [1, 4]):
+                    fixture += f'   check.file.write.npy value(%{names[index]}) path("product0_call0_after_arg{index}.npy") mode(always) : tensor<{sizes[index]}xi8>\n'
                 fixture += "  }\n }\n check.return\n}\n"
                 (work / "fixture.loom").write_text(fixture)
                 capture = work / "capture"
@@ -364,22 +406,33 @@ def main():
                     "--library=" + str(module),
                     "--case=@lfm2_layer",
                     "--device=amdgpu",
+                    "--target=amdgpu:gfx11-generic",
+                    "--file-output-root=" + str(capture.resolve()),
                 ]
-                with (
-                    args.gpu_lock.open("a") as lock,
-                    (work / "execution.log").open("w") as log,
-                ):
-                    fcntl.flock(lock, fcntl.LOCK_EX)
+                with (work / "execution.log").open("w") as log:
                     run = subprocess.run(
                         command,
-                        env=dict(env, LOOM_FFN_CAPTURE_DIR=str(capture)),
+                        env=env,
                         pass_fds=(fd,),
                         stdout=log,
                         stderr=subprocess.STDOUT,
+                        timeout=300,
                     )
                 assert run.returncode == 0, (root, module, label, work)
+
+                def captured(index):
+                    paths = [
+                        path
+                        for path in capture.rglob(
+                            f"product0_call0_after_arg{index}.npy"
+                        )
+                        if path.parent.name == "actual"
+                    ]
+                    assert len(paths) == 1, (index, paths)
+                    return load(paths[0])
+
                 if suffix == "head":
-                    output = load(capture / "product0_call0_after_arg3.npy")
+                    output = captured(3)
                     winner_id = struct.unpack_from("<i", output)[0]
                     assert (
                         (0 <= winner_id < 65536)
@@ -387,10 +440,13 @@ def main():
                         else winner_id == 9
                     ), output.hex()
                 else:
-                    output = load(capture / "product0_call0_after_arg1.npy")
-                    cache = load(capture / "product0_call0_after_arg4.npy")
-                    assert output[active * E * 4 :] == residual[active * E * 4 :]
-                    effective = active if 0 <= base and base + active <= 256 else 0
+                    output = captured(1)
+                    cache = captured(4)
+                    effective = (
+                        active
+                        if 0 <= active <= ROWS and 0 <= base and base + active <= 256
+                        else 0
+                    )
                     assert output[effective * E * 4 :] == residual[effective * E * 4 :]
                     observed = array.array("f")
                     observed.frombytes(output[: effective * E * 4])
@@ -474,6 +530,8 @@ def main():
                     before_cache = cache
                 if label == "fresh":
                     fresh_state = (sha(output), sha(before_cache))
+                if label == "dirty-reset":
+                    assert sha(output) == fresh_state[0], (root, "dirty reset replay")
                 if label == "reset":
                     assert fresh_state == (sha(output), sha(before_cache)), (
                         "reset replay mismatch",
@@ -508,7 +566,7 @@ def main():
                     json.dumps(record, indent=2) + "\n"
                 )
                 # Logs/recipes/hashes are evidence; NPY payloads are disposable.
-                for path in capture.glob("*.npy"):
+                for path in capture.rglob("*.npy"):
                     path.unlink()
                 for name, _ in arguments:
                     (work / (name + ".npy")).unlink()

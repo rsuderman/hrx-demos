@@ -1,3 +1,7 @@
+template.decl @llm.ffn.canonical_swiglu(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
+
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index)
@@ -10,7 +14,7 @@ kernel.decl @llm.decoder.rmsnorm_active(%R: index, %D: index) launch(%R0: index,
 
 kernel.decl @llm.decoder.residual(%R: index, %D: index) launch(%D0: index, %count: buffer, %source: buffer, %residual: buffer)
 
-template.decl @llm.ffn.canonical_swiglu(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
+template.decl @llm.ffn.matrix_swiglu_products(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
 
 template.decl @llm.routing.sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
 
@@ -23,18 +27,28 @@ command.def @loomify.laguna.ffn(%layer: index, %phase: index, %rows: index) laun
   %row_bytes = index.constant 8192 : offset
   %bytes = index.scale %rows, %row_bytes : index, offset -> offset
   %normal = buffer.alloca<global> align(256) %bytes : buffer
-  %result = buffer.alloca<global> align(256) %bytes : buffer
+  %dense = index.cmp eq, %layer, %zero : index
+  %prefill = index.cmp eq, %phase, %zero : index
+  %padded = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %physical = scf.select %prefill, %padded, %rows : index
+  %result_rows = scf.select %dense, %physical, %rows : index
+  %result_bytes = index.scale %result_rows, %row_bytes : index, offset -> offset
+  %shared_bytes = index.scale %physical, %row_bytes : index, offset -> offset
+  %result = buffer.alloca<global> align(256) %result_bytes : buffer
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<2048xf32>
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<2048xf32>, buffer)
-  %dense = index.cmp eq, %layer, %zero : index
   scf.if %dense {
     %ffn = index.constant 8192 : index
     %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index)
     %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
     %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
     %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
-    template.apply<@llm.ffn.canonical_swiglu>(%rows, %hidden, %ffn, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+    scf.if %prefill {
+      template.apply<@llm.ffn.matrix_swiglu_products>(%rows, %hidden, %ffn, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+    } else {
+      template.apply<@llm.ffn.canonical_swiglu>(%rows, %hidden, %ffn, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+    }
   } else {
     %ffn = index.constant 512 : index
     %experts = index.constant 256 : index
@@ -59,8 +73,12 @@ command.def @loomify.laguna.ffn(%layer: index, %phase: index, %rows: index) laun
     %sgate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
     %sup = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
     %sdown = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
-    %shared = buffer.alloca<global> align(256) %bytes : buffer
-    template.apply<@llm.ffn.canonical_swiglu>(%rows, %hidden, %ffn, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+    %shared = buffer.alloca<global> align(256) %shared_bytes : buffer
+    scf.if %prefill {
+      template.apply<@llm.ffn.matrix_swiglu_products>(%rows, %hidden, %ffn, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+    } else {
+      template.apply<@llm.ffn.canonical_swiglu>(%rows, %hidden, %ffn, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+    }
     // Scratch branch sum, followed by the single actual residual update below.
     kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %shared, %result) : [index, index](index, buffer, buffer, buffer)
   }

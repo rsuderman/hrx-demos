@@ -72,6 +72,7 @@ cc_test(
         ":layer_fixture",
         ":layer_fixture_text",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,
     deps = [
@@ -91,6 +92,7 @@ cc_binary(
     data = [
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     deps = [
         "//lib/loomify:configuration",

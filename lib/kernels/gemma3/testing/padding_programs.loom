@@ -23,3 +23,20 @@ command.def @gemma3.padding.geglu() launch(%count: buffer, %input: buffer, %up: 
   kernel.launch @gemma3_geglu[%rows, %width](%width, %count, %input, %up, %output) : [index, index](index, buffer, buffer, buffer, buffer)
   command.return
 }
+
+// Promoted FFN consumers must not read typed products rejected by logical C.
+kernel.decl @gemma3_ffn_consumer_count(%C: index) launch(%logical: index, %original: buffer, %checked: buffer)
+
+kernel.decl @gemma3_residual(%C: index) launch(%count: buffer, %source: buffer, %residual: buffer)
+
+command.def @gemma3.padding.promoted_count() launch(%count: buffer, %checked: buffer, %gate: buffer, %down: buffer, %gamma: buffer, %active: buffer, %post: buffer, %residual: buffer) {
+  %C = index.constant 17 : index
+  %F = index.constant 6912 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  kernel.launch @gemma3_ffn_consumer_count[%C](%C, %count, %checked) : [index](index, buffer, buffer)
+  kernel.launch @gemma3_geglu[%C, %F](%F, %checked, %gate, %gate, %active) : [index, index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @gemma3_rmsnorm_active_f32[%C](%C, %zero, %origin, %checked, %down, %gamma, %post) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @gemma3_residual[%C](%checked, %post, %residual) : [index](buffer, buffer, buffer)
+  command.return
+}

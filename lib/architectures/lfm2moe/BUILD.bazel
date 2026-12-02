@@ -30,8 +30,10 @@ cc_test(
     data = [
         ":implementation",
         ":implementation_text",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation_text",
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
     linkstatic = True,
