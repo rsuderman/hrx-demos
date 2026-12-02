@@ -180,9 +180,16 @@ The native component also exposes explicit-cache singleton window/sink compositi
 It reuses the visible-interval partition policy, keeps raw state KV-only, and
 defers sink-bearing one-part output to the existing sink-aware combiner. Windows
 above logical capacity retain the existing visible-prefix clamp. These component
-entries do not select GPT-OSS or Flint callers yet; those retain their scalar
-sink paths and model-owned preparation. The common descriptor now separates
-pure cache/shape facts from its unchanged global/nongated/nonsink admission.
+entries serve structurally admitted GPT-OSS H64 and Flint H128 singleton sink
+callers; multirow and nonadmitted cases keep the shared scalar fallback. Their
+model-owned preparation, rotary/normalization/bias and publication remain intact.
+Borrowed typed sink views retain their origins through the shared evaluator and
+materialize at kernel launch. SOURCE/bytecode tests cover shifted views, actual
+per-layer sink parameters/windows, dirty publication and reset; generated model
+roots separately preserve scalar multirow paths. This does not establish full
+checkpoint quality or complete the remaining gated-family/GQA-sharing work.
+The common descriptor separates pure cache/shape facts from its unchanged
+global/nongated/nonsink admission.
 
 Actual Qwen2.5-0.5B H64 and Qwen2.5-1.5B H128 generated SOURCE/BC roots have bounded
 state/reset and known-answer/Serve evidence. At Q12/K2/H128/C4096/P4096, the complete

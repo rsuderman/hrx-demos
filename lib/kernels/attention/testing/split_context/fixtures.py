@@ -147,6 +147,7 @@ def anchors(
     head_size=128,
     window=0,
     sink_mode=0,
+    sink_values=None,
 ):
     """F64 full and independent max-rescaled partition anchors."""
     output, workspace, empty = [], [], []
@@ -174,7 +175,11 @@ def anchors(
         ]
         if length:
             maximum = max(scores[begin:])
-            sink = f32(sink_mode * 4 + head / 32)
+            sink = f32(
+                sink_values[head]
+                if sink_values is not None
+                else sink_mode * 4 + head / 32
+            )
             if sink_mode:
                 maximum = max(maximum, sink)
             weights = [math.exp(s - maximum) for s in scores[begin:]]
@@ -285,7 +290,16 @@ def fixtures(
     shared_native=False,
     model_adapters=False,
     native_windows=False,
+    sink_callers=None,
+    sink_values=None,
+    caller_window=None,
+    caller_cases=None,
+    caller_capacity=None,
+    caller_pool=None,
 ):
+    native_windows = native_windows or bool(sink_callers)
+    if sink_values is not None:
+        sink_values = tuple(sink_values)
     partitions = partitions or native_windows
     shared_native = shared_native or native_windows
     projection = projection or partitions
@@ -565,6 +579,48 @@ template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:i
         lines[
             3
         ] += "template.decl @llm.attention.decode_native_window(%H:index,%QH:index,%KH:index,%C:index,%W:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%oo:offset,%has_sink:i1,%sink_origin:offset,%q:buffer,%control:buffer,%map:buffer,%cache:buffer,%sinks:buffer,%out:buffer)\n"
+    if sink_callers:
+        h, keys = (64, 8) if sink_callers == "gptoss" else (128, 4)
+        cases = [
+            tuple(list(c[:5]) + [keys] + [c[6], 8] + list(c[8:]))
+            for c in cases
+            if c[8] == h and c[10]
+        ]
+        cases.append(
+            ("sink_scalar_large_window", 65, 128, 64, 1, keys, False, 8, h, 262145, 1)
+        )
+        if caller_cases is not None:
+            cases = [c for c in cases if c[0] in caller_cases]
+        if caller_capacity is not None:
+            cases = [
+                tuple(
+                    [
+                        c[0],
+                        caller_capacity,
+                        caller_pool if caller_pool is not None else caller_capacity,
+                    ]
+                    + list(c[3:])
+                )
+                for c in cases
+            ]
+        if caller_window is not None:
+            cases = [tuple(list(c[:9]) + [caller_window, c[10]]) for c in cases]
+        if sink_values is not None:
+            assert len(sink_values) == keys * 8
+            assert all(math.isfinite(x) for x in sink_values)
+        # Attend-only fixtures supply preparation's required pure config seam.
+        # Actual model roots separately consume the generated per-layer policy.
+        returns = "index" if sink_callers == "gptoss" else "index, index"
+        values = "%zero" if sink_callers == "gptoss" else "%zero, %pairs"
+        lines[
+            3
+        ] += f"func.def public pure inline @loomify.config.layer_window(%layer:index) -> ({returns}) {{\n %zero=index.constant 0:index\n %pairs=index.constant {h // 2}:index\n func.return {values} : {returns}\n}}\n"
+        lines[
+            3
+        ] += "template.decl @llm.decoder.sink_attention.attend(%rows:index,%qh:index,%kh:index,%C:index,%W:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%zero:offset,%control:buffer,%map:buffer,%q:buffer,%cache:buffer,%sinks:view<[%qh]xf32>,%out:buffer)\n"
+        lines[
+            3
+        ] += f"kernel.decl @llm.attention.attend_sink_h{h}(%rows:index,%qh:index) launch(%rows:index,%qh:index,%kh:index,%C:index,%W:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%so:offset,%control:buffer,%map:buffer,%q:buffer,%cache:buffer,%sinks:buffer,%out:buffer)\n"
     if model_adapters:
         cases = [
             ("model_qwen15_short32", 4096, 4096, 31, 1, 2, False, 6, 128, 0, 0),
@@ -595,7 +651,8 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
         qh = gqa * kh
         width = qh * head_size
         query_size = width + (3 if decode_state and not region else 0)
-        output_width = width + (7 if decode_state and not region else 0)
+        output_prefix = 3 if sink_callers else (7 if decode_state and not region else 0)
+        output_width = width + output_prefix
         kvwidth = kh * head_size
         physical = P or C
         mo = 2048
@@ -663,6 +720,7 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
                 head_size,
                 window,
                 sink_mode,
+                sink_values=sink_values,
             )
             if (
                 adapters
@@ -677,7 +735,7 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
                     carried[i + (5 if decode_state else 0)] = value
             snapshots.append(
                 (
-                    ([-991.0] * 7 if decode_state and not region else []) + out,
+                    [-991.0] * output_prefix + out,
                     carried.copy(),
                     [i + (5 if decode_state else 0) for i in empty],
                 )
@@ -899,7 +957,14 @@ kernel.def @{n}.snapshot() {{
             args += ",%sinks:buffer"
             types += f",tensor<{qh+4}xf32>"
             lines.append(
-                bank(n + ".sinks", [f32(sink_mode * 4 + h / 32) for h in range(qh)])
+                bank(
+                    n + ".sinks",
+                    (
+                        sink_values
+                        if sink_values is not None
+                        else [f32(sink_mode * 4 + h / 32) for h in range(qh)]
+                    ),
+                )
             )
         baseline = "wave32" if gqa == 2 else "scalar"
         arms = (
@@ -909,8 +974,11 @@ kernel.def @{n}.snapshot() {{
         )
         if native_windows:
             arms.append("complete")
-        if (native_windows and not dirty) or (
+        if sink_callers:
+            arms = ["baseline", "selected"]
+        if (native_windows and not sink_callers and not dirty) or (
             partitions
+            and not sink_callers
             and not dirty
             and count == 1
             and position >= 32
@@ -959,12 +1027,25 @@ kernel.def @{n}.snapshot() {{
                         f"  %vo{stage} = index.constant {cb+6*physical*row_halves} : offset\n"
                         f"  %qo{stage} = index.constant 12 : offset\n"
                         f"  %so{stage} = index.constant 20 : offset\n"
-                        f"  %oo{stage} = index.constant 28 : offset\n"
-                        f"  %sink_origin{stage} = index.constant 12 : offset\n"
+                        f"  %oo{stage} = index.constant {12 if sink_callers else 28} : offset\n"
+                        f"  %sink_origin{stage} = index.constant {12 if sink_mode else 1048576} : offset\n"
                         f"  %has_sink{stage} = scalar.constant {'true' if sink_mode else 'false'} : i1\n"
                         f"  %defer{stage} = scalar.constant {'true' if sink_mode or arm == 'producer' else 'false'} : i1\n"
                     )
-                    if arm == "complete":
+                    if sink_callers:
+                        lines.append(
+                            f"  %sink_view{stage} = buffer.view %sinks[%sink_origin{stage}] : buffer -> view<[%QH]xf32>\n"
+                            f"  %sink_zero{stage} = index.constant 0 : offset\n"
+                        )
+                        if arm == "selected":
+                            lines.append(
+                                f"  template.apply<@llm.decoder.sink_attention.attend>(%R,%QH,%KH,%C,%window{stage},%P,%scale,%stride{stage},%ko{stage},%vo{stage},%mo,%co,%qo{stage},%epoch,%map,%q,%cache,%sink_view{stage},%out) : (index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,view<[%QH]xf32>,buffer)\n"
+                            )
+                        else:
+                            lines.append(
+                                f"  kernel.launch @llm.attention.attend_sink_h{head_size}[%R,%QH](%R,%QH,%KH,%C,%window{stage},%P,%scale,%stride{stage},%ko{stage},%vo{stage},%mo,%co,%qo{stage},%oo{stage},%sink_zero{stage},%epoch,%map,%q,%cache,%sink_view{stage},%out) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,view<[%QH]xf32>,buffer)\n"
+                            )
+                    elif arm == "complete":
                         lines.append(
                             f"  template.apply<@llm.attention.decode_native_window>(%H{stage},%QH,%KH,%C,%window{stage},%P,%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%oo{stage},%has_sink{stage},%sink_origin{stage},%q,%epoch,%map,%cache,%sinks,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,i1,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
                         )
@@ -1174,7 +1255,7 @@ kernel.def @{n}.snapshot() {{
             for bank_id, (base, active) in enumerate(ordered):
                 if not (active == 1 and 0 <= base < C):
                     lines.append(
-                        f"    %inactive{bank_id} = check.tensor.view %out offset({(bank_id*output_width + (7 if decode_state and not region else 0))*4}) : tensor<{outsize}xf32> -> tensor<{width}xf32>\n"
+                        f"    %inactive{bank_id} = check.tensor.view %out offset({(bank_id*output_width + output_prefix)*4}) : tensor<{outsize}xf32> -> tensor<{width}xf32>\n"
                     )
                 if arm in ("split", "state", "producer"):
                     for j, start in enumerate(empties[bank_id]):
@@ -1600,5 +1681,13 @@ if __name__ == "__main__":
             shared_native=any(x.startswith("--shared-native-") for x in sys.argv[2:]),
             model_adapters="--model-adapters" in sys.argv[2:],
             native_windows="--native-windows" in sys.argv[2:],
+            sink_callers=next(
+                (
+                    x.split("=", 1)[1]
+                    for x in sys.argv[2:]
+                    if x.startswith("--sink-callers=")
+                ),
+                None,
+            ),
         )
     )

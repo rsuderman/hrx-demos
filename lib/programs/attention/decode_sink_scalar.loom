@@ -1,0 +1,27 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Architecture-owned scalar fallback for typed per-head learned sinks.
+kernel.decl @llm.attention.attend_sink_h64(%rows$0: index, %qh$1: index) launch(%rows$2: index, %qh$3: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %so: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %out: buffer)
+
+kernel.decl @llm.attention.attend_sink_h128(%rows$23: index, %qh$24: index) launch(%rows$25: index, %qh$26: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %so: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %out: buffer)
+
+template.decl @llm.attention.decode_sink_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer)
+
+template.decl @llm.attention.decode_sink_scalar_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer)
+
+template.def<@llm.attention.decode_sink_rows> @llm_attention_decode_sink_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
+  template.apply<@llm.attention.decode_sink_scalar_rows>(%H, %rows, %qh, %kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %sinks, %out) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
+  template.return
+}
+
+template.def<@llm.attention.decode_sink_scalar_rows> @llm_attention_decode_sink_scalar_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
+  %h64 = index.constant 64 : index
+  %zero = index.constant 0 : offset
+  %small = index.cmp eq, %H, %h64 : index
+  scf.if %small {
+    kernel.launch @llm.attention.attend_sink_h64[%rows, %qh](%rows, %qh, %kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %zero, %control, %map, %query, %cache, %sinks, %out) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
+  } else {
+    kernel.launch @llm.attention.attend_sink_h128[%rows, %qh](%rows, %qh, %kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %zero, %control, %map, %query, %cache, %sinks, %out) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
+  }
+  template.return
+}

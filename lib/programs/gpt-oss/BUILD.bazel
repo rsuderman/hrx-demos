@@ -6,6 +6,7 @@ filegroup(
     name = "implementation_sources",
     srcs = [
         "attention.loom",
+        "//lib/programs/attention:decode_sink_scalar.loom",
         "//lib/programs/decoder:sink_attention.loom",
         "ffn.loom",
     ],

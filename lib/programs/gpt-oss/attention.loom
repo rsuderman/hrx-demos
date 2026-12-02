@@ -5,11 +5,11 @@ kernel.decl @llm.decoder.prepare_qk_bias_yarn_h64(%rows: index, %heads: index) l
 
 kernel.decl @llm.decoder.publish_kv_h64(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
 
-kernel.decl @llm.attention.attend_sink_h64(%C$62: index, %heads$63: index) launch(%C$64: index, %heads$65: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %so: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer)
-
 func.decl pure @loomify.config.layer_window(%layer: index) -> (index)
 
 kernel.decl @llm.decoder.add_bias_active(%rows: index, %width$61: index) launch(%width$62: index, %count: buffer, %bias: buffer, %projection: buffer)
+
+template.decl @llm.attention.decode_sink_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer)
 
 template.decl @llm.decoder.sink_attention.prepare_and_publish(%layer: index, %rows: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %parameters: buffer, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %cache: buffer) -> (index)
 
@@ -35,7 +35,8 @@ template.def<@llm.decoder.sink_attention.prepare_and_publish> @gptoss.sink_atten
 }
 
 template.def<@llm.decoder.sink_attention.attend> @gptoss.sink_attention.attend(%rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %row_stride: offset, %ko: offset, %vo: offset, %map_origin: offset, %control_origin: offset, %zero: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %attended: buffer) {
-  kernel.launch @llm.attention.attend_sink_h64[%rows, %qh](%rows, %qh, %kh, %capacity, %window, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %zero, %zero, %zero, %epoch, %map, %query, %cache, %sinks, %attended) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
+  %H = index.constant 64 : index
+  template.apply<@llm.attention.decode_sink_rows>(%H, %rows, %qh, %kh, %capacity, %window, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %zero, %zero, %epoch, %map, %query, %cache, %sinks, %attended) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
   template.return
 }
 

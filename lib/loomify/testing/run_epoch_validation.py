@@ -316,7 +316,7 @@ def main():
     parser.add_argument(
         "--singleton-late-history",
         action="store_true",
-        help="bounded nongated T8/C4096 actual singleton decode feedback/reset witness",
+        help="bounded T8/C4096 singleton feedback/reset for Llama/Qwen2 and GPT-OSS sinks",
     )
     parser.add_argument(
         "--llama-continuation",
@@ -406,7 +406,8 @@ def validate(args):
     assert family == "phi3" or pool_capacity == context
     assert not args.phi_late_history or (family == "phi3" and context >= 4097)
     if args.singleton_late_history:
-        assert family in ("llama", "qwen2") and not windowed and not qwen
+        assert family in ("llama", "qwen2", "gpt-oss") and not qwen
+        assert windowed == gptoss
         assert context == 4096 and layout["tokens"] == 8
         assert args.decode_root and args.decode_root == layout["decode_root"]
         assert not args.ordinary_shapes and not args.specialized_qwen
@@ -1680,11 +1681,25 @@ def validate(args):
             continue
 
         if args.singleton_late_history:
+            if windowed:
+                record["window_validation"]["criteria"] = (
+                    "Singleton eight-case SOURCE/BC state/feedback/reset only; "
+                    "later N3/window-edge metamorphic matrix is not executed"
+                )
+                record["window_validation"]["metamorphic_matrix_executed"] = False
+                record["window_validation"]["numerical_oracle"] = (
+                    "Separate window/sink F64 and actual-sink scalar-reference region checks; "
+                    "this mode compares SOURCE/BC and state/reset ownership only"
+                )
             record["singleton_validation"] = {
                 "root": args.decode_root,
                 "history": "defined synthetic zero K/V, nonidentity64page map; not real-text prefill",
                 "criteria": "SOURCE/BC bitwise state/active/selected guards, predicted-ID feedback, p255/256 and p2046/2047/2048, dirty reset/replay",
-                "numerical_oracle": "separate component F64 and native short F16-P checks",
+                "numerical_oracle": (
+                    "separate window/sink F64 and actual-sink scalar-reference checks; no checkpoint-accuracy oracle"
+                    if windowed
+                    else "separate component F64 and native short F16-P checks"
+                ),
             }
 
             def prediction(proof):

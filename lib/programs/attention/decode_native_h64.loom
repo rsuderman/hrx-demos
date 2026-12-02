@@ -90,7 +90,23 @@ kernel.decl @llm.platform.attention.native_window_partition_h128(%QH: index, %pa
 
 template.decl @llm.attention.decode_native_window(%H: index, %QH: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %sinks: buffer, %out: buffer)
 
+template.decl @llm.attention.decode_native_window_view(%H: index, %QH: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %oo: offset, %has_sink: i1, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %sinks: view<[%QH]xf32>, %out: buffer)
+
 template.def<@llm.attention.decode_native_window> @llm_attention_decode_native_window(%H: index, %QH: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %sinks: buffer, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
+  // Disabled sinks keep their original no-access contract, including origin.
+  %sink_view = scf.if %has_sink -> (view<[%QH]xf32>) {
+    %view = buffer.view %sinks[%sink_origin] : buffer -> view<[%QH]xf32>
+    scf.yield %view : view<[%QH]xf32>
+  } else {
+    %view = buffer.view %query[%qo] : buffer -> view<[%QH]xf32>
+    scf.yield %view : view<[%QH]xf32>
+  }
+  template.apply<@llm.attention.decode_native_window_view>(%H, %QH, %KH, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %co, %mo, %qo, %oo, %has_sink, %query, %control, %map, %cache, %sink_view, %out) : (index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, i1, buffer, buffer, buffer, buffer, view<[%QH]xf32>, buffer)
+  template.return
+}
+
+// Preserve the borrowed sink view until kernel-launch materialization.
+template.def<@llm.attention.decode_native_window_view> @llm_attention_decode_native_window_view(%H: index, %QH: index, %KH: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %oo: offset, %has_sink: i1, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %sinks: view<[%QH]xf32>, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
   %slots = index.constant 64 : index
   %two = index.constant 2 : index
   %word = index.constant 4 : offset
@@ -109,6 +125,29 @@ template.def<@llm.attention.decode_native_window> @llm_attention_decode_native_w
   } else {
     kernel.launch @llm.platform.attention.native_window_partition_h128[%QH, %parts](%KH, %capacity, %window, %pool, %slots, %has_sink, %scale, %stride, %ko, %vo, %co, %mo, %qo, %zero_offset, %oo, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, index, i1, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   }
-  kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %window, %slots, %co, %zero_offset, %oo, %has_sink, %sink_origin, %control, %state, %sinks, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %window, %slots, %co, %zero_offset, %oo, %has_sink, %zero_offset, %control, %state, %sinks, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, view<[%QH]xf32>, buffer)
+  template.return
+}
+
+func.decl pure @llm.attention.descriptor_cache_geometry(%rows: index, %qh: index, %kh: index, %H: index, %capacity: index, %pool: index, %stride: offset) -> (i1)
+
+template.decl @llm.attention.decode_sink_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer)
+
+template.decl @llm.attention.decode_sink_scalar_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer)
+
+template.def<@llm.attention.decode_sink_rows> priority(20) @llm_attention_decode_sink_native_rows(%H: index, %rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: view<[%qh]xf32>, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
+  %one = index.constant 1 : index
+  %max_window = index.constant 262144 : index
+  %geometry = func.call pure @llm.attention.descriptor_cache_geometry(%rows, %qh, %kh, %H, %capacity, %pool, %stride) : (index, index, index, index, index, index, offset) -> (i1)
+  %single = index.cmp eq, %rows, %one : index
+  %bounded = index.cmp ule, %window, %max_window : index
+  %a = scalar.andi %geometry, %single : i1
+  %eligible = scalar.andi %a, %bounded : i1
+  scf.if %eligible {
+    %yes = scalar.constant true : i1
+    template.apply<@llm.attention.decode_native_window_view>(%H, %qh, %kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %co, %mo, %qo, %oo, %yes, %query, %control, %map, %cache, %sinks, %out) : (index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, i1, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
+  } else {
+    template.apply<@llm.attention.decode_sink_scalar_rows>(%H, %rows, %qh, %kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %sinks, %out) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
+  }
   template.return
 }
