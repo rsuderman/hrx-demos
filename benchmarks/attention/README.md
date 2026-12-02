@@ -139,7 +139,7 @@ composition checks, not checkpoint accuracy or whole-model throughput claims.
 
 `decode_nongated_adapters_text` and `_bc` retain the unadopted Qwen2 H64
 candidate alongside the Llama phase0 singleton adapter. This grouped Qwen2
-prototype remains unadopted; the distinct native H64 path is described below. `decode_nongated_adapter_regression`
+prototype remains unadopted; the distinct native H64/H128 path is described below. `decode_nongated_adapter_regression`
 checks SOURCE/BC with access guards, minimal two-word packet suffixes,
 255/256 and2047/2048 boundaries and dirty native/grouped/reset transitions.
 Short Llama anchors explicitly narrow normalized probabilities and products to
@@ -159,24 +159,41 @@ exact lowered-boundary evidence. This pack reports no universal crossover,
 submission elimination, bandwidth or whole-model throughput guarantee.
 
 
-## Native H64 partition caller
+## Native H64/H128 partition callers
 
-`decode_native_h64_text` and `_bc` expose the native 64-workitem-per-head scan
-through the shared A3 partition/state/combiner contract. The actual Qwen2
-singleton selector is limited to QH14/KH2/H64, logical4096 and physical4096;
-other capacities, shapes, multirow and other families retain their default owner.
-The pool guard stays ordinary configuration until serving binds its late key.
-The original grouped and static-single-part negative studies remain distinct.
+`decode_native_h64_text` and `_bc` retain the original Q14/K2/H64 prepared
+comparison. The shared producer now uses fixed64/128-workitem wrappers around
+one native scan body and the common state/combiner contract. A shared structural
+singleton provider replaces Qwen-only shape/capacity bindings; raw and multirow
+consumers retain scalar defaults, while qualified GQA2 and Llama precision/policy
+paths remain separate. The original grouped and static-single-part negative
+studies remain distinct.
 
 Use `bench_adapter_qwen2_{short32,long4096}_{baseline,baseline_control,grouped}`
-with this pack. The complete candidate includes count preparation, private64-slot
+with the H64 pack. The complete candidate includes count preparation, private64-slot
 state, native head/part producer and the existing combiner, including zero-grid
 command overhead. The accepted finite tradeoff is short13.896→16.122us (+16.02%),
-long4096hot1182.864→77.996us and longstream1805.488→103.635us. These are native
-host queue-completion operation scores, not full-model throughput or bandwidth.
-Short ring1 touches16KiB; long ring1 touches2MiB, and ring32 touches64MiB with
-batch64. State/origin/invalid/empty/padding/output-ownership proofs live in the
-existing native projection/partition/adapter SOURCE/BC access fixtures.
+long4096hot1182.864→77.996us and longstream1805.488→103.635us. Short ring1 touches16KiB;
+long ring1 touches2MiB and ring32 touches64MiB with batch64. The named H64 waiver
+does not qualify other regressions.
+
+`decode_native_h128_text` and `_bc` expose the actual Qwen2.5-1.5B Q12/K2/H128
+complete evaluator boundary. The test-only `qwen2_split_baseline.loom` preserves
+the original priority30 count/scalar-fallback/eight-part split/combine caller;
+the candidate calls the real public structural provider with private64-slot
+state. Use `bench_model_qwen15_{short32,long4096}_{baseline,baseline_control,grouped}`.
+The finite native medians are18.353→16.023us at short32,186.673→132.912us at long4096
+hot and336.403→183.354us streaming. Short ring1 touches32KiB; long ring1 touches4MiB
+and ring16 touches64MiB. Both long regimes and the meaningful short control are
+required; reported whole-binding ring bytes do not replace touched-KV estimates.
+
+All numbers are host queue-completion normalized prepared-operation scores,
+not GPU-only latency, bandwidth or full-model throughput. Preserve raw windows,
+A/A variation and actual ring counts; there is no universal crossover or noise
+retry policy. Model state/Serve evidence is separate from these operation scores.
+The native projection/partition/adapter SOURCE/BC access fixtures own numerical,
+origin, invalid/empty, padding and output-ownership checks. One-part local
+normalization still retains the zero-grid combine submission boundary.
 
 ## Bounded H128/GQA3 continuation
 

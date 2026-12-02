@@ -163,20 +163,33 @@ It consumes the common descriptor below, preserves the actual two-word count/bas
 prefix, and owns private64-slot state plus grid-only dynamic partition counts.
 The [Qwen2 candidate](../kernels/attention/testing/split_context/qwen2_candidate.loom)
 remains test-only after its meaningful short-control regression. The distinct
-[native H64 partition path](../platforms/amdgpu/gfx11/attention_decode_native.loom)
-reuses the existing 64-workitem per-head scan and shared raw-state/combiner policy.
-Its [Qwen2 selector](../programs/qwen2/decode_attention.loom) admits only singleton
-QH14/KH2/H64 at C4096/P4096; other geometry/capacities, multirow and Qwen2VL keep
-the scalar/default owner. The physical-pool guard remains live until serving
-binds its ordinary late configuration. The accepted prepared-operation tradeoff retains a
-+2.226us/+16.02% short regression alongside 15.17x hot and 17.42x streaming long4096
-gains; these are not full-model throughput claims. The
+[native H64/H128 partition path](../platforms/amdgpu/gfx11/attention_decode_native.loom)
+reuses the existing whole-head F32 scan with fixed64/128-workitem launch wrappers
+and the shared raw-state/combiner policy. The
+[scalar defaults](../programs/attention/decode_scalar.loom) remain available to raw
+consumers without the native product. Its
+[structural singleton provider](../programs/attention/decode_native_h64.loom)
+admits positive divisible QH/KH up to128, H64/H128, logical capacity1..262144,
+dense storage or an aligned64-token-page pool, and the common descriptor's stride
+bounds. Multirow calls retain scalar defaults; qualified GQA2 providers retain
+their existing priority and schedules. Pool geometry remains ordinary configuration
+until serving binds its late key. There is no Qwen-only head or capacity selector.
+The unregistered legacy GQA6 source is retained only by regression fixtures.
+
+Actual Qwen2.5-0.5B H64 and Qwen2.5-1.5B H128 generated SOURCE/BC roots have bounded
+state/reset and known-answer/Serve evidence. At Q12/K2/H128/C4096/P4096, the complete
+prepared operation improves short32 by12.7%, long4096 hot by1.404x and streaming
+by1.835x against the original split caller. These finite points do not qualify
+every admitted geometry or establish model throughput. The prior named H64
+prepared-operation tradeoff remains accepted and visible: +2.226us/+16.02% short
+regression with15.17x hot and17.42x streaming long4096 gains. This waiver does not
+extend to other regressions. The
 [Llama phase0 adapter](../programs/llama/attention_rows.loom) preserves native
 short-prefix precision, the existing visible2048 split policy and the original
 QH24/KH8/H128 production selector. Generalized component geometry does not grant
 broader production selection. Legacy phase1 and multirow calls remain native.
 Query preparation, KV publication, projection/residual and persistent model state
-remain with each caller. Neither adapter admits windows, sinks or gates through
+remain with each caller. These adapters do not admit windows, sinks or gates through
 this first common descriptor; isolated support is not a consumer binding.
 
 The initial H128 launch checkpoint retained count preparation, producer and combine

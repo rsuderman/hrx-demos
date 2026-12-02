@@ -1313,7 +1313,7 @@ TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
 
 // Actual generated model roots; synthetic admitted model facts, not checkpoint
 // fidelity.
-TEST_P(LinkedConfigTest, LlamaGroupedAndUnqualifiedQwenRetainsScalar) {
+TEST_P(LinkedConfigTest, SharedSingletonSelectionPreservesLlamaPolicy) {
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
   for (auto &metadata : catalog.metadata)
     if (metadata.key == "qwen2.attention.head_count")
@@ -1340,7 +1340,8 @@ TEST_P(LinkedConfigTest, LlamaGroupedAndUnqualifiedQwenRetainsScalar) {
   alias.vision_language->interleaved_rope = false;
   auto llama =
       hrx::loomify_gguf::testing::LlamaModelFacts(3072, 128256, 8192, 1, 24);
-  for (const auto &descriptor : {qwen, alias, llama}) {
+  auto qwen128 = hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
+  for (const auto &descriptor : {qwen, alias, qwen128, llama}) {
     for (const bool singleton : {true, false}) {
       SCOPED_TRACE(descriptor.family);
       SCOPED_TRACE(singleton);
@@ -1375,10 +1376,29 @@ TEST_P(LinkedConfigTest, LlamaGroupedAndUnqualifiedQwenRetainsScalar) {
           text.find(
               "kernel.launch @llm.platform.attention.combine_decode_state[") !=
               std::string::npos,
-          expected);
-      if (descriptor.family == "qwen2")
-        EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h64["),
-                  std::string::npos);
+          singleton);
+      const bool native = singleton && descriptor.family != "llama";
+      const bool h64 =
+          descriptor.family == "qwen2" &&
+          descriptor.embedding_width / descriptor.layers.front().query_heads ==
+              64;
+      EXPECT_EQ(
+          text.find(
+              "kernel.launch @llm.platform.attention.native_partition_h64[") !=
+              std::string::npos,
+          native && h64);
+      EXPECT_EQ(
+          text.find(
+              "kernel.launch @llm.platform.attention.native_partition_h128[") !=
+              std::string::npos,
+          native && !h64);
+      if (descriptor.family != "llama")
+        EXPECT_EQ(
+            text.find(
+                h64 ? "kernel.launch @llm.decoder.attention_rows_h64["
+                    : "kernel.launch @llm.decoder.attention_rows_h128[") !=
+                std::string::npos,
+            !singleton);
       CheckExecutionRows(module.get(), singleton ? 1 : 17);
       if (expected)
         Observe(module.get(), "nongated-" + descriptor.family + "-decode",
@@ -1389,7 +1409,7 @@ TEST_P(LinkedConfigTest, LlamaGroupedAndUnqualifiedQwenRetainsScalar) {
 
 // Match the qualified checkpoint geometry without claiming synthetic weights
 // reproduce its answers. F16 keeps the non-block-aligned hidden width admitted.
-TEST_P(LinkedConfigTest, Qwen2NativeH64SingletonIsNarrowlySelected) {
+TEST_P(LinkedConfigTest, NativeSingletonUsesStructuralCapacityAndPool) {
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
   for (auto &metadata : catalog.metadata) {
     if (metadata.key == "qwen2.embedding_length")
@@ -1475,13 +1495,17 @@ TEST_P(LinkedConfigTest, Qwen2NativeH64SingletonIsNarrowlySelected) {
         << error;
     Module module(raw, loomc_module_release);
     const auto text = Text(module.get());
-    const bool selected = !route.vision && route.singleton &&
-                          route.context == 4096 && route.pool == 4096;
+    const bool selected = !route.vision && route.singleton;
     EXPECT_EQ(
         text.find(
             "kernel.launch @llm.platform.attention.native_partition_h64[") !=
             std::string::npos,
         selected);
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.native_partition_h128[") !=
+            std::string::npos,
+        route.vision && route.singleton);
     if (!route.vision)
       EXPECT_EQ(text.find("kernel.launch @llm.decoder.attention_rows_h64[") !=
                     std::string::npos,

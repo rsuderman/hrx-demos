@@ -16,7 +16,10 @@ exports_files([
 
 filegroup(
     name = "implementation_sources",
-    srcs = ["attention.loom"],
+    srcs = [
+        "attention.loom",
+        "//lib/programs/attention:decode_scalar.loom",
+    ],
 )
 
 exports_files(["padded_attention.loom"])

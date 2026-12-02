@@ -7,6 +7,51 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
 package(default_visibility = ["//visibility:public"])
 
 genrule(
+    name = "model_adapter_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["model_adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --model-adapters",
+)
+
+[loom_merge(
+    name = "model_adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":model_adapter_fixtures",
+        "qwen2_split_baseline.loom",
+        "//lib/programs/attention:decode_scalar.loom",
+        "//lib/programs/decoder:attention_gqa2.loom",
+        "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "model_adapter_" + form + "_test",
+    size = "medium",
+    srcs = [":model_adapter_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
     name = "shared_native_partitions_fixtures",
     srcs = ["fixtures.py"],
     outs = ["shared_native_partitions_checks.loom"],
@@ -366,6 +411,7 @@ genrule(
     srcs = [
         ":fixtures",
         "//lib/programs/decoder:attention_gqa2.loom",
+        "//lib/programs/attention:decode_scalar.loom",
         "//lib/programs/decoder:attention_split.loom",
         "//lib/programs/llama:attention_rows.loom",
         "//lib/programs/attention:decode_global.loom",

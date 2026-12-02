@@ -286,6 +286,7 @@ genrule(
     srcs = [
         ":h128_wave32_fixtures",
         "//lib/programs/decoder:attention_gqa2.loom",
+        "//lib/programs/attention:decode_scalar.loom",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",

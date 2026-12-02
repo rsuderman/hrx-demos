@@ -54,3 +54,31 @@ template.def<@llm.attention.decode_native_h64> @llm_attention_decode_native_h64(
   template.apply<@llm.attention.decode_native>(%H, %QH, %KH, %layer, %capacity, %pool, %scale, %cache_base, %co, %mo, %query, %control, %map, %cache, %out) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   template.return
 }
+
+template.decl @llm.attention.decode_native_or_scalar(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+template.decl @llm.attention.decode_scalar_rows(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+func.decl pure @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %stride: offset, %window: index, %gate: i1, %sink: i1) -> (i1)
+
+kernel.decl @llm.decoder.attention_rows_h64(%rows: index, %qh: index, %kh$202: index) launch(%kh$203: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cb: offset, %co: offset, %mo: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %qh: index, %kh$219: index) launch(%kh$220: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cb: offset, %co: offset, %mo: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.decode_native_or_scalar> priority(20) @llm_attention_decode_native_or_scalar(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %half = index.constant 2 : offset
+  %no = scalar.constant false : i1
+  %kv = index.mul %kh, %H : index
+  %stride = index.scale %kv, %half : index, offset -> offset
+  %geometry = func.call pure @llm.attention.descriptor_geometry(%rows, %qh, %kh, %H, %capacity, %pool, %stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
+  %singleton = index.cmp eq, %rows, %one : index
+  %eligible = scalar.andi %geometry, %singleton : i1
+  scf.if %eligible {
+    template.apply<@llm.attention.decode_native>(%H, %qh, %kh, %layer, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %query, %epoch, %map, %cache, %output) : (index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    template.apply<@llm.attention.decode_scalar_rows>(%H, %rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}

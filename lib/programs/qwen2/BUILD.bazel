@@ -21,5 +21,3 @@ filegroup(
         "//lib/programs/output:last_greedy.loom",
     ],
 )
-
-exports_files(["decode_attention.loom"])

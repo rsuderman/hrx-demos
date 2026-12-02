@@ -1,0 +1,26 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Test-only exact old Qwen2 singleton split boundary; no production selection.
+template.decl @check.qwen2.baseline_h128(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+func.decl pure @llm.attention.h128_partial_bytes(%heads: index, %slots: index) -> (offset)
+
+func.decl readonly @llm.attention.h128_split_counts(%capacity: index, %rows: index, %heads: index, %minimum_visible: index, %origin: offset, %epoch: buffer) -> (index, index)
+
+kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %qh: index, %kh$26: index) launch(%kh$27: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.attention.split_context_h128(%rows$41: index, %heads: index) launch(%rows$43: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %workspace: buffer)
+
+kernel.decl @llm.attention.combine_context_h128(%rows: index, %heads: index) launch(%capacity: index, %control_origin: offset, %epoch: buffer, %workspace: buffer, %output: buffer)
+
+template.def<@check.qwen2.baseline_h128> priority(30) @check_qwen2_baseline_h128(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%rows, 1), eq(%qh, 12), eq(%kh, 2), range(%capacity, 2048, 262144)] {
+  %minimum = index.constant 2048 : index
+  %scalar_rows, %split_heads = func.call readonly @llm.attention.h128_split_counts(%capacity, %rows, %qh, %minimum, %control_origin, %epoch) : (index, index, index, index, offset, buffer) -> (index, index)
+  %eight = index.constant 8 : index
+  %bytes = func.call pure @llm.attention.h128_partial_bytes(%qh, %eight) : (index, index) -> (offset)
+  %workspace = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.decoder.attention_rows_h128[%scalar_rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.attention.split_context_h128[%rows, %split_heads](%rows, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %workspace) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.attention.combine_context_h128[%rows, %split_heads](%capacity, %control_origin, %epoch, %workspace, %output) : [index, index](index, offset, buffer, buffer, buffer)
+  template.return
+}

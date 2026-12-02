@@ -283,8 +283,10 @@ def fixtures(
     partitions=False,
     native_adapters=False,
     shared_native=False,
+    model_adapters=False,
 ):
     projection = projection or partitions
+    native_adapters = native_adapters or model_adapters
     adapters = adapters or native_adapters
     region = region or adapters
     generalized = generalized or region or projection
@@ -526,6 +528,16 @@ kernel.decl @llm.platform.attention.combine_decode_state(%heads:index) launch(%H
             ] += """kernel.decl @llm.decoder.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%q:buffer,%epoch:buffer,%map:buffer,%cache:buffer,%out:buffer)
 """
+    if model_adapters:
+        cases = [
+            ("model_qwen15_short32", 4096, 4096, 31, 1, 2, False, 6, 128, 0, 0),
+            ("model_qwen15_long4096", 4096, 4096, 4095, 1, 2, False, 6, 128, 0, 0),
+        ]
+        lines[
+            3
+        ] += """template.decl @check.qwen2.baseline_h128(%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+"""
     for case in cases:
         tag, C, P, position, count, kh, dirty = case[:7]
         gqa = case[7] if len(case) >= 8 else 2
@@ -618,6 +630,7 @@ template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:i
             if (
                 adapters
                 and not shared_native
+                and not model_adapters
                 and head_size == 128
                 and 0 < length <= 256
             ):
@@ -927,7 +940,11 @@ kernel.def @{n}.snapshot() {{
                         f"  kernel.launch @llm.platform.attention.native_state_h64[%QH,%KH](%KH,%C,%P,%scale,%stride{stage},%ko{stage},%vo{stage},%co,%mo,%qo{stage},%so{stage},%oo{stage},%epoch,%map,%q,%cache,%workspace,%out) : [index,index](index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 elif arm == "baseline" and region:
-                    if head_size == 64 or shared_native:
+                    if model_adapters:
+                        lines.append(
+                            "  template.apply<@check.qwen2.baseline_h128>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                    elif head_size == 64 or shared_native:
                         lines.append(
                             f"  kernel.launch @llm.decoder.attention_rows_h{head_size}[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
@@ -937,10 +954,15 @@ kernel.def @{n}.snapshot() {{
                             f"  template.apply<@check.llama.baseline_rows>(%layer,%phase0_{stage},%R,%co,%cb,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
                 elif native_adapters and arm == "grouped":
-                    lines.append(
-                        f"  %H{stage} = index.constant {head_size if shared_native else 64} : index\n"
-                        f"  template.apply<@llm.attention.{'decode_native' if shared_native else 'decode_native_h64'}>(%H{stage},%QH,%KH,%layer,%C,%P,%scale,%cb,%co,%mo,%q,%epoch,%map,%cache,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
-                    )
+                    if model_adapters:
+                        lines.append(
+                            "  template.apply<@llm.decoder.attend_h128>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                    else:
+                        lines.append(
+                            f"  %H{stage} = index.constant {head_size if shared_native else 64} : index\n"
+                            f"  template.apply<@llm.attention.{'decode_native' if shared_native else 'decode_native_h64'}>(%H{stage},%QH,%KH,%layer,%C,%P,%scale,%cb,%co,%mo,%q,%epoch,%map,%cache,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
                 elif adapters and arm == "grouped":
                     if head_size == 64:
                         lines.append(
@@ -1508,5 +1530,6 @@ if __name__ == "__main__":
                 for x in ("--native-adapters", "--shared-native-adapters")
             ),
             shared_native=any(x.startswith("--shared-native-") for x in sys.argv[2:]),
+            model_adapters="--model-adapters" in sys.argv[2:],
         )
     )
