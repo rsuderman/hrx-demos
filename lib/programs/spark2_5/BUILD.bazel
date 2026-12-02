@@ -4,7 +4,6 @@ package(default_visibility = ["//visibility:public"])
 
 _SOURCES = [
     "attention.loom",
-    "ffn.loom",
     "layer.loom",
 ]
 
@@ -25,6 +24,7 @@ filegroup(
         "//lib/programs/output:last_greedy.loom",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/decoder:attention_workspace.loom",
+        "//lib/programs/decoder:dense_ffn.loom",
         "//lib/programs/decoder:scaled_attention_sources",
     ],
 )

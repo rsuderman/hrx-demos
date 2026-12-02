@@ -10,23 +10,23 @@ kernel.decl @llm.decoder.residual(%rows: index, %width$25: index) launch(%width$
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
-command.def @loomify.spark2_5.ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
+command.def @loomify.decoder.dense_ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
   %hidden = config.get @loomify.model.hidden_size : index
-  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %rms_epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
   %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
   %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
   %up_weight = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
   %down_weight = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
-  %elements = index.mul %rows, %hidden : index
-  %bytes = index.scale %elements, %word : index, offset -> offset
-  %normal = buffer.alloca<global> align(256) %bytes : buffer
+  %normal_elements = index.mul %rows, %hidden : index
+  %normal_bytes = index.scale %normal_elements, %word : index, offset -> offset
+  %normal = buffer.alloca<global> align(256) %normal_bytes : buffer
   %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
   %down_elements = index.mul %physical, %hidden : index
   %down_bytes = index.scale %down_elements, %word : index, offset -> offset
   %down = buffer.alloca<global> align(256) %down_bytes : buffer
-  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %rms_epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
   template.apply<@llm.ffn.matrix_swiglu_products>(%rows, %hidden, %ffn, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate_weight, %up_weight, %down_weight, %down) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %down, %residual) : [index, index](index, buffer, buffer, buffer)
   command.return

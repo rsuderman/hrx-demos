@@ -32,19 +32,14 @@ struct Model {
 
 void Prefill(loom_serve_text_model_t *model,
              const std::vector<int32_t> &tokens) {
-  const auto *shapes = loom_serve_text_model_shapes(model);
-  const auto count = loom_serve_text_model_shape_count(model);
-  size_t shape = 0;
-  while (shape < count && shapes[shape].token_capacity < tokens.size())
-    ++shape;
-  ASSERT_LT(shape, count);
+  ASSERT_LE(tokens.size(), loom_serve_text_model_prefill_capacity(model));
   loom_serve_text_span_t span{};
   span.token_count = tokens.size();
   span.token_ids = tokens.data();
   span.flags = LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT;
   span.input_offset =
       loom_serve_text_row_position(loom_serve_text_model_row(model, 0));
-  ASSERT_TRUE(Ok(loom_serve_text_model_epoch(model, shape, 1, &span)));
+  ASSERT_TRUE(Ok(loom_serve_text_model_epoch(model, 1, &span)));
 }
 
 void ReadHistory(loom_serve_text_model_t *model, std::vector<uint8_t> *bytes) {
@@ -56,7 +51,11 @@ void ReadHistory(loom_serve_text_model_t *model, std::vector<uint8_t> *bytes) {
   download.type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD;
   download.download.source_buffer = history;
   download.download.target = bytes->data();
-  download.download.length = bytes->size();
+  iree_hal_transfer_region_t region{};
+  region.row_length = bytes->size();
+  region.row_count = 1;
+  region.slice_count = 1;
+  download.download.region = &region;
   uint64_t completion = 0;
   ASSERT_TRUE(Ok(loom_runtime_execution_feedback(model->execution, 1, &download,
                                                  &completion)));
@@ -89,9 +88,6 @@ TEST(Lfm2RetainedState, ElasticHistorySurvivesAppendTrimAndReset) {
   loom_runtime_pool_t *fixed = nullptr;
   ASSERT_TRUE(Ok(loom_runtime_device_group_create_pool(
       group, binding, &fixed_options, &fixed)));
-  std::vector<loom_serve_packing_shape_t> shapes(
-      loom_serve_text_default_shapes(128, nullptr));
-  loom_serve_text_default_shapes(128, shapes.data());
   loom_serve_text_options_t options{};
   options.mode = LOOM_SERVE_TEXT_MODE_GENERATE;
   options.sources = config.sources;
@@ -99,8 +95,7 @@ TEST(Lfm2RetainedState, ElasticHistorySurvivesAppendTrimAndReset) {
   options.context_capacity = 512;
   options.row_count = 1;
   options.pool_capacity = 512;
-  options.epoch_count = shapes.size();
-  options.epoch_shapes = shapes.data();
+  options.span_capacity = 1;
   options.weights_path = config.text.weights;
   options.tokenizer_path = config.text.tokenizer;
   options.options = config.options;

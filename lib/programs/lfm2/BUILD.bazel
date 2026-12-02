@@ -6,7 +6,6 @@ _SOURCES = [
     "attention.loom",
     "packet.loom",
     "shortconv.loom",
-    "dense_ffn.loom",
     "layer.loom",
     "output.loom",
 ]
@@ -19,6 +18,7 @@ filegroup(
     name = "backbone_sources",
     srcs = _SOURCES + [
         "//lib/programs/decoder:attention_workspace.loom",
+        "//lib/programs/decoder:dense_ffn.loom",
         "//lib/kernels/convolution:shortconv3.loom",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/kernels/embedding:ordinary_f32_sources",

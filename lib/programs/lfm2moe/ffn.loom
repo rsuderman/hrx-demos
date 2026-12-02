@@ -3,7 +3,7 @@
 // Exactly one FFN hook for the shared LFM2 backbone.
 func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
 
-command.decl @loomify.lfm2.dense_ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+command.decl @loomify.decoder.dense_ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
@@ -17,7 +17,7 @@ command.def @loomify.lfm2.ffn(%layer: index, %rows: index) launch(%parameters: b
   %leading = config.get @loomify.model.leading_dense_layers : index
   %dense = index.cmp ult, %layer, %leading : index
   scf.if %dense {
-    command.launch @loomify.lfm2.dense_ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
+    command.launch @loomify.decoder.dense_ffn[%layer, %rows](%parameters, %residual, %count) : [index, index](buffer, buffer, buffer)
   } else {
     %hidden = config.get @loomify.model.hidden_size : index
     %epsilon = config.get @loomify.model.rms_epsilon : f32
