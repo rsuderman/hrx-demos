@@ -71,7 +71,7 @@ TEST(GptOssMaterialization, FullRootConsumesBiasedAttentionAndExperts) {
                                          &descriptor, &error))
       << error;
 #endif
-  for (uint64_t rows : {1u, 8u, 17u}) {
+  for (uint64_t rows : {1u, 8u, 17u, 64u}) {
     SCOPED_TRACE(rows);
     ConfigurationFacts facts;
     ASSERT_TRUE(DeriveConfiguration(descriptor, "materialization-fixture",
@@ -115,11 +115,29 @@ TEST(GptOssMaterialization, FullRootConsumesBiasedAttentionAndExperts) {
            {"llm.decoder.prepare_qk_bias_yarn_h64",
             "llm.decoder.add_bias_active", "llm.decoder.publish_kv_h64",
             "llm.attention.attend_sink_h64",
-            "llm.routing.softmax_bias_top4_kernel", "llm.experts.mxfp4_gate_up",
-            "llm.experts.mxfp4_down", "llm.routing.weighted_topk"})
+            "llm.routing.softmax_bias_top4_kernel",
+            "llm.experts.mxfp4_gate_up_small", "llm.experts.mxfp4_down_small",
+            "llm.routing.weighted_topk"})
         EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),
                   std::string::npos)
             << kernel;
+      // The production epoch must select the existing operation, rather than
+      // merely link a grouped implementation that remains unreachable.
+      for (const auto *kernel :
+           {"llm.experts.group_counts_g64_x32_t4_large",
+            "llm.platform.experts.grouped_half.mxfp4_gate_up_large",
+            "llm.platform.experts.grouped_half.mxfp4_down_large"}) {
+        const auto launch =
+            text.find(std::string("kernel.launch @") + kernel + "[");
+        if (rows >= 64)
+          EXPECT_NE(launch, std::string::npos) << kernel;
+        else
+          EXPECT_EQ(launch, std::string::npos) << kernel;
+      }
+      EXPECT_EQ(text.find("kernel.launch @llm.experts.mxfp4_gate_up["),
+                std::string::npos);
+      EXPECT_EQ(text.find("kernel.launch @llm.experts.mxfp4_down["),
+                std::string::npos);
       EXPECT_EQ(text.find(".attn_q_norm.weight\""), std::string::npos);
       EXPECT_EQ(text.find(".ffn_gate.weight\""), std::string::npos);
       for (const auto *role :

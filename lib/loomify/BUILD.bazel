@@ -134,6 +134,7 @@ iree_cc_library(
     srcs = ["configuration.cc"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//benchmarks/experts:__pkg__",
         "//lib/architectures/d1:__pkg__",
         "//lib/architectures/lfm2:__pkg__",
         "//lib/architectures/lfm2moe:__pkg__",
@@ -173,6 +174,7 @@ iree_cc_library(
     ],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//benchmarks/experts:__pkg__",
         "//lib/architectures/gpt-oss:__pkg__",
         "//lib/architectures/qwen3moe:__pkg__",
         "//lib/architectures/spark2_5:__pkg__",

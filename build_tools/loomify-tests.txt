@@ -11,3 +11,7 @@
 //lib/programs/projection/testing/matrix:raw_half_codec_bc_test
 //lib/programs/projection/testing/matrix:raw_half_range_text_test
 //lib/programs/projection/testing/matrix:raw_half_range_bc_test
+
+# Bounded generated FFN wiring is outside the //lib/... source tree.
+//benchmarks/experts:gptoss_model_text_test
+//benchmarks/experts:gptoss_model_bc_test

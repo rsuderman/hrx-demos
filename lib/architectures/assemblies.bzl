@@ -89,7 +89,7 @@ ASSEMBLIES = [
             "//lib/programs/projection:prepared_rows_sources",
             "//lib/programs/projection:matrix_sources",
             "//lib/programs/ffn:routed_selection_sources",
-            "//lib/programs/ffn:mxfp4_biased_experts_sources",
+            "//lib/programs/ffn:grouped_half_selection_sources",
             "//lib/kernels/routing:weighted_top8.loom",
             "//lib/kernels/selection:greedy_argmax.loom",
             "//lib/kernels/epoch:count.loom",

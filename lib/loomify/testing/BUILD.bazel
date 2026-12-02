@@ -561,6 +561,7 @@ iree_cc_library(
     hdrs = ["gptoss_fixture.h"],
     cxxopts = _CXXOPTS,
     visibility = [
+        "//benchmarks/experts:__pkg__",
         "//lib/loomify:__pkg__",
         "//lib/architectures/gpt-oss:__pkg__",
     ],

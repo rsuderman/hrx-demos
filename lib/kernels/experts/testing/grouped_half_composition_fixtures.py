@@ -221,6 +221,7 @@ def generate(
     active_cases=None,
     raw_control=False,
     families=None,
+    balanced_ids=False,
 ):
     sys.path.insert(0, str(Path(paths["grouped_half_fixtures.py"]).parent))
     import grouped_half_fixtures as shared
@@ -300,6 +301,12 @@ def generate(
                 for r in range(tokens)
                 for s in range(fanout)
             ]
+            if balanced_ids:
+                ids = [
+                    (r * fanout + s) % experts
+                    for r in range(tokens)
+                    for s in range(fanout)
+                ]
             selected_experts = sorted({max(0, min(experts - 1, e)) for e in ids})
             emission = h.Emit()
             emission.lines = []
@@ -466,10 +473,10 @@ def generate(
                 "output": prep.bytes_of(output, "f"),
             }
             approximate = ["product", "output"]
-            if not selected and active == tokens:
+            if not selected and not raw_control and active == tokens:
                 approximate.append("st_slots")
             compact = ""
-            if not selected and active == tokens:
+            if not selected and not raw_control and active == tokens:
                 # Expose the connected pipeline's actual intermediate buffers,
                 # alongside the opaque public wrapper's independent final check.
                 extra, gold, sparse, wiring, declarations = connected(
@@ -529,7 +536,7 @@ def generate(
                     count = (tokens - live) * stride
                     additions += f"    %{role}_inactive = check.tensor.view %{role} offset({live*stride*4}) : tensor<{size}xf32> -> tensor<{count}xf32>\n"
                     assertions += f"      check.expect.bitwise actual(%{role}_inactive) expected(%{role}_inactive) : tensor<{count}xf32>\n"
-            if not selected and active == tokens:
+            if not selected and not raw_control and active == tokens:
                 inverse = list(
                     shared.struct.unpack(
                         "<" + "i" * (len(gold["st_inverse"]) // 4), gold["st_inverse"]

@@ -1,0 +1,101 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
+load("//build_tools:loom_merge.bzl", "loom_merge")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+
+package(default_visibility = ["//visibility:public"])
+
+_GENERATORS = [
+    "//lib/kernels/experts/testing:grouped_half_composition_fixtures.py",
+    "//lib/kernels/experts/testing:grouped_half_fixtures.py",
+    "//lib/kernels/experts/testing:baseline_fixtures.py",
+    "//lib/programs/ffn/testing/routed:fixtures.py",
+    "//lib/programs/ffn/testing/routed:real_weight_fixtures.py",
+    "//lib/programs/projection/testing/matrix:scenario_helpers",
+]
+
+genrule(
+    name = "fixtures",
+    testonly = True,
+    srcs = ["fixtures.py"] + _GENERATORS,
+    outs = ["checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations " + ") $(locations ".join(_GENERATORS) + ") $@",
+)
+
+[loom_merge(
+    name = "provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/routing:weighted_top8.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
+        "//lib/programs/ffn:grouped_half_selection_sources",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "mxfp4_c64",
+    checks = [":fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)
+
+cc_binary(
+    name = "emit_configuration",
+    testonly = True,
+    srcs = ["emit_configuration.cc"],
+    copts = ["-std=c++17"],
+    deps = [
+        "//lib/loomify:configuration",
+        "//lib/loomify:configuration_fixture",
+        "//lib/loomify/testing:gptoss_fixture",
+        "//tools/model:model_descriptor",
+    ],
+)
+
+genrule(
+    name = "configuration",
+    testonly = True,
+    outs = ["configuration.loom"],
+    cmd = "$(location :emit_configuration) $@",
+    tools = [":emit_configuration"],
+)
+
+genrule(
+    name = "model_fixtures",
+    testonly = True,
+    srcs = [
+        "model_fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["model_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location model_fixtures.py) $(locations //lib/programs/projection/testing/matrix:scenario_helpers) gptoss $@",
+)
+
+[loom_merge(
+    name = "model_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":configuration",
+        "//lib/architectures/gpt-oss:implementation_text" if form == "text" else "//lib/architectures/gpt-oss:implementation",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:implementation_text" if form == "text" else "//lib/platforms/amdgpu/gfx11/projection:implementation",
+        "//lib/kernels/attention:padded_rows.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "gptoss_model",
+    checks = [":model_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "model_provider",
+)

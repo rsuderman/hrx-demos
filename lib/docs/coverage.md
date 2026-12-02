@@ -1697,3 +1697,18 @@ two row workgroups, inactive/edge/full counts, complete results, exact inactive
 zeros/guards and immutable operands. It reuses the regular fixture's independent
 wire/logical encoders. Existing exceptional-value, real-shape, paired arithmetic,
 regular17codec and nonnegative block32 checks remain regression controls.
+
+## Selected GPT-OSS experts
+
+The GPT-OSS FFN calls `grouped_half.mxfp4_experts_selected` with IDs before F32
+input, preserving normalization, biased top4 selection, clipped biased OAI,
+weighted combination and residual addition. The unchanged64 cutoff retains raw
+F32 expert math below64 and grouped scaled-F16 math at64..capacity. Static smaller
+capacities remove grouped execution and scratch; complementary small grids do
+no work while grouped is active. Gemma4's existing policy is unchanged.
+
+[Complete expert subjects](../../benchmarks/experts/README.md) independently check
+raw/rounded original-slot values and guards at64 with all32experts represented.
+Actual generated GPT-OSS FFN command checks add active/inactive/reset, parameter
+preservation and final residual evidence. Numerical policy and selected-route
+availability are distinct from per-workload performance and checkpoint fidelity.

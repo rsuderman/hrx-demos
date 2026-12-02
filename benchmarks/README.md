@@ -13,3 +13,7 @@ weights, native reports and private build state outside the source checkout.
 
 [Attention](attention/README.md) reuses the maintained H128 GQA2 complete-operation
 subjects and independent oracle for newly visible provider routes.
+
+[Experts](experts/README.md) compares complete raw and selected grouped MXFP4
+expert evaluation at the GPT-OSS64-token boundary, including preparation,
+grouping, complementary launch guards and scatter.
