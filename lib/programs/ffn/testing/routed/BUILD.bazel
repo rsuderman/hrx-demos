@@ -239,6 +239,10 @@ loom_provider_checks(
         "formats.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:direct_routed_sources",
+        "//lib/kernels/elementwise:decoder_residual.loom",
+        "//lib/kernels/elementwise:residual_row.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+        "//lib/programs/ffn/testing:reset_bytes.loom",
     ],
 )
 
@@ -765,9 +769,13 @@ loom_provider_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "combine_gptoss_provider",
     provider_srcs = [
+        "//lib/kernels/elementwise:decoder_residual.loom",
+        "//lib/kernels/elementwise:residual_row.loom",
+        "//lib/kernels/epoch:active_rows.loom",
         "//lib/kernels/experts:common.loom",
         "//lib/kernels/routing:weighted_top8.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn/testing:reset_bytes.loom",
     ],
 )
 

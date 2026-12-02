@@ -9,7 +9,7 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 target.decl @llm.platform.experts.wave32
 
-func.def public inline @llm.routing.weighted_topk_body(%tokens_arg: index, %width_arg: index, %top_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer, %seeded: i1, %seed: buffer) {
+func.def public inline @llm.routing.weighted_topk_body(%tokens_arg: index, %width_arg: index, %top_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer, %seeded: i1, %post_add: i1, %seed: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %top = index.assume %top_arg [range(%top_arg, 4, 8), multiple_of(%top_arg, 2)] : index
   %token_id = kernel.workgroup.id<x> : index
@@ -47,9 +47,21 @@ func.def public inline @llm.routing.weighted_topk_body(%tokens_arg: index, %widt
         %next = scalar.fmaf %weight, %value, %acc : f32
         scf.yield %next : f32
       }
-      view.store %combined, %y_view[%token, %ch] : f32, view<[%tokens]x[%cH]xf32>
+      %published = scf.if %post_add -> (f32) {
+        %residual_view = buffer.view %seed[%zero] : buffer -> view<[%tokens]x[%cH]xf32>
+        %residual = view.load %residual_view[%token, %ch] : view<[%tokens]x[%cH]xf32> -> f32
+        // Preserve the original residual-left add after the complete expert sum.
+        %added = scalar.addf<nnan|ninf|nsz> %residual, %combined : f32
+        scf.yield %added : f32
+      } else {
+        scf.yield %combined : f32
+      }
+      view.store %published, %y_view[%token, %ch] : f32, view<[%tokens]x[%cH]xf32>
     } else {
-      view.store %zero_f, %y_view[%token, %ch] : f32, view<[%tokens]x[%cH]xf32>
+      scf.if %post_add {
+      } else {
+        view.store %zero_f, %y_view[%token, %ch] : f32, view<[%tokens]x[%cH]xf32>
+      }
     }
   }
   func.return
@@ -65,7 +77,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.weighted_topk(%toke
   kernel.launch.config workgroups(%tokens, %cb, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%tokens_arg: index, %width_arg: index, %top_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer) {
   %seeded = scalar.constant false : i1
-  func.call @llm.routing.weighted_topk_body(%tokens_arg, %width_arg, %top_arg, %count, %ys, %wts, %y, %seeded, %y) : (index, index, index, buffer, buffer, buffer, buffer, i1, buffer)
+  func.call @llm.routing.weighted_topk_body(%tokens_arg, %width_arg, %top_arg, %count, %ys, %wts, %y, %seeded, %seeded, %y) : (index, index, index, buffer, buffer, buffer, buffer, i1, i1, buffer)
   kernel.return
 }
 
@@ -80,6 +92,22 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.weighted_topk_seede
   kernel.launch.config workgroups(%tokens, %cb, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%tokens_arg: index, %width_arg: index, %top_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer, %seed: buffer) {
   %seeded = scalar.constant true : i1
-  func.call @llm.routing.weighted_topk_body(%tokens_arg, %width_arg, %top_arg, %count, %ys, %wts, %y, %seeded, %seed) : (index, index, index, buffer, buffer, buffer, buffer, i1, buffer)
+  %post_add = scalar.constant false : i1
+  func.call @llm.routing.weighted_topk_body(%tokens_arg, %width_arg, %top_arg, %count, %ys, %wts, %y, %seeded, %post_add, %seed) : (index, index, index, buffer, buffer, buffer, buffer, i1, i1, buffer)
+  kernel.return
+}
+
+// Residual is read/written in place; the ordered expert sum still starts at zero.
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.weighted_topk_residual(%tokens: index, %width: index, %top: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %last = index.constant 255 : index
+  %rounded = index.add %width, %last : index
+  %groups = index.div %rounded, %threads : index
+  kernel.launch.config workgroups(%tokens, %groups, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %width_arg: index, %top_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %residual: buffer) {
+  %seeded = scalar.constant false : i1
+  %post_add = scalar.constant true : i1
+  func.call @llm.routing.weighted_topk_body(%tokens_arg, %width_arg, %top_arg, %count, %ys, %wts, %residual, %seeded, %post_add, %residual) : (index, index, index, buffer, buffer, buffer, buffer, i1, i1, buffer)
   kernel.return
 }

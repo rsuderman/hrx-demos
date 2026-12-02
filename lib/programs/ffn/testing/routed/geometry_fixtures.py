@@ -63,6 +63,7 @@ def main():
         assert not tags
         h.CAPACITIES = (c,)
         h.emit_combine(out)
+        h.emit_combine(out, residual=True)
     elif stage == "seeded_combine":
         assert not tags
         h.CAPACITIES = (c,)

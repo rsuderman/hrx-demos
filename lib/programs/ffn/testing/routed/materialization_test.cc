@@ -56,6 +56,7 @@ struct Case {
   bool selected = false;
   int assignment_delta = 0;
   bool seeded = false;
+  bool residual = false;
 };
 int64_t WeightBytes(int tag) {
   // Independent fixed-profile wire extents: 128 * 2048 * 768 values.
@@ -627,6 +628,17 @@ std::vector<Case> Cases() {
       c.topk = 5;
     cases.push_back(c);
   }
+  for (int capacity : {1, 8, 17}) {
+    for (int down : {12, 14}) {
+      Case c{"residual_c" + std::to_string(capacity) + "_q" +
+                 std::to_string(down),
+             capacity};
+      c.residual = true;
+      c.down_tag = down;
+      c.down_bytes = WeightBytes(down);
+      cases.push_back(c);
+    }
+  }
   return cases;
 }
 constexpr int kGroupCount = 8;
@@ -682,7 +694,9 @@ TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
           << (input.seeded ? ",%seed:buffer" : "") << ")\n";
     else
       source
-          << "template.decl @llm.ffn.direct_routed(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
+          << "template.decl @llm.ffn.direct_routed"
+          << (input.residual ? "_residual" : "")
+          << "(%C:index,%D:index,%F:index,%X:index,%T:index,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%count:buffer,%x:buffer,%router:view<[%X]x[%D]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>,%out:buffer)\n";
     source
         << "command.def public @probe.root() launch(%count:buffer,%x:buffer,%router:buffer,%gate:buffer,%up:buffer,%down:buffer,%out:buffer,%ids:buffer,%weights:buffer"
         << (input.seeded ? ",%seed:buffer" : "") << ") {\n"
@@ -726,7 +740,9 @@ TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
           << (input.seeded ? ",buffer" : "") << ")\n";
     } else {
       source
-          << "  template.apply<@llm.ffn.direct_routed>(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<"
+          << "  template.apply<@llm.ffn.direct_routed"
+          << (input.residual ? "_residual" : "")
+          << ">(%C,%D,%F,%X,%T,%GT,%UT,%DT,%GB,%UB,%DB,%count,%x,%rv,%gv,%uv,%dv,%out) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<"
           << router_shape << ">,view<" << gate_shape
           << ">,view<[%UB]xi8>,view<[%DB]xi8>,buffer)\n";
     }

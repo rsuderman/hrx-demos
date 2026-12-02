@@ -565,10 +565,88 @@ def benchmark_aliases(out, scenario, label):
         out.add(f"check.benchmark<@{scenario}> @bench_{label}{suffix}")
 
 
-def emit_combine(out, seeded=False):
+def emit_residual_comparison(out, original, capacity):
+    """Compare the original composition and fusion with identical in-score reset."""
+    width, top = out.model_width, out.fanout
+    for arm in ("baseline", "fused"):
+        name = original + "_" + arm + "_reset"
+        args = ["ys", "weights", "count", "out", "seed"]
+        types = "buffer,buffer,buffer,buffer"
+        out.func(name + ".init", args)
+        out.add(f"  func.call @{original}.init(%ys,%weights,%count,%out) : ({types})")
+        out.view("out", capacity * width)
+        out.view("seed", capacity * width)
+        out.add(f"""  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant {capacity * width} : index
+  scf.for %i = [%zero to %end step %one] {{
+    %value = view.load %out_view[%i] : view<{capacity * width}xf32> -> f32
+    view.store %value, %seed_view[%i] : f32, view<{capacity * width}xf32>
+  }}""")
+        out.end()
+        reset = f"""  %C = index.constant {capacity} : index
+  %bytes = index.constant {4 * capacity * width} : index
+  %origin = index.constant 0 : offset
+  kernel.launch @loomify.benchmark.reset_bytes[%bytes](%bytes,%origin,%origin,%seed,%out) : [index](index,offset,offset,buffer,buffer)
+"""
+        if arm == "fused":
+            body = "  kernel.launch @llm.routing.weighted_topk_residual[%C,%profile_D,%profile_T](%C,%profile_D,%profile_T,%count,%ys,%weights,%out) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer)"
+        else:
+            body = f"""  %storage = index.constant {4 * capacity * width} : offset
+  %merged = buffer.alloca<global> align(256) %storage : buffer
+  kernel.launch @llm.routing.weighted_topk[%C,%profile_D,%profile_T](%C,%profile_D,%profile_T,%count,%ys,%weights,%merged) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer)
+  kernel.launch @llm.decoder.residual[%C,%profile_D](%profile_D,%count,%merged,%out) : [index,index](index,buffer,buffer,buffer)"""
+        out.command(name + ".actual", args, reset + body)
+        out.func(name + ".expected", args)
+        out.add(
+            f"  func.call @{original}.expected(%ys,%weights,%count,%out) : ({types})"
+        )
+        out.end()
+        out.scenario(
+            name,
+            [
+                ("ys", capacity * top * width, "f32", "0.0"),
+                ("weights", capacity * top, "f32", "0.0"),
+                ("count", 3, "i32", 99),
+                ("out", capacity * width, "f32", "77.0"),
+                ("seed", capacity * width, "f32", "77.0"),
+            ],
+            ["out"],
+        )
+        benchmark_aliases(
+            out, name, f"merge_residual_c{capacity}_d{width}_t{top}_{arm}"
+        )
+
+
+def emit_combine(out, seeded=False, residual=False):
+    assert not (seeded and residual)
+    if residual:
+        out.add(
+            "kernel.decl @llm.decoder.residual(%C:index,%D:index) launch(%D0:index,%count:buffer,%source:buffer,%residual:buffer)"
+        )
+        out.add(
+            "kernel.decl @loomify.benchmark.reset_bytes(%bytes:index) launch(%bytes0:index,%from:offset,%to:offset,%seed:buffer,%live:buffer)"
+        )
     model_width = out.model_width
     fanout = out.fanout
-    symbol = "weighted_topk_seeded" if seeded else "weighted_topk"
+    symbol = (
+        "weighted_topk_residual"
+        if residual
+        else "weighted_topk_seeded" if seeded else "weighted_topk"
+    )
+
+    def weight(k, row):
+        return 1.0 if residual and row == 0 else selected_slot_weight(k, fanout)
+
+    def expert_value(k, row, channel):
+        if residual and row == 0 and channel == 0:
+            return float([16777216, 1, -16777216, 0, 0, 0, 0, 0][k])
+        return F(
+            [16, 1 / 17, -16, -1 / 31, 0.5, -0.25, 0.125, -0.0625][k]
+            * (1 + channel % 3)
+            * (1 + row % 2)
+        )
+
     seed_decl = ", %seed: buffer" if seeded else ""
     seed_operand = ", %seed" if seeded else ""
     seed_type = ", buffer" if seeded else ""
@@ -577,7 +655,7 @@ def emit_combine(out, seeded=False):
     )
     for c in CAPACITIES:
         for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
-            name = f'combine_c{c}_a{a if a >= 0 else "negative"}'
+            name = f'combine{"_residual" if residual else ""}_c{c}_a{a if a >= 0 else "negative"}'
             args = ["ys", "weights", "count", "out"] + (["seed"] if seeded else [])
             out.func(name + ".init", args)
             count_init(out, a)
@@ -590,18 +668,36 @@ def emit_combine(out, seeded=False):
                         (model_width - 1, 1 / 17),
                     ]:
                         out.put("seed", t * model_width + ch, value, c * model_width)
+            if residual:
+                out.view("out", c * model_width)
+                out.add(
+                    f"  %out_bits = buffer.view %out[%origin] : buffer -> view<{c * model_width}xi32>"
+                )
+                for row in range(c):
+                    for channel, seed in [
+                        (0, 1.0),
+                        (1, -1.0),
+                        (model_width - 1, F(1 / 17)),
+                    ]:
+                        out.put(
+                            "out", row * model_width + channel, seed, c * model_width
+                        )
+                    if not (0 <= a <= c and row < a):
+                        out.store(
+                            "out_bits",
+                            row * model_width + 3,
+                            2143289345,
+                            "i32",
+                            f"{c * model_width}xi32",
+                        )
             out.view("ys", c * fanout * model_width)
             out.view("weights", c * fanout)
             for t in range(c):
                 for k in range(fanout):
-                    wt = selected_slot_weight(k, fanout)
+                    wt = weight(k, t)
                     out.put("weights", t * fanout + k, wt, c * fanout)
                     for ch in (0, 1, (model_width - 1)):
-                        y = F(
-                            ([16, 1 / 17, -16, -1 / 31, 0.5, -0.25, 0.125, -0.0625][k])
-                            * (1 + ch % 3)
-                            * (1 + t % 2)
-                        )
+                        y = expert_value(k, t, ch)
                         out.put(
                             "ys",
                             (t * fanout + k) * model_width + ch,
@@ -616,7 +712,10 @@ def emit_combine(out, seeded=False):
   kernel.launch @llm.routing.{symbol}[%C, %profile_D, %profile_T](%C, %profile_D, %profile_T, %count, %ys, %weights, %out{seed_operand}) : [index,index,index](index,index,index, buffer, buffer, buffer, buffer{seed_type})""",
             )
             out.func(name + ".expected", args)
-            out.zero("out", c * model_width)
+            if not residual:
+                out.zero("out", c * model_width)
+            else:
+                out.view("out", c * model_width)
             for t in range(a if 0 <= a <= c else 0):
                 for ch in (0, 1, (model_width - 1)):
                     initial = (
@@ -626,12 +725,8 @@ def emit_combine(out, seeded=False):
                     )
                     expected = initial
                     for k in range(fanout):
-                        y = F(
-                            ([16, 1 / 17, -16, -1 / 31, 0.5, -0.25, 0.125, -0.0625][k])
-                            * (1 + ch % 3)
-                            * (1 + t % 2)
-                        )
-                        expected = fmadd(selected_slot_weight(k, fanout), y, expected)
+                        y = expert_value(k, t, ch)
+                        expected = fmadd(weight(k, t), y, expected)
                     if seeded and fanout == 6 and t == 0 and ch == 0:
                         separate = 0.0
                         for k in range(fanout):
@@ -642,16 +737,25 @@ def emit_combine(out, seeded=False):
                         assert expected != F(
                             initial + separate
                         ), "seed order witness collapsed"
-                    ideal = initial + math.fsum(
-                        selected_slot_weight(k, fanout)
-                        * F(
-                            ([16, 1 / 17, -16, -1 / 31, 0.5, -0.25, 0.125, -0.0625][k])
-                            * (1 + ch % 3)
-                            * (1 + t % 2)
+                    if residual:
+                        residual_value = (
+                            1.0 if ch == 0 else -1.0 if ch == 1 else F(1 / 17)
                         )
-                        for k in range(fanout)
-                    )
-                    assert abs(expected - ideal) <= 1e-4 + 5e-4 * abs(ideal)
+                        expected = F(residual_value + expected)
+                        if t == 0 and ch == 0:
+                            before = 1.0
+                            for k in range(fanout):
+                                before = fmadd(
+                                    weight(k, t), expert_value(k, t, ch), before
+                                )
+                            assert (
+                                expected == 1.0 and before == 0.0
+                            ), "post-add order witness collapsed"
+                    else:
+                        ideal = initial + math.fsum(
+                            weight(k, t) * expert_value(k, t, ch) for k in range(fanout)
+                        )
+                        assert abs(expected - ideal) <= 1e-4 + 5e-4 * abs(ideal)
                     out.put("out", t * model_width + ch, expected, c * model_width)
             out.end()
             out.scenario(
@@ -665,8 +769,11 @@ def emit_combine(out, seeded=False):
                 ],
                 ["out"],
             )
+            if residual and c in (1, 17) and a == c:
+                emit_residual_comparison(out, name, c)
             if (
-                c in (1, 17)
+                not residual
+                and c in (1, 17)
                 and a == c
                 and (model_width, fanout, seeded)
                 in (
@@ -681,7 +788,7 @@ def emit_combine(out, seeded=False):
                 benchmark_aliases(
                     out,
                     name,
-                    f"ordered_combine_c{c}_d{model_width}_t{fanout}_{'seeded' if seeded else 'zero'}",
+                    f"ordered_combine_c{c}_d{model_width}_t{fanout}_{'postadd' if residual else 'seeded' if seeded else 'zero'}",
                 )
 
 
@@ -1993,6 +2100,7 @@ def main():
         emit_pack(out)
     if stage in ("combine", "combine_gptoss", "all"):
         emit_combine(out)
+        emit_combine(out, residual=True)
     if stage in ("activation", "all"):
         emit_activation(out)
         emit_denominator(out)
