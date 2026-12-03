@@ -194,15 +194,33 @@ template.decl @llm.projection.gated_dense(%arithmetic: index, %capacity: index, 
 
 template.decl @llm.projection.regular_pair(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
+func.decl pure @llm.platform.projection.split_q8_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
 template.def<@llm.projection.gated_dense> @llm_projection_gated_dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%arithmetic, 0, 1), range(%capacity, 1, 512)] {
   %one = index.constant 1 : index
-  %eligible = func.call pure @llm.projection.regular_pair_eligible(%capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
   %allowed = index.cmp eq, %arithmetic, %one : index
-  %selected = scalar.andi %eligible, %allowed : i1
-  scf.if %selected {
-    template.apply<@llm.projection.regular_pair>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  %split_shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
+  %split = scalar.andi %split_shape, %allowed : i1
+  scf.if %split {
+    %q4 = index.constant 12 : index
+    %gate_q4 = index.cmp eq, %gate_tag, %q4 : index
+    %up_q4 = index.cmp eq, %up_tag, %q4 : index
+    %both_q4 = scalar.andi %gate_q4, %up_q4 : i1
+    %raw_prefix = index.constant 0 : index
+    %swiglu = scalar.constant false : i1
+    %clear = scalar.cmpi eq, %both_q4, %swiglu : i1
+    template.apply<@llm.platform.projection.split_q8_gate_up_activation>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %raw_prefix, %swiglu, %clear, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   } else {
-    template.apply<@llm.projection.gated_base>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+    %eligible = func.call pure @llm.projection.regular_pair_eligible(%capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
+    %allowed = index.cmp eq, %arithmetic, %one : index
+    %selected = scalar.andi %eligible, %allowed : i1
+    scf.if %selected {
+      template.apply<@llm.projection.regular_pair>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+    } else {
+      template.apply<@llm.projection.gated_base>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+    }
   }
   template.return
 }

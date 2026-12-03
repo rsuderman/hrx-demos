@@ -425,11 +425,12 @@ check.benchmark<@{scenario}> @bench_{scenario}
 
 
 def counted_t1_cases():
-    """Actual bounded route versus original composition, including raw counts."""
+    """Canonical counted route versus original composition, including raw counts."""
     width, columns = 1024, 3072
     weights = columns * 4 * 144
     out = [
-        """template.decl @llm.projection.project_packed(%policy:index,%tag:index,%rows:index,%capacity:index,%K:index,%N:index,%bytes:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
+        """template.decl @llm.projection.gated_dense(%arithmetic:index,%T:index,%K:index,%N:index,%gt:index,%ut:index,%gb:index,%ub:index,%count:buffer,%input:buffer,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%output:buffer)
+template.decl @llm.projection.project_packed(%policy:index,%tag:index,%rows:index,%capacity:index,%K:index,%N:index,%bytes:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 func.def @counted_t1.init(%raw:i32,%count:buffer,%gate:buffer,%up:buffer) {
   %o = index.constant 0 : offset
   %zero = index.constant 0 : index
@@ -510,8 +511,9 @@ kernel.def @counted_t1.equal() {
   %dynamic = scalar.constant -1 : i32
   %g = buffer.view %gate[%o] : buffer -> view<[%wb]xi8>
   %u = buffer.view %up[%o] : buffer -> view<[%wb]xi8>
-  template.apply<@llm.projection.gated_matrix>(%T,%K,%N,%tag,%tag,%wb,%wb,%count,%input,%g,%u,%candidate) : (index,index,index,index,index,index,index,buffer,buffer,view<[%wb]xi8>,view<[%wb]xi8>,buffer)
-  template.apply<@llm.projection.gated_matrix>(%T,%K,%N,%tag,%tag,%wb,%wb,%count,%input,%g,%u,%candidate) : (index,index,index,index,index,index,index,buffer,buffer,view<[%wb]xi8>,view<[%wb]xi8>,buffer)
+  // Explicit canonical arithmetic keeps this a bitwise counted-pack witness.
+  template.apply<@llm.projection.gated_dense>(%zero,%T,%K,%N,%tag,%tag,%wb,%wb,%count,%input,%g,%u,%candidate) : (index,index,index,index,index,index,index,index,buffer,buffer,view<[%wb]xi8>,view<[%wb]xi8>,buffer)
+  template.apply<@llm.projection.gated_dense>(%zero,%T,%K,%N,%tag,%tag,%wb,%wb,%count,%input,%g,%u,%candidate) : (index,index,index,index,index,index,index,index,buffer,buffer,view<[%wb]xi8>,view<[%wb]xi8>,buffer)
   %packed_bytes = index.constant 1152 : offset
   %output_bytes = index.constant 12288 : offset
   %packed = buffer.alloca<global> align(256) %packed_bytes : buffer

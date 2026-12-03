@@ -245,9 +245,15 @@ def gate_up(row, hidden, gt, ut, profile, active, normalized=False, epsilon=1e-6
     return [h.f32(h.f32(silu(g)) * u) for g, u in zip(gates, ups)]
 
 
-def final_values(row, hidden, ffn, tags, profile, active, epsilon=1e-6):
+def final_values(
+    row, hidden, ffn, tags, profile, active, epsilon=1e-6, *, split_q8_gate=False
+):
     gt, ut, dt = tags
-    activated = gate_up(row, hidden, gt, ut, profile, active, True, epsilon)
+    # With these uniform activation codes, the split-Q8 gate/up matches the
+    # full F32 coefficient used by the canonical oracle. The compatible down
+    # projection still quantizes under its original policy.
+    gate_profile = 1 if split_q8_gate else profile
+    activated = gate_up(row, hidden, gt, ut, gate_profile, active, True, epsilon)
     if dt == 1:
         initial = (-1 if row % 2 else 1) * (row + 1)
         return [
@@ -430,6 +436,13 @@ def classic():
         if 1 in tags and mode != "paired_ffn":
             phased_cases.append((1, 1, 0))
         for rows, active, phase in phased_cases:
+            split_q8_gate = (
+                phase == 0
+                and rows <= 16
+                and profile == 0
+                and gt == ut == 12
+                and dt in (12, 14)
+            )
             safe_active = active if 0 <= active <= rows else 0
             # The legacy decode route has an existing nonempty precondition.
             name = f"independent_p{profile}_{gt}_{ut}_{dt}_t{rows}_a{active}"
@@ -490,7 +503,13 @@ def classic():
                                     paired_ffn_values(r, hidden, ffn, tags)
                                     if mode == "paired_ffn"
                                     else final_values(
-                                        r, hidden, ffn, tags, profile, active
+                                        r,
+                                        hidden,
+                                        ffn,
+                                        tags,
+                                        profile,
+                                        active,
+                                        split_q8_gate=split_q8_gate,
                                     )
                                 )
                             )

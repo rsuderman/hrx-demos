@@ -1,3 +1,7 @@
+func.decl pure @llm.platform.projection.split_q8_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
 func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
 
 template.decl @llm.projection.matrix_pair(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer)
@@ -42,15 +46,11 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
   %word = index.constant 4 : offset
   %ne = index.mul %C, %E : index
   %nb = index.scale %ne, %word : index, offset -> offset
-  %fe = index.mul %physical, %F : index
-  %fb = index.scale %fe, %word : index, offset -> offset
   %ae = index.mul %C, %F : index
   %ab = index.scale %ae, %word : index, offset -> offset
   %de = index.mul %physical, %E : index
   %dbuf = index.scale %de, %word : index, offset -> offset
   %normal = buffer.alloca<global> align(256) %nb : buffer
-  %gate = buffer.alloca<global> align(256) %fb : buffer
-  %up = buffer.alloca<global> align(256) %fb : buffer
   %active = buffer.alloca<global> align(256) %ab : buffer
   %down = buffer.alloca<global> align(256) %dbuf : buffer
   %post = buffer.alloca<global> align(256) %nb : buffer
@@ -60,16 +60,27 @@ command.def @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: bu
   %uw = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
   %dw = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
   kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %residual, %pre_gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
-  %gate_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %gt) : (index, index, index, index) -> (i1)
-  %up_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %ut) : (index, index, index, index) -> (i1)
-  %shared = scalar.ori %gate_regular, %up_regular : i1
-  scf.if %shared {
-    template.apply<@llm.projection.matrix_pair>(%C, %E, %F, %F, %gt, %ut, %gb, %ub, %count, %normal, %gw, %uw, %gate, %up) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer, buffer)
+  %split_shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%C, %E, %F, %gt, %ut) : (index, index, index, index, index) -> (i1)
+  scf.if %split_shape {
+    %strict_prefix = index.constant 2 : index
+    %yes = scalar.constant true : i1
+    template.apply<@llm.platform.projection.split_q8_gate_up_activation>(%C, %E, %F, %gt, %ut, %gb, %ub, %strict_prefix, %yes, %yes, %count, %normal, %gw, %uw, %active) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
   } else {
-    template.apply<@llm.projection.matrix>(%C, %E, %F, %gt, %gb, %count, %normal, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
-    template.apply<@llm.projection.matrix>(%C, %E, %F, %ut, %ub, %count, %normal, %uw, %up) : (index, index, index, index, index, buffer, buffer, view<[%ub]xi8>, buffer)
+    %fe = index.mul %physical, %F : index
+    %fb = index.scale %fe, %word : index, offset -> offset
+    %gate = buffer.alloca<global> align(256) %fb : buffer
+    %up = buffer.alloca<global> align(256) %fb : buffer
+    %gate_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %gt) : (index, index, index, index) -> (i1)
+    %up_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %ut) : (index, index, index, index) -> (i1)
+    %shared = scalar.ori %gate_regular, %up_regular : i1
+    scf.if %shared {
+      template.apply<@llm.projection.matrix_pair>(%C, %E, %F, %F, %gt, %ut, %gb, %ub, %count, %normal, %gw, %uw, %gate, %up) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer, buffer)
+    } else {
+      template.apply<@llm.projection.matrix>(%C, %E, %F, %gt, %gb, %count, %normal, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
+      template.apply<@llm.projection.matrix>(%C, %E, %F, %ut, %ub, %count, %normal, %uw, %up) : (index, index, index, index, index, buffer, buffer, view<[%ub]xi8>, buffer)
+    }
+    kernel.launch @gemma4_geglu[%C, %F](%C, %F, %count, %gate, %up, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
   }
-  kernel.launch @gemma4_geglu[%C, %F](%C, %F, %count, %gate, %up, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
   %kind = config.get @gemma4.model.ffn_kind : index
   %routed_kind = index.constant 1 : index
   %routed = index.cmp eq, %kind, %routed_kind : index

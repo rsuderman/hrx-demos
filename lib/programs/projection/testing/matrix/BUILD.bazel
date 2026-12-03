@@ -1513,3 +1513,24 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "matrix_provider",
 )
+
+genrule(
+    name = "split_q8_swiglu_fixtures",
+    testonly = True,
+    srcs = [
+        "split_q8_swiglu_fixtures.py",
+        "split_q8_gemv_fixtures.py",
+        "codec_tile_fixtures.py",
+        "preparation_subjects_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+    outs = ["split_q8_swiglu_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location split_q8_swiglu_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "split_q8_swiglu",
+    checks = [":split_q8_swiglu_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "matrix_provider",
+)

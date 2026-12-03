@@ -15,6 +15,7 @@ exports_files([
     "scaled_f16_contract.loom",
     "scaled_f16_tiles.loom",
     "split_q8_gemv.loom",
+    "split_q8_swiglu.loom",
     "q4k_q8_pair.loom",
     "q4k_q8_common.loom",
     "q4k_q8_quad.loom",

@@ -69,7 +69,7 @@ func.decl @ggml.iq4_xs.codes32(%weight: buffer, %origin: offset, %group: index) 
 
 func.decl @llm.experts.mxfp4_codes(%weight: buffer, %origin: offset) -> (vector<32xi8>, f32)
 
-func.def pure inline @llm.platform.projection.split_q8_geometry(%tag: index) -> (index, index) {
+func.def public pure inline @llm.platform.projection.split_q8_geometry(%tag: index) -> (index, index) {
   %mxfp4 = index.constant 39 : index
   %is_mxfp4 = index.cmp eq, %tag, %mxfp4 : index
   %block, %bytes = scf.if %is_mxfp4 -> (index, index) {
@@ -174,7 +174,7 @@ template.def<@llm.experts.group_dot32> device @llm_platform_projection_split_q8_
 
 // Pass a literal codec to device templates. Launch parameters remain runtime values
 // when native linking selects the template bodies.
-func.def inline @llm.platform.projection.split_q8_group_dot(%tag: index, %weight: buffer, %origin: offset, %group: index, %x: vector<32xi8>, %d: f32, %sum: f32) -> (f32) {
+func.def public inline @llm.platform.projection.split_q8_group_dot(%tag: index, %weight: buffer, %origin: offset, %group: index, %x: vector<32xi8>, %d: f32, %sum: f32) -> (f32) {
   %t12 = index.constant 12 : index
   %is12 = index.cmp eq, %tag, %t12 : index
   %t14 = index.constant 14 : index

@@ -6,6 +6,10 @@ func.decl pure @llm.platform.projection.split_q8_eligible(%rows: index, %k: inde
 
 template.decl @llm.platform.projection.split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
+func.decl pure @llm.platform.projection.split_q8_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
 template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
 
 config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : index
@@ -89,24 +93,31 @@ template.def<@loomify.ffn.matched> @loomify_ffn(%hidden: index, %ffn: index, %ro
     %dynamic = scalar.constant -1 : i32
     %fixed_one = scalar.constant 1 : i32
     %fixed = scf.select %decode, %fixed_one, %dynamic : i32
-    %packed = buffer.alloca<global> align(256) %hidden_allocation : buffer
-    template.apply<@llm.projection.pack_input>(%profile, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
-    %gate_values = buffer.alloca<global> align(256) %ffn_allocation : buffer
-    %up_values = buffer.alloca<global> align(256) %ffn_allocation : buffer
-    %gate_count = scf.select %decode, %packed, %count : buffer
-    template.apply<@llm.projection.project_packed>(%profile, %gate_tag, %rows, %rows, %hidden, %ffn, %gate_bytes, %zero, %fixed, %origin, %gate_count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
-    template.apply<@llm.projection.project_packed>(%profile, %gate_tag, %rows, %rows, %hidden, %ffn, %up_bytes, %zero, %fixed, %origin, %gate_count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
-    scf.if %decode {
-      kernel.launch @llm_ffn_swiglu_f32_decode[%ffn](%ffn, %gate_values, %up_values, %swiglu) : [index](index, buffer, buffer, buffer)
+    %prefill_phase = index.cmp eq, %phase, %zero : index
+    %split_gate_shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%rows, %hidden, %ffn, %gate_tag, %gate_tag) : (index, index, index, index, index) -> (i1)
+    %split_gate = scalar.andi %prefill_phase, %split_gate_shape : i1
+    scf.if %split_gate {
+      %no = scalar.constant false : i1
+      template.apply<@llm.platform.projection.split_q8_gate_up_activation>(%rows, %hidden, %ffn, %gate_tag, %gate_tag, %gate_bytes, %up_bytes, %one, %no, %no, %count, %normalized, %gate, %up, %swiglu) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
     } else {
-      kernel.launch @llm_ffn_swiglu_f32_prefill_active[%rows, %ffn](%ffn, %rows, %zero, %origin, %count, %gate_values, %up_values, %swiglu) : [index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+      %packed = buffer.alloca<global> align(256) %hidden_allocation : buffer
+      template.apply<@llm.projection.pack_input>(%profile, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+      %gate_values = buffer.alloca<global> align(256) %ffn_allocation : buffer
+      %up_values = buffer.alloca<global> align(256) %ffn_allocation : buffer
+      %gate_count = scf.select %decode, %packed, %count : buffer
+      template.apply<@llm.projection.project_packed>(%profile, %gate_tag, %rows, %rows, %hidden, %ffn, %gate_bytes, %zero, %fixed, %origin, %gate_count, %packed, %gate, %gate_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+      template.apply<@llm.projection.project_packed>(%profile, %gate_tag, %rows, %rows, %hidden, %ffn, %up_bytes, %zero, %fixed, %origin, %gate_count, %packed, %up, %up_values) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+      scf.if %decode {
+        kernel.launch @llm_ffn_swiglu_f32_decode[%ffn](%ffn, %gate_values, %up_values, %swiglu) : [index](index, buffer, buffer, buffer)
+      } else {
+        kernel.launch @llm_ffn_swiglu_f32_prefill_active[%rows, %ffn](%ffn, %rows, %zero, %origin, %count, %gate_values, %up_values, %swiglu) : [index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+      }
     }
     %split_shape = func.call pure @llm.platform.projection.split_q8_eligible(%rows, %ffn, %hidden, %down_tag) : (index, index, index, index) -> (i1)
     %q6_max_width = index.constant 27648 : index
     %within_q6 = index.cmp ule, %ffn, %q6_max_width : index
     %compatible_q6 = scalar.andi %down_q6, %within_q6 : i1
     %compatible_tag = scalar.ori %down_q4, %compatible_q6 : i1
-    %prefill_phase = index.cmp eq, %phase, %zero : index
     %active_compatible_tag = scalar.andi %prefill_phase, %compatible_tag : i1
     %use_split = scalar.andi %split_shape, %active_compatible_tag : i1
     scf.if %use_split {

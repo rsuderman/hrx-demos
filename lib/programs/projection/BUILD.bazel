@@ -32,12 +32,13 @@ filegroup(
 # Definition-owning fragments. Dependencies are supplied once by the final
 # architecture composition; a fragment never embeds another fragment.
 # Activation and residual definitions belong to their FFN/elementwise owners.
-# Keeping them out of packed prevents duplicate providers when fragments link.
+# The shared split-Q8 pair uses the GeGLU value from this definition owner.
 filegroup(
     name = "packed_sources",
     srcs = [
         ":selection_sources",
         "projection.loom",
+        "//lib/kernels/elementwise:geglu_row.loom",
         "//lib/kernels/experts:common.loom",
         "//lib/kernels/experts:formats.loom",
         "//lib/kernels/experts:mxfp4.loom",
@@ -47,6 +48,7 @@ filegroup(
         "//lib/platforms/amdgpu/gfx11/projection:q5k_q8_quad.loom",
         "//lib/platforms/amdgpu/gfx11/projection:packed_q8_small_rows.loom",
         "//lib/platforms/amdgpu/gfx11/projection:split_q8_gemv.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:split_q8_swiglu.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q8_bulk.loom",
         "bulk.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q6k_q8_common.loom",

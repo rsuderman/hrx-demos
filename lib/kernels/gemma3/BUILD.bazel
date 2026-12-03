@@ -19,7 +19,6 @@ filegroup(
         "//lib/kernels/attention:kv_position.loom",
         "//lib/kernels/attention:normalization.loom",
         "//lib/kernels/attention:rotary.loom",
-        "//lib/kernels/elementwise:geglu_row.loom",
         "//lib/kernels/elementwise:residual_row.loom",
         "//lib/kernels/embedding:row_sources",
         "//lib/kernels/epoch:active_rows.loom",

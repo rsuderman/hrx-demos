@@ -2313,9 +2313,15 @@ TEST_P(LinkedConfigTest, SharedMatrixRouteBoundaryPreservesPreparationReuse) {
       EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
                 rows == 17 ? 1u : 0u);
       EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_counted_f32["),
-                rows == 16 ? 1u : 0u);
+                rows == 16 && !gated ? 1u : 0u);
       EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["), 0u);
       EXPECT_EQ(count("kernel.launch @llm.projection.prepare_f32_prefix["), 0u);
+      EXPECT_EQ(
+          count("kernel.launch @llm.platform.projection.pack_split_q8_pair["),
+          rows == 16 && gated ? 1u : 0u);
+      EXPECT_EQ(
+          count("kernel.launch @llm.platform.projection.split_q8_gate_up["),
+          rows == 16 && gated ? 1u : 0u);
       EXPECT_EQ(
           count("kernel.launch @llm.platform.regular_projection.codec12["),
           rows == 17 && !gated ? 3u : 0u);
