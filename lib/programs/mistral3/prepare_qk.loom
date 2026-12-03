@@ -5,25 +5,7 @@ func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %or
 
 template.decl @llm.attention.rope_neox_yarn_value(%h: index, %half: index, %rotary: index, %step: f32, %position: i32, %lane: index, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %input: buffer) -> (f32)
 
-template.decl @mistral3.temperature(%position: i32, %original: index, %scale: f32) -> (f32)
-
-template.def<@mistral3.temperature> device @mistral3_temperature(%position: i32, %original: index, %scale: f32) -> (f32) {
-  // Positions below262144 are exact F32 integers. For a positive integer
-  // original, quotient rounding cannot cross a nonintegral bucket boundary;
-  // originals above2^24 exceed every admitted position. Keep the exact floor
-  // bucket without introducing a floating division or changing Q-only scaling.
-  %p = index.cast %position : i32 to index
-  %bucket = index.div %p, %original : index
-  %one_index = index.constant 1 : index
-  %argument_index = index.add %bucket, %one_index : index
-  %argument32 = index.cast %argument_index : index to i32
-  %argument = scalar.uitofp %argument32 : i32 to f32
-  %logarithm = scalar.logf<afn> %argument : f32
-  %term = scalar.mulf %logarithm, %scale : f32
-  %one = scalar.constant 1.0 : f32
-  %temperature = scalar.addf %one, %term : f32
-  template.return %temperature : f32
-}
+template.decl @llm.attention.rope_temperature(%position: i32, %original: index, %scale: f32) -> (f32)
 
 kernel.def @mistral3.prepare_qk(%rows0: index, %heads0: index, %query0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
@@ -70,7 +52,7 @@ kernel.def @mistral3.prepare_qk(%rows0: index, %heads0: index, %query0: index) {
     %one = index.constant 1 : index
     %is_query = index.cmp eq, %query, %one : index
     %value = scf.if %is_query -> (f32) {
-      %temperature = template.apply<@mistral3.temperature>(%position32, %original, %scale) : (i32, index, f32) -> (f32)
+      %temperature = template.apply<@llm.attention.rope_temperature>(%position32, %original, %scale) : (i32, index, f32) -> (f32)
       %scaled = scalar.mulf %rotated, %temperature : f32
       scf.yield %scaled : f32
     } else {

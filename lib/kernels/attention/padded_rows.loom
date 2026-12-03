@@ -11,15 +11,7 @@ template.decl @llm.attention.rope_proportional_value(%H: index, %pairs: index, %
 
 template.decl @llm.attention.row_padded_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
 
-func.def public inline @llm.attention.unweighted_head_rms(%raw: f32, %divisor: f32, %epsilon: f32) -> (f32) {
-  %square = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %raw, %raw : f32
-  %sum = kernel.workgroup.reduce<addf> %square : f32
-  %mean = scalar.divf<nnan|ninf|nsz|arcp> %sum, %divisor : f32
-  %biased = scalar.addf<nnan|ninf|nsz> %mean, %epsilon : f32
-  %inverse = scalar.rsqrtf<nnan|ninf|nsz|afn> %biased : f32
-  %normal = scalar.mulf<nnan|ninf|nsz> %raw, %inverse : f32
-  func.return %normal : f32
-}
+func.decl @llm.attention.unweighted_head_rms(%raw: f32, %divisor: f32, %epsilon: f32) -> (f32)
 
 func.def public inline @llm.attention.prepare_qk_padded_body(%C: index, %heads: index, %H: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
   %r = kernel.workgroup.id<y> : index

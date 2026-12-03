@@ -6,7 +6,7 @@ func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 template.decl @llm.projection.matrix_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer)
 
-template.decl @llm.attention.padded(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %k: view<[%C]x[%KH]x[%H]xf32>, %v: view<[%C]x[%KH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %k_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %key: view<[%C]x[%KH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
+template.decl @llm.attention.padded_store(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %k: view<[%C]x[%KH]x[%H]xf32>, %v: view<[%C]x[%KH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %k_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
 
 template.decl @llm.attention.padded_read(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
 
@@ -65,8 +65,6 @@ command.def @loomify.gemma4.attention(%layer: index, %C: index, %control_origin:
   %kbytes = index.scale %ke, %word : index, offset -> offset
   %nqe = index.mul %C, %Q : index
   %nqb = index.scale %nqe, %word : index, offset -> offset
-  %nke = index.mul %C, %KV : index
-  %nkb = index.scale %nke, %word : index, offset -> offset
   %qraw = buffer.alloca<global> align(256) %qbytes : buffer
   %query = buffer.alloca<global> align(256) %nqb : buffer
   %attended = buffer.alloca<global> align(256) %nqb : buffer
@@ -83,7 +81,6 @@ command.def @loomify.gemma4.attention(%layer: index, %C: index, %control_origin:
   %explicit_value = index.cmp ne, %has_value, %zero_index : index
   scf.if %do_publish {
     %kraw = buffer.alloca<global> align(256) %kbytes : buffer
-    %key = buffer.alloca<global> align(256) %nkb : buffer
     %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
     %k_gamma = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%H]xf32>
     %vraw = scf.if %explicit_value -> (buffer) {
@@ -98,8 +95,7 @@ command.def @loomify.gemma4.attention(%layer: index, %C: index, %control_origin:
     }
     %kv = buffer.view %kraw[%zero] : buffer -> view<[%C]x[%KH]x[%H]xf32>
     %vv = buffer.view %vraw[%zero] : buffer -> view<[%C]x[%KH]x[%H]xf32>
-    %nk = buffer.view %key[%zero] : buffer -> view<[%C]x[%KH]x[%H]xf32>
-    template.apply<@llm.attention.padded>(%C, %H, %QH, %KH, %M, %capacity, %pool, %window, %pairs, %maps, %cache_bytes, %ko, %vo, %step, %epsilon, %cv, %mv, %qv, %kv, %vv, %q_gamma, %k_gamma, %nq, %nk, %cachev, %av) : (index, index, index, index, index, index, index, index, index, index, index, index, index, f32, f32, view<5xi32>, view<[%maps]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>, view<[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+    template.apply<@llm.attention.padded_store>(%C, %H, %QH, %KH, %M, %capacity, %pool, %window, %pairs, %maps, %cache_bytes, %ko, %vo, %step, %epsilon, %cv, %mv, %qv, %kv, %vv, %q_gamma, %k_gamma, %nq, %cachev, %av) : (index, index, index, index, index, index, index, index, index, index, index, index, index, f32, f32, view<5xi32>, view<[%maps]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>, view<[%C]x[%KH]x[%H]xf32>, view<[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
   } else {
     template.apply<@llm.projection.matrix>(%C, %E, %Q, %qt, %qb, %count, %normal, %qw, %qraw) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
     template.apply<@llm.attention.padded_read>(%C, %H, %QH, %KH, %M, %capacity, %pool, %window, %pairs, %maps, %cache_bytes, %ko, %vo, %step, %epsilon, %cv, %mv, %qv, %q_gamma, %nq, %cachev, %av) : (index, index, index, index, index, index, index, index, index, index, index, index, index, f32, f32, view<5xi32>, view<[%maps]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%H]xf32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)

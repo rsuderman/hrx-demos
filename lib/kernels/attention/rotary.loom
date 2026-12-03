@@ -263,3 +263,23 @@ template.def<@llm.attention.rope_neox_yarn_value> device @llm_attention_rope_neo
   }
   template.return %value : f32
 }
+
+template.decl @llm.attention.rope_temperature(%position: i32, %original: index, %scale: f32) -> (f32)
+
+template.def<@llm.attention.rope_temperature> device @llm_attention_rope_temperature(%position: i32, %original: index, %scale: f32) -> (f32) {
+  // Positions below262144 are exact F32 integers. For a positive integer
+  // original, quotient rounding cannot cross a nonintegral bucket boundary;
+  // originals above2^24 exceed every admitted position. Keep the exact floor
+  // bucket without introducing a floating division or changing Q-only scaling.
+  %p = index.cast %position : i32 to index
+  %bucket = index.div %p, %original : index
+  %one_index = index.constant 1 : index
+  %argument_index = index.add %bucket, %one_index : index
+  %argument32 = index.cast %argument_index : index to i32
+  %argument = scalar.uitofp %argument32 : i32 to f32
+  %logarithm = scalar.logf<afn> %argument : f32
+  %term = scalar.mulf %logarithm, %scale : f32
+  %one = scalar.constant 1.0 : f32
+  %temperature = scalar.addf %one, %term : f32
+  template.return %temperature : f32
+}

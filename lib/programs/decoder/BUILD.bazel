@@ -24,6 +24,15 @@ filegroup(
     ],
 )
 
+filegroup(
+    name = "qk_rope_store_sources",
+    srcs = [
+        "qk_rope_store.loom",
+        "//lib/kernels/attention:proportional_rotary.loom",
+        "//lib/kernels/attention:qk_rope_store.loom",
+    ],
+)
+
 exports_files(["padded_attention.loom"])
 
 filegroup(
@@ -34,7 +43,7 @@ filegroup(
         "//lib/programs/attention:decode_wide.loom",
         "//lib/kernels/attention:padded_split.loom",
         "//lib/kernels/attention:padded_rows.loom",
-        "//lib/kernels/attention:proportional_rotary.loom",
+        ":qk_rope_store_sources",
         "//lib/kernels/decoder:implementation_sources",
     ],
 )

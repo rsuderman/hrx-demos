@@ -16,3 +16,13 @@ template.def<@llm.attention.head_rms_value> device @llm_attention_head_rms_value
   %normalized = scalar.mulf<nnan|ninf|nsz> %normalized0, %weight : f32
   template.return %normalized : f32
 }
+
+func.def public inline @llm.attention.unweighted_head_rms(%raw: f32, %divisor: f32, %epsilon: f32) -> (f32) {
+  %square = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %raw, %raw : f32
+  %sum = kernel.workgroup.reduce<addf> %square : f32
+  %mean = scalar.divf<nnan|ninf|nsz|arcp> %sum, %divisor : f32
+  %biased = scalar.addf<nnan|ninf|nsz> %mean, %epsilon : f32
+  %inverse = scalar.rsqrtf<nnan|ninf|nsz|afn> %biased : f32
+  %normal = scalar.mulf<nnan|ninf|nsz> %raw, %inverse : f32
+  func.return %normal : f32
+}

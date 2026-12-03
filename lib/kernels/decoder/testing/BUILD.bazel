@@ -718,3 +718,38 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+genrule(
+    name = "qk_rope_store_fixtures",
+    srcs = ["qk_rope_store_fixtures.py"],
+    outs = ["qk_rope_store_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qk_rope_store_fixtures.py) $@",
+)
+
+[loom_merge(
+    name = "qk_rope_store_provider_" + form,
+    testonly = True,
+    srcs = [
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/attention:proportional_rotary.loom",
+        "//lib/kernels/attention:qk_rope_store.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "qk_rope_store_" + form + "_test",
+    srcs = [
+        ":qk_rope_store_fixtures",
+        ":qk_rope_store_provider_" + form,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for form in [
+    "text",
+    "bc",
+]]

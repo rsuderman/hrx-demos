@@ -1,0 +1,21 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Ordinary cache layout is dense within each K or V plane. Padded callers
+// supply their existing explicit plane origins and row stride instead.
+func.def public inline @llm.decoder.qk_store_cache_layout(%layer: index, %pool: index, %capacity: index, %kv: index, %cache_base: offset) -> (offset, offset, offset) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %half_bytes = index.constant 2 : offset
+  %paged = index.cmp ne, %pool, %zero : index
+  %physical_capacity = scf.select %paged, %pool, %capacity : index
+  %stride = index.scale %kv, %half_bytes : index, offset -> offset
+  %plane_bytes = index.scale %physical_capacity, %stride : index, offset -> offset
+  %key_plane = index.mul %layer, %two : index
+  %value_plane = index.add %key_plane, %one : index
+  %key_add = index.scale %key_plane, %plane_bytes : index, offset -> offset
+  %value_add = index.scale %value_plane, %plane_bytes : index, offset -> offset
+  %key_origin = index.add %cache_base, %key_add : offset
+  %value_origin = index.add %cache_base, %value_add : offset
+  func.return %stride, %key_origin, %value_origin : offset, offset, offset
+}
