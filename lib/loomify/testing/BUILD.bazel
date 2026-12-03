@@ -501,6 +501,7 @@ cc_test(
         ":gemma3_fixture",
         ":lfm3_fixture",
         ":mellum_fixture",
+        ":laguna_fixture",
         "//tools/model/testing:inkling2_fixture",
         "//tools/model/testing:smollm3_fixture",
         "//tools/model:model_descriptor",

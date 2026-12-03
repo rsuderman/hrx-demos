@@ -28,6 +28,7 @@ def emit_case(
     group=4,
     head_sigmoid=True,
     zero_grid=False,
+    softplus=False,
 ):
     heads, width = group * kh, 128
     size = rows * heads * width
@@ -80,8 +81,23 @@ def emit_case(
         for head in range(heads)
         for lane in range(width)
     ]
+    if softplus:
+        assert head_sigmoid and group in (6, 8)
+        expected = [
+            (
+                f32(
+                    (means[row * heads + head] + lane % 7 / 32)
+                    * math.log1p(math.exp(logits[row * heads + head]))
+                )
+                if row < valid
+                else 0.0
+            )
+            for row in range(rows)
+            for head in range(heads)
+            for lane in range(width)
+        ]
     if zero_grid:
-        assert not head_sigmoid and not selected
+        assert (not head_sigmoid or softplus) and not selected
         expected = [-991.0] * size
         query = [math.nan] * size
         cache = [math.nan] * len(cache)
@@ -102,7 +118,7 @@ def emit_case(
         "kernel.decl @llm.attention.gated_window_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%window:index,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n",
         "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk(%R:index,%launch_kh:index) launch(%R:index,%KH:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%go:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n",
     ]
-    if window and head_sigmoid:
+    if window and head_sigmoid and not softplus:
         out[-1] = (
             out[-1]
             .replace(
@@ -112,12 +128,38 @@ def emit_case(
             .replace("%out:buffer)\n", "%out:buffer,%window:index)\n")
         )
     if not head_sigmoid:
-        assert group == 8 or selected
+        assert group in (6, 8) or selected
         out = [
             "// Independent F64 nongated Mellum window attention; no observed-output gold.\n",
             "kernel.decl @mellum.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n",
             "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_window_bulk(%R:index,%launch_kh:index) launch(%R:index,%KH:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer,%window:index)\n",
             f"func.def pure @loomify.config.layer_window(%layer:index) -> (index,index) {{\n  %window=index.constant {window}:index\n  %local=index.constant {int(window != 0)}:index\n  func.return %window,%local:index,index\n}}\n",
+        ]
+    if not head_sigmoid and group == 6:
+        assert not selected and window == 0
+        out[2] = (
+            out[2]
+            .replace(
+                "gqa8_window_bulk(%R:index,%launch_kh:index)",
+                "gqa6_precise_bulk(%R:index,%launch_kh:index,%prefix_limit:index)",
+            )
+            .replace(
+                "launch(%R:index,%KH:index,%C:index",
+                "launch(%R:index,%KH:index,%prefix_limit:index,%C:index",
+            )
+            .replace("%out:buffer,%window:index)", "%out:buffer)")
+        )
+    if softplus:
+        out = [
+            "// Independent F64 Laguna window attention and head softplus; no observed-output gold.\n",
+            "kernel.decl @laguna.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n",
+            "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_softplus_window_bulk(%R:index,%launch_kh:index) launch(%R:index,%KH:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%go:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer,%window:index)\n",
+            f"func.def pure @loomify.config.layer_info(%layer:index) -> (index,index,index,index) {{\n  %qh=index.constant {heads}:index\n  %width=index.constant {heads * width}:index\n  %window=index.constant {window}:index\n  %local=index.constant {int(window != 0)}:index\n  func.return %qh,%width,%window,%local:index,index,index,index\n}}\n",
+        ]
+    if softplus and group == 6:
+        out = [
+            line.replace("gqa8_softplus_window_bulk", "gqa6_softplus_window_bulk")
+            for line in out
         ]
     if selected and head_sigmoid:
         out.append(
@@ -152,7 +194,7 @@ def emit_case(
         if zero_grid
         else (
             ("native", "selected")
-            if selected and not head_sigmoid
+            if selected and (not head_sigmoid or softplus)
             else ("selected",) if selected else ("native", "candidate")
         )
     ):
@@ -174,9 +216,22 @@ def emit_case(
         ):
             out.append(f"  %{name}=index.constant {value}:{typ}\n")
         out.append(f"  %scale=scalar.constant {scale!r}:f32\n")
-        if window or not head_sigmoid:
+        if window or not head_sigmoid or softplus:
             out.append(f"  %window=index.constant {window}:index\n")
-        if not head_sigmoid:
+        if softplus:
+            if arm == "selected":
+                out.append(
+                    "  %H=index.constant 128:index\n  template.apply<@llm.attention.decode_gated_rows>(%one,%H,%R,%QH,%KH,%zero,%one,%C,%window,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%gate,%cache,%out):(index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                )
+            elif arm in ("native", "zero_grid"):
+                out.append(
+                    "  kernel.launch @laguna.attention_rows_h128[%R,%QH,%KH](%KH,%zero,%one,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%gate,%cache,%out):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                )
+            else:
+                out.append(
+                    "  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_softplus_window_bulk[%R,%KH](%R,%KH,%C,%P,%scale,%stride,%cb,%vo,%mo,%co,%origin,%origin,%origin,%epoch,%map,%q,%gate,%cache,%out,%window):[index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,index)\n"
+                )
+        elif not head_sigmoid:
             if arm in ("native", "zero_grid"):
                 out.append(
                     "  kernel.launch @mellum.attention_rows_h128[%R,%QH,%KH](%KH,%zero,%one,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
@@ -201,11 +256,30 @@ def emit_case(
             out.append(
                 "  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[%R,%KH](%R,%KH,%C,%P,%scale,%stride,%cb,%vo,%mo,%co,%origin,%origin,%origin,%epoch,%map,%q,%gate,%cache,%out):[index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
             )
+        if group == 6 and arm == "candidate":
+            if softplus:
+                out[-1] = out[-1].replace(
+                    "gqa8_softplus_window_bulk", "gqa6_softplus_window_bulk"
+                )
+            else:
+                out[-1] = (
+                    out[-1]
+                    .replace(
+                        "gqa8_window_bulk[%R,%KH](%R,%KH,%C",
+                        "gqa6_precise_bulk[%R,%KH,%zero](%R,%KH,%zero,%C",
+                    )
+                    .replace("%out,%window):", "%out):")
+                    .replace(
+                        ":[index,index](index,index,index,index,f32",
+                        ":[index,index,index](index,index,index,index,index,f32",
+                    )
+                    .replace("buffer,buffer,buffer,index)\n", "buffer,buffer,buffer)\n")
+                )
         if zero_grid:
             out[-1] = out[-1].replace(
                 "attention_rows_h128[%R,", "attention_rows_h128[%zero,"
             )
-        if window and head_sigmoid:
+        if window and head_sigmoid and not softplus:
             if arm == "native":
                 out[-1] = out[-1].replace("%scale,%zero,%cb", "%scale,%window,%cb")
             elif arm == "selected":
@@ -284,6 +358,7 @@ def emit(
     mellum_zero=False,
     mellum_selected=False,
     mellum_global=False,
+    laguna_first=False,
 ):
     cases = [
         ("head_sigmoid", 32, 512, 256, 32, 1, 0, (), True),
@@ -441,6 +516,15 @@ def emit(
                     mapping[page] = (5 * page + 7) % (P // 64)
             cases.append((tag, R, C, base, count, kh, P, tuple(mapping), False))
         windows = {case[0]: selected_window for case in cases}
+    if laguna_first:
+        assert not any((guards, selected, window_first, window_guards, mellum))
+        mapping = [-77] * 16
+        for page in range(1, 10):
+            mapping[page] = (5 * page + 7) % 17
+        cases = [
+            ("laguna_window_first", 32, 1024, 576, 32, 8, 1088, tuple(mapping), False)
+        ]
+        windows = {"laguna_window_first": 512}
     declarations = ""
     bodies = []
     for case in cases:
@@ -448,9 +532,10 @@ def emit(
             *case,
             selected=selected or mellum_selected or mellum_global,
             window=windows.get(case[0], 256 if window_first else 0),
-            group=groups.get(case[0], 8 if mellum else 4),
+            group=groups.get(case[0], 8 if mellum or laguna_first else 4),
             head_sigmoid=not mellum,
             zero_grid=mellum_zero,
+            softplus=laguna_first,
         )
         bodies.append(body)
     Path(path).write_text(declarations + "".join(bodies))
@@ -467,4 +552,5 @@ if __name__ == "__main__":
         "--mellum-window-zero" in sys.argv[1:-1],
         "--mellum-window-selected" in sys.argv[1:-1],
         "--mellum-global-selected" in sys.argv[1:-1],
+        "--laguna-window-first" in sys.argv[1:-1],
     )

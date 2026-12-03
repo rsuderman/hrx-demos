@@ -333,6 +333,11 @@ def main():
         help="bounded Mellum P32/C1152 window prefill and dependent state checks",
     )
     parser.add_argument(
+        "--laguna-prefill-window",
+        action="store_true",
+        help="bounded Laguna P32/C640 window prefill and dependent state checks",
+    )
+    parser.add_argument(
         "--llama-continuation",
         action="store_true",
         help="actual Llama P128/C512 three-chunk continuation and predicted feedback",
@@ -417,6 +422,35 @@ def mellum_prefill_validation_mode(args, layout):
         return
     assert args.same_root_window and layout["family"] == "mellum"
     assert layout["tokens"] == 32 and layout["context"] == 1152
+    assert args.decode_root and args.decode_root == layout["decode_root"]
+    assert not any(
+        getattr(args, name)
+        for name in (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+    )
+
+
+def laguna_prefill_validation_mode(args, layout):
+    """Admit only the reviewed actual-model prefill window profile."""
+    if not args.laguna_prefill_window:
+        return
+    assert not args.mellum_prefill_window
+    assert args.same_root_window and layout["family"] == "laguna"
+    assert layout["tokens"] == 32 and layout["context"] == 640
     assert args.decode_root and args.decode_root == layout["decode_root"]
     assert not any(
         getattr(args, name)
@@ -536,6 +570,8 @@ def validate(args):
         "lfm3",
     )
     mellum_prefill_validation_mode(args, layout)
+    laguna_prefill_validation_mode(args, layout)
+    prefill_window = args.mellum_prefill_window or args.laguna_prefill_window
     lfm3 = family == "lfm3"
     assert not args.lfm3_window_continuation or lfm3
     if lfm3:
@@ -564,7 +600,7 @@ def validate(args):
 
     if args.same_root_window:
         assert family in ("mellum", "laguna")
-        assert layout["tokens"] == (32 if args.mellum_prefill_window else 8)
+        assert layout["tokens"] == (32 if prefill_window else 8)
         assert context == (1152 if family == "mellum" else 640)
         assert args.decode_root and args.decode_root == layout["decode_root"]
         assert not args.ordinary_shapes and not args.specialized_qwen
@@ -580,8 +616,9 @@ def validate(args):
             and not args.phi_late_history
         )
         assert args.decode_root == layout["decode_root"]
-    elif args.mellum_prefill_window:
-        assert family == "mellum" and tokens_capacity == 32 and context == 1152
+    elif prefill_window:
+        assert tokens_capacity == 32
+        assert (family, context) in (("mellum", 1152), ("laguna", 640))
     elif (
         lfm3
         or args.specialized_qwen
@@ -859,6 +896,12 @@ def validate(args):
             ]
             assert layout["rope_scaling_factor"] == 32
             assert plane_count == 80 and plane_token_bytes == 2048
+            if args.laguna_prefill_window:
+                # The scalar fact describes the global layer; layer_info owns
+                # local Q64 versus global Q48 in the actual configured source.
+                assert facts["loomify.model.query_heads"] == 48
+                assert facts["loomify.model.kv_heads"] == 8
+                assert facts["loomify.model.head_size"] == 128
         elif family == "muse-glimmer":
             assert layout["layer_windows"] == [
                 2048 if i % 4 != 3 else 0 for i in range(52)
@@ -882,7 +925,11 @@ def validate(args):
             "criteria": (
                 "P1088/N17 then dependent P1105/N1; prefill local NaN exclusion, local exclusion/lower-edge/global-prefix sensitivity and dirty reset; synthetic prefix and fixed token400 feedback"
                 if args.mellum_prefill_window
-                else f"P{local_window-1}/N3 then dependent P{local_window+2}/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset"
+                else (
+                    "P576/N17 then dependent P593/N1; prefill local NaN exclusion, local exclusion/lower-edge/global-prefix sensitivity and dirty reset; synthetic prefix and fixed token400 dependent state"
+                    if args.laguna_prefill_window
+                    else f"P{local_window-1}/N3 then dependent P{local_window+2}/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset"
+                )
             ),
         }
 
@@ -2357,7 +2404,7 @@ def validate(args):
             14,
             [400],
             canonical_state,
-            force_prefill=args.mellum_prefill_window,
+            force_prefill=prefill_window,
         )
         offset_continuation, _ = run(
             "offset_continuation",
@@ -2366,7 +2413,7 @@ def validate(args):
             14,
             [400],
             offset_state,
-            force_prefill=args.mellum_prefill_window,
+            force_prefill=prefill_window,
         )
         assert continuation == offset_continuation, (form, "dependent continuation")
         reset, _ = run("reset", 2, 7, 11, [100, 200, 300], initial_state)
@@ -2436,10 +2483,12 @@ def validate(args):
         if windowed:
             # Finite, fully defined prior F16 K/V. This is a legal synthetic cache,
             # not a claim that the prefix was produced by a reference tokenizer/model.
-            window_position = 1088 if args.mellum_prefill_window else local_window - 1
-            window_tokens = (
-                list(range(100, 117)) if args.mellum_prefill_window else [100, 200, 300]
+            window_position = (
+                (1088 if family == "mellum" else 576)
+                if prefill_window
+                else local_window - 1
             )
+            window_tokens = list(range(100, 117)) if prefill_window else [100, 200, 300]
             decode_position = window_position + len(window_tokens)
             expired_edge = decode_position + 1 - local_window
             history = bytearray(initial_state)
@@ -2466,7 +2515,7 @@ def validate(args):
                 "window_offset", 2, 7, window_position, window_tokens, history
             )
             assert window == window_offset, (form, "window crossing B/S equivalence")
-            if args.mellum_prefill_window:
+            if prefill_window:
                 masked = bytearray(history)
                 prefill_lower = window_position + 1 - local_window
                 assert prefill_lower == 65 and expired_edge == 82

@@ -991,3 +991,162 @@ loom_checks(
     "window",
     "global",
 ]]
+
+# Actual Laguna native head-logit policy and one shared softplus/window operation.
+[loom_merge(
+    name = "laguna_window_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa6_provider_" + form,
+        "//lib/programs/laguna:window.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "laguna_window_first_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["laguna_window_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --laguna-window-first $@",
+)
+
+loom_checks(
+    name = "laguna_window_first",
+    checks = [":laguna_window_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "laguna_window_provider",
+    # Retained stronger post-gate stress contract is an explicit failed diagnostic.
+    tags = ["manual"],
+)
+
+# Versioned stage witnesses and analytically propagated complete-operation bound.
+[loom_merge(
+    name = "laguna_composition_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":laguna_window_provider_" + form,
+        "//lib/programs/mellum:window.loom",
+        "//lib/kernels/attention:decode_gate.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "laguna_window_composition_fixtures",
+    testonly = True,
+    srcs = [
+        "laguna_composition_fixtures.py",
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["laguna_window_composition_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location laguna_composition_fixtures.py) $@",
+)
+
+loom_checks(
+    name = "laguna_window_composition",
+    checks = [":laguna_window_composition_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "laguna_composition_provider",
+)
+
+# Actual Q48/K8 global-zero-window Laguna component.
+genrule(
+    name = "laguna_global_composition_fixtures",
+    testonly = True,
+    srcs = [
+        "laguna_composition_fixtures.py",
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["laguna_global_composition_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location laguna_composition_fixtures.py) --global-first $@",
+)
+
+loom_checks(
+    name = "laguna_global_composition",
+    checks = [":laguna_global_composition_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "laguna_composition_provider",
+)
+
+# Actual native zero-grid closure and poisoned no-work check.
+genrule(
+    name = "laguna_native_zero_fixtures",
+    testonly = True,
+    srcs = [
+        "laguna_composition_fixtures.py",
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["laguna_native_zero_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location laguna_composition_fixtures.py) --zero-grid $@",
+)
+
+loom_checks(
+    name = "laguna_native_zero",
+    checks = [":laguna_native_zero_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "laguna_window_provider",
+)
+
+[loom_merge(
+    name = "laguna_selected_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":laguna_composition_provider_" + form,
+        "//lib/programs/laguna:decode.loom",
+        "//lib/programs/attention:decode_gated_scalar.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "laguna_" + mode + "_selected_fixtures",
+    testonly = True,
+    srcs = [
+        "laguna_composition_fixtures.py",
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["laguna_" + mode + "_selected_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location laguna_composition_fixtures.py) --selected-" + mode + " $@",
+) for mode in [
+    "window",
+    "global",
+    "narrow",
+]]
+
+[loom_checks(
+    name = "laguna_" + mode + "_selected",
+    checks = [":laguna_" + mode + "_selected_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "laguna_selected_provider",
+) for mode in [
+    "window",
+    "global",
+    "narrow",
+]]

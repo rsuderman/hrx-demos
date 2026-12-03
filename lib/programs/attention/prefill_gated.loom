@@ -94,3 +94,55 @@ template.def<@llm.attention.decode_window_rows> priority(30) @llm_attention_pref
   }
   template.return
 }
+
+// Head-softplus prefill preserves the model-owned scalar fallback.
+kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_softplus_window_bulk(%rows0: index, %launch_kh: index) launch(%rows1: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer, %window: index)
+
+kernel.decl @llm.platform.attention.flash_prefill_h128_gqa6_softplus_window_bulk(%rows0: index, %launch_kh: index) launch(%rows1: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer, %window: index)
+
+template.def<@llm.attention.decode_gated_rows> priority(30) @llm_attention_prefill_head_softplus(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [eq(%kind, 1), eq(%H, 128), range(%rows, 17, 512), range(%qh, 1, 128), range(%kh, 1, 64)] {
+  %zero = index.constant 0 : index
+  %two = index.constant 2 : index
+  %eight = index.constant 8 : index
+  %six = index.constant 6 : index
+  %max_window = index.constant 262144 : index
+  %minimum = index.constant 17 : index
+  %half = index.constant 2 : offset
+  %origin = index.constant 0 : offset
+  %kv = index.mul %kh, %H : index
+  %stride = index.scale %kv, %half : index, offset -> offset
+  %eight_kh = index.mul %kh, %eight : index
+  %gqa8 = index.cmp eq, %qh, %eight_kh : index
+  %six_kh = index.mul %kh, %six : index
+  %gqa6 = index.cmp eq, %qh, %six_kh : index
+  %global = index.cmp eq, %window, %zero : index
+  %gqa6_global = scalar.andi %gqa6, %global : i1
+  %grouped = scalar.ori %gqa8, %gqa6_global : i1
+  %window_ok = index.cmp ule, %window, %max_window : index
+  %features = scalar.andi %grouped, %window_ok : i1
+  %geometry = func.call pure @llm.attention.descriptor_cache_geometry(%rows, %qh, %kh, %H, %capacity, %pool, %stride) : (index, index, index, index, index, index, offset) -> (i1)
+  %dense = index.cmp eq, %pool, %zero : index
+  %enough_pool = index.cmp uge, %pool, %capacity : index
+  %pool_ok = scalar.ori %dense, %enough_pool : i1
+  %enough_capacity = index.cmp uge, %capacity, %minimum : index
+  %shape = scalar.andi %geometry, %features : i1
+  %storage = scalar.andi %pool_ok, %enough_capacity : i1
+  %eligible = scalar.andi %shape, %storage : i1
+  scf.if %eligible {
+    %native_rows, %bulk_heads = func.call readonly @llm.attention.flash_prefill_counts(%rows, %kh, %capacity, %minimum, %zero, %co, %control) : (index, index, index, index, index, offset, buffer) -> (index, index)
+    %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
+    %key_plane = index.mul %layer, %two : index
+    %key_delta = index.scale %key_plane, %plane : index, offset -> offset
+    %ko = index.add %cache_base, %key_delta : offset
+    %vo = index.add %ko, %plane : offset
+    template.apply<@llm.attention.decode_gated_scalar_rows>(%kind, %H, %native_rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %gqa8 {
+      kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_softplus_window_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out, %window) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+    } else {
+      kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_softplus_window_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out, %window) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+    }
+  } else {
+    template.apply<@llm.attention.decode_gated_scalar_rows>(%kind, %H, %rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}

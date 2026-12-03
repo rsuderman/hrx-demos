@@ -80,6 +80,71 @@ class MellumPrefillAdmissionTest(unittest.TestCase):
         )
 
 
+class LagunaPrefillAdmissionTest(unittest.TestCase):
+    def setUp(self):
+        self.layout = dict(
+            family="laguna",
+            tokens=32,
+            context=640,
+            decode_root="generated.laguna_decode_epoch",
+        )
+        names = (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+        self.args = SimpleNamespace(
+            mellum_prefill_window=False,
+            laguna_prefill_window=True,
+            same_root_window=True,
+            decode_root=self.layout["decode_root"],
+            **dict.fromkeys(names, False),
+        )
+
+    def test_exact_profile_is_admitted(self):
+        epoch.laguna_prefill_validation_mode(self.args, self.layout)
+
+    def test_wrong_geometry_family_or_root_is_rejected(self):
+        for key, value in (
+            ("family", "mellum"),
+            ("tokens", 8),
+            ("context", 576),
+            ("decode_root", "other"),
+        ):
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                epoch.laguna_prefill_validation_mode(
+                    self.args, dict(self.layout, **{key: value})
+                )
+        self.args.decode_root = None
+        with self.assertRaises(AssertionError):
+            epoch.laguna_prefill_validation_mode(self.args, self.layout)
+
+    def test_mixed_modes_and_missing_same_root_are_rejected(self):
+        for key in vars(self.args):
+            if key in ("laguna_prefill_window", "decode_root"):
+                continue
+            args = SimpleNamespace(**vars(self.args))
+            setattr(args, key, key != "same_root_window")
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                epoch.laguna_prefill_validation_mode(args, self.layout)
+
+    def test_disabled_mode_preserves_other_profiles(self):
+        epoch.laguna_prefill_validation_mode(
+            SimpleNamespace(laguna_prefill_window=False), {}
+        )
+
+
 class Lfm3LayoutTest(unittest.TestCase):
     def setUp(self):
         self.facts = {

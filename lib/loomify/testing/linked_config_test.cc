@@ -11,6 +11,7 @@
 #include "lib/loomify/testing/gemma3_fixture.h"
 #include "lib/loomify/testing/lfm3_fixture.h"
 #include "lib/loomify/testing/mellum_fixture.h"
+#include "lib/loomify/testing/laguna_fixture.h"
 #include "lib/loomify/testing/qwen2_fixture.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "loomc/artifact.h"
@@ -748,11 +749,14 @@ protected:
             return entry.find("ggml_linear_") != std::string::npos;
           }));
     }
-    if (name.rfind("window-prefill-gqa8-", 0) == 0 ||
+    if (name.rfind("softplus-prefill-", 0) == 0 ||
+        name.rfind("window-prefill-gqa8-", 0) == 0 ||
         name.rfind("ordinary-prefill-gqa", 0) == 0 ||
         name.rfind("gated-prefill-", 0) == 0) {
       const std::string expected =
-          name.rfind("window-prefill-gqa8-", 0) == 0
+          name.rfind("softplus-prefill-", 0) == 0
+              ? "flash_prefill_h128_gqa8_softplus_window_bulk"
+          : name.rfind("window-prefill-gqa8-", 0) == 0
               ? "flash_prefill_h128_gqa8_window_bulk"
           : name.rfind("gated-prefill-", 0) == 0
               ? "flash_prefill_h128_gqa4_sigmoid_bulk"
@@ -780,6 +784,13 @@ protected:
                                        std::string::npos;
                               }))
           << expected;
+      if (name.rfind("softplus-prefill-", 0) == 0)
+        EXPECT_TRUE(std::any_of(
+            selected.begin(), selected.end(), [](const auto &symbol) {
+              return symbol.find(
+                         "flash_prefill_h128_gqa6_softplus_window_bulk") !=
+                     std::string::npos;
+            }));
       if (name.rfind("gated-prefill-", 0) == 0)
         EXPECT_TRUE(std::any_of(
             selected.begin(), selected.end(), [](const auto &symbol) {
@@ -2951,3 +2962,151 @@ TEST(ArchitectureRegistry, GatedDeltaRetainsCustomHostManagedStateBoundary) {
   }
 }
 } // namespace
+
+TEST_P(LinkedConfigTest, LagunaPrefillPreservesActualWindowMapAndLatePool) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::loomify_gguf::testing::laguna::Catalog(5), &descriptor, &error))
+      << error;
+  ConfigurationSettings settings{32, 1024};
+  settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+  ConfigurationFacts facts;
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+      << error;
+  facts.source += hrx::loomify_gguf::testing::StopFacts({});
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  std::vector<std::string> products{
+      Fragment("lib/architectures/laguna", "implementation"),
+      Product(platform->targets)};
+  for (const auto *provider : platform->products)
+    products.push_back(Product(provider));
+  loomc_module_t *raw = nullptr;
+  ASSERT_TRUE(LinkConfiguredProducts(
+      context.get(), workspace.get(), facts.source, products,
+      {"generated.laguna_epoch"}, true, &raw, &error, nullptr, nullptr,
+      facts.runtime_pool_defaults))
+      << error;
+  Module module(raw, loomc_module_release);
+  const auto text = Text(module.get());
+  EXPECT_NE(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_softplus_window_bulk["),
+      std::string::npos);
+  EXPECT_NE(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_softplus_window_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
+            std::string::npos);
+  for (const char *pool : {"1024", "1088"}) {
+    ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+        context.get(), workspace.get(), module.get(),
+        {{"loomify.attention.pool_capacity", pool}}, &error))
+        << error;
+    loomc_module_t *copy = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_clone(module.get(), workspace.get(),
+                                      loomc_allocator_system(), &copy)));
+    Module bound(copy, loomc_module_release);
+    loomc_config_binding_t binding{
+        loomc_make_cstring_view("loomify.attention.pool_capacity"),
+        loomc_make_cstring_view(pool)};
+    loomc_module_config_options_t options{};
+    options.config.bindings = &binding;
+    options.config.binding_count = 1;
+    options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+    loomc_result_t *configured = nullptr;
+    ASSERT_TRUE(
+        Ok(loomc_module_apply_config(bound.get(), workspace.get(), &options,
+                                     loomc_allocator_system(), &configured)));
+    Owner<loomc_result_t, loomc_result_release> result(configured,
+                                                       loomc_result_release);
+    ASSERT_TRUE(configured && loomc_result_succeeded(configured))
+        << Diagnostics(configured);
+    Observe(bound.get(),
+            "softplus-prefill-actual-laguna-pool-" + std::string(pool), false,
+            {}, "generated.laguna_epoch");
+  }
+}
+
+TEST_P(LinkedConfigTest,
+       LagunaNativeZeroGridMaterializesWithoutPositiveDispatch) {
+  const std::string source = R"(
+kernel.decl @laguna.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)
+func.def public pure @loomify.config.layer_info(%layer:index)->(index,index,index,index) {
+ %QH=index.constant 64:index
+ %width=index.constant 8192:index
+ %W=index.constant 512:index
+ %local=index.constant 1:index
+ func.return %QH,%width,%W,%local:index,index,index,index
+}
+command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer) {
+ %zero=index.constant 0:index
+ %one=index.constant 1:index
+ %QH=index.constant 64:index
+ %KH=index.constant 8:index
+ %C=index.constant 64:index
+ %scale=scalar.constant 0.088388346135616302:f32
+ %cb=index.constant 16:offset
+ %co=index.constant 12:offset
+ %mo=index.constant 0:offset
+ kernel.launch @laguna.attention_rows_h128[%zero,%QH,%KH](%KH,%zero,%one,%C,%zero,%scale,%cb,%co,%mo,%epoch,%map,%q,%gate,%cache,%out):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)
+ command.return
+}
+)";
+  auto module =
+      Link(source, {Fragment("lib/architectures/laguna", "implementation"),
+                    Product("lib/platforms/amdgpu/gfx11/targets.loombc")});
+  ASSERT_NE(module, nullptr);
+  Observe(module.get(), "laguna-native-zero", false, {64u, 0u, 1u});
+}
+
+TEST_P(LinkedConfigTest, LagunaPrefillUnsupportedGeometryKeepsNative) {
+  struct Shape {
+    int qh, window, pool;
+  };
+  for (const auto shape :
+       {Shape{32, 512, 1088}, Shape{48, 512, 1088}, Shape{64, 512, 960}}) {
+    SCOPED_TRACE(std::to_string(shape.qh) + "/" + std::to_string(shape.window) +
+                 "/" + std::to_string(shape.pool));
+    std::ostringstream source;
+    source
+        << "template.decl @llm.attention.decode_gated_rows(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%W:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n"
+        << "func.def public pure inline @loomify.config.layer_info(%layer:index)->(index,index,index,index){ %qh=index.constant "
+        << shape.qh << ":index\n %width=index.constant " << shape.qh * 128
+        << ":index\n %W=index.constant " << shape.window
+        << ":index\n %local=index.constant 1:index\n func.return %qh,%width,%W,%local:index,index,index,index }\n"
+        << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer){\n"
+        << "%kind=index.constant 1:index\n%H=index.constant 128:index\n%rows=index.constant 32:index\n%qh=index.constant "
+        << shape.qh
+        << ":index\n%kh=index.constant 8:index\n%layer=index.constant 0:index\n%layers=index.constant 1:index\n%C=index.constant 1024:index\n%P=index.constant "
+        << shape.pool << ":index\n%W=index.constant " << shape.window
+        << ":index\n%scale=scalar.constant 0.0883883461356163:f32\n%cb=index.constant 16:offset\n%co=index.constant 12:offset\n%mo=index.constant 4:offset\n"
+        << "template.apply<@llm.attention.decode_gated_rows>(%kind,%H,%rows,%qh,%kh,%layer,%layers,%C,%W,%P,%scale,%cb,%co,%mo,%epoch,%map,%query,%gate,%cache,%out):(index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\ncommand.return\n}\n";
+    auto module = Link(
+        source.str(),
+        {Fragment("lib/architectures/laguna", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"),
+         Fragment("lib/platforms/amdgpu/gfx11",
+                  "attention_h128_implementation")});
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_NE(text.find("kernel.launch @laguna.attention_rows_h128["),
+              std::string::npos);
+    for (const auto *leaf : {"gqa8", "gqa6"})
+      EXPECT_EQ(
+          text.find(
+              std::string(
+                  "kernel.launch @llm.platform.attention.flash_prefill_h128_") +
+              leaf + "_softplus_window_bulk["),
+          std::string::npos);
+    Observe(module.get(),
+            "laguna-native-fallback-" + std::to_string(shape.qh) + "-" +
+                std::to_string(shape.pool),
+            false);
+  }
+}
