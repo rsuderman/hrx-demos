@@ -162,6 +162,79 @@ PROFILES = (
 )
 
 
+def emit_grouped_cache_reference(out, name, H, KH, M, P, pages):
+    """Freeze finite row patterns, then copy whole occupied rows in the VM."""
+    # All terms are exact binary fractions in F32. Packing performs the only
+    # required rounding, to F16. A compact bank avoids cloning full cache
+    # images into each VM oracle module and keeps padding sentinels untouched.
+    zeros = bytes(2 * (H - 1))
+    keys = b"".join(
+        zeros + struct.pack("<e", (token_mod - 3) / 16 + head / 32)
+        for token_mod in range(7)
+        for head in range(KH)
+    )
+    values = b"".join(
+        packed(
+            [
+                base + token_mod / 32 + head / 4 + (lane % 11) / 16
+                for head in range(KH)
+                for lane in range(H)
+            ],
+            kind="e",
+        )
+        for base in (32, 2, 1000)
+        for token_mod in range(13)
+    )
+    # Local symbols avoid conflicting banks when the six fixtures are merged.
+    for suffix, data in (("keys", keys), ("values", values)):
+        out.add(f'global.rodata.def @{name}.{suffix} = bytes("{data.hex()}")')
+    out.add(
+        f"""func.def @{name}(%rows: buffer, %pages_data: buffer, %cache: buffer, %map: buffer) {{
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %count = index.constant {P} : index
+  %stride = index.constant {2*M} : offset
+  %used = index.constant {2*H*KH} : offset
+  %map_size = index.constant {4*pages} : offset
+  %ko = index.constant 64 : offset
+  %vo = index.constant {64+2*M*P} : offset
+  %keys = global.load @{name}.keys : buffer
+  %values = global.load @{name}.values : buffer
+  %index = buffer.view %rows[%origin] : buffer -> view<{P}x2xi32>
+  buffer.copy %pages_data[%origin], %map[%origin], %map_size
+  scf.for %token = [%zero to %count step %one] {{
+    %key_id = view.load %index[%token,0] : view<{P}x2xi32> -> i32
+    %value_id = view.load %index[%token,1] : view<{P}x2xi32> -> i32
+    %ki = index.cast %key_id : i32 to index
+    %vi = index.cast %value_id : i32 to index
+    %key_source = index.scale %ki, %used : index, offset -> offset
+    %value_source = index.scale %vi, %used : index, offset -> offset
+    %row = index.scale %token, %stride : index, offset -> offset
+    %key_target = index.add %ko, %row : offset
+    %value_target = index.add %vo, %row : offset
+    buffer.copy %keys[%key_source], %cache[%key_target], %used
+    buffer.copy %values[%value_source], %cache[%value_target], %used
+  }}
+  func.return
+}}"""
+    )
+    return name
+
+
+def emit_cache_indices(out, name, P, pages, position, paged):
+    page_map = [(page + 1) % pages if paged else page for page in range(pages)]
+    row_indices = []
+    for physical in range(P):
+        page, lane = divmod(physical, 64)
+        logical = ((page - 1) % pages * 64 + lane) if paged else physical
+        kind = 2 if logical > position else 0 if logical == 0 else 1
+        row_indices.extend((logical % 7, kind * 13 + logical % 13))
+    for suffix, values in (("rows", row_indices), ("pages", page_map)):
+        data = packed(values, kind="i")
+        out.add(f'global.rodata.def @{name}.{suffix} = bytes("{data.hex()}")')
+
+
 def attention(
     h,
     raw,
@@ -202,9 +275,19 @@ def attention(
     cachebytes = vo + P * stride + 16
     args = ["control", "query", "cache", "map", "output"]
     o = h.Emit()
-    o.add(
-        "func.decl @h512.fixture_cache(%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
-    )
+    gpu_cache = not sink_mode and visible_keys is None
+    references = {}
+    if gpu_cache:
+        o.add(
+            "kernel.decl @h512.fixture_cache_gpu(%P:index,%KH:index,%H:index) launch(%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
+        )
+        cache_reference = emit_grouped_cache_reference(
+            o, f"grouped.cache_reference.g{profile}.c{C}", H, KH, M, P, pages
+        )
+    else:
+        o.add(
+            "func.decl @h512.fixture_cache(%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
+        )
     if shifted:
         o.add(
             "func.decl @h512.fixture_shifted_cache(%visible:index,%H:index,%KH:index,%M:index,%P:index,%pages:index,%position:index,%paged:i1,%cache:buffer,%map:buffer)"
@@ -374,6 +457,13 @@ def attention(
                         + [99.0] * 4
                     ),
                 )
+            if gpu_cache:
+                cache_key = (max(position, 0), paged)
+                if cache_key not in references:
+                    reference = f"{cache_reference}.samples{len(references)}"
+                    references[cache_key] = reference
+                    emit_cache_indices(o, reference, P, pages, *cache_key)
+                reference = references[cache_key]
             o.func(name + ".init", args)
             o.add(f"  func.call @{name}.init_query(%query) : (buffer)")
             if sink_mode:
@@ -381,16 +471,17 @@ def attention(
             o.view("control", 5, "i32")
             for j, value in enumerate([A, position, 31, 37, 41]):
                 o.put("control", j, value, 5, "i32")
-            cache_init = (
-                "h512.fixture_shifted_cache" if shifted else "h512.fixture_cache"
-            )
-            extra = (
-                f"  %visible = index.constant {visible_keys} : index\n"
-                if shifted
-                else ""
-            )
-            o.add(
-                f"""  %H = index.constant {H} : index
+            if not gpu_cache:
+                cache_init = (
+                    "h512.fixture_shifted_cache" if shifted else "h512.fixture_cache"
+                )
+                extra = (
+                    f"  %visible = index.constant {visible_keys} : index\n"
+                    if shifted
+                    else ""
+                )
+                o.add(
+                    f"""  %H = index.constant {H} : index
   %KH = index.constant {KH} : index
   %M = index.constant {M} : index
   %P = index.constant {P} : index
@@ -398,9 +489,15 @@ def attention(
   %position = index.constant {max(position,0)} : index
   %paged = scalar.constant {str(paged).lower()} : i1
 {extra}  func.call @{cache_init}({"%visible," if shifted else ""}%H,%KH,%M,%P,%pages,%position,%paged,%cache,%map) : ({"index," if shifted else ""}index,index,index,index,index,index,i1,buffer,buffer)"""
-            )
+                )
             o.end()
             o.func(name + ".expected", args)
+            if gpu_cache:
+                o.add(
+                    f"""  %reference_rows = global.load @{reference}.rows : buffer
+  %reference_pages = global.load @{reference}.pages : buffer
+  func.call @{cache_reference}(%reference_rows,%reference_pages,%cache,%map) : (buffer,buffer,buffer,buffer)"""
+                )
             if visible_keys is not None:
                 o.zero("output", C * QH * H)
             o.add(f"  func.call @{name}.expected_output(%output) : (buffer)")
@@ -439,6 +536,16 @@ def attention(
                     before
                     + f"  %scale = scalar.constant {scale} : f32\n  %so = index.constant 16 : offset\n  kernel.launch @llm.attention.attend_sink_h{H}[%C,%QH](%C,%QH,%KH,%capacity,%window,%pool,%scale,%stride,%ko,%vo,%origin,%origin,%origin,%origin,%so,%control,%map,%query,%cache,%sinks,%output) : [index,index](index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)"
                 )
+            if gpu_cache:
+                body = f"""  %fixture_H = index.constant {H} : index
+  %fixture_KH = index.constant {KH} : index
+  %fixture_M = index.constant {M} : index
+  %fixture_P = index.constant {P} : index
+  %fixture_pages = index.constant {pages} : index
+  %fixture_position = index.constant {max(position,0)} : index
+  %fixture_paged = scalar.constant {str(paged).lower()} : i1
+  kernel.launch @h512.fixture_cache_gpu[%fixture_P,%fixture_KH,%fixture_H](%fixture_H,%fixture_KH,%fixture_M,%fixture_P,%fixture_pages,%fixture_position,%fixture_paged,%cache,%map) : [index,index,index](index,index,index,index,index,index,i1,buffer,buffer)
+""" + body
             o.command(name + ".actual", args, body)
             fill = struct.unpack("<i", struct.pack("<2e", -777.0, -777.0))[0]
             tensors = [
