@@ -1,0 +1,8 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Test-only final continuation: isolate the unedited production attention command
+// before routed FFN without reflecting or loading expert weights. Never combine
+// this provider with the actual FFN implementation.
+command.def @loomify.qwen.ffn_continuation(%tokens: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %control: buffer) {
+  command.return
+}

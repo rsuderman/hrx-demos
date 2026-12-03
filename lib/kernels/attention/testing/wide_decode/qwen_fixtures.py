@@ -31,7 +31,7 @@ def generate(helper, destination, heads, mode, scope="component"):
     performance = scope in ("baseline", "candidate")
     guard = 64 if performance else 1
     QH, KH, H, C = int(heads), 2, 256, 1
-    assert QH in (8, 16) and mode in (
+    assert QH in (8, 16, 24) and mode in (
         "paged",
         "adversarial",
         "dense",
@@ -81,7 +81,7 @@ def generate(helper, destination, heads, mode, scope="component"):
                 ("outside_extent", 64, 0, 2, 7, 1, 1),
             ]
     if scope == "native":
-        assert QH == 16 and mode == "paged"
+        assert QH == 24 and mode == "paged"
         cases = [("boundary_1", 0, 0, 1, 7, 1, 1)]
     if performance:
         assert QH == 8 and mode in (
@@ -315,13 +315,6 @@ command.def @{name}.actual() launch(%epoch:buffer,%rows:buffer,%query:buffer,%fa
         if scope == "baseline":
             lines.append("""  %spans=index.constant 1:index
   kernel.launch @qwen38_attention_spans_f16_wmma[%C,%spans](%epoch,%rows,%layer,%query,%factor,%cache,%out):[index,index](buffer,buffer,offset,buffer,buffer,buffer,buffer)
-""")
-        elif complete and scope == "evaluator" and QH == 16:
-            # Private backend proof; normal selection deliberately stays native.
-            lines.append(f"""  %bytes=index.constant {QH*slots*(H+2)*4}:offset
-  %private=buffer.alloca<global> align(256) %bytes:buffer
-  kernel.launch @llm.platform.attention.qwen_per_head_split[%slots](%slots,%layer,%epoch,%rows,%query,%cache,%private):[index](index,offset,buffer,buffer,buffer,buffer,buffer)
-  kernel.launch @llm.platform.attention.qwen_per_head_combine[%slots](%slots,%epoch,%private,%factor,%out):[index](index,buffer,buffer,buffer,buffer)
 """)
         elif complete:
             lines.append("""  %spans=index.constant 1:index

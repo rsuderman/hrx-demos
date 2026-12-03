@@ -27,6 +27,7 @@ template.def<@llm.attention.decode_qwen> @llm_attention_decode_qwen(%C: index, %
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
   %H256 = index.constant 256 : index
   %zero = index.constant 0 : index
   %QH = config.get @loomify.model.query_heads : index
@@ -44,7 +45,9 @@ template.def<@llm.attention.decode_qwen> @llm_attention_decode_qwen(%C: index, %
   %a = scalar.andi %singleton, %wide : i1
   %b = scalar.andi %a, %packed : i1
   %c = scalar.andi %b, %coherent : i1
-  %query_heads = index.cmp eq, %QH, %eight : index
+  %heads8 = index.cmp eq, %QH, %eight : index
+  %heads16 = index.cmp eq, %QH, %sixteen : index
+  %query_heads = scalar.ori %heads8, %heads16 : i1
   %kv_heads = index.cmp eq, %KH, %two : index
   %geometry = scalar.andi %query_heads, %kv_heads : i1
   %eligible = scalar.andi %c, %geometry : i1

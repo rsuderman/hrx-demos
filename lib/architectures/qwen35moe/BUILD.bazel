@@ -58,12 +58,26 @@ loom_merge(
     ],
 )
 
+# Actual production attention through residual, with an exclusive neutral tail.
+# This test cut never imports routed FFN bodies or reflects expert parameters.
+loom_merge(
+    name = "attention_only_fixture",
+    testonly = True,
+    srcs = [
+        "//lib/architectures/qwen35:backbone_sources",
+        "//lib/architectures/qwen35/testing:configured_block_roots.loom",
+        "//lib/architectures/qwen35moe/testing:neutral_ffn.loom",
+        "//lib/programs/projection:matrix_sources",
+    ],
+)
+
 cc_binary(
     name = "emit_block_validation",
     testonly = True,
     srcs = ["//lib/architectures/qwen35moe/testing:emit_block_validation.cc"],
     copts = ["-std=c++17"],
     data = [
+        ":attention_only_fixture",
         ":block_fixture",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
         "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",

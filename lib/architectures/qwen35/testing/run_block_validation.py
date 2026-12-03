@@ -21,6 +21,7 @@ import site
 import struct
 import subprocess
 import sys
+import time
 
 # Declared before executing the actual-weight gate. CPU K-block dot products
 # may use Q8_K activation packing; Loom uses canonical per-32 Q8_1_x4 and F16
@@ -63,18 +64,25 @@ def floats(data):
 
 def raw_four_billion(args, geometry):
     """Bounded real-weight state/ABI checks; arithmetic oracles are per-op tests."""
-    assert geometry["hidden"] == 2560 and geometry["pool"] == 64
+    attention_only = args.attention_only
+    if attention_only:
+        assert geometry["attention_only"] is True
+        assert geometry["hidden"] == 2048 and geometry["pool"] == 128
+        assert geometry["head_size"] == 256 and geometry["query_heads"] == 16
+        assert geometry["kv_heads"] == 2 and geometry["query_width"] == 4096
+    else:
+        assert geometry["hidden"] == 2560 and geometry["pool"] == 64
     env = dict(os.environ, PYTHONNOUSERSITE="1", PARAMETER_GGUF=str(args.gguf))
     record = {"passed": False, "kind": "raw-state-ownership", "runs": []}
     variants = {}
     for form in ("loom", "loombc"):
         module = args.emitted / ("configured_blocks." + form)
-        for block, layer in (
-            ("gdn0", 0),
-            ("gdn4", 4),
-            ("attention3", 3),
-            ("attention19", 19),
-        ):
+        blocks = (
+            [("attention19", 19)]
+            if attention_only
+            else [("gdn0", 0), ("gdn4", 4), ("attention3", 3), ("attention19", 19)]
+        )
+        for block, layer in blocks:
             root = "validated.qwen." + block
             work = args.output / (block + "-" + form)
             work.mkdir(exist_ok=True)
@@ -93,7 +101,50 @@ def raw_four_billion(args, geometry):
             )
             assert len(roots) == 1 and roots[0][0] == "0"
             length = int(roots[0][1])
+            if attention_only:
+                # Reject accidental full expert reflection before any allocation.
+                assert 0 < length <= 512 * 1024**2, (
+                    root,
+                    "attention bank extent",
+                    length,
+                )
+                entries = [
+                    line.split("\t") for line in reflected.read_text().splitlines()
+                ]
+                expected = {
+                    f"blk.{layer}.{name}.weight"
+                    for name in (
+                        "attn_norm",
+                        "attn_q",
+                        "attn_q_norm",
+                        "attn_k",
+                        "attn_k_norm",
+                        "attn_v",
+                        "attn_output",
+                    )
+                }
+                assert (
+                    len(entries) == len(expected)
+                    and {e[0] for e in entries} == expected
+                )
+                assert expected <= set(geometry["bindings"][str(layer)])
+                end = 0
+                for name, offset, size, bank, origin in sorted(
+                    entries, key=lambda e: int(e[1])
+                ):
+                    offset, size, bank, origin = map(int, (offset, size, bank, origin))
+                    assert bank == 0 and size > 0 and end <= offset
+                    assert offset + size <= length and 0 <= origin
+                    assert origin + size <= args.gguf.stat().st_size
+                    end = offset + size
+                memory = dict(
+                    line.split(":", 1)
+                    for line in Path("/proc/meminfo").read_text().splitlines()
+                )
+                available = int(memory["MemAvailable"].split()[0]) * 1024
+                assert available >= max(4 * 1024**3, 8 * length)
             fd = os.memfd_create("qwen4-raw-weights", os.MFD_CLOEXEC)
+            state_lock, lease_record = None, None
             try:
                 header = npy_header(length)
                 os.ftruncate(fd, len(header) + length)
@@ -115,18 +166,34 @@ def raw_four_billion(args, geometry):
                             )
                             remaining -= len(data)
                             destination += len(data)
-                assert sorted(names) == sorted(geometry["bindings"][str(layer)])
-                # Actual4B mixed encodings: these byte counts distinguish the
-                # selected Q4/Q6 routes before any state/ABI execution claim.
-                down_block_bytes = 144 if layer in (4, 19) else 210
-                assert reflected_sizes[f"blk.{layer}.ffn_down.weight"] == (
-                    9216 // 256 * 2560 * down_block_bytes
-                ), (block, "actual down encoding footprint")
-                if layer in (3, 19):
-                    value_block_bytes = 210 if layer == 3 else 144
-                    assert reflected_sizes[f"blk.{layer}.attn_v.weight"] == (
-                        2560 // 256 * 1024 * value_block_bytes
-                    ), (block, "actual V encoding footprint")
+                if attention_only:
+                    expected = {
+                        f"blk.{layer}.{name}.weight"
+                        for name in (
+                            "attn_norm",
+                            "attn_q",
+                            "attn_q_norm",
+                            "attn_k",
+                            "attn_k_norm",
+                            "attn_v",
+                            "attn_output",
+                        )
+                    }
+                    assert set(names) == expected and len(names) == len(expected)
+                    assert expected <= set(geometry["bindings"][str(layer)])
+                else:
+                    assert sorted(names) == sorted(geometry["bindings"][str(layer)])
+                    # Actual4B mixed encodings: these byte counts distinguish the
+                    # selected Q4/Q6 routes before any state/ABI execution claim.
+                    down_block_bytes = 144 if layer in (4, 19) else 210
+                    assert reflected_sizes[f"blk.{layer}.ffn_down.weight"] == (
+                        9216 // 256 * 2560 * down_block_bytes
+                    ), (block, "actual down encoding footprint")
+                    if layer in (3, 19):
+                        value_block_bytes = 210 if layer == 3 else 144
+                        assert reflected_sizes[f"blk.{layer}.attn_v.weight"] == (
+                            2560 // 256 * 1024 * value_block_bytes
+                        ), (block, "actual V encoding footprint")
                 gdn = block.startswith("gdn")
                 write_base = geometry["state_origin"]
                 payload = (
@@ -146,18 +213,41 @@ def raw_four_billion(args, geometry):
                     initial += bytes(preceding + payload) + bytes([91]) * 256
                 else:
                     anchor_origin = write_base
-                rows = bytearray(geometry["map_origin"] + 4)
+                rows = bytearray(geometry["map_origin"] + (8 if attention_only else 4))
                 struct.pack_into(
                     "<4q", rows, 0, anchor_origin, write_base, write_base, 0
                 )
-                struct.pack_into("<i", rows, geometry["map_origin"], 0)
+                if attention_only:
+                    struct.pack_into("<2i", rows, geometry["map_origin"], 1, 0)
+                else:
+                    struct.pack_into("<i", rows, geometry["map_origin"], 0)
                 state, first = initial, None
-                for step, position, static_rows in (
-                    ("fresh", 0, 1),
-                    ("append", 1, 1),
-                    ("reset", 0, 1),
-                    ("partial", 0, 3),
-                ):
+                steps = (
+                    [("fresh", 63, 1), ("append", 64, 1), ("reset", 63, 1)]
+                    if attention_only
+                    else [
+                        ("fresh", 0, 1),
+                        ("append", 1, 1),
+                        ("reset", 0, 1),
+                        ("partial", 0, 3),
+                    ]
+                )
+                if attention_only:
+                    lease_record = {
+                        "path": str(args.gpu_lock),
+                        "pid": os.getpid(),
+                        "form": form,
+                        "root": root,
+                        "waiting": time.time(),
+                    }
+                    record.setdefault("leases", []).append(lease_record)
+                    (args.output / "results.json").write_text(
+                        json.dumps(record, indent=2) + "\n"
+                    )
+                    state_lock = args.gpu_lock.open("a")
+                    fcntl.flock(state_lock, fcntl.LOCK_EX)
+                    lease_record["acquired"] = time.time()
+                for step, position, static_rows in steps:
                     if step == "partial":
                         state = initial
                     if step == "reset":
@@ -168,7 +258,7 @@ def raw_four_billion(args, geometry):
                     # Nonconstant per-channel input, with an explicit512-channel tail.
                     input_row = b"".join(
                         struct.pack("<f", ((c % 29) - 14) / 32 + position / 64)
-                        for c in range(2560)
+                        for c in range(geometry["hidden"])
                     )
                     residual = input_row + struct.pack("<f", -31.0) * (
                         (geometry["residual_bytes"] - len(input_row)) // 4 + 64
@@ -208,11 +298,19 @@ def raw_four_billion(args, geometry):
                         "--case=@actual_block",
                         "--device=amdgpu",
                     ]
+                    if attention_only:
+                        command.extend(
+                            [
+                                "--capture-output-root=" + str(capture.resolve()),
+                                *["--capture-argument=" + str(i) for i in (1, 2, 4)],
+                            ]
+                        )
                     with (
                         args.gpu_lock.open("a") as lock,
                         (case / "execution.log").open("w") as log,
                     ):
-                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        if not attention_only:
+                            fcntl.flock(lock, fcntl.LOCK_EX)
                         result = subprocess.run(
                             command,
                             env=dict(env, LOOM_FFN_CAPTURE_DIR=str(capture)),
@@ -225,6 +323,14 @@ def raw_four_billion(args, geometry):
                     next_state = load(capture / "product0_call0_after_arg2.npy")
                     active = output[: len(input_row)]
                     floats(active)
+                    if attention_only:
+                        attended = load(capture / "product0_call0_after_arg4.npy")
+                        # Actual QH16/H256 complete attended output; all other
+                        # caller-owned bytes remain the original sentinel.
+                        used = geometry["query_width"] * 4
+                        floats(attended[:used])
+                        assert any(value != 0 for value in floats(attended[:used]))
+                        assert attended[used:] == buffers[3][used:]
                     assert active != input_row, (block, step, "nontrivial residual")
                     # Canonical projections/FFN own all staticT private rows.
                     # Only rows outside staticT are preservation boundaries.
@@ -252,7 +358,12 @@ def raw_four_billion(args, geometry):
                                 + plane
                                 * geometry["pool"]
                                 * geometry["plane_token_bytes"]
-                                + position * geometry["plane_token_bytes"]
+                                + (
+                                    (1 - position // 64) * 64 + position % 64
+                                    if attention_only
+                                    else position
+                                )
+                                * geometry["plane_token_bytes"]
                             )
                             end = begin + geometry["plane_token_bytes"]
                             assert next_state[cursor:begin] == state[cursor:begin], (
@@ -295,9 +406,11 @@ def raw_four_billion(args, geometry):
                         {
                             "block": block,
                             "compact_ordinal": ordinal,
-                            "down_weight_bytes": reflected_sizes[
+                            "down_weight_bytes": reflected_sizes.get(
                                 f"blk.{layer}.ffn_down.weight"
-                            ],
+                            ),
+                            "reflected_bank_bytes": length,
+                            "attention_only": attention_only,
                             "value_weight_bytes": reflected_sizes.get(
                                 f"blk.{layer}.attn_v.weight"
                             ),
@@ -319,6 +432,13 @@ def raw_four_billion(args, geometry):
                     for path in case.glob("arg*.npy"):
                         path.unlink()
             finally:
+                if state_lock is not None:
+                    state_lock.close()
+                    lease_record["released"] = time.time()
+                    lease_record["all_owned_children_exited"] = True
+                    (args.output / "results.json").write_text(
+                        json.dumps(record, indent=2) + "\n"
+                    )
                 os.close(fd)
     record["passed"] = True
     (args.output / "results.json").write_text(json.dumps(record, indent=2) + "\n")
@@ -337,13 +457,19 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--raw-four-billion", action="store_true")
+    parser.add_argument(
+        "--attention-only",
+        action="store_true",
+        help="Bounded actual MoE attention state; requires exclusive neutral-FFN test product",
+    )
     args = parser.parse_args()
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
     assert sys.byteorder == "little" and not os.environ.get("PYTHONPATH")
     assert not os.environ.get("PYTHONHOME")
     args.output.mkdir(parents=True, exist_ok=True)
     geometry = json.loads((args.emitted / "layout.json").read_text())
-    if args.raw_four_billion:
+    assert not (args.raw_four_billion and args.attention_only)
+    if args.raw_four_billion or args.attention_only:
         return raw_four_billion(args, geometry)
     assert args.reference, "--reference is required unless --raw-four-billion"
     reference = json.loads((args.reference / "capture.json").read_text())

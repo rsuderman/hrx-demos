@@ -31,8 +31,13 @@ int main(int argc, char **argv) {
   std::unique_ptr<GgufModelBuilder> builder;
   std::string error;
   std::vector<std::string> members{argv[2]};
-  for (int i = 4; i < argc; ++i)
-    members.emplace_back(argv[i]);
+  bool attention_only = false;
+  for (int i = 4; i < argc; ++i) {
+    if (std::string(argv[i]) == "--attention-only")
+      attention_only = true;
+    else
+      members.emplace_back(argv[i]);
+  }
   if (!(members.size() == 1
             ? GgufModelBuilder::Open(members.front(), &builder, &error)
             : GgufModelBuilder::OpenSplit(members, &builder, &error)) ||
@@ -44,7 +49,7 @@ int main(int argc, char **argv) {
   GgufBuildOptions build;
   build.library_root = argv[1];
   build.prefill_capacity = 3;
-  build.context_capacity = 64;
+  build.context_capacity = attention_only ? 128 : 64;
   std::unique_ptr<GgufConfiguration> config;
   if (!builder->ConfigureNumerical(build, &config, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());
@@ -72,9 +77,15 @@ int main(int argc, char **argv) {
       "validated.qwen.gdn4",        "validated.qwen.gdn4_t3",
       "validated.qwen.attention3",  "validated.qwen.attention3_t3",
       "validated.qwen.attention19", "validated.qwen.attention19_t3"};
-  auto product = (std::filesystem::path(argv[1]) /
-                  "lib/architectures/qwen35moe/block_fixture.loombc")
-                     .string();
+  if (attention_only)
+    roots = {"validated.qwen.attention3", "validated.qwen.attention3_t3",
+             "validated.qwen.attention19", "validated.qwen.attention19_t3"};
+  auto product =
+      (std::filesystem::path(argv[1]) /
+       (attention_only
+            ? "lib/architectures/qwen35moe/attention_only_fixture.loombc"
+            : "lib/architectures/qwen35moe/block_fixture.loombc"))
+          .string();
   loomc_module_t *module = nullptr;
   if (!LinkConfiguredProducts(
           context, workspace, config->configuration_source(),
@@ -117,12 +128,18 @@ int main(int argc, char **argv) {
   const uint64_t attention_width =
       descriptor.layers.at(3).query_heads * descriptor.key_head_width;
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
-  layout << "{\"hidden\":" << descriptor.embedding_width
+  layout << "{\"attention_only\":" << (attention_only ? "true" : "false")
+         << ",\"hidden\":" << descriptor.embedding_width
+         << ",\"query_width\":" << attention_width
+         << ",\"head_size\":" << descriptor.key_head_width
+         << ",\"query_heads\":" << descriptor.layers.at(3).query_heads
+         << ",\"kv_heads\":" << descriptor.layers.at(3).kv_heads
          << ",\"residual_bytes\":" << 512 * descriptor.embedding_width * 4
          << ",\"gdn_history_bytes\":" << history
          << ",\"gdn_recurrent_bytes\":" << recurrent
          << ",\"gdn_state_bytes\":" << history + recurrent
-         << ",\"plane_token_bytes\":" << plane << ",\"pool\":" << 64
+         << ",\"plane_token_bytes\":" << plane
+         << ",\"pool\":" << build.context_capacity
          << ",\"map_origin\":2048,\"state_origin\":256,\"capture_bytes\":"
          << 512 * std::max(attention_width, descriptor.ssm->inner_width) * 4;
 

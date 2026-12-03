@@ -201,23 +201,23 @@ genrule(
     "bc",
 ]]
 
-# QH16 remains on the normal operation's native branch.
+# QH24 remains on the normal operation's native branch.
 genrule(
-    name = "qwen_native_q16_fixtures",
+    name = "qwen_native_q24_fixtures",
     testonly = True,
     srcs = [
         "qwen_fixtures.py",
         "//lib/kernels/attention/testing/split_context:fixtures.py",
     ],
-    outs = ["qwen_native_q16_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ 16 paged native",
+    outs = ["qwen_native_q24_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ 24 paged native",
 )
 
 [loom_merge(
-    name = "qwen_native_q16_module_" + form,
+    name = "qwen_native_q24_module_" + form,
     testonly = True,
     srcs = [
-        ":qwen_native_q16_fixtures",
+        ":qwen_native_q24_fixtures",
         ":qwen_sources",
     ],
     output_format = form,
@@ -227,9 +227,9 @@ genrule(
 ]]
 
 [loom_test(
-    name = "qwen_native_q16_" + form + "_test",
+    name = "qwen_native_q24_" + form + "_test",
     size = "medium",
-    srcs = [":qwen_native_q16_module_" + form],
+    srcs = [":qwen_native_q24_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],

@@ -4,5 +4,6 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "extra_block_roots.loom",
+    "neutral_ffn.loom",
     "emit_block_validation.cc",
 ])
