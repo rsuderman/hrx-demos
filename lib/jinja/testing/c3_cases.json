@@ -531,5 +531,9 @@
       "prefix": "F(",
       "suffix": ")"
     }
-  }
+  },
+  {"id":"json-explicit-positional-defaults","source":"{{ value|tojson(False, None) }}","environment":{"value":{"escaped\"name":[1,true,null,"é"]}}},
+  {"id":"json-explicit-keyword-defaults","source":"{{ value|tojson(indent=none,separators=none,sort_keys=false) }}","environment":{"value":{"escaped\"name":[1,true,null,"é"]}}},
+  {"id":"json-default-indent-with-compact-separators","source":"{{ value|tojson(indent=none,separators=(',',':')) }}","environment":{"value":{"z":[1,true,null],"a":{"key":"é"}}}},
+  {"id":"json-default-separators-with-indent","source":"{{ value|tojson(indent=2,separators=none) }}","environment":{"value":{"escaped\"name":[1,true,null,"é"]}}}
 ]

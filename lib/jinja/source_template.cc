@@ -29,6 +29,7 @@ bool ToJsonIndent(const Expr &expression, int64_t *indent, bool *sort_keys) {
   int64_t mode = -1;
   bool formatting = false, ensure_ascii = false;
   bool saw_sort = false, sorted = false;
+  bool saw_indent = false, saw_separators = false;
   for (size_t i = 1; i < expression.args.size(); ++i) {
     const auto &arg = expression.args[i];
     std::string_view keyword = KeywordAt(expression, i);
@@ -58,8 +59,18 @@ bool ToJsonIndent(const Expr &expression, int64_t *indent, bool *sort_keys) {
       sorted = arg.text == "true";
       continue;
     }
-    // The public helper has one formatting mode: indent and separators cannot
-    // be combined, and a positional indent cannot be supplied twice.
+    if (keyword == "indent" || keyword == "separators") {
+      bool &seen = keyword == "indent" ? saw_indent : saw_separators;
+      if (seen)
+        return false;
+      seen = true;
+      // Explicit Python defaults do not select a formatting mode. They can
+      // accompany the other option, but still count for duplicate arguments.
+      if (arg.kind == Expr::Kind::None)
+        continue;
+    }
+    // The public helper has one formatting mode: nondefault indent and
+    // separators cannot be combined.
     if (formatting)
       return false;
     if (keyword == "indent" && arg.kind == Expr::Kind::Integer &&

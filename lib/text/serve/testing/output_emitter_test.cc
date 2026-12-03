@@ -924,7 +924,8 @@ void ExpectNativeReport(const OutputFixture &fixture,
 class OutputEmitterTest : public ::testing::TestWithParam<bool> {
 protected:
   void InlineReasoningTransformsPreserveCanonicalReplay(int selected);
-  void ActualTaggedSourcesLowerWithoutProfileConstants(int selected);
+  void ActualTaggedSourcesLowerWithoutProfileConstants(
+      int selected, bool explicit_json_defaults = false);
   void RemainingLiteralAndJsonSourcesUseActualSelectedChannels(int selected);
   void ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup(int selected);
   void ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail(int selected);
@@ -2429,7 +2430,7 @@ TEST_P(OutputEmitterTest, TaggedMalformedSuffixNeverPublishesPartialCalls) {
 }
 
 void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
-    int selected) {
+    int selected, bool explicit_json_defaults) {
   int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
@@ -2450,7 +2451,19 @@ void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
     SCOPED_TRACE(path);
     std::ifstream file(root / path);
     ASSERT_TRUE(file.good()) << path;
-    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    std::string source((std::istreambuf_iterator<char>(file)), {});
+    if (explicit_json_defaults) {
+      const std::string original = "| tojson";
+      const std::string replacement = "| tojson(indent=none,separators=none)";
+      size_t position = 0, count = 0;
+      while ((position = source.find(original, position)) !=
+             std::string::npos) {
+        source.replace(position, original.size(), replacement);
+        position += replacement.size();
+        ++count;
+      }
+      ASSERT_GT(count, 0u);
+    }
     OutputFixture program;
     std::string error;
     TextFormatBindings bindings;
@@ -2463,7 +2476,16 @@ void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
         : std::string(path).find("c3cf9e34") != std::string::npos
             ? R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"lines\":\"\\nline\\n\"}"}}]})"
             : R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"空值\":null}"}}]})";
-    Expect(program, kUnicodeRequest, expected);
+    if (explicit_json_defaults) {
+      for (bool bytecode : {false, true}) {
+        const auto result = RunNativeOutput(program, kUnicodeRequest, bytecode);
+        ASSERT_TRUE(result.has_value());
+        ASSERT_EQ(result->exit, 0) << result->error;
+        ExpectNativeReport(program, *result, expected);
+      }
+    } else {
+      Expect(program, kUnicodeRequest, expected);
+    }
   }
 }
 
@@ -2475,6 +2497,12 @@ TEST_P(OutputEmitterTest, ActualTaggedQwen35_c3cf9e34) {
 }
 TEST_P(OutputEmitterTest, ActualTaggedCompact_f45005c5) {
   ActualTaggedSourcesLowerWithoutProfileConstants(2);
+}
+TEST_P(OutputEmitterTest, ActualTaggedQwen35WithExplicitJsonDefaults) {
+  ActualTaggedSourcesLowerWithoutProfileConstants(1, true);
+}
+TEST_P(OutputEmitterTest, ActualTaggedCompactWithExplicitJsonDefaults) {
+  ActualTaggedSourcesLowerWithoutProfileConstants(2, true);
 }
 TEST_P(OutputEmitterTest, ActualTaggedSpark_93d6aa90) {
   ActualTaggedSourcesLowerWithoutProfileConstants(3);

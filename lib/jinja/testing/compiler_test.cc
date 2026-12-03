@@ -405,6 +405,24 @@ TEST_P(JinjaExecutionTest, SortedJsonCopiesCompleteStringMembers) {
       output,
       R"([{"a":"quotes\" and braces {}","nested":{"a":"first","z":"é"},"z":""},{},true])");
 }
+TEST_P(JinjaExecutionTest, JsonDefaultOptionsKeepSelectedFormatting) {
+  Evaluator evaluator;
+  ASSERT_TRUE(
+      evaluator.Init("{{ value|tojson(False, None) }}|"
+                     "{{ value|tojson(indent=none,separators=none) }}|"
+                     "{{ value|tojson(indent=none,separators=(',',':')) }}|"
+                     "{{ value|tojson(indent=2,separators=none) }}",
+                     GetParam(), 0));
+  std::string output;
+  ASSERT_TRUE(Ok(evaluator.Evaluate(
+      R"({"value":{"escaped\"name":[1,true,null,"é"]}})", &output)));
+  EXPECT_EQ(
+      output,
+      "{\"escaped\\\"name\": [1, true, null, \"é\"]}|"
+      "{\"escaped\\\"name\": [1, true, null, \"é\"]}|"
+      "{\"escaped\\\"name\":[1,true,null,\"é\"]}|"
+      "{\n  \"escaped\\\"name\": [\n    1,\n    true,\n    null,\n    \"é\"\n  ]\n}");
+}
 TEST_P(JinjaExecutionTest, CaseSensitiveDictsortRetainsDefaultOrder) {
   Evaluator evaluator;
   ASSERT_TRUE(evaluator.Init(
@@ -467,7 +485,10 @@ TEST(JinjaCompilerTest, FloatingDiagnosticPointsToOriginalBytes) {
 TEST(JinjaCompilerTest, RejectsMalformedFloatingAndDuplicateSortOptions) {
   for (const char *source :
        {"{{1e999}}", "{{1.}}", "{{1e+}}",
-        "{{value|tojson(sort_keys=true,sort_keys=false)}}"}) {
+        "{{value|tojson(sort_keys=true,sort_keys=false)}}",
+        "{{value|tojson(indent=none,indent=2)}}",
+        "{{value|tojson(False,None,indent=2)}}",
+        "{{value|tojson(separators=none,separators=(',',':'))}}"}) {
     GeneratedTemplate output;
     Diagnostic diagnostic;
     EXPECT_FALSE(

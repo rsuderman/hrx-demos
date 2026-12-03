@@ -689,10 +689,13 @@ TEST(TextFormatAnalysisTest, IncrementalMacroMatchingRetainsCallerSemantics) {
 TEST(TextFormatAnalysisTest, JsonCodecRecognizesLiteralFormattingOptions) {
   TextFormatAnalysis analysis;
   analysis.predicate_bindings["captured"] = TextCapture::Arguments;
-  for (const char *options : {"", "(ensure_ascii=False)", "(indent=2)",
-                              "(indent=2, ensure_ascii=False)", "(False)",
-                              "(False, 2)", "(ensure_ascii=False, indent=4)",
-                              "(separators=(',', ':'), ensure_ascii=False)"}) {
+  for (const char *options :
+       {"", "(ensure_ascii=False)", "(indent=2)",
+        "(indent=2, ensure_ascii=False)", "(False)", "(False, 2)",
+        "(ensure_ascii=False, indent=4)", "(False, None)",
+        "(indent=none,separators=none)", "(indent=none,separators=(',',':'))",
+        "(indent=2,separators=none)",
+        "(separators=(',', ':'), ensure_ascii=False)"}) {
     SCOPED_TRACE(options);
     Template ast;
     Diagnostic diagnostic;
