@@ -345,11 +345,8 @@ kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention
       // A direct invalid combine does not inspect stale/poisoned state.
       scf.yield %zero_value : f32
     }
-    %width = index.mul %QH, %H : index
-    %head_base = index.mul %head, %H : index
-    %element = index.add %head_base, %dim : index
-    %out = buffer.view %output[%oo] : buffer -> view<[%width]xf32>
-    view.store %value, %out[%element] : f32, view<[%width]xf32>
+    %out = buffer.view %output[%oo] : buffer -> view<[%QH]x[%H]xf32>
+    view.store %value, %out[%head, %dim] : f32, view<[%QH]x[%H]xf32>
   }
   kernel.return
 }
