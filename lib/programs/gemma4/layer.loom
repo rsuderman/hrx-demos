@@ -24,17 +24,12 @@ config.decl @gemma4.model.layer_input_width : index
 
 command.decl @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer)
 
-command.def @loomify.gemma4.layer_with_inputs(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer) where [range(%C, 1, 512)] {
+// The caller owns the checked count and control produced by validate_chunk
+// for this row capacity and descriptor origin.
+command.def @loomify.gemma4.layer_validated(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %ce: buffer, %map: buffer, %cache: buffer, %cc: buffer, %ple: buffer) where [range(%C, 1, 512)] {
   %E = config.get @loomify.model.hidden_size : index
-  %capacity = config.get @loomify.attention.cache_capacity : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
-  %packet = index.constant 20 : offset
-  %control_bytes = index.add %origin, %packet : offset
-  %count_bytes = index.constant 12 : offset
-  %cc = buffer.alloca<global> align(256) %count_bytes : buffer
-  %ce = buffer.alloca<global> align(256) %control_bytes : buffer
-  kernel.launch @loomify.gemma4.validate_chunk[%C, %capacity](%C, %capacity, %origin, %count, %control, %cc, %ce) : [index, index](index, index, offset, buffer, buffer, buffer, buffer)
   %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
   %ne = index.mul %C, %E : index
   %nb = index.scale %ne, %word : index, offset -> offset
@@ -61,14 +56,25 @@ command.def @loomify.gemma4.layer_with_inputs(%layer: index, %C: index, %origin:
   command.return
 }
 
+command.def @loomify.gemma4.layer_with_inputs(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer) where [range(%C, 1, 512)] {
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %packet = index.constant 20 : offset
+  %control_bytes = index.add %origin, %packet : offset
+  %count_bytes = index.constant 12 : offset
+  %cc = buffer.alloca<global> align(256) %count_bytes : buffer
+  %ce = buffer.alloca<global> align(256) %control_bytes : buffer
+  kernel.launch @loomify.gemma4.validate_chunk[%C, %capacity](%C, %capacity, %origin, %count, %control, %cc, %ce) : [index, index](index, index, offset, buffer, buffer, buffer, buffer)
+  command.launch @loomify.gemma4.layer_validated[%layer, %C, %origin](%parameters, %residual, %ce, %map, %cache, %cc, %ple) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
 template.decl @loomify.gemma4.no_layer_inputs(%P: index)
 
 template.def<@loomify.gemma4.no_layer_inputs> @loomify_gemma4_no_layer_inputs(%P: index) where [eq(%P, 0)] {
   template.return
 }
 
-// Existing routed-layer test entry has no per-layer input. The family model
-// calls layer_with_inputs when it owns the chunk's prepared inputs.
+// The routed-layer test entry has no per-layer input.
 command.def @loomify.gemma4.layer(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer) {
   %P = config.get @gemma4.model.layer_input_width : index
   template.apply<@loomify.gemma4.no_layer_inputs>(%P) : (index)

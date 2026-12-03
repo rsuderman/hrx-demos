@@ -240,10 +240,26 @@ def emit(h, mode, destination):
     out.append(
         "template.decl @llm.projection.policy_qkv(%profile:index,%T:index,%K:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%qb:index,%kb:index,%vb:index,%count:buffer,%input:buffer,%qw:view<[%qb]xi8>,%kw:view<[%kb]xi8>,%vw:view<[%vb]xi8>,%q:buffer,%k:buffer,%v:buffer)\n"
     )
+    matrix_cases = []
+    if mode == "full":
+        out.append(
+            "template.decl @llm.projection.matrix_qkv_fallback(%T:index,%K:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%qb:index,%kb:index,%vb:index,%count:buffer,%input:buffer,%qw:view<[%qb]xi8>,%kw:view<[%kb]xi8>,%vw:view<[%vb]xi8>,%q:buffer,%k:buffer,%v:buffer)\n"
+        )
+        matrix_cases = [
+            (1, tags, rows, active, 13, 7)
+            for tags in ((12, 13, 30), (23, 8, 2))
+            for rows, active in ((1, 0), (1, 1), (16, 3))
+        ]
+        matrix_cases += [(1, (13, 8, 30), 17, active, 13, 7) for active in (0, 3, 17)]
     out.append(h.fixture_config(tokens=512))
-    for profile, tags, rows, active, query_width, kv_width in cases:
+    variants = [(False, case) for case in cases] + [
+        (True, case) for case in matrix_cases
+    ]
+    for matrix, (profile, tags, rows, active, query_width, kv_width) in variants:
         width = 256
         name = f"policy_qkv_p{profile}_{tags[0]}_{tags[1]}_{tags[2]}_t{rows}_a{active}_q{query_width}_kv{kv_width}"
+        if matrix:
+            name = f"matrix_{name}"
         roles = list(zip(("q", "k", "v"), tags, (query_width, kv_width, kv_width)))
         inputs = [
             input_row(row, width) if row < active else [math.nan] * width
@@ -295,7 +311,12 @@ def emit(h, mode, destination):
         out.append(
             f"command.def @{name}.actual() launch({args}) {{\n  %profile = index.constant {profile} : index\n  %T = index.constant {rows} : index\n  %K = index.constant {width} : index\n  %Q = index.constant {query_width} : index\n  %KV = index.constant {kv_width} : index\n  %origin = index.constant 0 : offset\n"
             + constants
-            + "  template.apply<@llm.projection.policy_qkv>(%profile,%T,%K,%Q,%KV,%qt,%kt,%vt,%qb,%kb,%vb,%count,%input,%qweight,%kweight,%vweight,%q,%k,%v) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%qb]xi8>,view<[%kb]xi8>,view<[%vb]xi8>,buffer,buffer,buffer)\n  command.return\n}\n"
+            + (
+                "  template.apply<@llm.projection.matrix_qkv_fallback>(%T,%K,%Q,%KV,%qt,%kt,%vt,%qb,%kb,%vb,%count,%input,%qweight,%kweight,%vweight,%q,%k,%v) : (index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%qb]xi8>,view<[%kb]xi8>,view<[%vb]xi8>,buffer,buffer,buffer)\n"
+                if matrix
+                else "  template.apply<@llm.projection.policy_qkv>(%profile,%T,%K,%Q,%KV,%qt,%kt,%vt,%qb,%kb,%vb,%count,%input,%qweight,%kweight,%vweight,%q,%k,%v) : (index,index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%qb]xi8>,view<[%kb]xi8>,view<[%vb]xi8>,buffer,buffer,buffer)\n"
+            )
+            + "  command.return\n}\n"
         )
         out.append(
             f"check.scenario @{name}.witness {{\n  check.trial[1](%trial:index,%entropy:check.entropy) {{\n    %count_owner = check.generate.fill value({active}) : tensor<11xi32>\n    %count = check.tensor.view %count_owner offset(16) : tensor<11xi32> -> tensor<3xi32>\n    %input_owner = check.generate.fill value(-777.0) : tensor<{rows*width+8}xf32>\n    %input = check.tensor.view %input_owner offset(16) : tensor<{rows*width+8}xf32> -> tensor<{rows*width}xf32>\n"

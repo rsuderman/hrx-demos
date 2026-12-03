@@ -147,14 +147,26 @@ command.def @loomify.qwen.ffn_gate_up_prefill(%token_count: index, %schedule_tok
   %matrix = scalar.andi %matrix_path, %permitted : i1
   scf.if %matrix {
     %physical_rows = func.call pure @llm.projection.matrix_output_rows(%token_count) : (index) -> (index)
-    %word = index.constant 4 : offset
-    %elements = index.mul %physical_rows, %lookup_ffn : index
-    %bytes = index.scale %elements, %word : index, offset -> offset
-    %activated = buffer.alloca<global> align(256) %bytes : buffer
+    // The complete layer admits a header extent in [0, token_count]. When
+    // the physical store fits those logical rows, it can publish directly.
+    %aligned = index.cmp eq, %physical_rows, %token_count : index
+    %direct = scalar.andi %flat_extent, %aligned : i1
+    %activated = scf.if %direct -> (buffer) {
+      scf.yield %swiglu : buffer
+    } else {
+      %word = index.constant 4 : offset
+      %elements = index.mul %physical_rows, %lookup_ffn : index
+      %bytes = index.scale %elements, %word : index, offset -> offset
+      %storage = buffer.alloca<global> align(256) %bytes : buffer
+      scf.yield %storage : buffer
+    }
     template.apply<@llm.projection.gated_dense>(%arithmetic, %token_count, %hidden_size, %lookup_ffn, %gate_tag, %up_tag, %shape_ffn_gate_weight_bytes, %up_bytes, %control, %post_normalized, %ffn_gate_weight, %ffn_up_weight, %activated) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%shape_ffn_gate_weight_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-    // Publish only logical rows: the public fixed bank's remaining tail stays
-    // untouched even when the platform writes a padded private matrix extent.
-    kernel.launch @llm.projection.prepare_f32_prefix[%token_count, %lookup_ffn](%token_count, %lookup_ffn, %control, %activated, %swiglu) : [index, index](index, index, buffer, buffer, buffer)
+    %yes = scalar.constant true : i1
+    %copy = scalar.xori %direct, %yes : i1
+    scf.if %copy {
+      // Publish the logical prefix from the private matrix extent.
+      kernel.launch @llm.projection.prepare_f32_prefix[%token_count, %lookup_ffn](%token_count, %lookup_ffn, %control, %activated, %swiglu) : [index, index](index, index, buffer, buffer, buffer)
+    }
   } else {
     scf.if %retained {
       template.apply<@llm.ffn.gate_up_prefill>(%hidden_size, %lookup_ffn, %use_generic_quantized_projections, %mmvq_compat, %ffn_gate_is_q4, %ffn_gate_is_q6, %token_count, %token_capacity, %schedule_token_count, %projection_row_origin, %projection_count_origin, %uses_m4, %verification_depth, %shape_ffn_capacity_bytes, %shape_ffn_gate_weight_bytes, %up_bytes, %shape_hidden_q8_capacity_bytes, %shape_hidden_q8_depth4_bytes, %ffn_gate_weight, %ffn_up_weight, %post_normalized, %control, %swiglu) : (index, index, i1, i1, i1, i1, index, index, index, index, offset, i1, index, index, index, index, index, index, view<[%shape_ffn_gate_weight_bytes]xi8>, view<[%up_bytes]xi8>, buffer, buffer, buffer)

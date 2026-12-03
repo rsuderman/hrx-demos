@@ -1271,9 +1271,11 @@ TEST_P(ProjectionMaterializationTest,
               input.tag == 41 && input.rows >= 4)
         << text;
     if (input.matrix_route && !input.residual_route) {
-      EXPECT_NE(text.find("kernel.launch @llm.projection.prepare_f32_prefix["),
+      EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_f32_prefix["),
                 std::string::npos);
-      EXPECT_NE(text.find("kernel.launch @ggml_quantize_q8_1_x4_f32["),
+      EXPECT_EQ(text.find("kernel.launch @ggml_quantize_q8_1_x4_f32["),
+                std::string::npos);
+      EXPECT_NE(text.find("kernel.launch @ggml_quantize_q8_1_x4_counted_f32["),
                 std::string::npos);
       EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_scaled_f16["),
                 std::string::npos);
@@ -1574,19 +1576,17 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
         EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_qk_compat_f32["),
                   canonical || probe.qkv >= 8 ? 0u : 1u)
             << text;
-        EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["),
-                  probe.qkv == 8                       ? 3u
-                  : (probe.qkv == 1 || probe.qkv == 9) ? 0u
-                                                       : 1u)
+        EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_counted_f32["),
+                  (probe.qkv == 1 || probe.qkv == 9) ? 0u : 1u)
+            << text;
+        EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["), 0u)
             << text;
         EXPECT_EQ(count("kernel.launch @llm.projection.prepare_f32_prefix["),
-                  probe.qkv == 8                       ? 3u
-                  : (probe.qkv == 1 || probe.qkv == 9) ? 0u
-                                                       : 1u)
+                  0u)
+            << text;
+        EXPECT_EQ(count("kernel.launch @llm.projection.pad_f32_rows["), 0u)
             << text;
         if (probe.tail) {
-          EXPECT_EQ(count("kernel.launch @llm.projection.pad_f32_rows["), 1u)
-              << text;
           EXPECT_EQ(count("kernel.launch @ggml_linear_q5_0_q8_1_x4["), 2u)
               << text;
           EXPECT_EQ(count("kernel.launch @ggml_linear_q8_0_q8_1_x4["), 1u)
@@ -1633,7 +1633,7 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
         EXPECT_EQ(count("kernel.launch @llm.platform.regular_projection.codec"),
                   probe.qkv == 10 ? 3u : 1u)
             << text;
-        EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["),
+        EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_counted_f32["),
                   probe.qkv == 10 ? 0u : 1u)
             << text;
       }

@@ -467,16 +467,20 @@ protected:
     text.replace(begin, end + 1 - begin, definition);
     return SaveVariant(text, "matrix-contract-variant");
   }
-  std::string MatrixCompositionRoot(int rows, bool gated) {
+  std::string MatrixCompositionRoot(int rows, bool gated,
+                                    bool mixed_fallback = false) {
     auto source = MatrixRoot(rows);
     source.resize(
         source.find("func.decl pure @llm.projection.matrix_output_rows"));
     std::ostringstream s;
     s << source;
+    const std::string qkv =
+        mixed_fallback ? "matrix_qkv_fallback" : "matrix_qkv";
     if (gated)
       s << "template.decl @llm.projection.gated_matrix(%T:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n";
     else
-      s << "template.decl @llm.projection.matrix_qkv(%T:index,%K:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%QB:index,%KB:index,%VB:index,%count:buffer,%input:buffer,%qw:view<[%QB]xi8>,%kw:view<[%KB]xi8>,%vw:view<[%VB]xi8>,%q:buffer,%k:buffer,%v:buffer)\n";
+      s << "template.decl @llm.projection." << qkv
+        << "(%T:index,%K:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%QB:index,%KB:index,%VB:index,%count:buffer,%input:buffer,%qw:view<[%QB]xi8>,%kw:view<[%KB]xi8>,%vw:view<[%VB]xi8>,%q:buffer,%k:buffer,%v:buffer)\n";
     s << "command.def public @proof.root() launch(%count:buffer,%input:buffer,%weight:buffer,%q:buffer,%k:buffer,%v:buffer) {\n"
       << "%T = index.constant " << rows << " : index\n"
       << "%K = index.constant 256 : index\n%N = index.constant 256 : index\n"
@@ -485,6 +489,12 @@ protected:
       << "%w = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>\n";
     if (gated)
       s << "template.apply<@llm.projection.gated_matrix>(%T,%K,%N,%tag,%tag,%B,%B,%count,%input,%w,%w,%q):(index,index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,view<[%B]xi8>,buffer)\n";
+    else if (mixed_fallback)
+      s << "%tag_k = index.constant 13 : index\n%tag_v = index.constant 8 : index\n"
+        << "%KB = index.constant 45056 : index\n%VB = index.constant 69632 : index\n"
+        << "%wk = buffer.view %weight[%origin] : buffer -> view<[%KB]xi8>\n"
+        << "%wv = buffer.view %weight[%origin] : buffer -> view<[%VB]xi8>\n"
+        << "template.apply<@llm.projection.matrix_qkv_fallback>(%T,%K,%N,%N,%tag,%tag_k,%tag_v,%B,%KB,%VB,%count,%input,%w,%wk,%wv,%q,%k,%v):(index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,view<[%KB]xi8>,view<[%VB]xi8>,buffer,buffer,buffer)\n";
     else
       s << "template.apply<@llm.projection.matrix_qkv>(%T,%K,%N,%N,%tag,%tag,%tag,%B,%B,%B,%count,%input,%w,%w,%w,%q,%k,%v):(index,index,index,index,index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,view<[%B]xi8>,view<[%B]xi8>,buffer,buffer,buffer)\n";
     s << "command.return\n}\n";
@@ -2261,6 +2271,24 @@ TEST_P(LinkedConfigTest, SelectedMatrixTileLegalityRemainsStrict) {
   Link(MatrixRoot(17), MatrixProducts(row_variant), false);
   Link(MatrixRoot(17, 32), MatrixProducts(), false);
 }
+TEST_P(LinkedConfigTest, MixedQkvMatrixFallbackSharesOnlyCanonicalPackets) {
+  for (const int rows : {1, 17}) {
+    SCOPED_TRACE(rows);
+    auto module =
+        Link(MatrixCompositionRoot(rows, false, true), MatrixProducts());
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    const std::string pack =
+        "kernel.launch @ggml_quantize_q8_1_x4_counted_f32[";
+    const auto first = text.find(pack);
+    ASSERT_NE(first, std::string::npos);
+    EXPECT_EQ(text.find(pack, first + pack.size()), std::string::npos);
+    EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_scaled_f16[") !=
+                  std::string::npos,
+              rows == 17);
+    Observe(module.get(), "mixed-qkv-t" + std::to_string(rows), false);
+  }
+}
 TEST_P(LinkedConfigTest, SharedMatrixRouteBoundaryPreservesPreparationReuse) {
   for (const bool gated : {false, true})
     for (const int rows : {16, 17}) {
@@ -2284,10 +2312,10 @@ TEST_P(LinkedConfigTest, SharedMatrixRouteBoundaryPreservesPreparationReuse) {
       };
       EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
                 rows == 17 ? 1u : 0u);
-      EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["),
+      EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_counted_f32["),
                 rows == 16 ? 1u : 0u);
-      EXPECT_EQ(count("kernel.launch @llm.projection.prepare_f32_prefix["),
-                rows == 16 ? 1u : 0u);
+      EXPECT_EQ(count("kernel.launch @ggml_quantize_q8_1_x4_f32["), 0u);
+      EXPECT_EQ(count("kernel.launch @llm.projection.prepare_f32_prefix["), 0u);
       EXPECT_EQ(
           count("kernel.launch @llm.platform.regular_projection.codec12["),
           rows == 17 && !gated ? 3u : 0u);

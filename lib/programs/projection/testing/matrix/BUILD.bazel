@@ -407,7 +407,7 @@ genrule(
     "bc",
 ]]
 
-# Exercise the shared policy helper independently of matrix and FFN providers.
+# Exercise the shared policy and matrix fallback without FFN providers.
 genrule(
     name = "policy_qkv_fixtures",
     testonly = True,
@@ -424,10 +424,8 @@ genrule(
     name = "policy_qkv_" + format,
     testonly = True,
     srcs = [
+        ":matrix_provider_sources",
         ":policy_qkv_fixtures",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/programs/projection:packed_sources",
-        "//lib/programs/projection:prepared_rows_sources",
     ],
     output_format = format,
 ) for format in [

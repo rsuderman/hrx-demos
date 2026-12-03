@@ -99,6 +99,92 @@ def copy_body(source, destination, size, kind):
 """
 
 
+def counted_packets():
+    out = [
+        "template.decl @llm.projection.prepare_canonical_prefix(%T:index,%K:index,%count:buffer,%input:buffer,%packed:buffer)\n"
+    ]
+    cases = [(width, count) for width in (128, 160, 192, 224) for count in (0, 2)]
+    cases.extend((160, count) for count in (-2147483648, -1, 3, 4, 2147483647))
+    rows = 3
+    for width, count in cases:
+        suffix = str(count).replace("-", "m")
+        name = f"counted_packets_k{width}_n{suffix}"
+        active = count if 0 <= count <= rows else rows
+        values = [
+            input_row(row, width) if row < active else [math.nan] * width
+            for row in range(rows)
+        ]
+        reference = bytearray()
+        per_row = (width + 127) // 128
+        for row in range(rows):
+            for packet in range(per_row):
+                metadata, codes = bytearray(), bytearray()
+                for inner in range(4):
+                    block = packet * 4 + inner
+                    if row < active and block < width // 32:
+                        scale = (row % 3 + 1) * 2.0 ** (block % 3 - 7)
+                        quantized = [
+                            round(v / scale)
+                            for v in values[row][block * 32 : (block + 1) * 32]
+                        ]
+                        metadata.extend(
+                            struct.pack("<ee", scale, sum(quantized) * scale)
+                        )
+                        codes.extend(code & 255 for code in quantized)
+                    else:
+                        metadata.extend(bytes(4))
+                        codes.extend(bytes(32))
+                reference.extend(metadata + codes)
+        size = len(reference)
+        out += [
+            bank(
+                name + ".input",
+                b"".join(struct.pack("<f", x) for row in values for x in row),
+            ),
+            bank(name + ".gold", reference),
+            f"func.def @{name}.init(%input:buffer,%count:buffer) {{\n"
+            + copy_body(name + ".input", "input", rows * width, "f32")
+            + """  %o = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %first = scalar.constant -997 : i32
+  %second = scalar.constant 19 : i32
+  %packet = buffer.view %count[%o] : buffer -> view<3xi32>
+  view.store %first, %packet[%one] : i32, view<3xi32>
+  view.store %second, %packet[%two] : i32, view<3xi32>
+  func.return
+}
+""",
+            f"func.def @{name}.expected(%count:buffer,%input:buffer,%output:buffer) {{\n"
+            + copy_body(name + ".gold", "output", size, "i8")
+            + "  func.return\n}\n",
+            f"""command.def @{name}.actual() launch(%count:buffer,%input:buffer,%output:buffer) {{
+  %T = index.constant {rows} : index
+  %K = index.constant {width} : index
+  template.apply<@llm.projection.prepare_canonical_prefix>(%T,%K,%count,%input,%output) : (index,index,buffer,buffer,buffer)
+  command.return
+}}
+check.scenario @{name} {{
+  check.trial[1](%trial:index,%entropy:check.entropy) {{
+    %count = check.generate.fill value({count}) : tensor<3xi32>
+    %source = check.generate.fill value(-777.0) : tensor<{rows*width+8}xf32>
+    %input = check.tensor.view %source offset(16) : tensor<{rows*width+8}xf32> -> tensor<{rows*width}xf32>
+    %owner = check.generate.fill value(-99) : tensor<{size+32}xi8>
+    %output = check.tensor.view %owner offset(16) : tensor<{size+32}xi8> -> tensor<{size}xi8>
+    check.generate<@{name}.init>(%input,%count) : (tensor<{rows*width}xf32>,tensor<3xi32>) -> ()
+    check.compare<@{name}.actual,@{name}.expected>(%count,%input,%output) : (tensor<3xi32>,tensor<{rows*width}xf32>,tensor<{size}xi8>) -> () {{
+      check.expect.bitwise actual(%owner) expected(%owner) : tensor<{size+32}xi8>
+      check.expect.bitwise actual(%source) expected(%source) : tensor<{rows*width+8}xf32>
+      check.expect.bitwise actual(%count) expected(%count) : tensor<3xi32>
+    }}
+  }}
+  check.return
+}}
+""",
+        ]
+    return out
+
+
 def emit(destination, tails=False):
     out = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
@@ -126,6 +212,7 @@ def emit(destination, tails=False):
         for t, a in ((1, 1), (17, 0), (17, 1), (17, 17), (64, 1))
     ]
     if tails:
+        out.extend(counted_packets())
         cases = [
             (tag, t, a, k, 3)
             for tag in (6, 8)
