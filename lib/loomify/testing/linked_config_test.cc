@@ -1303,7 +1303,8 @@ TEST_P(LinkedConfigTest, GatedPrefillSupportsLfm3LatePoolGlobalAndLocalPolicy) {
   const auto first = text.find(bulk);
   ASSERT_NE(first, std::string::npos);
   // This catalog has one global and one local attention layer. Each keeps
-  // its own tiled evaluator; convolution and partial chunks stay family-owned.
+  // its own tiled evaluator; convolution and query/gate preparation stay
+  // family-owned.
   EXPECT_EQ(text.find(bulk, first + bulk.size()), std::string::npos);
   const std::string local =
       "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk[";
@@ -3536,6 +3537,81 @@ TEST_P(LinkedConfigTest, MusePreparedElementPrefillKeepsFallbackAndZeroGrid) {
                   std::to_string(c.qh) + "-pool" + std::to_string(c.pool) +
                   "-window" + std::to_string(c.window),
               false);
+  }
+}
+
+TEST_P(LinkedConfigTest, PartialGatedPrefillRetainsMinimumAndStaticExtent) {
+  struct Case {
+    int rows, qh, kh, capacity, pool, window;
+    bool bulk;
+  };
+  for (const int kind : {0, 2}) {
+    for (const auto c : {Case{32, 32, 2, 128, 256, 0, true},
+                         {32, 32, 2, 17, 64, 0, true},
+                         {32, 32, 2, 16, 64, 0, false},
+                         {32, 32, 2, 128, 256, 2048, true},
+                         {16, 32, 2, 128, 256, 0, false},
+                         {32, 32, 2, 128, 64, 0, false}}) {
+      const int heads = kind == 0 ? c.qh / 4 : c.qh;
+      SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                   std::to_string(c.pool) + "/" + std::to_string(c.window));
+      std::ostringstream source;
+      source
+          << "template.decl @llm.attention.decode_gated_rows(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%W:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n"
+          << "func.def public pure inline @loomify.config.layer_window(%layer:index)->(index,index){ %W=index.constant "
+          << c.window << ":index\n %local=index.constant " << int(c.window != 0)
+          << ":index\n func.return %W,%local:index,index }\n"
+          << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer){\n"
+          << "%kind=index.constant " << kind
+          << ":index\n%H=index.constant 128:index\n%rows=index.constant "
+          << c.rows << ":index\n%qh=index.constant " << heads
+          << ":index\n%kh=index.constant " << c.kh
+          << ":index\n%layer=index.constant 1:index\n%layers=index.constant 2:index\n%C=index.constant "
+          << c.capacity << ":index\n%P=index.constant " << c.pool
+          << ":index\n%W=index.constant " << c.window
+          << ":index\n%scale=scalar.constant 0.0883883461356163:f32\n%cb=index.constant 256:offset\n%co=index.constant 12:offset\n%mo=index.constant 2048:offset\n"
+          << "template.apply<@llm.attention.decode_gated_rows>(%kind,%H,%rows,%qh,%kh,%layer,%layers,%C,%W,%P,%scale,%cb,%co,%mo,%epoch,%map,%query,%gate,%cache,%out):(index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\ncommand.return\n}\n";
+      auto module = Link(
+          source.str(),
+          {Fragment(kind == 0 ? "lib/architectures/lfm3"
+                              : "lib/architectures/muse-glimmer",
+                    "implementation"),
+           Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+           Product(
+               "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"),
+           Fragment("lib/platforms/amdgpu/gfx11",
+                    "attention_h128_implementation")});
+      ASSERT_NE(module, nullptr);
+      const auto text = Text(module.get());
+      const std::string leaf =
+          kind == 2
+              ? "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa16_element_window_bulk["
+          : c.window
+              ? "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk["
+              : "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[";
+      const auto at = text.find(leaf);
+      EXPECT_EQ(at != std::string::npos, c.bulk);
+      if (c.bulk) {
+        const auto root = text.substr(0, text.find("\nkernel.def"));
+        std::smatch minimum;
+        ASSERT_TRUE(std::regex_search(
+            root, minimum,
+            std::regex(R"(index\.cmp uge, [^,\n]+, (%[\w.$]+) : index)")));
+        EXPECT_NE(root.find(minimum[1].str() + " = index.constant 17 : index"),
+                  std::string::npos);
+        const auto args = text.find("](", at) + 2;
+        const auto extent = text.substr(args, text.find(',', args) - args);
+        EXPECT_NE(root.find(extent + " = index.constant " +
+                            std::to_string(c.rows) + " : index"),
+                  std::string::npos);
+      }
+      Observe(module.get(),
+              "partial-gate-k" + std::to_string(kind) + "-r" +
+                  std::to_string(c.rows) + "-qh" + std::to_string(c.qh) +
+                  "-pool" + std::to_string(c.pool) + "-window" +
+                  std::to_string(c.window),
+              false);
+    }
   }
 }
 

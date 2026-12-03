@@ -206,9 +206,16 @@ a softplus head logit with the actual per-layer head count/window; Muse supplies
 its already computed elementwise sigmoid factor. The gate runs once after either
 one-part normalization or final combination, with each owner's original multiply
 flags. Invalid control writes positive zero without reading gate or prior output.
-Multirow and unsupported cache/window domains keep each model's original scalar
-kernel through [architecture-owned defaults](../programs/attention/decode_gated_scalar.loom).
-Preparation, gate projection/activation and cache publication remain model-owned.
+H128/G4 head-sigmoid and G16 prepared-element prefill also share the tiled
+evaluator at static rows17..512 with at least17 valid active rows, including
+partial chunks and capacity-clipped prefixes. The existing count helper controls
+complementary launch grids; numerical bodies retain the original static extent
+and zero inactive output without reading its query/gate rows. Global and local
+window semantics and each gate's original arithmetic remain unchanged. Short,
+invalid and unsupported cases retain the [architecture-owned defaults](../programs/attention/decode_gated_scalar.loom).
+Focused F64/route/capacity-boundary checks and one short smoke per changed interface
+supplement reused state/ABI evidence. Preparation, gate projection/activation and
+cache publication remain model-owned.
 Phi3 and MiniCPM3 custom-preparation H128 callers, and the shared LFM2/LFM2MoE
 H64 backbone, use the existing global singleton native-or-scalar family directly.
 Their partial rotary, MLA preparation/value padding and compaction, checked packets
