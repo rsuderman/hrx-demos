@@ -242,6 +242,7 @@ cc_test(
     data = [
         "//lib/serving:export_products",
         "//lib/architectures/llama:implementation",
+        "//lib/architectures/lfm3:implementation",
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/gemma3:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
@@ -498,6 +499,7 @@ cc_test(
     shard_count = 8,
     deps = [
         ":gemma3_fixture",
+        ":lfm3_fixture",
         "//tools/model/testing:inkling2_fixture",
         "//tools/model/testing:smollm3_fixture",
         "//tools/model:model_descriptor",

@@ -377,6 +377,30 @@ def main():
         validate(args)
 
 
+def lfm3_state_layout(facts, tokens, context, hidden):
+    """Bound the hybrid history/KV ownership using current emitted facts."""
+    assert (tokens, context) == (128, 512)
+    assert hidden == facts["loomify.model.hidden_size"] and hidden > 0
+    assert facts["loomify.shortconv.taps"] == 7
+    assert facts["loomify.attention.cache_capacity"] == context
+    pool = facts["loomify.attention.pool_capacity"]
+    assert pool == context
+    layers = facts["loomify.model.layer_count"]
+    attention = facts["loomify.model.attention_layer_count"]
+    assert 0 < attention < layers <= 64
+    state_begin = facts["loomify.shortconv.history_base"]
+    kv_begin = facts["loomify.attention.cache_base"]
+    history_bytes = (layers - attention) * 6 * hidden * 4
+    assert 0 < state_begin < kv_begin
+    assert state_begin % 256 == 0 and kv_begin % 4 == 0
+    assert kv_begin - state_begin == history_bytes
+    plane_count = 2 * attention
+    plane_token_bytes = 2 * facts["loomify.model.kv_size"]
+    assert plane_token_bytes > 0
+    state_bytes = kv_begin + plane_count * pool * plane_token_bytes
+    return state_begin, kv_begin, state_bytes, plane_count, plane_token_bytes
+
+
 def validate(args):
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
@@ -401,7 +425,30 @@ def validate(args):
         "smollm3",
         "mistral3",
         "spark2_5",
+        "lfm3",
     )
+    lfm3 = family == "lfm3"
+    if lfm3:
+        assert args.decode_root and args.decode_root == layout["decode_root"]
+        assert not any(
+            getattr(args, name)
+            for name in (
+                "specialized_qwen",
+                "ordinary_shapes",
+                "ordinary_shapes_reference",
+                "ordinary_offsets_only",
+                "phi_late_history",
+                "phi_preflight",
+                "singleton_late_history",
+                "mellum_singleton_window",
+                "llama_continuation",
+                "stateful_shapes_preflight",
+                "stateful_regime_diagnostic",
+                "stateful_regime_validation",
+                "ordinary_short_benchmarks_only",
+                "benchmark_tool",
+            )
+        )
     qwen = family in ("qwen35", "qwen35moe")
     shape_family = "qwen" if qwen else family
     gemma = family == "gemma3"
@@ -441,8 +488,12 @@ def validate(args):
             and not args.phi_late_history
         )
         assert args.decode_root == layout["decode_root"]
-    elif args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
-        assert (
+    elif (
+        lfm3
+        or args.specialized_qwen
+        or (args.ordinary_shapes and tokens_capacity == 128)
+    ):
+        assert lfm3 or (
             qwen
             if args.specialized_qwen
             else qwen
@@ -482,7 +533,22 @@ def validate(args):
             (args.emitted / "configuration.loom").read_text(),
         )
     }
-    if qwen:
+    if lfm3:
+        state_begin, kv_begin, state_bytes, plane_count, plane_token_bytes = (
+            lfm3_state_layout(facts, tokens_capacity, context, hidden)
+        )
+        assert 2 * layout["attention_layers"] == plane_count
+        assert (
+            layout["attention_layers"] + layout["convolution_layers"]
+            == facts["loomify.model.layer_count"]
+        )
+        residual_bytes = tokens_capacity * hidden * 4
+        metadata_bytes = 2064
+        map_origin = facts["loomify.attention.map_origin"]
+        eos = facts["loomify.publication.terminal_id"]
+        vocabulary = facts["loomify.model.vocabulary_size"]
+        gdn_end = kv_begin
+    elif qwen:
         state_begin = facts["loomify.serving.recurrent_origin"]
         kv_begin = facts["loomify.attention.cache_base"]
         state_bytes = kv_begin + context * facts["qwen.model.target_kv_token_bytes"]
@@ -1015,7 +1081,7 @@ def validate(args):
                     name,
                     "persistent computation must execute",
                 )
-            permitted = [(state_begin, gdn_end)] if qwen else []
+            permitted = [(state_begin, gdn_end)] if qwen or lfm3 else []
             permitted += [
                 (
                     kv_begin
@@ -1120,6 +1186,7 @@ def validate(args):
                     "qwen3vl",
                     "smollm3",
                     "mistral3",
+                    "lfm3",
                 )
                 and not rejected
             ):
@@ -1988,7 +2055,11 @@ def validate(args):
             os.close(fd)
             continue
 
-        if args.specialized_qwen or (args.ordinary_shapes and tokens_capacity == 128):
+        if (
+            lfm3
+            or args.specialized_qwen
+            or (args.ordinary_shapes and tokens_capacity == 128)
+        ):
 
             def prediction(proof):
                 assert proof[2] is not None

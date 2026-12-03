@@ -371,9 +371,9 @@ template.def<@llm.platform.attention.flash_grouped_pass> device @llm_flash_group
   template.return %final_m, %final_l, %final_a : f32, f32, vector<8x8xf32>
 }
 
-template.decl @llm.platform.attention.flash_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index)
+template.decl @llm.platform.attention.flash_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index, %head_sigmoid: i1, %go: offset, %gate: buffer)
 
-template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index) {
+template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index, %head_sigmoid: i1, %go: offset, %gate: buffer) {
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
   %KH = index.assume %KH0 [range(%KH0, 1, 64)] : index
   %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
@@ -511,6 +511,24 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
       %inversev = vector.splat %inverse : vector<8xf32>
       %is_short = index.cmp ult, %position, %prefix_limit : index
       %short_policy = scalar.andi %is_short, %precise : i1
+      // Preserve the native F32 head-sigmoid after normalization. Inactive
+      // rows never read gate storage, and plain leaves have no gate epilogue.
+      %sigmoid_factor = scf.if %head_sigmoid -> (f32) {
+        %factor = scf.if %valid -> (f32) {
+          %logits = buffer.view %gate[%go] : buffer -> view<[%C]x[%QH]xf32>
+          %logit = view.load %logits[%row, %head] : view<[%C]x[%QH]xf32> -> f32
+          %negative = scalar.negf %logit : f32
+          %exponential = scalar.expf<afn> %negative : f32
+          %denominator = scalar.addf %unit, %exponential : f32
+          %value = scalar.divf %unit, %denominator : f32
+          scf.yield %value : f32
+        } else {
+          scf.yield %zero : f32
+        }
+        scf.yield %factor : f32
+      } else {
+        scf.yield %unit : f32
+      }
       %head_base = index.add %head_col, %half : index
       scf.for %f = [%z to %fragments step %one] unroll {
         %acc = vector.extract %a[%f] : vector<8x8xf32> -> vector<8xf32>
@@ -523,7 +541,13 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
           %wide_output = scalar.extf %half_output : f16 to f32
           %normal_scalar = vector.extract %normal[%j] : vector<8xf32> -> f32
           %chosen = scf.select %short_policy, %wide_output, %normal_scalar : f32
-          %value = scf.select %valid, %chosen, %zero : f32
+          %gated = scf.if %head_sigmoid -> (f32) {
+            %value = scalar.mulf %chosen, %sigmoid_factor : f32
+            scf.yield %value : f32
+          } else {
+            scf.yield %chosen : f32
+          }
+          %value = scf.select %valid, %gated, %zero : f32
           %delta = index.mul %j, %two : index
           %d = index.add %dim, %delta : index
           %at = index.add %head_base, %d : index
@@ -609,7 +633,9 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %prefix_limit = index.constant 0 : index
   %group = index.constant 3 : index
   %h = index.constant 128 : index
-  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index)
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
   kernel.return
 }
 
@@ -627,7 +653,9 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %prefix_limit = index.constant 0 : index
   %group = index.constant 3 : index
   %h = index.constant 128 : index
-  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index)
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
   kernel.return
 }
 
@@ -644,7 +672,9 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %precise = scalar.constant true : i1
   %group = index.constant 3 : index
   %h = index.constant 128 : index
-  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index)
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
   kernel.return
 }
 
@@ -663,7 +693,9 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %precise = scalar.constant true : i1
   %group = index.constant 6 : index
   %h = index.constant 128 : index
-  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index)
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
   kernel.return
 }
 
@@ -682,7 +714,9 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %precise = scalar.constant true : i1
   %group = index.constant 2 : index
   %h = index.constant 128 : index
-  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index)
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
   kernel.return
 }
 
@@ -701,7 +735,9 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %precise = scalar.constant true : i1
   %group = index.constant 7 : index
   %h = index.constant 64 : index
-  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index)
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
   kernel.return
 }
 
@@ -720,6 +756,28 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %precise = scalar.constant true : i1
   %group = index.constant 4 : index
   %h = index.constant 128 : index
-  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index)
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
+  kernel.return
+}
+
+// Global H128/G4 F32 head-sigmoid policy. Plain leaves keep their public ABI.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk(%C: index, %launch_kh: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %threads = index.constant 128 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 32)] : index
+  %precise = scalar.constant true : i1
+  %head_sigmoid = scalar.constant true : i1
+  %prefix_limit = index.constant 0 : index
+  %group = index.constant 4 : index
+  %h = index.constant 128 : index
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %head_sigmoid, %go, %gate) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer)
   kernel.return
 }

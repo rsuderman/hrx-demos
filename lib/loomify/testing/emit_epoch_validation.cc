@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
       descriptor.family != "qwen2vl" && descriptor.family != "qwen3vl" &&
       descriptor.family != "gpt-oss" && descriptor.family != "gemma4" &&
       descriptor.family != "smollm3" && descriptor.family != "spark2_5" &&
-      descriptor.family != "mistral3")
+      descriptor.family != "mistral3" && descriptor.family != "lfm3")
     return 1;
   GgufBuildOptions settings;
   settings.library_root = argv[1];
@@ -135,6 +135,20 @@ int main(int argc, char **argv) {
          << ",\"hidden\":" << descriptor.embedding_width;
   if (const auto *decode = configuration->specialized_decode_root())
     layout << ",\"decode_root\":\"" << decode << "\"";
+  if (descriptor.family == "lfm3") {
+    uint64_t attention = 0, global = 0, convolution = 0;
+    for (const auto &layer : descriptor.layers) {
+      if (layer.kind == hrx::model::LayerKind::kAttention) {
+        ++attention;
+        global += layer.attention_window == 0;
+      } else if (layer.kind == hrx::model::LayerKind::kShortConvolution) {
+        ++convolution;
+      }
+    }
+    layout << ",\"attention_layers\":" << attention
+           << ",\"global_attention_layers\":" << global
+           << ",\"convolution_layers\":" << convolution;
+  }
   if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
       descriptor.family == "laguna" || descriptor.family == "flint" ||
       descriptor.family == "muse-glimmer" || descriptor.family == "spark2_5" ||

@@ -9,6 +9,7 @@
 #include "lib/loomify/testing/configuration_fixture.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
 #include "lib/loomify/testing/gemma3_fixture.h"
+#include "lib/loomify/testing/lfm3_fixture.h"
 #include "lib/loomify/testing/qwen2_fixture.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "loomc/artifact.h"
@@ -731,9 +732,12 @@ protected:
             return entry.find("ggml_linear_") != std::string::npos;
           }));
     }
-    if (name.rfind("ordinary-prefill-gqa", 0) == 0) {
+    if (name.rfind("ordinary-prefill-gqa", 0) == 0 ||
+        name.rfind("gated-prefill-", 0) == 0) {
       const std::string expected =
-          name.rfind("ordinary-prefill-gqa7-", 0) == 0
+          name.rfind("gated-prefill-", 0) == 0
+              ? "flash_prefill_h128_gqa4_sigmoid_bulk"
+          : name.rfind("ordinary-prefill-gqa7-", 0) == 0
               ? "flash_prefill_h64_gqa7_precise_bulk"
           : name.rfind("ordinary-prefill-gqa2-", 0) == 0
               ? "flash_prefill_h128_gqa2_precise_bulk"
@@ -979,9 +983,12 @@ TEST_P(LinkedConfigTest, GatedSingletonSelectionKeepsModelScalarPolicies) {
         std::vector<std::string> products{
             Fragment(("lib/architectures/" + family).c_str(), "implementation"),
             Product("lib/platforms/amdgpu/gfx11/targets.loombc")};
-        if (selected)
+        if (selected) {
           products.push_back(Product(
               "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"));
+          products.push_back(Fragment("lib/platforms/amdgpu/gfx11",
+                                      "attention_h128_implementation"));
+        }
         auto module = Link(source.str(), products);
         ASSERT_NE(module, nullptr);
         const auto text = Text(module.get());
@@ -998,6 +1005,76 @@ TEST_P(LinkedConfigTest, GatedSingletonSelectionKeepsModelScalarPolicies) {
                       std::string::npos,
                   !native);
       }
+  }
+}
+
+TEST_P(LinkedConfigTest, GatedPrefillRetainsLfm3LatePoolAndLocalPolicy) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::loomify_gguf::testing::Lfm3Catalog(), &descriptor, &error))
+      << error;
+  ConfigurationFacts facts;
+  ConfigurationSettings settings{128, 512};
+  settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+      << error;
+  facts.source += hrx::loomify_gguf::testing::StopFacts({});
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  std::vector<std::string> products{
+      Fragment("lib/architectures/lfm3", "implementation"),
+      Product(platform->targets)};
+  for (const auto *provider : platform->products)
+    products.push_back(Product(provider));
+  const std::string root = "generated.lfm3_epoch";
+  loomc_module_t *raw = nullptr;
+  ASSERT_TRUE(LinkConfiguredProducts(
+      context.get(), workspace.get(), facts.source, products, {root.c_str()},
+      true, &raw, &error, nullptr, nullptr, facts.runtime_pool_defaults))
+      << error;
+  Module module(raw, loomc_module_release);
+  const auto text = Text(module.get());
+  const std::string bulk =
+      "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[";
+  const auto first = text.find(bulk);
+  ASSERT_NE(first, std::string::npos);
+  // This catalog has one global and one local attention layer. The local
+  // layer keeps the native evaluator, and convolution remains family-owned.
+  EXPECT_EQ(text.find(bulk, first + bulk.size()), std::string::npos);
+  EXPECT_NE(text.find("kernel.launch @llm.attention.gated_window_rows_h128["),
+            std::string::npos);
+  EXPECT_NE(text.find("kernel.launch @llm.convolution.shortconv7["),
+            std::string::npos);
+  EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
+            std::string::npos);
+  for (const char *pool : {"512", "576"}) {
+    ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+        context.get(), workspace.get(), module.get(),
+        {{"loomify.attention.pool_capacity", pool}}, &error))
+        << error;
+    loomc_module_t *copy = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_clone(module.get(), workspace.get(),
+                                      loomc_allocator_system(), &copy)));
+    Module bound(copy, loomc_module_release);
+    loomc_config_binding_t binding{
+        loomc_make_cstring_view("loomify.attention.pool_capacity"),
+        loomc_make_cstring_view(pool)};
+    loomc_module_config_options_t options{};
+    options.config.bindings = &binding;
+    options.config.binding_count = 1;
+    options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+    loomc_result_t *configured = nullptr;
+    ASSERT_TRUE(
+        Ok(loomc_module_apply_config(bound.get(), workspace.get(), &options,
+                                     loomc_allocator_system(), &configured)));
+    Owner<loomc_result_t, loomc_result_release> result(configured,
+                                                       loomc_result_release);
+    ASSERT_TRUE(configured && loomc_result_succeeded(configured))
+        << Diagnostics(configured);
+    Observe(bound.get(), std::string("gated-prefill-pool-") + pool, false, {},
+            root);
   }
 }
 
