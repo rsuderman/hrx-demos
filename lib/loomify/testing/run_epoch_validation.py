@@ -352,6 +352,11 @@ def main():
         action="store_true",
         help="bounded Qwen2VL P32/C512 same-root bulk state and offset checks",
     )
+    parser.add_argument(
+        "--minicpm3-prefill",
+        action="store_true",
+        help="bounded MiniCPM3 P32/C512 same-root bulk state and offset checks",
+    )
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
@@ -482,7 +487,40 @@ def qwen2vl_prefill_validation_mode(args, layout):
     """Admit only the actual seven-head model's bounded bulk-state profile."""
     if not args.qwen2vl_prefill:
         return
+    assert not getattr(args, "minicpm3_prefill", False)
     assert layout["family"] == "qwen2vl"
+    assert layout["tokens"] == 32 and layout["context"] == 512
+    assert args.decode_root and args.decode_root == layout["decode_root"]
+    assert not any(
+        getattr(args, name)
+        for name in (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "same_root_window",
+            "mellum_prefill_window",
+            "laguna_prefill_window",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+    )
+
+
+def minicpm3_prefill_validation_mode(args, layout):
+    """Admit only the actual one-head-group model's bounded bulk-state profile."""
+    if not args.minicpm3_prefill:
+        return
+    assert not args.qwen2vl_prefill
+    assert layout["family"] == "minicpm3"
     assert layout["tokens"] == 32 and layout["context"] == 512
     assert args.decode_root and args.decode_root == layout["decode_root"]
     assert not any(
@@ -608,6 +646,8 @@ def validate(args):
     mellum_prefill_validation_mode(args, layout)
     laguna_prefill_validation_mode(args, layout)
     qwen2vl_prefill_validation_mode(args, layout)
+    minicpm3_prefill_validation_mode(args, layout)
+    plain_prefill = args.qwen2vl_prefill or args.minicpm3_prefill
     prefill_window = args.mellum_prefill_window or args.laguna_prefill_window
     lfm3 = family == "lfm3"
     assert not args.lfm3_window_continuation or lfm3
@@ -653,7 +693,7 @@ def validate(args):
             and not args.phi_late_history
         )
         assert args.decode_root == layout["decode_root"]
-    elif args.qwen2vl_prefill:
+    elif plain_prefill:
         assert tokens_capacity == 32 and context == 512
     elif prefill_window:
         assert tokens_capacity == 32
@@ -1407,7 +1447,7 @@ def validate(args):
                 windowed
                 or args.phi_late_history
                 or args.singleton_late_history
-                or args.qwen2vl_prefill
+                or plain_prefill
             ):
                 observations[name] = (
                     h.digest(active),
@@ -1532,7 +1572,7 @@ def validate(args):
                 windowed
                 or args.phi_late_history
                 or args.singleton_late_history
-                or args.qwen2vl_prefill
+                or plain_prefill
             ):
                 comparison["input_state_sha256"] = state_digest(state)
                 comparison["written_kv_sha256"] = observations[name][2]
@@ -1949,7 +1989,7 @@ def validate(args):
             os.close(fd)
             continue
 
-        if args.qwen2vl_prefill:
+        if plain_prefill:
             # Keep the full-row projection/evaluator root in every capture.
             # Distinct singleton projection arithmetic is not an exact oracle.
             cases = {}
@@ -1987,7 +2027,7 @@ def validate(args):
                 "prefill_no_output", 2, 7, 0, ids, initial_state, selected=False
             )
             assert no_output[:2] == offset[:2], (form, "no-output state/residual")
-            profiles = record.setdefault("qwen2vl_prefill_validation", [])
+            profiles = record.setdefault(f"{family}_prefill_validation", [])
             profiles.append(
                 {
                     "form": form,

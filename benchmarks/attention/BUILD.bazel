@@ -297,3 +297,12 @@ test_suite(
     "text",
     "bc",
 ]]
+
+[alias(
+    name = "h128_gqa1_ordinary_c32_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:h128_gqa1_region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

@@ -348,3 +348,11 @@ ring128/batch128 touches72MiB of KV alone. Use that explicit count with
 requirements, and keep the canonical lease through owned shutdown. Physical
 bindings also contain unread cache planes and padding; allocation size alone
 is not streaming evidence. No new measurement is authorized by these aliases.
+
+H128/GQA1 uses `h128_gqa1_ordinary_c32_{text,bc}` with
+`bench_g1_dense_{baseline,baseline_control,selected,forwarded}`. The maintained
+complete prepared evaluator includes count/eligibility/native exclusion and the
+shared attention body; it excludes Q/K preparation, KV publication and output
+projection. Definitions and correctness do not imply a timing result. The dense
+case touches288keys at2048KV bytes/key (0.5625MiB); future streaming qualification
+needs128 independent effective rotations for72MiB touched KV, with hot1 separate.

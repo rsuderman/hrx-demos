@@ -504,7 +504,7 @@ protected:
     return s.str();
   }
   std::string H128Root(int rows, int qh, int kh, int capacity = 4096,
-                       int pool = 8192) {
+                       int pool = 8192, bool native_or_scalar = false) {
     std::ostringstream s;
     s << "template.decl @llm.decoder.attend_h128(%R:index,%Q:index,%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
       << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {\n"
@@ -518,7 +518,20 @@ protected:
       << "%cb = index.constant 1284 : offset\n%co = index.constant 12 : offset\n%mo = index.constant 2048 : offset\n"
       << "template.apply<@llm.decoder.attend_h128>(%R,%Q,%K,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
       << "command.return\n}\n";
-    return s.str();
+    auto text = s.str();
+    if (native_or_scalar) {
+      const std::string old_symbol = "@llm.decoder.attend_h128";
+      const std::string new_symbol = "@llm.attention.decode_native_or_scalar";
+      for (size_t at = 0;
+           (at = text.find(old_symbol, at)) != std::string::npos;)
+        text.replace(at, old_symbol.size(), new_symbol);
+      text.insert(text.find("(%R:index") + 1, "%H:index,");
+      text.insert(text.find("%R = index.constant"),
+                  "%H = index.constant 128 : index\n");
+      text.insert(text.find(">(%R,") + 2, "%H,");
+      text.insert(text.find("):(index") + 3, "index,");
+    }
+    return text;
   }
   std::string H64Root(int rows, int qh, int kh, int capacity = 512,
                       int pool = 512, bool native_or_scalar = false) {
@@ -760,6 +773,8 @@ protected:
               ? "flash_prefill_h128_gqa8_window_bulk"
           : name.rfind("gated-prefill-", 0) == 0
               ? "flash_prefill_h128_gqa4_sigmoid_bulk"
+          : name.rfind("ordinary-prefill-gqa1-h128-", 0) == 0
+              ? "flash_prefill_h128_gqa1_precise_bulk"
           : name.rfind("ordinary-prefill-gqa7-h128-", 0) == 0
               ? "flash_prefill_h128_gqa7_precise_bulk"
           : name.rfind("ordinary-prefill-gqa7-", 0) == 0
@@ -1350,6 +1365,14 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         const auto text = Text(module.get());
         const bool gqa2 = selected && heads.first == 2 * heads.second;
         const bool gqa2_prefill = gqa2 && rows >= 17;
+        const bool gqa1_prefill = selected && rows >= 17 &&
+                                  heads.first == heads.second &&
+                                  heads.second <= 64;
+        EXPECT_EQ(
+            text.find(
+                "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa1_precise_bulk[") !=
+                std::string::npos,
+            gqa1_prefill);
         const bool gqa4_prefill = selected && rows >= 17 &&
                                   heads.first == 4 * heads.second &&
                                   heads.first <= 128 && heads.second <= 32;
@@ -1398,11 +1421,11 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
              (pos = text.find("kernel.launch @", pos)) != std::string::npos;
              ++pos)
           ++count;
-        EXPECT_EQ(
-            count,
-            context_split
-                ? 3u
-                : (native_singleton || gqa2_prefill || gqa4_prefill ? 2u : 1u));
+        EXPECT_EQ(count, context_split ? 3u
+                                       : (native_singleton || gqa1_prefill ||
+                                                  gqa2_prefill || gqa4_prefill
+                                              ? 2u
+                                              : 1u));
       }
 }
 TEST_P(LinkedConfigTest,
@@ -3255,4 +3278,55 @@ TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
                 std::string(pool),
             false, {}, "generated.qwen2vl_epoch");
   }
+}
+
+TEST_P(LinkedConfigTest,
+       OrdinaryGqa1H128PrefillUsesProductionProductsAndCustomForwarding) {
+  struct Case {
+    int rows, qh, kh, capacity, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{17, 1, 1, 65, 128, true},
+                       {32, 40, 40, 512, 576, true},
+                       {128, 4, 4, 512, 0, true},
+                       {512, 1, 1, 512, 512, true},
+                       {17, 64, 64, 64, 128, true},
+                       {32, 40, 40, 17, 64, true},
+                       {32, 40, 40, 16, 64, false},
+                       {16, 40, 40, 512, 576, false},
+                       {1, 40, 40, 512, 576, false},
+                       {32, 40, 40, 512, 448, false},
+                       {32, 40, 40, 512, 575, false},
+                       {32, 12, 4, 512, 576, false},
+                       {32, 65, 65, 512, 576, false}}) {
+    for (const bool forwarded : {false, true}) {
+      SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                   std::to_string(c.capacity) + "/" + std::to_string(c.pool) +
+                   (forwarded ? "/custom" : "/ordinary"));
+      auto module =
+          Link(H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool, forwarded),
+               H128Products(true));
+      ASSERT_NE(module, nullptr);
+      const auto text = Text(module.get());
+      EXPECT_EQ(
+          text.find(
+              "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa1_precise_bulk[") !=
+              std::string::npos,
+          c.bulk);
+      if (c.bulk) {
+        EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+                  std::string::npos);
+        Observe(module.get(),
+                "ordinary-prefill-gqa1-h128-r" + std::to_string(c.rows) +
+                    "-qh" + std::to_string(c.qh) + "-c" +
+                    std::to_string(c.capacity) + "-p" + std::to_string(c.pool) +
+                    (forwarded ? "-custom" : "-ordinary"),
+                false);
+      }
+    }
+  }
+  auto raw = Link(H128Root(32, 40, 40, 512, 576), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  EXPECT_EQ(Text(raw.get()).find("flash_prefill_h128_gqa1_precise_bulk"),
+            std::string::npos);
 }

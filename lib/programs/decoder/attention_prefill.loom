@@ -14,6 +14,8 @@ kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk(%C$42: 
 
 kernel.decl @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
+kernel.decl @llm.platform.attention.flash_prefill_h128_gqa1_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
 kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.platform.attention.h128_gqa2_rows_pair(%rows$48: index, %kh: index) launch(%rows$50: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
@@ -100,6 +102,7 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
   %six_kh = index.mul %kh, %six : index
   %seven_kh = index.mul %kh, %seven : index
   %eight_kh = index.mul %kh, %eight : index
+  %gqa1 = index.cmp eq, %qh, %kh : index
   %gqa2 = index.cmp eq, %qh, %twice_kh : index
   %gqa4 = index.cmp eq, %qh, %four_kh : index
   %gqa6 = index.cmp eq, %qh, %six_kh : index
@@ -108,7 +111,8 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
   %group24 = scalar.ori %gqa2, %gqa4 : i1
   %group68 = scalar.ori %gqa6, %gqa8 : i1
   %group678 = scalar.ori %group68, %gqa7 : i1
-  %group_ok = scalar.ori %group24, %group678 : i1
+  %group124 = scalar.ori %gqa1, %group24 : i1
+  %group_ok = scalar.ori %group124, %group678 : i1
   %no = scalar.constant false : i1
   %geometry = func.call pure @llm.attention.descriptor_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
   %dense = index.cmp eq, %pool, %zero : index
@@ -132,20 +136,24 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
     } else {
       kernel.launch @llm.decoder.attention_rows_h128[%native_rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
     }
-    // Literal leaves share the numerical body and retain their real group grids.
-    scf.if %gqa2 {
-      kernel.launch @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    scf.if %gqa1 {
+      kernel.launch @llm.platform.attention.flash_prefill_h128_gqa1_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
     } else {
-      scf.if %gqa4 {
-        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      // Literal leaves share the numerical body and retain their real group grids.
+      scf.if %gqa2 {
+        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
       } else {
-        scf.if %gqa6 {
-          kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        scf.if %gqa4 {
+          kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
         } else {
-          scf.if %gqa7 {
-            kernel.launch @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+          scf.if %gqa6 {
+            kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
           } else {
-            kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+            scf.if %gqa7 {
+              kernel.launch @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+            } else {
+              kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+            }
           }
         }
       }
@@ -168,5 +176,12 @@ template.decl @llm.attention.decode_native_or_scalar(%H: index, %rows: index, %q
 
 template.def<@llm.attention.decode_native_or_scalar> priority(21) @llm_attention_h64_prefill_forward(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%H, 64), range(%rows, 17, 512), range(%qh, 1, 128), range(%kh, 1, 32)] {
   template.apply<@llm.decoder.attend_h64>(%rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+// One-head custom callers retain preparation/publication and inactive packing.
+// This exact domain is wholly owned by the ordinary body, including raw fallback.
+template.def<@llm.attention.decode_native_or_scalar> priority(21) @llm_attention_h128_gqa1_prefill_forward(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%H, 128), range(%rows, 17, 512), range(%qh, 1, 64), range(%kh, 1, 64), eq(%qh, %kh)] {
+  template.apply<@llm.decoder.attend_h128>(%rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

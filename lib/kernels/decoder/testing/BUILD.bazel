@@ -1203,3 +1203,70 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# One wave covers the donor's complete H128 staging slots in two uniform rounds.
+genrule(
+    name = "h128_gqa1_first_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa1_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa1-first $@",
+)
+
+loom_checks(
+    name = "h128_gqa1_first",
+    checks = [":h128_gqa1_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+# Custom forwarding needs the actual scalar default for short/other-group cases.
+[loom_merge(
+    name = "h128_gqa1_region_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa6_provider_" + form,
+        "//lib/programs/attention:decode_scalar.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+# Complete G1 ordinary and custom-forwarded selection, including native fallbacks.
+genrule(
+    name = "h128_gqa1_region_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa1_region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa1-region $@",
+)
+
+loom_checks(
+    name = "h128_gqa1_region",
+    checks = [":h128_gqa1_region_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa1_region_provider",
+)
+
+[loom_merge(
+    name = "h128_gqa1_region_module_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa1_region_fixtures",
+        ":h128_gqa1_region_provider_" + form,
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
