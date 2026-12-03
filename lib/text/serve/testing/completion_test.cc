@@ -141,6 +141,83 @@ protected:
     source_ = source;
   }
 
+  // Exercise completion from the normalized environment boundary. This keeps
+  // the actual renderer, selector, output parser, and turn controls while
+  // excluding request adaptation, which has dedicated coverage elsewhere.
+  void PrepareEnvironment(std::string_view source, std::string_view content,
+                          std::string_view reasoning = "",
+                          std::string_view calls = "", int candidate = 1) {
+    prepared_.reset();
+    Diagnostic diagnostic;
+    TextFormatAnalysis analysis;
+    GeneratedTemplate renderer, selector, output;
+    TextTurnControls turn;
+    ASSERT_TRUE(
+        CompileTemplate(source, "completion.jinja", &renderer, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "completion.jinja", {}, &analysis,
+                                  &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(CompileTemplateSelector(source, "completion.jinja",
+                                        analysis.selector_template, &selector,
+                                        &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(
+        EmitOutputParser("completion.jinja", analysis, &output, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(EmitTextTurnControls(source, "completion.jinja", analysis, {},
+                                     &turn, &diagnostic))
+        << diagnostic.message;
+
+    GeneratedTemplate wrapper;
+    wrapper.entrypoint = "test.complete_environment";
+    wrapper.source = hrx::loomify_gguf::EmitTerminalMarkerSource("</turn>");
+    for (const auto &[key, value] :
+         std::vector<std::pair<std::string_view, std::string_view>>{
+             {"content", content}, {"reasoning", reasoning}, {"calls", calls}})
+      wrapper.source += "global.rodata.def @test." + std::string(key) +
+                        " = bytes(\"" + Hex(value) + "\")\n";
+    wrapper.source += R"(
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+func.def public @text.template_globals() -> (buffer) {
+  %empty = buffer.constant utf8("{}") : buffer
+  func.return %empty : buffer
+}
+func.def public @test.complete_environment(%environment: buffer) -> (buffer) {
+  %prompt = func.call @jinja.evaluate(%environment) : (buffer) -> (buffer)
+  %format, %startup = func.call @jinja.select_format(%environment) : (buffer) -> (i64, i64)
+  func.call @text.output_check_environment(%environment, %format) : (buffer, i64)
+  %output_state = func.call @text.output_initial(%format, %startup) : (i64, i64) -> (i64)
+  %initial = func.call @text.completion_initial(%environment, %output_state) : (buffer, i64) -> (i64)
+  %content = global.load @test.content : buffer
+  %reasoning = global.load @test.reasoning : buffer
+  %calls = global.load @test.calls : buffer
+  %result, %candidate = func.call @complete_text(%prompt, %content, %content, %reasoning, %calls, %initial, %initial) : (buffer, buffer, buffer, buffer, buffer, i64, i64) -> (buffer, i32)
+)";
+    wrapper.source += "  %expected = scalar.constant " +
+                      std::to_string(candidate) + " : i32\n";
+    wrapper.source += R"(
+  %same = scalar.cmpi eq, %candidate, %expected : i32
+  %flag = scalar.extui %same : i1 to i32
+  %error = buffer.constant utf8("unexpected completion reuse candidate") : buffer
+  func.call @require(%flag, %error) : (i32, buffer)
+  func.return %result : buffer
+}
+)";
+    GeneratedTemplate combined;
+    ASSERT_TRUE(CombineGeneratedTemplates(
+        {renderer, selector, output, turn.renderer, wrapper},
+        wrapper.entrypoint, &combined, &diagnostic))
+        << diagnostic.message;
+    const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                       Required("TEST_WORKSPACE"))
+                          .string();
+    std::string error;
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        combined, root, Required("TEST_TMPDIR"), bytecode_, &prepared_, &error))
+        << error;
+  }
+
   // Every hook implementation comes from the actual owned module. The wrapper
   // only supplies invocation arguments and exposes its result through the
   // existing one-buffer PreparedTemplate seam.
@@ -1172,9 +1249,9 @@ TEST_F(CompletionTest,
   std::ifstream input(path);
   ASSERT_TRUE(input);
   const std::string source(std::istreambuf_iterator<char>(input), {});
-  Prepare(source, "A", "R", "", 0);
+  PrepareEnvironment(source, "A", "R", "", 0);
   const auto actual = Render(
-      R"({"messages":[{"role":"assistant","content":"old","thinking":"T","reasoning":"Q","reasoning_content":"historical-R"},{"role":"user","content":"Hi"}],"model_options":{"preserve_thinking":true}})");
+      R"({"messages":[{"role":"assistant","content":"old","thinking":"T","reasoning":"Q","reasoning_content":"historical-R"},{"role":"user","content":"Hi"}],"preserve_thinking":true,"add_generation_prompt":true})");
   EXPECT_NE(actual.find("<think>T</think>old"), std::string::npos);
   const std::string tail =
       "<|im_start|>assistant\n<think>R</think>A<|im_end|>\n";
