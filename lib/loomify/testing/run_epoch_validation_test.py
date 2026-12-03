@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 spec = importlib.util.spec_from_file_location(
@@ -70,6 +71,144 @@ class Lfm3LayoutTest(unittest.TestCase):
             with self.subTest(tokens=tokens, context=context, hidden=hidden):
                 with self.assertRaises(AssertionError):
                     epoch.lfm3_state_layout(self.facts, tokens, context, hidden)
+
+
+class Lfm3WindowTest(unittest.TestCase):
+    def setUp(self):
+        self.windows = [0, 256, 0, 256, 0, 256, 0, 256, 0, 256, 0]
+        self.layout = {
+            "family": "lfm3",
+            "tokens": 128,
+            "context": 512,
+            "decode_root": "generated.lfm3_decode_epoch",
+            "attention_windows": self.windows,
+            "attention_layers": 11,
+            "global_attention_layers": 6,
+            "convolution_layers": 13,
+        }
+        self.facts = {
+            "loomify.model.attention_layer_count": 11,
+            "loomify.model.layer_count": 24,
+        }
+        self.args = SimpleNamespace(
+            decode_root=self.layout["decode_root"],
+            lfm3_window_continuation=False,
+            **{
+                name: False
+                for name in (
+                    "specialized_qwen",
+                    "ordinary_shapes",
+                    "ordinary_shapes_reference",
+                    "ordinary_offsets_only",
+                    "phi_late_history",
+                    "phi_preflight",
+                    "singleton_late_history",
+                    "same_root_window",
+                    "llama_continuation",
+                    "stateful_shapes_preflight",
+                    "stateful_regime_diagnostic",
+                    "stateful_regime_validation",
+                    "ordinary_short_benchmarks_only",
+                    "benchmark_tool",
+                )
+            },
+        )
+
+    def test_default_and_explicit_mode_use_actual_parser_destination(self):
+        epoch.lfm3_validation_mode(self.args, self.layout)
+        self.args.lfm3_window_continuation = True
+        epoch.lfm3_validation_mode(self.args, self.layout)
+        self.args.same_root_window = True
+        with self.assertRaises(AssertionError):
+            epoch.lfm3_validation_mode(self.args, self.layout)
+
+    def test_mode_rejects_other_family_profile_and_missing_decode_root(self):
+        self.args.lfm3_window_continuation = True
+        for field, value in (("family", "llama"), ("tokens", 8), ("context", 4096)):
+            with self.subTest(field=field), self.assertRaises(AssertionError):
+                epoch.lfm3_validation_mode(
+                    self.args, dict(self.layout, **{field: value})
+                )
+        self.args.decode_root = None
+        with self.assertRaises(AssertionError):
+            epoch.lfm3_validation_mode(self.args, self.layout)
+
+    def test_attention_windows_validate_hybrid_counts_and_local_contract(self):
+        self.assertEqual(
+            epoch.lfm3_attention_windows(self.layout, self.facts), tuple(self.windows)
+        )
+        for field, value in (
+            ("attention_layers", 24),
+            ("global_attention_layers", 5),
+            ("convolution_layers", 12),
+            ("attention_windows", self.windows[:-1]),
+            ("attention_windows", [0] * 11),
+            ("attention_windows", [0, 512] + self.windows[2:]),
+            ("attention_windows", [False] + self.windows[1:]),
+        ):
+            with (
+                self.subTest(field=field, value=value),
+                self.assertRaises(AssertionError),
+            ):
+                epoch.lfm3_attention_windows(
+                    dict(self.layout, **{field: value}), self.facts
+                )
+        for field, value in (
+            ("loomify.model.layer_count", 25),
+            ("loomify.model.attention_layer_count", 24),
+        ):
+            with self.subTest(field=field), self.assertRaises(AssertionError):
+                epoch.lfm3_attention_windows(
+                    self.layout, dict(self.facts, **{field: value})
+                )
+        missing = dict(self.layout)
+        del missing["attention_windows"]
+        with self.assertRaises(KeyError):
+            epoch.lfm3_attention_windows(missing, self.facts)
+
+    def test_expired_ranges_use_attention_ordinals_and_actual_mapping(self):
+        kv_begin, token_bytes, physical_zero = 640512, 1024, 192
+        ranges = epoch.lfm3_expired_local_ranges(
+            self.windows, kv_begin, 512, token_bytes, physical_zero
+        )
+        expected = tuple(
+            (
+                kv_begin + (plane * 512 + physical_zero) * token_bytes,
+                kv_begin + (plane * 512 + physical_zero + 1) * token_bytes,
+            )
+            for plane in (2, 3, 6, 7, 10, 11, 14, 15, 18, 19)
+        )
+        self.assertEqual(ranges, expected)
+        self.assertEqual(len(ranges), 10)
+        self.assertTrue(
+            all(low >= kv_begin and high - low == token_bytes for low, high in ranges)
+        )
+
+    def test_only_unchanged_injected_ranges_are_restored_in_copy(self):
+        ranges = epoch.lfm3_expired_local_ranges(self.windows, 32, 512, 2, 192)
+        original = bytes(32 + 22 * 512 * 2 + 32)
+        baseline = bytearray(original)
+        baseline[8] = 91  # Stand-in for an independently checked current write.
+        poisoned = bytearray(original)
+        actual = bytearray(baseline)
+        for low, high in ranges:
+            poisoned[low:high] = b"\x55\x7e"
+            actual[low:high] = poisoned[low:high]
+        before = bytes(actual)
+        restored = epoch.lfm3_restore_injected_copy(original, poisoned, actual, ranges)
+        self.assertEqual(restored, baseline)
+        self.assertEqual(bytes(actual), before)
+        self.assertNotEqual(
+            hashlib.sha256(actual).digest(), hashlib.sha256(restored).digest()
+        )
+        actual[9] = 77
+        restored = epoch.lfm3_restore_injected_copy(original, poisoned, actual, ranges)
+        self.assertNotEqual(
+            restored, baseline
+        )  # Unrelated corruption survives normalization.
+        actual[ranges[0][0]] ^= 1
+        with self.assertRaises(AssertionError):
+            epoch.lfm3_restore_injected_copy(original, poisoned, actual, ranges)
 
 
 class MappedStateTest(unittest.TestCase):

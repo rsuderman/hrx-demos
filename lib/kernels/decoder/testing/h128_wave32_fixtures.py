@@ -61,8 +61,9 @@ def dense_coefficients(head, row, width=128):
     ]
 
 
-def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128):
+def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
     """F64 stable softmax and F64 value mean; Q/K are independently staged."""
+    assert window >= 0 and (not window or kind == "g4_dense")
     scale = f32(1 / math.sqrt(width))
     columns = COLUMNS if width == 128 else (0, 1, 15, 16, 31, 32, 47, 63)
     means, mask = [], []
@@ -113,6 +114,8 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128):
                     )
                 )
                 continue
+            first_key = max(0, position + 1 - window) if window else 0
+            logical_tokens = range(first_key, position + 1)
             key = (head, row % 5, position)
             if key not in memo:
                 q = (
@@ -123,7 +126,9 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128):
                 scores = (
                     [
                         sum(float(a) * b for a, b in zip(q, key_values)) * scale
-                        for key_values in dense_keys[head // gqa][: position + 1]
+                        for key_values in dense_keys[head // gqa][
+                            first_key : position + 1
+                        ]
                     ]
                     if dense_keys is not None
                     else [
@@ -142,7 +147,7 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128):
                 memo[key] = f32(
                     sum(
                         w * history_value(t, head // gqa, 0)
-                        for t, w in enumerate(weights)
+                        for t, w in zip(logical_tokens, weights)
                     )
                     / sum(weights)
                 )

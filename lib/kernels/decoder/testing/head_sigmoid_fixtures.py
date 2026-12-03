@@ -24,6 +24,7 @@ def emit_case(
     page_map=(),
     fill_all=False,
     selected=False,
+    window=0,
 ):
     heads, width = 4 * kh, 128
     size = rows * heads * width
@@ -31,7 +32,7 @@ def emit_case(
     valid = (
         max(0, min(count, capacity - base)) if 0 < count <= rows and base >= 0 else 0
     )
-    means, _ = oracle(rows, capacity, base, count, kh, "g4_dense", 4)
+    means, _ = oracle(rows, capacity, base, count, kh, "g4_dense", 4, window=window)
     query = [
         value
         for row in range(rows)
@@ -50,7 +51,8 @@ def emit_case(
     # Poison only truly unread rows/pages. Every shared live prefix key is staged.
     cache = [-77.0] * 8 + [math.nan] * (2 * physical * stride) + [-77.0] * 8
     end = capacity if fill_all else (base + valid if valid else 0)
-    for token in range(end):
+    first_key = max(0, base + 1 - window) if window and valid else 0
+    for token in range(first_key, end):
         position = page_map[token // 64] * 64 + token % 64 if pool else token
         assert 0 <= position < physical
         for head in range(kh):
@@ -88,6 +90,15 @@ def emit_case(
         "kernel.decl @llm.attention.gated_window_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%window:index,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n",
         "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk(%R:index,%launch_kh:index) launch(%R:index,%KH:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%go:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n",
     ]
+    if window:
+        out[-1] = (
+            out[-1]
+            .replace(
+                "flash_prefill_h128_gqa4_sigmoid_bulk(",
+                "flash_prefill_h128_gqa4_sigmoid_window_bulk(",
+            )
+            .replace("%out:buffer)\n", "%out:buffer,%window:index)\n")
+        )
     if selected:
         out.append(
             "template.decl @llm.attention.decode_gated_rows(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%W:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n"
@@ -131,6 +142,8 @@ def emit_case(
         ):
             out.append(f"  %{name}=index.constant {value}:{typ}\n")
         out.append(f"  %scale=scalar.constant {scale!r}:f32\n")
+        if window:
+            out.append(f"  %window=index.constant {window}:index\n")
         if arm == "selected":
             out.append(
                 "  %H=index.constant 128:index\n  template.apply<@llm.attention.decode_gated_rows>(%zero,%H,%R,%QH,%KH,%zero,%one,%C,%zero,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%gate,%cache,%out):(index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
@@ -143,6 +156,21 @@ def emit_case(
             out.append(
                 "  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[%R,%KH](%R,%KH,%C,%P,%scale,%stride,%cb,%vo,%mo,%co,%origin,%origin,%origin,%epoch,%map,%q,%gate,%cache,%out):[index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
             )
+        if window:
+            if arm == "native":
+                out[-1] = out[-1].replace("%scale,%zero,%cb", "%scale,%window,%cb")
+            elif arm == "selected":
+                out[-1] = out[-1].replace("%C,%zero,%P,%scale", "%C,%window,%P,%scale")
+            else:
+                out[-1] = (
+                    out[-1]
+                    .replace(
+                        "flash_prefill_h128_gqa4_sigmoid_bulk[",
+                        "flash_prefill_h128_gqa4_sigmoid_window_bulk[",
+                    )
+                    .replace("%cache,%out):", "%cache,%out,%window):")
+                    .replace("buffer,buffer,buffer)\n", "buffer,buffer,buffer,index)\n")
+                )
         out.append("  command.return\n}\n")
         inactive = (
             f"    %inactive=check.tensor.view %out offset({valid * heads * width * 4}):tensor<{size}xf32> -> tensor<{(rows-valid)*heads*width}xf32>\n"
@@ -188,7 +216,7 @@ def emit_case(
     )
 
 
-def emit(path, guards=False, selected=False):
+def emit(path, guards=False, selected=False, window_first=False, window_guards=False):
     cases = [
         ("head_sigmoid", 32, 512, 256, 32, 1, 0, (), True),
     ]
@@ -211,13 +239,93 @@ def emit(path, guards=False, selected=False):
             ("head_sigmoid_excess_count", 32, 128, 0, 33, 1, 256, (-77, -77), False),
             ("head_sigmoid_clipped", 32, 128, 127, 32, 1, 256, (2, 0), False),
         ]
+    if window_first:
+        assert not guards and not selected
+        page_map = [-77] * 16
+        for logical, physical in zip(range(4, 9), (10, 2, 15, 5, 11)):
+            page_map[logical] = physical
+        cases = [
+            (
+                "head_sigmoid_window_first",
+                32,
+                1024,
+                512,
+                32,
+                4,
+                1152,
+                tuple(page_map),
+                False,
+            )
+        ]
+    windows = {}
+    if window_guards:
+        assert not guards and not window_first
+        one_key_map = [-77] * 16
+        one_key_map[8] = 11
+        cases = [
+            (
+                "head_sigmoid_window_one",
+                32,
+                1024,
+                512,
+                32,
+                4,
+                1152,
+                tuple(one_key_map),
+                False,
+            ),
+            ("head_sigmoid_window_shifted", 32, 128, 63, 32, 1, 256, (2, 0), False),
+            ("head_sigmoid_window_fresh", 32, 128, 0, 32, 1, 0, (), False),
+            ("head_sigmoid_window_oversized", 32, 128, 63, 32, 1, 256, (2, 0), False),
+            ("head_sigmoid_window_partial", 32, 128, 63, 17, 1, 256, (2, 0), False),
+            ("head_sigmoid_window_zero", 32, 128, 63, 0, 1, 256, (-77, -77), False),
+            (
+                "head_sigmoid_window_negative_base",
+                32,
+                128,
+                -1,
+                32,
+                1,
+                256,
+                (-77, -77),
+                False,
+            ),
+            (
+                "head_sigmoid_window_excess_count",
+                32,
+                128,
+                0,
+                33,
+                1,
+                256,
+                (-77, -77),
+                False,
+            ),
+            ("head_sigmoid_window_clipped", 32, 128, 127, 32, 1, 256, (2, 0), False),
+        ]
+        windows = {case[0]: 31 for case in cases}
+        windows.update(
+            head_sigmoid_window_one=1,
+            head_sigmoid_window_fresh=256,
+            head_sigmoid_window_oversized=257,
+        )
     declarations = ""
     bodies = []
     for case in cases:
-        declarations, body = emit_case(*case, selected=selected)
+        declarations, body = emit_case(
+            *case,
+            selected=selected,
+            window=windows.get(case[0], 256 if window_first else 0),
+        )
         bodies.append(body)
     Path(path).write_text(declarations + "".join(bodies))
 
 
 if __name__ == "__main__":
-    emit(sys.argv[-1], "--guards" in sys.argv[1:-1], "--selected" in sys.argv[1:-1])
+    emit(
+        sys.argv[-1],
+        "--guards" in sys.argv[1:-1],
+        "--selected" in sys.argv[1:-1],
+        "--window-first" in sys.argv[1:-1],
+        "--window-guards" in sys.argv[1:-1],
+    )

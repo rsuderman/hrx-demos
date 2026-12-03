@@ -757,6 +757,13 @@ protected:
                                        std::string::npos;
                               }))
           << expected;
+      if (name.rfind("gated-prefill-", 0) == 0)
+        EXPECT_TRUE(std::any_of(
+            selected.begin(), selected.end(), [](const auto &symbol) {
+              return symbol.find(
+                         "flash_prefill_h128_gqa4_sigmoid_window_bulk") !=
+                     std::string::npos;
+            }));
       if (directory) {
         std::ofstream entries(output / "selected-entries.txt");
         for (const auto &symbol : selected)
@@ -1037,7 +1044,7 @@ TEST_P(LinkedConfigTest, GatedSingletonSelectionKeepsModelScalarPolicies) {
   }
 }
 
-TEST_P(LinkedConfigTest, GatedPrefillRetainsLfm3LatePoolAndLocalPolicy) {
+TEST_P(LinkedConfigTest, GatedPrefillSupportsLfm3LatePoolGlobalAndLocalPolicy) {
   hrx::model::ModelDescriptor descriptor;
   std::string error;
   ASSERT_TRUE(hrx::model::LoadModelDescriptor(
@@ -1069,9 +1076,14 @@ TEST_P(LinkedConfigTest, GatedPrefillRetainsLfm3LatePoolAndLocalPolicy) {
       "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[";
   const auto first = text.find(bulk);
   ASSERT_NE(first, std::string::npos);
-  // This catalog has one global and one local attention layer. The local
-  // layer keeps the native evaluator, and convolution remains family-owned.
+  // This catalog has one global and one local attention layer. Each keeps
+  // its own tiled evaluator; convolution and partial chunks stay family-owned.
   EXPECT_EQ(text.find(bulk, first + bulk.size()), std::string::npos);
+  const std::string local =
+      "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk[";
+  const auto local_first = text.find(local);
+  ASSERT_NE(local_first, std::string::npos);
+  EXPECT_EQ(text.find(local, local_first + local.size()), std::string::npos);
   EXPECT_NE(text.find("kernel.launch @llm.attention.gated_window_rows_h128["),
             std::string::npos);
   EXPECT_NE(text.find("kernel.launch @llm.convolution.shortconv7["),

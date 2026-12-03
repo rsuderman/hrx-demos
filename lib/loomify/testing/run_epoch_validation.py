@@ -332,6 +332,11 @@ def main():
         action="store_true",
         help="actual Llama P128/C512 three-chunk continuation and predicted feedback",
     )
+    parser.add_argument(
+        "--lfm3-window-continuation",
+        action="store_true",
+        help="actual LFM3 P128/C512 window expiry, feedback/reset and expired local KV invariance",
+    )
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
@@ -401,6 +406,76 @@ def lfm3_state_layout(facts, tokens, context, hidden):
     return state_begin, kv_begin, state_bytes, plane_count, plane_token_bytes
 
 
+def lfm3_validation_mode(args, layout):
+    """Preserve LFM3 admission using actual parser destination names."""
+    assert layout["family"] == "lfm3"
+    assert args.decode_root and args.decode_root == layout["decode_root"]
+    assert not any(
+        getattr(args, name)
+        for name in (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "same_root_window",
+            "llama_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+    )
+    if args.lfm3_window_continuation:
+        assert layout["tokens"] == 128 and layout["context"] == 512
+
+
+def lfm3_attention_windows(layout, facts):
+    """Admit the bounded window-expiry fixtures in attention/KV ordinal order."""
+    windows = layout["attention_windows"]
+    assert all(type(window) is int and window in (0, 256) for window in windows)
+    assert len(windows) == layout["attention_layers"] == 11
+    assert facts["loomify.model.attention_layer_count"] == 11
+    assert windows.count(0) == layout["global_attention_layers"] == 6
+    assert windows.count(256) == 5
+    assert layout["convolution_layers"] == 13
+    assert facts["loomify.model.layer_count"] == 24
+    return tuple(windows)
+
+
+def lfm3_expired_local_ranges(windows, kv_begin, pool, token_bytes, physical_zero):
+    """Only local256 logical row0 is expired for every query at base256."""
+    assert len(windows) == 11 and all(window in (0, 256) for window in windows)
+    assert kv_begin > 0 and pool == 512 and 0 <= physical_zero < pool
+    assert token_bytes > 0 and token_bytes % 2 == 0
+    return tuple(
+        (
+            kv_begin + (plane * pool + physical_zero) * token_bytes,
+            kv_begin + (plane * pool + physical_zero + 1) * token_bytes,
+        )
+        for attention, window in enumerate(windows)
+        if window == 256
+        for plane in (2 * attention, 2 * attention + 1)
+    )
+
+
+def lfm3_restore_injected_copy(original_input, poisoned_input, output, ranges):
+    """Normalize only verified untouched injected bytes in a separate copy."""
+    assert len(original_input) == len(poisoned_input) == len(output)
+    normalized = bytearray(output)
+    previous = 0
+    for low, high in ranges:
+        assert previous <= low < high <= len(output)
+        assert output[low:high] == poisoned_input[low:high]
+        assert poisoned_input[low:high] != original_input[low:high]
+        normalized[low:high] = original_input[low:high]
+        previous = high
+    return bytes(normalized)
+
+
 def validate(args):
     args.output.mkdir(parents=True, exist_ok=True)
     layout = json.loads((args.emitted / "layout.json").read_text())
@@ -428,27 +503,9 @@ def validate(args):
         "lfm3",
     )
     lfm3 = family == "lfm3"
+    assert not args.lfm3_window_continuation or lfm3
     if lfm3:
-        assert args.decode_root and args.decode_root == layout["decode_root"]
-        assert not any(
-            getattr(args, name)
-            for name in (
-                "specialized_qwen",
-                "ordinary_shapes",
-                "ordinary_shapes_reference",
-                "ordinary_offsets_only",
-                "phi_late_history",
-                "phi_preflight",
-                "singleton_late_history",
-                "mellum_singleton_window",
-                "llama_continuation",
-                "stateful_shapes_preflight",
-                "stateful_regime_diagnostic",
-                "stateful_regime_validation",
-                "ordinary_short_benchmarks_only",
-                "benchmark_tool",
-            )
-        )
+        lfm3_validation_mode(args, layout)
     qwen = family in ("qwen35", "qwen35moe")
     shape_family = "qwen" if qwen else family
     gemma = family == "gemma3"
@@ -548,6 +605,8 @@ def validate(args):
         eos = facts["loomify.publication.terminal_id"]
         vocabulary = facts["loomify.model.vocabulary_size"]
         gdn_end = kv_begin
+        if args.lfm3_window_continuation:
+            lfm3_windows = lfm3_attention_windows(layout, facts)
     elif qwen:
         state_begin = facts["loomify.serving.recurrent_origin"]
         kv_begin = facts["loomify.attention.cache_base"]
@@ -1944,6 +2003,98 @@ def validate(args):
                 "active reset replay",
             )
             del history
+            os.close(fd)
+            continue
+
+        if args.lfm3_window_continuation:
+            chunks = [[100 + 100 * part + i for i in range(128)] for part in range(3)]
+
+            def predicted(proof):
+                assert proof[2] is not None
+                token = struct.unpack("<i", bytes.fromhex(proof[2]))[0]
+                assert 0 <= token < vocabulary and token != eos, (
+                    form,
+                    "fixed feedback workload terminated; do not feed EOS or skip a step",
+                )
+                return token
+
+            _, state = run("lfm3_window_prefix0", 0, 0, 0, chunks[0], initial_state)
+            _, prefix_state = run("lfm3_window_prefix128", 0, 0, 128, chunks[1], state)
+            bulk, bulk_state = run(
+                "lfm3_window_continuation256", 0, 7, 256, chunks[2], prefix_state
+            )
+            d1, state = run(
+                "lfm3_window_decode384", 0, 0, 384, [predicted(bulk)], bulk_state
+            )
+            _, state = run("lfm3_window_decode385", 0, 7, 385, [predicted(d1)], state)
+            _, replay = run(
+                "lfm3_window_reset_prefix0", 0, 0, 0, chunks[0], initial_state
+            )
+            _, replay = run("lfm3_window_reset_prefix128", 0, 0, 128, chunks[1], replay)
+            reset, replay = run(
+                "lfm3_window_reset_continuation256", 0, 7, 256, chunks[2], replay
+            )
+            assert reset == bulk and replay == bulk_state, (form, "window reset replay")
+            ranges = lfm3_expired_local_ranges(
+                lfm3_windows,
+                kv_begin,
+                pool_capacity,
+                plane_token_bytes,
+                physical_position(0),
+            )
+            assert len(ranges) == 10
+            poison_records = []
+            for label, word in (("a", 0x7E55), ("b", 0x7E66)):
+                poisoned = bytearray(prefix_state)
+                for low, high in ranges:
+                    poisoned[low:high] = struct.pack("<H", word) * ((high - low) // 2)
+                poisoned = bytes(poisoned)
+                proof, poisoned_state = run(
+                    "lfm3_window_expired_local_" + label,
+                    0,
+                    7,
+                    256,
+                    chunks[2],
+                    poisoned,
+                )
+                assert proof[0] == bulk[0] and proof[2] == bulk[2], (
+                    form,
+                    label,
+                    "expired local KV changed output or selection",
+                )
+                normalized = lfm3_restore_injected_copy(
+                    prefix_state, poisoned, poisoned_state, ranges
+                )
+                assert normalized == bulk_state, (form, label, "normalized whole state")
+                poison_records.append(
+                    {
+                        "case": "lfm3_window_expired_local_" + label,
+                        "f16_payload": word,
+                        "injected_ranges": ranges,
+                        "input_state_sha256": state_digest(poisoned),
+                        "raw_output_state_sha256": state_digest(poisoned_state),
+                        "normalized_copy_state_sha256": state_digest(normalized),
+                        "baseline_output_state_sha256": state_digest(bulk_state),
+                        "injected_bytes_unchanged": True,
+                        "active_and_selected_equal": True,
+                        "normalized_whole_state_equal": True,
+                    }
+                )
+            record.setdefault("lfm3_window_continuation", []).append(
+                {
+                    "form": form,
+                    "prompt_tokens": 384,
+                    "full_chunks": 3,
+                    "selected_continuation_base": 256,
+                    "selected_continuation_count": 128,
+                    "dependent_decode_steps": 2,
+                    "attention_windows": lfm3_windows,
+                    "reset_replay_matches": True,
+                    "expired_local_poison": poison_records,
+                    "numerical_scope": "actual generated command/state/IDs; independent arithmetic remains operation-owned",
+                }
+            )
+            publish()
             os.close(fd)
             continue
 

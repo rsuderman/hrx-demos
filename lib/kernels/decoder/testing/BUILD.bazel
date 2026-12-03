@@ -753,3 +753,51 @@ genrule(
     "text",
     "bc",
 ]]
+
+# One donor-window case before production adapter/state qualification.
+genrule(
+    name = "head_sigmoid_window_first_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["head_sigmoid_window_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --window-first $@",
+)
+
+loom_checks(
+    name = "head_sigmoid_window_first",
+    checks = [":head_sigmoid_window_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "head_sigmoid_provider",
+)
+
+# Fixed window boundaries/invalid packets and actual conservative route.
+[genrule(
+    name = "head_sigmoid_window_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["head_sigmoid_window_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --window-guards " + ("--selected " if mode == "selected" else "") + "$@",
+) for mode in [
+    "guards",
+    "selected",
+]]
+
+[loom_checks(
+    name = "head_sigmoid_window_" + mode,
+    checks = [":head_sigmoid_window_" + mode + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "head_sigmoid_selected_provider" if mode == "selected" else "head_sigmoid_provider",
+) for mode in [
+    "guards",
+    "selected",
+]]

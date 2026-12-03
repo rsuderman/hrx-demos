@@ -148,6 +148,14 @@ int main(int argc, char **argv) {
     layout << ",\"attention_layers\":" << attention
            << ",\"global_attention_layers\":" << global
            << ",\"convolution_layers\":" << convolution;
+    layout << ",\"attention_windows\":[";
+    bool first_attention = true;
+    for (const auto &layer : descriptor.layers)
+      if (layer.kind == hrx::model::LayerKind::kAttention) {
+        layout << (first_attention ? "" : ",") << layer.attention_window;
+        first_attention = false;
+      }
+    layout << "]";
   }
   if (descriptor.family == "gemma3" || descriptor.family == "mellum" ||
       descriptor.family == "laguna" || descriptor.family == "flint" ||
