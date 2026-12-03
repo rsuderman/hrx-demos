@@ -146,8 +146,8 @@ class Qwen35MoePlatformMaterialization
 TEST_P(Qwen35MoePlatformMaterialization, MaterializesActualRows) {
   const uint64_t rows = GetParam();
   std::string ir;
-  ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(Catalog(), &ir,
-                                                             rows);
+  // One cycle of recurrent and attention layers covers projection selection.
+  testing::CheckPlatformMaterialization(Catalog(2048, 512, 4), &ir, rows);
   EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
                 std::string::npos,
             rows > 16);
