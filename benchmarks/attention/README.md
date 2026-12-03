@@ -326,3 +326,25 @@ at least 65 rows of 2,048 F32 query values; 128 independently bound query/output
 sets alone exceed 192 MiB touched, before KV and control/map accesses. Retain
 hot diagnostics separately and freeze native timing/cache policy before scoring.
 No G4 timing campaign is part of this delivery.
+
+
+## H128 seven-head prefill
+
+`h128_gqa7_ordinary_c32_{text,bc}` exposes the maintained G7 region and its
+independent F64 checks. Use `bench_g7_dense_baseline`,
+`bench_g7_dense_baseline_control` and `bench_g7_dense_selected` for the exact
+Qwen2.5-VL text-head geometry: H128, QH28/KH4, rows32, count32/base256,
+context512/pool576, nonidentity64-token pages and nonzero cache/control/map origins.
+The selected boundary includes count preparation, complementary native exclusion
+or fallback, shared precise WMMA and inactive zeros. Q/K preparation, KV
+publication, projection, oracle and readback are outside repeated attention timing.
+Correctness is `//lib/kernels/decoder/testing:h128_gqa7_region_bc_test`; SOURCE is
+available explicitly. These definitions add no timing campaign or speed claim.
+
+For future matched A/A and interleaved A/B only, retain hot ring1 separately.
+The visible KV union is288 keys, each touching2048 K+V bytes, so an independent
+ring128/batch128 touches72MiB of KV alone. Use that explicit count with
+`--input-ring-min-bytes=67108864`, verify the native effective count and memory
+requirements, and keep the canonical lease through owned shutdown. Physical
+bindings also contain unread cache planes and padding; allocation size alone
+is not streaming evidence. No new measurement is authorized by these aliases.

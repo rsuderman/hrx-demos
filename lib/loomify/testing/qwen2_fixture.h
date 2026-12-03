@@ -8,7 +8,7 @@
 namespace hrx::loomify_gguf::testing::qwen2 {
 // Header-only geometry/data fixture. No checkpoint payloads or native objects.
 inline model::GgufCatalog Catalog(uint64_t hidden = 1536, uint32_t layers = 28,
-                                  uint64_t ffn = 8960) {
+                                  uint64_t ffn = 8960, uint64_t kv_heads = 2) {
   model::GgufCatalog c;
   c.architecture = "qwen2";
   c.name = "Qwen2 configuration fixture";
@@ -18,7 +18,7 @@ inline model::GgufCatalog Catalog(uint64_t hidden = 1536, uint32_t layers = 28,
            {"context_length", 32768},
            {"feed_forward_length", ffn},
            {"attention.head_count", hidden / 128},
-           {"attention.head_count_kv", 2}})
+           {"attention.head_count_kv", kv_heads}})
     c.metadata.push_back({std::string("qwen2.") + key, 4, value});
   c.metadata.push_back({"qwen2.rope.freq_base", 6, 1e6});
   c.metadata.push_back({"qwen2.attention.layer_norm_rms_epsilon", 6, 1e-6});
@@ -57,15 +57,15 @@ inline model::GgufCatalog Catalog(uint64_t hidden = 1536, uint32_t layers = 28,
     tensor(prefix + "attn_norm.weight", 0, hidden);
     tensor(prefix + "ffn_norm.weight", 0, hidden);
     tensor(prefix + "attn_q.weight", 12, hidden, hidden);
-    tensor(prefix + "attn_k.weight", 12, hidden, 256);
-    tensor(prefix + "attn_v.weight", varied, hidden, 256);
+    tensor(prefix + "attn_k.weight", 12, hidden, 128 * kv_heads);
+    tensor(prefix + "attn_v.weight", varied, hidden, 128 * kv_heads);
     tensor(prefix + "attn_output.weight", 12, hidden, hidden);
     tensor(prefix + "ffn_gate.weight", 12, hidden, ffn);
     tensor(prefix + "ffn_up.weight", 12, hidden, ffn);
     tensor(prefix + "ffn_down.weight", varied, ffn, hidden);
     tensor(prefix + "attn_q.bias", 0, hidden);
-    tensor(prefix + "attn_k.bias", 0, 256);
-    tensor(prefix + "attn_v.bias", 0, 256);
+    tensor(prefix + "attn_k.bias", 0, 128 * kv_heads);
+    tensor(prefix + "attn_v.bias", 0, 128 * kv_heads);
   }
   return c;
 }

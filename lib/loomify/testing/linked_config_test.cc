@@ -760,6 +760,8 @@ protected:
               ? "flash_prefill_h128_gqa8_window_bulk"
           : name.rfind("gated-prefill-", 0) == 0
               ? "flash_prefill_h128_gqa4_sigmoid_bulk"
+          : name.rfind("ordinary-prefill-gqa7-h128-", 0) == 0
+              ? "flash_prefill_h128_gqa7_precise_bulk"
           : name.rfind("ordinary-prefill-gqa7-", 0) == 0
               ? "flash_prefill_h64_gqa7_precise_bulk"
           : name.rfind("ordinary-prefill-gqa4-h64-", 0) == 0
@@ -1475,6 +1477,7 @@ TEST_P(LinkedConfigTest,
                        {1, 32, 4, 512, 576, false},
                        {32, 32, 4, 512, 448, false},
                        {32, 32, 4, 512, 575, false},
+                       // G8 remains absent; G7 has its own selection proof.
                        {32, 28, 4, 512, 576, false},
                        {17, 8, 1, 4096, 4224, true}}) {
     SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
@@ -3108,5 +3111,148 @@ TEST_P(LinkedConfigTest, LagunaPrefillUnsupportedGeometryKeepsNative) {
             "laguna-native-fallback-" + std::to_string(shape.qh) + "-" +
                 std::to_string(shape.pool),
             false);
+  }
+}
+
+TEST_P(LinkedConfigTest,
+       OrdinaryGqa7H128PrefillUsesProductionProductsAndBoundedGeometry) {
+  struct Case {
+    int rows, qh, kh, capacity, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{17, 7, 1, 65, 128, true},
+                       {32, 28, 4, 512, 576, true},
+                       {128, 14, 2, 512, 0, true},
+                       {512, 7, 1, 512, 512, true},
+                       {17, 126, 18, 64, 128, true},
+                       {32, 28, 4, 17, 64, true},
+                       {32, 28, 4, 16, 64, false},
+                       {16, 28, 4, 512, 576, false},
+                       {1, 28, 4, 512, 576, false},
+                       {32, 28, 4, 512, 448, false},
+                       {32, 28, 4, 512, 575, false},
+                       {32, 20, 4, 512, 576, false},
+                       {17, 7, 1, 4096, 4224, true}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.kh) + "/" + std::to_string(c.capacity) + "/" +
+                 std::to_string(c.pool));
+    auto module = Link(H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool),
+                       H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk[") !=
+            std::string::npos,
+        c.bulk);
+    if (c.bulk) {
+      EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+                std::string::npos);
+      Observe(module.get(),
+              "ordinary-prefill-gqa7-h128-r" + std::to_string(c.rows) + "-qh" +
+                  std::to_string(c.qh) + "-kh" + std::to_string(c.kh) + "-c" +
+                  std::to_string(c.capacity) + "-pool-" +
+                  std::to_string(c.pool),
+              false);
+    }
+  }
+  auto raw = Link(H128Root(128, 28, 4, 512, 576), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  const auto text = Text(raw.get());
+  EXPECT_EQ(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+            std::string::npos);
+  Link(H128Root(513, 28, 4, 1024, 1024), H128Products(true), false,
+       "llm.decoder.attend_h128");
+  Link(H128Root(32, 129, 16, 512, 576), H128Products(true), false,
+       "llm.decoder.attend_h128");
+}
+
+TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
+  // Reuse the owned ordinary fixture and the existing text-MRoPE conversion.
+  auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(3584, 2, 18944, 4);
+  catalog.architecture = "qwen2vl";
+  for (auto &value : catalog.metadata)
+    if (value.key.rfind("qwen2.", 0) == 0)
+      value.key.replace(0, 5, "qwen2vl");
+  hrx::model::MetadataRecord sections;
+  sections.key = "qwen2vl.rope.dimension_sections";
+  sections.source_type = 9;
+  sections.element_type = 5;
+  sections.element_count = 4;
+  for (const int64_t value : {16, 24, 24, 0})
+    sections.elements.push_back(value);
+  catalog.metadata.push_back(sections);
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(catalog, &descriptor, &error))
+      << error;
+  ASSERT_EQ(descriptor.family, "qwen2vl");
+  // Ordinary readers own the width at model level; mixed-head overrides are
+  // optional.
+  ASSERT_EQ(descriptor.key_head_width, 128u);
+  for (const auto &layer : descriptor.layers) {
+    ASSERT_EQ(layer.query_heads, 28u);
+    ASSERT_EQ(layer.kv_heads, 4u);
+  }
+  ConfigurationSettings settings{32, 512};
+  settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+  ConfigurationFacts facts;
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+      << error;
+  facts.source += hrx::loomify_gguf::testing::StopFacts({});
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  std::vector<std::string> products{
+      Fragment("lib/architectures/qwen2vl", "implementation"),
+      Product(platform->targets)};
+  for (const auto *provider : platform->products)
+    products.push_back(Product(provider));
+  loomc_module_t *raw = nullptr;
+  ASSERT_TRUE(LinkConfiguredProducts(
+      context.get(), workspace.get(), facts.source, products,
+      {"generated.qwen2vl_epoch"}, true, &raw, &error, nullptr, nullptr,
+      facts.runtime_pool_defaults))
+      << error;
+  Module module(raw, loomc_module_release);
+  const auto text = Text(module.get());
+  EXPECT_NE(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
+            std::string::npos);
+  for (const char *pool : {"512", "576"}) {
+    ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+        context.get(), workspace.get(), module.get(),
+        {{"loomify.attention.pool_capacity", pool}}, &error))
+        << error;
+    loomc_module_t *copy = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_clone(module.get(), workspace.get(),
+                                      loomc_allocator_system(), &copy)));
+    Module bound(copy, loomc_module_release);
+    loomc_config_binding_t binding{
+        loomc_make_cstring_view("loomify.attention.pool_capacity"),
+        loomc_make_cstring_view(pool)};
+    loomc_module_config_options_t options{};
+    options.config.bindings = &binding;
+    options.config.binding_count = 1;
+    options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+    loomc_result_t *configured = nullptr;
+    ASSERT_TRUE(
+        Ok(loomc_module_apply_config(bound.get(), workspace.get(), &options,
+                                     loomc_allocator_system(), &configured)));
+    Owner<loomc_result_t, loomc_result_release> result(configured,
+                                                       loomc_result_release);
+    ASSERT_TRUE(configured && loomc_result_succeeded(configured))
+        << Diagnostics(configured);
+    Observe(bound.get(),
+            "ordinary-prefill-gqa7-h128-actual-qwen2vl-pool-" +
+                std::string(pool),
+            false, {}, "generated.qwen2vl_epoch");
   }
 }

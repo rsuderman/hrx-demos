@@ -347,6 +347,11 @@ def main():
         action="store_true",
         help="actual LFM3 P128/C512 window expiry, feedback/reset and expired local KV invariance",
     )
+    parser.add_argument(
+        "--qwen2vl-prefill",
+        action="store_true",
+        help="bounded Qwen2VL P32/C512 same-root bulk state and offset checks",
+    )
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
@@ -473,6 +478,37 @@ def laguna_prefill_validation_mode(args, layout):
     )
 
 
+def qwen2vl_prefill_validation_mode(args, layout):
+    """Admit only the actual seven-head model's bounded bulk-state profile."""
+    if not args.qwen2vl_prefill:
+        return
+    assert layout["family"] == "qwen2vl"
+    assert layout["tokens"] == 32 and layout["context"] == 512
+    assert args.decode_root and args.decode_root == layout["decode_root"]
+    assert not any(
+        getattr(args, name)
+        for name in (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "same_root_window",
+            "mellum_prefill_window",
+            "laguna_prefill_window",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+    )
+
+
 def lfm3_validation_mode(args, layout):
     """Preserve LFM3 admission using actual parser destination names."""
     assert layout["family"] == "lfm3"
@@ -571,6 +607,7 @@ def validate(args):
     )
     mellum_prefill_validation_mode(args, layout)
     laguna_prefill_validation_mode(args, layout)
+    qwen2vl_prefill_validation_mode(args, layout)
     prefill_window = args.mellum_prefill_window or args.laguna_prefill_window
     lfm3 = family == "lfm3"
     assert not args.lfm3_window_continuation or lfm3
@@ -616,6 +653,8 @@ def validate(args):
             and not args.phi_late_history
         )
         assert args.decode_root == layout["decode_root"]
+    elif args.qwen2vl_prefill:
+        assert tokens_capacity == 32 and context == 512
     elif prefill_window:
         assert tokens_capacity == 32
         assert (family, context) in (("mellum", 1152), ("laguna", 640))
@@ -1364,7 +1403,12 @@ def validate(args):
             if expected_proof is not None:
                 assert proof == expected_proof, (form, name, "fixed-point timing input")
                 assert actual[4] == state, (form, name, "timing replay advanced state")
-            if windowed or args.phi_late_history or args.singleton_late_history:
+            if (
+                windowed
+                or args.phi_late_history
+                or args.singleton_late_history
+                or args.qwen2vl_prefill
+            ):
                 observations[name] = (
                     h.digest(active),
                     selected_id,
@@ -1484,7 +1528,12 @@ def validate(args):
                     ),
                     "fixed_point_preflight_required": expected_proof is not None,
                 }
-            if windowed or args.phi_late_history or args.singleton_late_history:
+            if (
+                windowed
+                or args.phi_late_history
+                or args.singleton_late_history
+                or args.qwen2vl_prefill
+            ):
                 comparison["input_state_sha256"] = state_digest(state)
                 comparison["written_kv_sha256"] = observations[name][2]
             record["comparisons"].append(comparison)
@@ -1896,6 +1945,65 @@ def validate(args):
                 "interpretation": "Differences are diagnostics, not a numerical tolerance or fidelity oracle",
             }
             record.setdefault("stateful_preflight", []).append(paired)
+            publish()
+            os.close(fd)
+            continue
+
+        if args.qwen2vl_prefill:
+            # Keep the full-row projection/evaluator root in every capture.
+            # Distinct singleton projection arithmetic is not an exact oracle.
+            cases = {}
+
+            def capture(name, begin, slot, position, ids, state, selected=True):
+                proof, post = run(
+                    name,
+                    begin,
+                    slot,
+                    position,
+                    ids,
+                    state,
+                    selected=selected,
+                    force_prefill=True,
+                )
+                cases[name] = proof
+                return proof, post
+
+            ids = list(range(100, 117))
+            fresh, fresh_state = capture("prefill_fresh", 0, 0, 0, ids, initial_state)
+            offset, offset_state = capture(
+                "prefill_offset", 2, 7, 0, ids, initial_state
+            )
+            assert fresh == offset, (form, "same-root bulk B0/S0 vs B2/S7")
+            dependent, _ = capture("prefill_dependent", 0, 0, 17, [400], fresh_state)
+            offset_dependent, _ = capture(
+                "prefill_offset_dependent", 2, 7, 17, [400], offset_state
+            )
+            assert dependent == offset_dependent, (form, "same-root dependent offsets")
+            # Reset supplies the original request-owned initial state after the
+            # dependent invocations; it does not claim position zero clears KV.
+            reset, _ = capture("prefill_reset", 2, 7, 0, ids, initial_state)
+            assert reset == offset, (form, "reset replay")
+            no_output, _ = capture(
+                "prefill_no_output", 2, 7, 0, ids, initial_state, selected=False
+            )
+            assert no_output[:2] == offset[:2], (form, "no-output state/residual")
+            profiles = record.setdefault("qwen2vl_prefill_validation", [])
+            profiles.append(
+                {
+                    "form": form,
+                    "root": root,
+                    "execution_rows": 32,
+                    "live_rows": 17,
+                    "dependent_position": 17,
+                    "dependent_token": 400,
+                    "case_proofs": cases,
+                    "scope": "same full root; reset rebinds initial state; no singleton-root or math-oracle claim",
+                }
+            )
+            if len(profiles) == 2:
+                assert (
+                    profiles[0]["case_proofs"] == profiles[1]["case_proofs"]
+                ), "SOURCE/BC full-root state/residual/selected bytes"
             publish()
             os.close(fd)
             continue

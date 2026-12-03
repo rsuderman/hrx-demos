@@ -287,3 +287,13 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Existing G7 complete prepared evaluator; no timing campaign is implied.
+[alias(
+    name = "h128_gqa7_ordinary_c32_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:h128_gqa7_region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]
