@@ -315,3 +315,13 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Existing Muse complete prepared-factor evaluator and production selection.
+[alias(
+    name = "h128_gqa16_element_c32_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:muse_element_region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

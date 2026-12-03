@@ -12,7 +12,8 @@ func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
 template.decl @llm.attention.row_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %scale: f32, %position: i32, %head: index, %lane: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
 
 kernel.def @muse_glimmer.attention_rows_h128(%rows0: index, %query_heads0: index, %kv_heads0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  // Complementary prefill exclusion owns a zero workgroup grid, no body.
+  %rows = index.assume %rows0 [range(%rows0, 0, 512)] : index
   %heads = index.assume %query_heads0 [range(%query_heads0, 1, 128)] : index
   %h = index.constant 128 : index
   %one = index.constant 1 : index

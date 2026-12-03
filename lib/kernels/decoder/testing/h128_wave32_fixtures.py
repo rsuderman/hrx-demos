@@ -85,6 +85,7 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
             "g8_dense",
             "g1_dense",
             "g3_dense",
+            "g16_dense",
         )
         else None
     )
@@ -221,6 +222,7 @@ def emit(
     gqa1_region=False,
     gqa3_first=False,
     gqa3_region=False,
+    gqa16_first=False,
 ):
     h64 = (
         h64_gqa7_first
@@ -577,6 +579,24 @@ def emit(
         ]
     if gqa2_region:
         cases += [("g2_smaller_pool_native", 32, 512, 448, 63, 32, 2, False)]
+    if gqa16_first:
+        assert not any(
+            (
+                h64,
+                gqa6,
+                gqa2_flash,
+                gqa4,
+                gqa8,
+                gqa7,
+                gqa1_first,
+                gqa1_region,
+                gqa3_first,
+                gqa3_region,
+            )
+        )
+        gqa = 16
+        arms = ("baseline", "flash")
+        cases = [("g16_dense", 32, 512, 576, 256, 32, 2, False)]
     o = ["""// Generated independent prepared H128/GQA2 fixtures.
 kernel.decl @llm.decoder.attention_rows_h128(%R:index,%Q:index,%K:index) launch(%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
@@ -593,6 +613,7 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         or gqa1_region
         or gqa3_first
         or gqa3_region
+        or gqa16_first
     ):
         o = [
             "// Generated independent prepared H128/GQA6 first checkpoint.\n"
@@ -625,6 +646,11 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         o = [o[0].replace("H128/GQA6", "H128/GQA3")]
         o.append(
             "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+        )
+    if gqa16_first:
+        o = [o[0].replace("H128/GQA6", "H128/GQA16")]
+        o.append(
+            "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa16_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
     if gqa3_region:
         o.append(
@@ -824,6 +850,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
                 or h128_gqa7_first
                 or gqa1_first
                 or gqa3_first
+                or gqa16_first
                 else (C + 63) // 64
             )
             o.append(f"""  %pages = index.constant {map_pages} : index
@@ -870,6 +897,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
             "g8_dense",
             "g1_dense",
             "g3_dense",
+            "g16_dense",
         ):
             o.append("""        %dense_two = index.constant 2 : index
         %dense_col = index.add %lane,%dense_two : index
@@ -1208,6 +1236,7 @@ if __name__ == "__main__":
         gqa1_region="--gqa1-region" in sys.argv[1:-1],
         gqa3_first="--gqa3-first" in sys.argv[1:-1],
         gqa3_region="--gqa3-region" in sys.argv[1:-1],
+        gqa16_first="--gqa16-first" in sys.argv[1:-1],
         gqa6_first="--gqa6-first" in sys.argv[1:-1],
         gqa6_expanded_first="--gqa6-expanded-first" in sys.argv[1:-1],
         gqa6_residual="--gqa6-residual" in sys.argv[1:-1],

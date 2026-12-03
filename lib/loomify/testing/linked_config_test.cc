@@ -3377,6 +3377,62 @@ TEST_P(LinkedConfigTest,
             std::string::npos);
 }
 
+TEST_P(LinkedConfigTest, MusePreparedElementPrefillKeepsFallbackAndZeroGrid) {
+  struct Case {
+    int rows, qh, kh, capacity, pool, window;
+    bool bulk;
+  };
+  for (const auto c : {Case{32, 32, 2, 512, 576, 0, true},
+                       {32, 32, 2, 512, 576, 2048, true},
+                       {17, 128, 8, 128, 256, 2048, true},
+                       {16, 32, 2, 512, 576, 0, false},
+                       {1, 32, 2, 512, 576, 2048, false},
+                       {32, 16, 2, 512, 576, 0, false},
+                       {32, 32, 2, 512, 448, 0, false},
+                       {0, 32, 2, 512, 576, 0, false}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.pool) + "/" + std::to_string(c.window));
+    std::ostringstream source;
+    source
+        << "template.decl @llm.attention.decode_gated_rows(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%W:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n"
+        << "func.def public pure inline @loomify.config.layer_window(%layer:index)->(index,index){ %W=index.constant "
+        << c.window << ":index\n %local=index.constant " << int(c.window != 0)
+        << ":index\n func.return %W,%local:index,index }\n"
+        << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer){\n"
+        << "%kind=index.constant 2:index\n%H=index.constant 128:index\n%rows=index.constant "
+        << c.rows << ":index\n%qh=index.constant " << c.qh
+        << ":index\n%kh=index.constant " << c.kh
+        << ":index\n%layer=index.constant 1:index\n%layers=index.constant 2:index\n%C=index.constant "
+        << c.capacity << ":index\n%P=index.constant " << c.pool
+        << ":index\n%W=index.constant " << c.window
+        << ":index\n%scale=scalar.constant 0.0883883461356163:f32\n%cb=index.constant 256:offset\n%co=index.constant 12:offset\n%mo=index.constant 2048:offset\n"
+        << "template.apply<@llm.attention.decode_gated_rows>(%kind,%H,%rows,%qh,%kh,%layer,%layers,%C,%W,%P,%scale,%cb,%co,%mo,%epoch,%map,%query,%gate,%cache,%out):(index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\ncommand.return\n}\n";
+    auto module = Link(
+        source.str(),
+        {Fragment("lib/architectures/muse-glimmer", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"),
+         Fragment("lib/platforms/amdgpu/gfx11",
+                  "attention_h128_implementation")});
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa16_element_window_bulk[") !=
+            std::string::npos,
+        c.bulk);
+    if (c.rows == 0)
+      Observe(module.get(), "muse-element-native-zero", false, {32u, 0u, 1u});
+    else
+      Observe(module.get(),
+              "muse-element-" + std::to_string(c.rows) + "-qh" +
+                  std::to_string(c.qh) + "-pool" + std::to_string(c.pool) +
+                  "-window" + std::to_string(c.window),
+              false);
+  }
+}
+
 TEST_P(LinkedConfigTest, Phi3G3PrefillPreservesPartialFactorsAndLatePool) {
   hrx::model::ModelDescriptor descriptor;
   std::string error;

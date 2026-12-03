@@ -362,6 +362,11 @@ def main():
         action="store_true",
         help="bounded Phi3 P32/C512 same-root bulk state and offset checks",
     )
+    parser.add_argument(
+        "--muse-prefill",
+        action="store_true",
+        help="bounded Muse P32/C512 complete-chunk same-root state checks",
+    )
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
@@ -492,8 +497,9 @@ def qwen2vl_prefill_validation_mode(args, layout):
     """Admit only the actual seven-head model's bounded bulk-state profile."""
     if not args.qwen2vl_prefill:
         return
-    assert not getattr(args, "minicpm3_prefill", False) and not getattr(
-        args, "phi3_prefill", False
+    assert not any(
+        getattr(args, name, False)
+        for name in ("minicpm3_prefill", "phi3_prefill", "muse_prefill")
     )
     assert layout["family"] == "qwen2vl"
     assert layout["tokens"] == 32 and layout["context"] == 512
@@ -526,7 +532,11 @@ def minicpm3_prefill_validation_mode(args, layout):
     """Admit only the actual one-head-group model's bounded bulk-state profile."""
     if not args.minicpm3_prefill:
         return
-    assert not args.qwen2vl_prefill and not getattr(args, "phi3_prefill", False)
+    assert (
+        not args.qwen2vl_prefill
+        and not getattr(args, "phi3_prefill", False)
+        and not getattr(args, "muse_prefill", False)
+    )
     assert layout["family"] == "minicpm3"
     assert layout["tokens"] == 32 and layout["context"] == 512
     assert args.decode_root and args.decode_root == layout["decode_root"]
@@ -558,8 +568,46 @@ def phi3_prefill_validation_mode(args, layout):
     """Admit only the actual three-head-group model's bounded bulk-state profile."""
     if not args.phi3_prefill:
         return
-    assert not args.qwen2vl_prefill and not args.minicpm3_prefill
+    assert (
+        not args.qwen2vl_prefill
+        and not args.minicpm3_prefill
+        and not getattr(args, "muse_prefill", False)
+    )
     assert layout["family"] == "phi3"
+    assert layout["tokens"] == 32 and layout["context"] == 512
+    assert args.decode_root and args.decode_root == layout["decode_root"]
+    assert not any(
+        getattr(args, name)
+        for name in (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "same_root_window",
+            "mellum_prefill_window",
+            "laguna_prefill_window",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+    )
+
+
+def muse_prefill_validation_mode(args, layout):
+    """Admit only the actual Muse model's complete-chunk bulk-state profile."""
+    if not args.muse_prefill:
+        return
+    assert (
+        not args.qwen2vl_prefill and not args.minicpm3_prefill and not args.phi3_prefill
+    )
+    assert layout["family"] == "muse-glimmer"
     assert layout["tokens"] == 32 and layout["context"] == 512
     assert args.decode_root and args.decode_root == layout["decode_root"]
     assert not any(
@@ -687,7 +735,13 @@ def validate(args):
     qwen2vl_prefill_validation_mode(args, layout)
     minicpm3_prefill_validation_mode(args, layout)
     phi3_prefill_validation_mode(args, layout)
-    plain_prefill = args.qwen2vl_prefill or args.minicpm3_prefill or args.phi3_prefill
+    muse_prefill_validation_mode(args, layout)
+    plain_prefill = (
+        args.qwen2vl_prefill
+        or args.minicpm3_prefill
+        or args.phi3_prefill
+        or args.muse_prefill
+    )
     prefill_window = args.mellum_prefill_window or args.laguna_prefill_window
     lfm3 = family == "lfm3"
     assert not args.lfm3_window_continuation or lfm3
@@ -1051,6 +1105,11 @@ def validate(args):
                 )
             ),
         }
+
+    if args.muse_prefill:
+        record["window_validation"][
+            "criteria"
+        ] = "P0/N32 complete-chunk shared prefill, dependent P32/N1 fallback; same-root output-slot/input-offset/reset ownership. Window-edge math is separately qualified, not this short-context state profile."
 
     if flint:
         assert len(layout["layer_windows"]) == facts["loomify.model.layer_count"]
@@ -2048,23 +2107,36 @@ def validate(args):
                 cases[name] = proof
                 return proof, post
 
-            ids = list(range(100, 117))
+            # Muse's conservative gate admission uses the complete32-row chunk.
+            # A full chunk cannot also have a nonzero input begin; shift only
+            # its output slot, and retain B2 for the dependent singleton.
+            live_rows = 32 if args.muse_prefill else 17
+            bulk_begin = 0 if args.muse_prefill else 2
+            ids = list(range(100, 100 + live_rows))
             fresh, fresh_state = capture("prefill_fresh", 0, 0, 0, ids, initial_state)
             offset, offset_state = capture(
-                "prefill_offset", 2, 7, 0, ids, initial_state
+                "prefill_offset", bulk_begin, 7, 0, ids, initial_state
             )
-            assert fresh == offset, (form, "same-root bulk B0/S0 vs B2/S7")
-            dependent, _ = capture("prefill_dependent", 0, 0, 17, [400], fresh_state)
+            assert fresh == offset, (form, f"same-root bulk B0/S0 vs B{bulk_begin}/S7")
+            dependent, _ = capture(
+                "prefill_dependent", 0, 0, live_rows, [400], fresh_state
+            )
             offset_dependent, _ = capture(
-                "prefill_offset_dependent", 2, 7, 17, [400], offset_state
+                "prefill_offset_dependent", 2, 7, live_rows, [400], offset_state
             )
             assert dependent == offset_dependent, (form, "same-root dependent offsets")
             # Reset supplies the original request-owned initial state after the
             # dependent invocations; it does not claim position zero clears KV.
-            reset, _ = capture("prefill_reset", 2, 7, 0, ids, initial_state)
+            reset, _ = capture("prefill_reset", bulk_begin, 7, 0, ids, initial_state)
             assert reset == offset, (form, "reset replay")
             no_output, _ = capture(
-                "prefill_no_output", 2, 7, 0, ids, initial_state, selected=False
+                "prefill_no_output",
+                bulk_begin,
+                7,
+                0,
+                ids,
+                initial_state,
+                selected=False,
             )
             assert no_output[:2] == offset[:2], (form, "no-output state/residual")
             profiles = record.setdefault(f"{family}_prefill_validation", [])
@@ -2073,13 +2145,17 @@ def validate(args):
                     "form": form,
                     "root": root,
                     "execution_rows": 32,
-                    "live_rows": 17,
-                    "dependent_position": 17,
+                    "live_rows": live_rows,
+                    "dependent_position": live_rows,
                     "dependent_token": 400,
                     "case_proofs": cases,
                     "scope": "same full root; reset rebinds initial state; no singleton-root or math-oracle claim",
                 }
             )
+            if args.muse_prefill:
+                profiles[-1].update(
+                    offset_bulk_begin=0, offset_bulk_slot=7, dependent_offset_begin=2
+                )
             if len(profiles) == 2:
                 assert (
                     profiles[0]["case_proofs"] == profiles[1]["case_proofs"]

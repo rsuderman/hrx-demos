@@ -1323,3 +1323,128 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# Muse logical G16 head partition, existing independent full-width F64 oracle.
+genrule(
+    name = "h128_gqa16_first_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa16_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa16-first $@",
+)
+
+loom_checks(
+    name = "h128_gqa16_first",
+    checks = [":h128_gqa16_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+[loom_merge(
+    name = "muse_element_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa6_provider_" + form,
+        "//lib/programs/muse-glimmer:window.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "muse_element_first_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["muse_element_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --muse-element-first $@",
+)
+
+loom_checks(
+    name = "muse_element_first",
+    checks = [":muse_element_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "muse_element_provider",
+)
+
+[loom_merge(
+    name = "muse_element_selected_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":muse_element_provider_" + form,
+        "//lib/programs/muse-glimmer:decode.loom",
+        "//lib/programs/attention:decode_gated_scalar.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "muse_element_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["muse_element_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --muse-element-" + mode + " $@",
+) for mode in [
+    "selected",
+    "window",
+    "zero",
+    "fresh",
+]]
+
+[loom_checks(
+    name = "muse_element_" + mode,
+    checks = [":muse_element_" + mode + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "muse_element_selected_provider" if mode != "zero" else "muse_element_provider",
+) for mode in [
+    "selected",
+    "window",
+    "zero",
+    "fresh",
+]]
+
+# A reusable complete-region definition; normal correctness is the selected case
+# above, and publication does not launch a timing campaign.
+genrule(
+    name = "muse_element_benchmark_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["muse_element_benchmark_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --muse-element-benchmark $@",
+)
+
+[loom_merge(
+    name = "muse_element_region_module_" + form,
+    testonly = True,
+    srcs = [
+        ":muse_element_benchmark_fixtures",
+        ":muse_element_selected_provider_" + form,
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]

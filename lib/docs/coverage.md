@@ -974,13 +974,20 @@ expose high-ID gather/normalization, final normalized head/raw/transformed
 selected scores and local/global/local layers2/3/4; the shared ordinary state
 helper retains page maps, append/chunk/reset and local2048/global history
 witnesses. Selected head channels are separate from full-vocabulary numerical
-fidelity. Current qualification is numerical composition/state; original
-GGML text encounters an unsupported payload `lower` filter in format analysis,
-and the original unsloth source encounters an unbounded reasoning-capture
-frame. Original full-ID controls, ATEM tool/reasoning parsing and per-publication
-ordinary SOURCE/bytecode Serve remain unqualified. No shorter prompt, substituted
-tokenizer, media, DFlash, performance or alternate-backend claim follows from
-this numerical checkpoint.
+fidelity. Both unchanged embedded templates now have bounded full-ID,
+tool/reasoning-parser and ordinary SOURCE/serialized-control-bytecode lifecycle
+qualification; the earlier payload-filter and reasoning-frame blockers are
+resolved. The shared H128/G16 prefill evaluator preserves owned normalization,
+rotary/NoPE, publication and the prepared per-element sigmoid factor, with native
+fallback for short or partial chunks. Independent F64 operation checks cover
+fresh/global/window2048 evaluation, inactive zeros and eligibility boundaries;
+actual52-layer command bindings preserve39local/13global masks and all query/gate
+producers. Both publications have P32/C512 SOURCE/bytecode state/reset checks and
+original low-reasoning final-answer checks. This short-context model evidence
+does not establish expired-window model-state sensitivity or full-model numerical
+fidelity: the original both-publication donor-adjacent local2/4 actual-weight
+full-output numerical refresh remains open. No media, DFlash, performance or
+alternate-backend claim follows from this bounded qualification.
 
 MiniCPM3 uses its [declarative spec/shared reader](../../tools/model/architecture_spec.cc),
 [shared numerical emitter](../loomify/architectures/ordinary_decoder.cc) and authored

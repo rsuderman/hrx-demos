@@ -364,3 +364,25 @@ it excludes Q/K preparation, KV publication and output projection. Definitions
 and correctness are not timings. The actual Q24/K8 case touches288keys at4096KV
 bytes/key (1.125MiB); future streaming qualification needs64 independent effective
 rotations for72MiB touched KV, with hot1 separate.
+
+
+## Muse H128 sixteen-head prepared-factor prefill
+
+`h128_gqa16_element_c32_{text,bc}` exposes the existing selected dense case with
+`bench_muse_element_dense_{native,native_control,selected}`. It includes shared
+count preparation, complementary native exclusion/fallback, logical G16 in two
+G8 WMMA workgroups per KV and one F32 multiply by the already prepared per-element
+sigmoid factor. Sigmoid projection/preparation, Q/K normalization/rotary, KV
+publication, output projection and oracle/readback are outside repeated timing.
+The fixture is QH32/KH2/H128, rows/count32, base256, context512/pool576 with
+nonidentity pages and nonzero cache/control/map storage origins. Normal correctness
+is the same case in `//lib/kernels/decoder/testing:muse_element_selected_bc_test`;
+SOURCE is available explicitly. These aliases run no new timing campaign.
+
+For a separately authorized future comparison, preserve hot ring1 diagnostics.
+The visible union is288 keys at1024 K+V bytes per key, so independent ring256 and
+batch256 actually touch72MiB of KV alone. Physical bindings include untouched
+padding/cache space and are not streaming evidence. Require the native effective
+ring/count and minimum67108864 touched bytes, freeze its policy and calibrate A/A
+before interleaved A/B while retaining the canonical lease through owned shutdown.
+No speedup, optimal tile/count threshold or performance qualification is claimed.

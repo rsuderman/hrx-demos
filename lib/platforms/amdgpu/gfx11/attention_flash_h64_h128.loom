@@ -415,12 +415,24 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
   %z = index.constant 0 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index
-  %gate_policy = index.assume %gate_policy0 [range(%gate_policy0, 0, 2)] : index
+  %gate_policy = index.assume %gate_policy0 [range(%gate_policy0, 0, 3)] : index
+  %three = index.constant 3 : index
+  %element_gate = index.cmp eq, %gate_policy, %three : index
+  %head_policy = index.cmp ult, %gate_policy, %three : index
   %has_gate = index.cmp ne, %gate_policy, %z : index
-  %group = index.assume %group0 [range(%group0, 1, 8)] : index
-  %wave_size = index.constant 32 : index
-  %threads = index.mul %group, %wave_size : index
+  %has_head_gate = scalar.andi %has_gate, %head_policy : i1
+  // Existing literal groups1..8 retain one workgroup/KV. Logical G16 uses
+  // two disjoint eight-wave shards, retaining the same K/V/residual layout.
+  %group = index.assume %group0 [range(%group0, 1, 16)] : index
   %eight = index.constant 8 : index
+  %logical16 = index.constant 16 : index
+  %split_group = index.cmp eq, %group, %logical16 : index
+  %physical0 = scf.select %split_group, %eight, %group : index
+  // The private literal-leaf contract admits1..8 or16, never9..15.
+  %physical_group = index.assume %physical0 [range(%physical0, 1, 8)] : index
+  %shards = scf.select %split_group, %two, %one : index
+  %wave_size = index.constant 32 : index
+  %threads = index.mul %physical_group, %wave_size : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
   %c32 = index.constant 32 : index
@@ -439,18 +451,21 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
   %wi0 = kernel.workitem.id<x> : index
   %wi = index.assume %wi0 [range(%wi0, 0, 255), lt(%wi0, %threads)] : index
   %wave0 = kernel.subgroup.id : index
-  %wave = index.assume %wave0 [range(%wave0, 0, 7), lt(%wave0, %group)] : index
+  %wave = index.assume %wave0 [range(%wave0, 0, 7), lt(%wave0, %physical_group)] : index
   %lane = kernel.subgroup.lane.id : index
   %col = index.rem %lane, %c16 : index
   %half = index.div %lane, %c16 : index
   %hi = index.cmp ne, %half, %z : index
   %first_half = index.cmp eq, %half, %z : index
   %tile = kernel.workgroup.id<x> : index
-  %kv0 = kernel.workgroup.id<y> : index
+  %grid_y = kernel.workgroup.id<y> : index
+  %kv0 = index.div %grid_y, %shards : index
   %kv = index.assume %kv0 [lt(%kv0, %KH)] : index
+  %shard = index.rem %grid_y, %shards : index
+  %head_in_group = index.madd %shard, %physical_group, %wave : index
   %QH = index.mul %KH, %group : index
   %qwidth = index.mul %QH, %h : index
-  %head = index.madd %kv, %group, %wave : index
+  %head = index.madd %kv, %group, %head_in_group : index
   %head_col = index.mul %head, %h : index
   %first = index.mul %tile, %c16 : index
   %row0 = index.add %first, %col : index
@@ -479,12 +494,12 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
     %vb = index.constant 10240 : offset
     // Eight donor waves retain every residual value with an unpadded plane.
     // Other groups preserve their existing 24-column residual layout.
-    %group8 = index.cmp eq, %group, %eight : index
+    %group8 = index.cmp eq, %physical_group, %eight : index
     %padded_pitch = index.constant 24 : index
     %low_pitch = scf.select %group8, %c16, %padded_pitch : index
     %plane_factor = index.constant 256 : offset
     %low_plane = index.scale %low_pitch, %plane_factor : index, offset -> offset
-    %lb = index.scale %group, %low_plane : index, offset -> offset
+    %lb = index.scale %physical_group, %low_plane : index, offset -> offset
     %ktile = buffer.alloca<workgroup> align(16) %kb : buffer
     %vtile = buffer.alloca<workgroup> align(16) %vb : buffer
     %qlow_tile = scf.if %precise -> (buffer) {
@@ -556,7 +571,7 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
       %short_policy = scalar.andi %is_short, %precise : i1
       // Preserve the native F32 head gate after normalization. Inactive
       // rows never read gate storage, and plain leaves have no gate epilogue.
-      %gate_factor = scf.if %has_gate -> (f32) {
+      %gate_factor = scf.if %has_head_gate -> (f32) {
         %factor = scf.if %valid -> (f32) {
           %logits = buffer.view %gate[%go] : buffer -> view<[%C]x[%QH]xf32>
           %logit = view.load %logits[%row, %head] : view<[%C]x[%QH]xf32> -> f32
@@ -591,16 +606,31 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
           %wide_output = scalar.extf %half_output : f16 to f32
           %normal_scalar = vector.extract %normal[%j] : vector<8xf32> -> f32
           %chosen = scf.select %short_policy, %wide_output, %normal_scalar : f32
-          %gated = scf.if %has_gate -> (f32) {
+          %gated = scf.if %has_head_gate -> (f32) {
             %value = scalar.mulf %chosen, %gate_factor : f32
             scf.yield %value : f32
           } else {
             scf.yield %chosen : f32
           }
-          %value = scf.select %valid, %gated, %zero : f32
           %delta = index.mul %j, %two : index
           %d = index.add %dim, %delta : index
           %at = index.add %head_base, %d : index
+          // Muse owns sigmoid preparation. Policy3 consumes the factor once,
+          // per element; inactive rows must never read poisoned gate storage.
+          %with_element = scf.if %element_gate -> (f32) {
+            %product = scf.if %valid -> (f32) {
+              %factors = buffer.view %gate[%go] : buffer -> view<[%C]x[%qwidth]xf32>
+              %factor = view.load %factors[%row, %at] : view<[%C]x[%qwidth]xf32> -> f32
+              %result = scalar.mulf %gated, %factor : f32
+              scf.yield %result : f32
+            } else {
+              scf.yield %zero : f32
+            }
+            scf.yield %product : f32
+          } else {
+            scf.yield %gated : f32
+          }
+          %value = scf.select %valid, %with_element, %zero : f32
           view.store %value, %out[%row, %at] : f32, view<[%C]x[%qwidth]xf32>
         }
       }
@@ -1010,5 +1040,50 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   %gate_origin = index.constant 0 : offset
   %window_disabled = index.constant 0 : index
   template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query, %window_disabled) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index)
+  kernel.return
+}
+
+// Muse f5b01be7 donor logical16-head group, two eight-wave WMMA shards/KV.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa16_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %threads = index.constant 256 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  %two = index.constant 2 : index
+  %sharded_kh = index.mul %launch_kh, %two : index
+  kernel.launch.config workgroups(%tiles, %sharded_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %prefix_limit: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 8)] : index
+  %precise = scalar.constant true : i1
+  %group = index.constant 16 : index
+  %h = index.constant 128 : index
+  %gate_disabled = index.constant 0 : index
+  %gate_origin = index.constant 0 : offset
+  %window_disabled = index.constant 0 : index
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query, %window_disabled) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index)
+  kernel.return
+}
+
+// Muse prepared per-element sigmoid factors, shared global/window evaluator.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa16_element_window_bulk(%C: index, %launch_kh: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %threads = index.constant 256 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  %two = index.constant 2 : index
+  %sharded_kh = index.mul %launch_kh, %two : index
+  kernel.launch.config workgroups(%tiles, %sharded_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer, %window: index) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 8)] : index
+  %precise = scalar.constant true : i1
+  %element_factor = index.constant 3 : index
+  %prefix_limit = index.constant 0 : index
+  %group = index.constant 16 : index
+  %h = index.constant 128 : index
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %element_factor, %go, %gate, %window) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index)
   kernel.return
 }
