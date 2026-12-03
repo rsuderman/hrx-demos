@@ -84,3 +84,41 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gqa
   }
   template.return
 }
+
+// Seven-head H64 groups reuse the ordinary late-pool and full-count contract.
+template.decl @llm.decoder.attend_h64(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.attention_rows_h64(%rows: index, %qh: index, %kh$18: index) launch(%kh$19: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_gqa7_prefill(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%rows, 128), eq(%qh, 14), eq(%kh, 2), eq(%capacity, 512)] {
+  %zero = index.constant 0 : index
+  %h = index.constant 64 : index
+  %two = index.constant 2 : index
+  %half = index.constant 2 : offset
+  %kv = index.mul %kh, %h : index
+  %stride = index.scale %kv, %half : index, offset -> offset
+  %no = scalar.constant false : i1
+  %geometry = func.call pure @llm.attention.descriptor_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
+  %dense = index.cmp eq, %pool, %zero : index
+  %enough_pool = index.cmp uge, %pool, %capacity : index
+  %pool_ok = scalar.ori %dense, %enough_pool : i1
+  %eligible = scalar.andi %geometry, %pool_ok : i1
+  scf.if %eligible {
+    %native_rows, %bulk_heads = func.call readonly @llm.attention.flash_prefill_counts(%rows, %kh, %capacity, %rows, %zero, %control_origin, %epoch) : (index, index, index, index, index, offset, buffer) -> (index, index)
+    %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
+    %key_plane = index.mul %layer, %two : index
+    %key_delta = index.scale %key_plane, %plane : index, offset -> offset
+    %ko = index.add %cache_base, %key_delta : offset
+    %vo = index.add %ko, %plane : offset
+    %origin = index.constant 0 : offset
+    // Ordinary row_f32 uses F32 online normalization/PV even at fresh positions.
+    %prefix_limit = index.constant 0 : index
+    kernel.launch @llm.decoder.attention_rows_h64[%native_rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.decoder.attention_rows_h64[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}

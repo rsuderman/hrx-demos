@@ -51,29 +51,31 @@ def coefficients(head, row):
     return [f32(((head + 1) * (j + 2) + row % 5 - 7) / 64) for j in range(8)]
 
 
-def dense_coefficients(head, row):
+def dense_coefficients(head, row, width=128):
     return [
         f32(
             (((head + 1) * (lane + 2) + row % 5) % 31 - 15) / 64
             + 2**-17 * (lane % 3 - 1)
         )
-        for lane in range(128)
+        for lane in range(width)
     ]
 
 
-def oracle(rows, context, base, count, kh, kind="", gqa=2):
+def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128):
     """F64 stable softmax and F64 value mean; Q/K are independently staged."""
+    scale = f32(1 / math.sqrt(width))
+    columns = COLUMNS if width == 128 else (0, 1, 15, 16, 31, 32, 47, 63)
     means, mask = [], []
     memo = {}
     dense_keys = (
         [
             [
-                [history_key(t, head, lane) for lane in range(128)]
+                [history_key(t, head, lane) for lane in range(width)]
                 for t in range(context)
             ]
             for head in range(kh)
         ]
-        if kind in ("g6_dense", "g2_dense")
+        if kind in ("g6_dense", "g2_dense", "g7_dense")
         else None
     )
     for row in range(rows):
@@ -89,15 +91,17 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2):
                 "g6_residual",
                 "op_g2_residual",
                 "g2_residual",
+                "op_g7_residual",
+                "g7_residual",
             ):
-                # Exact-power-of-two keys isolate all six private Q-low planes.
+                # Exact-power-of-two keys isolate every private Q-low plane.
                 base_q = f32(1 + (head + 1) / 64)
                 q0 = f32(base_q + (head % gqa + 1) * 2**-14 + 2**-22)
-                score = (float(q0) - base_q) * 32768 * SCALE
+                score = (float(q0) - base_q) * 32768 * scale
                 means.append(f32(math.exp(score) / (math.exp(score) + position)))
                 continue
             if kind == "cancellation":
-                score = (f32(2.0001) - 2.0) * 32768 * SCALE
+                score = (f32(2.0001) - 2.0) * 32768 * scale
                 means.append(
                     f32(
                         1.0
@@ -109,22 +113,22 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2):
             key = (head, row % 5, position)
             if key not in memo:
                 q = (
-                    dense_coefficients(head, row)
+                    dense_coefficients(head, row, width)
                     if dense_keys is not None
                     else coefficients(head, row)
                 )
                 scores = (
                     [
-                        sum(float(a) * b for a, b in zip(q, key_values)) * SCALE
+                        sum(float(a) * b for a, b in zip(q, key_values)) * scale
                         for key_values in dense_keys[head // gqa][: position + 1]
                     ]
                     if dense_keys is not None
                     else [
                         sum(
                             float(a) * history_key(t, head // gqa, col)
-                            for a, col in zip(q, COLUMNS)
+                            for a, col in zip(q, columns)
                         )
-                        * SCALE
+                        * scale
                         for t in range(position + 1)
                     ]
                 )
@@ -151,10 +155,17 @@ def emit(
     gqa2_first=False,
     gqa2_residual=False,
     gqa2_region=False,
+    h64_gqa7_first=False,
+    h64_gqa7_residual=False,
+    h64_gqa7_region=False,
 ):
+    h64 = h64_gqa7_first or h64_gqa7_residual or h64_gqa7_region
+    H = 64 if h64 else 128
+    scale = f32(1 / math.sqrt(H))
+    columns = COLUMNS if H == 128 else (0, 1, 15, 16, 31, 32, 47, 63)
     gqa6 = gqa6_first or gqa6_residual or gqa6_region
     gqa2_flash = gqa2_first or gqa2_residual or gqa2_region
-    gqa = 6 if gqa6 else 2
+    gqa = 7 if h64 else 6 if gqa6 else 2
     cases = [("op_g6_long", 128, 512, 512, 256, 128, 2, False)] if gqa6_first else CASES
     if gqa6_residual:
         cases = [("op_g6_residual", 128, 512, 512, 256, 128, 2, False)]
@@ -207,25 +218,75 @@ def emit(
             ("g2_negative_base", 128, 512, 512, -1, 128, 8, False),
             ("g2_clipped", 128, 512, 512, 500, 128, 8, False),
             ("g2_last_one", 128, 512, 512, 511, 1, 8, False),
-            ("g2_residual", 128, 512, 512, 256, 128, 8, False),
+            (
+                "g2_residual",
+                128,
+                512,
+                512,
+                256,
+                128,
+                8,
+                False,
+            ),
             ("g2_dense", 128, 512, 512, 256, 128, 8, False),
             ("g2_dense_cache", 128, 512, 0, 256, 128, 8, False),
             ("g2_padded_pool", 128, 512, 576, 256, 128, 8, False),
         ]
         arms = ("paired", "selected")
+    if h64 and not h64_gqa7_region:
+        cases = [
+            (
+                "op_g7_residual" if h64_gqa7_residual else "g7_dense",
+                128,
+                512,
+                512,
+                256,
+                128,
+                2,
+                False,
+            )
+        ]
+        arms = ("baseline", "flash")
+    if h64_gqa7_region:
+        cases = [
+            ("op_t128_g7_long", 128, 512, 512, 256, 128, 2, False),
+            ("op_t128_g7_fresh", 128, 512, 512, 0, 128, 2, False),
+            ("op_t128_g7_n65", 128, 512, 512, 256, 65, 2, False),
+            ("g7_full_end", 128, 512, 512, 384, 128, 2, False),
+            ("g7_zero", 128, 512, 512, 0, 0, 2, False),
+            ("g7_negative_count", 128, 512, 512, 0, -1, 2, False),
+            ("g7_excess_count", 128, 512, 512, 0, 129, 2, False),
+            ("g7_negative_base", 128, 512, 512, -1, 128, 2, False),
+            ("g7_clipped", 128, 512, 512, 500, 128, 2, False),
+            ("g7_last_one", 128, 512, 512, 511, 1, 2, False),
+            ("g7_residual", 128, 512, 512, 256, 128, 2, False),
+            ("g7_dense", 128, 512, 512, 256, 128, 2, False),
+            ("g7_dense_cache", 128, 512, 0, 256, 128, 2, False),
+            ("g7_padded_pool", 128, 512, 576, 256, 128, 2, False),
+        ]
+        arms = ("baseline", "selected")
     o = ["""// Generated independent prepared H128/GQA2 fixtures.
 kernel.decl @llm.decoder.attention_rows_h128(%R:index,%Q:index,%K:index) launch(%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.platform.attention.h128_gqa2_rows_pair(%R:index,%K:index) launch(%R:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 """]
-    if gqa6:
+    if gqa6 or h64:
         o = [
             "// Generated independent prepared H128/GQA6 first checkpoint.\n"
             + o[0].splitlines(keepends=True)[1]
         ]
         o.append(
             "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+        )
+    if h64:
+        o = [o[0].replace("h128", "h64").replace("H128/GQA6", "H64/GQA7")]
+        o.append(
+            "kernel.decl @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+        )
+    if h64_gqa7_region:
+        o.append(
+            "template.decl @llm.decoder.attend_h64(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
     if gqa2_flash:
         o.append(
@@ -237,8 +298,8 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         )
     for tag, R, C, P, base, active, kh, state in cases:
         qh = gqa * kh
-        Q = qh * 128
-        K = kh * 128
+        Q = qh * H
+        K = kh * H
         physical = P or C
         mo = 2048
         cb = 1284
@@ -248,7 +309,7 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         means = []
         mask = []
         for b, n in (stages[-1:] + stages[:-1] if state else stages):
-            m, k = oracle(R, C, b, n, kh, tag, gqa)
+            m, k = oracle(R, C, b, n, kh, tag, gqa, H)
             means += m
             mask += k
         encoded = b"".join(struct.pack("<f", v) for v in means).hex()
@@ -266,6 +327,8 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
             "g6_residual",
             "op_g2_residual",
             "g2_residual",
+            "op_g7_residual",
+            "g7_residual",
         ):
             cancellation = """      %first = index.cmp eq,%logical,%zero : index
       %key_lane = index.cmp ule,%lane,%one : index
@@ -302,7 +365,7 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
 func.def @{name}.fill_token(%logical:index,%cache:buffer) {{
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %H = index.constant 128 : index
+  %H = index.constant {H} : index
   %KH = index.constant {kh} : index
   %K = index.constant {K} : index
   %p = func.call @{name}.physical(%logical) : (index) -> (index)
@@ -374,7 +437,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
   %one = index.constant 1 : index
   %R = index.constant {R} : index
   %QH = index.constant {qh} : index
-  %H = index.constant 128 : index
+  %H = index.constant {H} : index
   %b = index.constant {max(base,0)} : index
   func.call @{name}.epoch(%b,%epoch) : (index,buffer)
 """)
@@ -419,7 +482,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
       %hb = index.mul %h,%H : index
       scf.for %lane = [%zero to %H step %one] {{
 """)
-        if tag in ("g6_dense", "g2_dense"):
+        if tag in ("g6_dense", "g2_dense", "g7_dense"):
             o.append("""        %dense_two = index.constant 2 : index
         %dense_col = index.add %lane,%dense_two : index
         %dense_code = index.madd %h1,%dense_col,%rp : index
@@ -443,13 +506,15 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
             prev = "%dense_q"
         else:
             prev = "%zf"
-            for j, col in enumerate(COLUMNS):
+            for j, col in enumerate(columns):
                 coef = f"%coef{j} = scalar.mulf %float{j},%s64 : f32"
                 if tag in (
                     "op_g6_residual",
                     "g6_residual",
                     "op_g2_residual",
                     "g2_residual",
+                    "op_g7_residual",
+                    "g7_residual",
                 ):
                     if j == 0:
                         coef = f"""%g6_base_float = scalar.uitofp %hi : i32 to f32
@@ -540,7 +605,7 @@ kernel.def @{name}.advance() {{
   %cb = index.constant {cb} : offset
   %co = index.constant 12 : offset
   %mo = index.constant {mo} : offset
-  %scale = scalar.constant {SCALE!r} : f32
+  %scale = scalar.constant {scale!r} : f32
 """
             )
             for bank in range(len(stages)):
@@ -552,11 +617,11 @@ kernel.def @{name}.advance() {{
                 dest = "%out"
                 if arm == "baseline":
                     o.append(
-                        f"  kernel.launch @llm.decoder.attention_rows_h128[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,{dest}) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        f"  kernel.launch @llm.decoder.attention_rows_h{H}[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,{dest}) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 elif arm == "flash":
                     o.append(
-                        f"  %prefix = index.constant 0 : index\n  %stride = index.constant {K*2} : offset\n  %ko = index.constant {cb+2*physical*K*2} : offset\n  %vo = index.constant {cb+3*physical*K*2} : offset\n  %origin = index.constant 0 : offset\n  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa{gqa}_precise_bulk[%R,%KH,%prefix](%R,%KH,%prefix,%C,%P,%scale,%stride,%ko,%vo,%mo,%co,%origin,%origin,%epoch,%map,%q,%cache,{dest}) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        f"  %prefix = index.constant 0 : index\n  %stride = index.constant {K*2} : offset\n  %ko = index.constant {cb+2*physical*K*2} : offset\n  %vo = index.constant {cb+3*physical*K*2} : offset\n  %origin = index.constant 0 : offset\n  kernel.launch @llm.platform.attention.flash_prefill_h{H}_gqa{gqa}_precise_bulk[%R,%KH,%prefix](%R,%KH,%prefix,%C,%P,%scale,%stride,%ko,%vo,%mo,%co,%origin,%origin,%epoch,%map,%q,%cache,{dest}) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 elif arm == "paired":
                     o.append(
@@ -564,7 +629,7 @@ kernel.def @{name}.advance() {{
                     )
                 elif arm == "selected":
                     o.append(
-                        f"  template.apply<@llm.decoder.attend_h128>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,{dest}) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        f"  template.apply<@llm.decoder.attend_h{H}>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,{dest}) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                     )
                 else:
                     o.append(
@@ -580,7 +645,7 @@ kernel.def @{name}.advance() {{
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %size = index.constant {outsize} : index
-  %H = index.constant 128 : index
+  %H = index.constant {H} : index
   %QH = index.constant {qh} : index
   %seven = index.constant 7 : index
   %origin = index.constant 0 : offset
@@ -684,4 +749,7 @@ if __name__ == "__main__":
         gqa2_first="--gqa2-first" in sys.argv[1:-1],
         gqa2_residual="--gqa2-residual" in sys.argv[1:-1],
         gqa2_region="--gqa2-region" in sys.argv[1:-1],
+        h64_gqa7_first="--h64-gqa7-first" in sys.argv[1:-1],
+        h64_gqa7_residual="--h64-gqa7-residual" in sys.argv[1:-1],
+        h64_gqa7_region="--h64-gqa7-region" in sys.argv[1:-1],
     )

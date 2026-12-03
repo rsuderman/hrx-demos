@@ -267,3 +267,13 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Maintained complete H64 evaluator; timing remains separate from delivery.
+[alias(
+    name = "h64_gqa7_ordinary_c128_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:h64_gqa7_region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

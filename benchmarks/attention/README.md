@@ -292,3 +292,20 @@ least224MiB (long),160MiB (fresh) or176.75MiB (N65) of active Q/visible KV/compl
 output. Physical cache allocation includes untouched planes/prefixes and is a
 separate quantity. Use ring1 for explicitly labeled hot diagnostics; keep fixed
 A/A and interleaved A/B settings, native timers and the canonical lease.
+
+
+## Ordinary seven-head-group H64 prefill
+
+`h64_gqa7_ordinary_c128_text` and `_bc` expose the complete prepared-attention
+region for C128/Q14/K2/H64/cache512, matching Qwen2.5-0.5B. The
+`bench_op_t128_g7_{long,fresh,n65}_{baseline,baseline_control,selected}` entrypoints
+retain native evaluation for partial/invalid chunks and include count preparation,
+native exclusion/fallback and shared precise WMMA. Query/cache publication,
+projection and whole-model work remain outside this operation boundary.
+
+Functional delivery adds no new score matrix or gain claim. Future matched
+native measurements may use ring128/batch128: active Q, visible KV and complete
+output touch at least136MiB (long),120MiB (fresh) or104.5MiB (N65). Allocated
+bindings additionally include untouched cache planes and padding. Keep hot
+ring1 diagnostics separate, and freeze A/A, interleaved A/B and the canonical
+lease policy before any timing campaign.

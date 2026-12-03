@@ -39,6 +39,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace {
 using namespace hrx::loomify_gguf;
@@ -68,6 +69,37 @@ std::string Read(const fs::path &path) {
   std::ifstream stream(path);
   EXPECT_TRUE(stream) << path;
   return {std::istreambuf_iterator<char>(stream), {}};
+}
+// Shared synthetic H64 geometry; real checkpoint answers remain separate.
+bool Qwen2H64Facts(hrx::model::ModelDescriptor *facts, std::string *error) {
+  auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
+  for (auto &metadata : catalog.metadata) {
+    if (metadata.key == "qwen2.embedding_length")
+      metadata.scalar = uint64_t{896};
+    if (metadata.key == "qwen2.attention.head_count")
+      metadata.scalar = uint64_t{14};
+  }
+  uint64_t offset = 4096;
+  for (auto &tensor : catalog.tensors) {
+    for (auto &extent : tensor.normalized_extents)
+      if (extent == 1536)
+        extent = 896;
+    if (tensor.name.find("attn_k.") != std::string::npos ||
+        tensor.name.find("attn_v.") != std::string::npos)
+      tensor.normalized_extents[tensor.rank == 2 ? 1 : 0] = 128;
+    if (tensor.rank == 2)
+      tensor.storage_type = 1;
+    if (!hrx::model::EncodedTensorByteSize(
+            tensor.storage_type, tensor.normalized_extents[0],
+            tensor.rank == 2 ? tensor.normalized_extents[1] : 1,
+            &tensor.byte_size)) {
+      *error = "invalid synthetic H64 tensor extent";
+      return false;
+    }
+    tensor.absolute_offset = offset;
+    offset += (tensor.byte_size + 31) / 32 * 32;
+  }
+  return hrx::model::LoadModelDescriptor(catalog, facts, error);
 }
 class LinkedConfigTest : public ::testing::TestWithParam<bool> {
 protected:
@@ -441,6 +473,18 @@ protected:
       << "command.return\n}\n";
     return s.str();
   }
+  std::string H64Root(int rows, int qh, int kh, int capacity = 512,
+                      int pool = 512) {
+    auto text = H128Root(rows, qh, kh, capacity, pool);
+    const std::string old = "attend_h128";
+    for (size_t at = 0; (at = text.find(old, at)) != std::string::npos;)
+      text.replace(at, old.size(), "attend_h64");
+    const auto scale = text.find("0.088388346135616302");
+    EXPECT_NE(scale, std::string::npos);
+    if (scale != std::string::npos)
+      text.replace(scale, std::string("0.088388346135616302").size(), "0.125");
+    return text;
+  }
   std::vector<std::string> H128Products(bool selected) {
     std::vector<std::string> products{
         Fragment("lib/architectures/qwen3", "implementation"),
@@ -644,9 +688,12 @@ protected:
           }));
     }
     if (name.rfind("ordinary-prefill-gqa", 0) == 0) {
-      const std::string expected = name.rfind("ordinary-prefill-gqa2-", 0) == 0
-                                       ? "flash_prefill_h128_gqa2_precise_bulk"
-                                       : "flash_prefill_h128_gqa6_precise_bulk";
+      const std::string expected =
+          name.rfind("ordinary-prefill-gqa7-", 0) == 0
+              ? "flash_prefill_h64_gqa7_precise_bulk"
+          : name.rfind("ordinary-prefill-gqa2-", 0) == 0
+              ? "flash_prefill_h128_gqa2_precise_bulk"
+              : "flash_prefill_h128_gqa6_precise_bulk";
       std::set<std::string> selected;
       for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
         loomc_cmd_entry_requirement_t entry{};
@@ -1020,6 +1067,53 @@ TEST_P(LinkedConfigTest,
   EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
             std::string::npos);
 }
+TEST_P(LinkedConfigTest,
+       OrdinaryGqa7H64PrefillUsesProductionProductsAndBoundedGeometry) {
+  struct Case {
+    int rows, qh, kh, capacity, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{128, 14, 2, 512, 512, true},
+                       {127, 14, 2, 512, 512, false},
+                       {1, 14, 2, 512, 512, false},
+                       {128, 24, 4, 512, 512, false},
+                       {128, 14, 2, 1024, 1024, false},
+                       {128, 14, 2, 512, 0, true},
+                       {128, 14, 2, 512, 8192, true},
+                       {128, 14, 2, 512, 576, true},
+                       {128, 14, 2, 512, 448, false},
+                       {128, 14, 2, 512, 575, false},
+                       {128, 16, 8, 512, 512, false}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.kh) + "/" + std::to_string(c.capacity) + "/" +
+                 std::to_string(c.pool));
+    auto module = Link(H64Root(c.rows, c.qh, c.kh, c.capacity, c.pool),
+                       H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk[") !=
+            std::string::npos,
+        c.bulk);
+    if (c.bulk) {
+      EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h64["),
+                std::string::npos);
+      Observe(module.get(),
+              "ordinary-prefill-gqa7-direct-pool-" + std::to_string(c.pool),
+              false);
+    }
+  }
+  auto raw = Link(H64Root(128, 14, 2, 512, 512), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  const auto text = Text(raw.get());
+  EXPECT_EQ(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h64["),
+            std::string::npos);
+}
 TEST_P(LinkedConfigTest, OrdinaryGqa2PrefillRetainsPairedFallbackAndRawScope) {
   struct Case {
     int rows, qh, kh, capacity, pool;
@@ -1075,7 +1169,13 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
   const auto qwen2 =
       hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
   const auto qwen3 = hrx::loomify_gguf::testing::Qwen3ModelFacts(1024, 1);
-  for (const auto &descriptor : {qwen2, qwen3}) {
+  hrx::model::ModelDescriptor qwen64;
+  std::string fixture_error;
+  ASSERT_TRUE(Qwen2H64Facts(&qwen64, &fixture_error)) << fixture_error;
+  for (const auto &route :
+       {std::make_pair(qwen2, "6"), std::make_pair(qwen3, "2"),
+        std::make_pair(qwen64, "7")}) {
+    const auto &descriptor = route.first;
     ConfigurationFacts facts;
     ConfigurationSettings settings{128, 512};
     settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
@@ -1100,8 +1200,10 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
         << error;
     Module module(raw, loomc_module_release);
     const auto text = Text(module.get());
-    const std::string group = descriptor.family == "qwen3" ? "2" : "6";
-    const std::string bulk = "flash_prefill_h128_gqa" + group + "_precise_bulk";
+    const std::string group = route.second;
+    const std::string bulk = "flash_prefill_h" +
+                             std::string(group == "7" ? "64" : "128") + "_gqa" +
+                             group + "_precise_bulk";
     EXPECT_NE(text.find("kernel.launch @llm.platform.attention." + bulk + "["),
               std::string::npos);
     EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
@@ -1683,33 +1785,9 @@ TEST_P(LinkedConfigTest, SharedSingletonSelectionPreservesLlamaPolicy) {
 // Match the qualified checkpoint geometry without claiming synthetic weights
 // reproduce its answers. F16 keeps the non-block-aligned hidden width admitted.
 TEST_P(LinkedConfigTest, NativeSingletonUsesStructuralCapacityAndPool) {
-  auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
-  for (auto &metadata : catalog.metadata) {
-    if (metadata.key == "qwen2.embedding_length")
-      metadata.scalar = uint64_t{896};
-    if (metadata.key == "qwen2.attention.head_count")
-      metadata.scalar = uint64_t{14};
-  }
-  uint64_t offset = 4096;
-  for (auto &tensor : catalog.tensors) {
-    for (auto &extent : tensor.normalized_extents)
-      if (extent == 1536)
-        extent = 896;
-    if (tensor.name.find("attn_k.") != std::string::npos ||
-        tensor.name.find("attn_v.") != std::string::npos)
-      tensor.normalized_extents[tensor.rank == 2 ? 1 : 0] = 128;
-    if (tensor.rank == 2)
-      tensor.storage_type = 1;
-    ASSERT_TRUE(hrx::model::EncodedTensorByteSize(
-        tensor.storage_type, tensor.normalized_extents[0],
-        tensor.rank == 2 ? tensor.normalized_extents[1] : 1,
-        &tensor.byte_size));
-    tensor.absolute_offset = offset;
-    offset += (tensor.byte_size + 31) / 32 * 32;
-  }
   hrx::model::ModelDescriptor qwen;
   std::string error;
-  ASSERT_TRUE(hrx::model::LoadModelDescriptor(catalog, &qwen, &error)) << error;
+  ASSERT_TRUE(Qwen2H64Facts(&qwen, &error)) << error;
   // The maintained VL contract admits H128; do not invent H64 M-RoPE support.
   auto alias = hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
   alias.family = "qwen2vl";

@@ -529,3 +529,45 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# H64/GQA7 shares the precise grouped body, with independent all-channel and
+# seven-plane residual checks before production caller selection is extended.
+[genrule(
+    name = "h64_gqa7_" + kind + "_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h64_gqa7_" + kind + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --h64-gqa7-" + kind + " $@",
+) for kind in [
+    "first",
+    "residual",
+    "region",
+]]
+
+[loom_checks(
+    name = "h64_gqa7_" + kind,
+    checks = [":h64_gqa7_" + kind + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+) for kind in [
+    "first",
+    "residual",
+    "region",
+]]
+
+[loom_merge(
+    name = "h64_gqa7_region_module_" + form,
+    testonly = True,
+    srcs = [
+        ":h64_gqa7_region_fixtures",
+        ":h128_gqa6_provider_" + form,
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
