@@ -53,8 +53,6 @@ kernel.decl @llm.projection.q4k_q8_quad(%r: index, %k: index, %n: index) launch(
     out.append(
         "template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)\ntemplate.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)\n"
     )
-    weights = b"".join(weight_block(s) for s in SCALES)
-    out.append(f'global.rodata.def @quad.weights = bytes("{weights.hex()}")\n')
     # Include Qwen3-0.6B and Qwen2.5-1.5B attention/FFN projection cells.
     # N13 also exercises masked output-column tails.
     for k, n, row_cases in [
@@ -74,10 +72,17 @@ kernel.decl @llm.projection.q4k_q8_quad(%r: index, %k: index, %n: index) launch(
             *(input_value(r, c) for r in range(max_rows) for c in range(k)),
         )
         packed = b"".join(pack_row(r, k) for r in range(max_rows))
+        # Each four-column tile repeats; store only one tile per shape.
+        column_bytes = k // 256 * 144
+        weight_tile = b"".join(weight_block(s) * (k // 256) for s in SCALES)
+        gold = goldens(max_rows, k)
+        gold_rows = [gold[start : start + 16] for start in range(0, len(gold), 16)]
+        dense_gold = b"".join(row * (n // 4) + row[: 4 * (n % 4)] for row in gold_rows)
         for name, data in [
             ("input", raw),
             ("packed", packed),
-            ("gold", goldens(max_rows, k)),
+            ("weight_tile", weight_tile),
+            ("gold", dense_gold),
         ]:
             out.append(
                 f'global.rodata.def @quad.{shape}.{name} = bytes("{data.hex()}")\n'
@@ -104,59 +109,36 @@ kernel.decl @llm.projection.q4k_q8_quad(%r: index, %k: index, %n: index) launch(
             types = f"tensor<{rows*k}xf32>, tensor<{rows*row_bytes}xi8>, tensor<{wb}xi8>, tensor<3xi32>, tensor<{rows*n}xf32>"
             out.append(f"""func.def @{name}.init({args}) {{
   %off = index.constant 0 : offset
-  %z = index.constant 0 : index
+  %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %four = index.constant 4 : index
-  %block = index.constant 144 : index
-  %B = index.constant {wb} : index
-  %X = index.constant {rows*k*4} : index
-  %P = index.constant {rows*row_bytes} : index
-  %stride = index.constant {k//256*144} : index
+  %tiles = index.constant {n // 4} : index
+  %tile_bytes = index.constant {4 * column_bytes} : offset
+  %input_bytes = index.constant {rows * k * 4} : offset
+  %packed_bytes = index.constant {rows * row_bytes} : offset
   %raw = global.load @quad.{shape}.input : buffer
   %pack = global.load @quad.{shape}.packed : buffer
-  %weights = global.load @quad.weights : buffer
-  %xsrc = buffer.view %raw[%off] : buffer -> view<{max_rows*k*4}xi8>
-  %psrc = buffer.view %pack[%off] : buffer -> view<{max_rows*row_bytes}xi8>
-  %wsrc = buffer.view %weights[%off] : buffer -> view<576xi8>
-  %x = buffer.view %input[%off] : buffer -> view<{rows*k*4}xi8>
-  %p = buffer.view %packed[%off] : buffer -> view<{rows*row_bytes}xi8>
-  %w = buffer.view %weight[%off] : buffer -> view<{wb}xi8>
-  scf.for %i = [%z to %X step %one] {{
-    %v = view.load %xsrc[%i] : view<{max_rows*k*4}xi8> -> i8
-    view.store %v, %x[%i] : i8, view<{rows*k*4}xi8>
+  %weights = global.load @quad.{shape}.weight_tile : buffer
+  buffer.copy %raw[%off], %input[%off], %input_bytes
+  buffer.copy %pack[%off], %packed[%off], %packed_bytes
+  scf.for %tile = [%zero to %tiles step %one] {{
+    %at = index.scale %tile, %tile_bytes : index, offset -> offset
+    buffer.copy %weights[%off], %weight[%at], %tile_bytes
   }}
-  scf.for %i = [%z to %P step %one] {{
-    %v = view.load %psrc[%i] : view<{max_rows*row_bytes}xi8> -> i8
-    view.store %v, %p[%i] : i8, view<{rows*row_bytes}xi8>
-  }}
-  scf.for %i = [%z to %B step %one] {{
-    %column = index.div %i, %stride : index
-    %phase = index.rem %column, %four : index
-    %base = index.mul %phase, %block : index
-    %within = index.rem %i, %block : index
-    %j = index.add %base, %within : index
-    %v = view.load %wsrc[%j] : view<576xi8> -> i8
-    view.store %v, %w[%i] : i8, view<{wb}xi8>
-  }}
-  func.return
+""")
+            if n % 4:
+                out.append(
+                    f"""  %tail = index.constant {n // 4 * 4 * column_bytes} : offset
+  %tail_bytes = index.constant {n % 4 * column_bytes} : offset
+  buffer.copy %weights[%off], %weight[%tail], %tail_bytes
+"""
+                )
+            out.append(f"""  func.return
 }}
 func.def @{name}.expected({args}) {{
   %off = index.constant 0 : offset
-  %z = index.constant 0 : index
-  %one = index.constant 1 : index
-  %four = index.constant 4 : index
-  %R = index.constant {launch_rows} : index
-  %N = index.constant {n} : index
+  %bytes = index.constant {launch_rows * n * 4} : offset
   %gold = global.load @quad.{shape}.gold : buffer
-  %g = buffer.view %gold[%off] : buffer -> view<{max_rows}x4xf32>
-  %y = buffer.view %output[%off] : buffer -> view<{rows}x{n}xf32>
-  scf.for %r = [%z to %R step %one] {{
-    scf.for %c = [%z to %N step %one] {{
-      %phase = index.rem %c, %four : index
-      %v = view.load %g[%r,%phase] : view<{max_rows}x4xf32> -> f32
-      view.store %v, %y[%r,%c] : f32, view<{rows}x{n}xf32>
-    }}
-  }}
+  buffer.copy %gold[%off], %output[%off], %bytes
   func.return
 }}
 """)
