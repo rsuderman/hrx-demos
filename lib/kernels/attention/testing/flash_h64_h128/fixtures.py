@@ -120,6 +120,75 @@ def logical_value(token, head, d, profile):
     )
 
 
+def fixture_cases(precise, continuation, gqa4_role):
+    cases = [
+        (32, 256),
+        (17, 256),
+        (32, CAPACITY - 24),
+        (17, 240),
+        (16, 256),
+        (0, 0),
+        (-1, 0),
+        (33, 0),
+        (32, -1),
+        (32, CAPACITY),
+        (32, CAPACITY - 8),
+    ]
+    cases = [(count, base, "base") for count, base in cases]
+    if precise:
+        cases += [
+            (32, 0, "base"),
+            (17, 0, "base"),
+            (32, 240, "base"),
+            (17, 256, "channels"),
+            (32, 240, "channels"),
+            (32, 256, "underflow"),
+            (32, 247, "base"),
+            (32, 247, "channels"),
+            (32, 256, "query_residual"),
+            (32, 0, "normalized"),
+            (32, 0, "channels"),
+        ]
+    if continuation and C != 32:
+        if C >= 128:
+            cases = [
+                (C, 256, "base"),
+                (17, 256, "base"),
+                (C, CAPACITY - 24, "base"),
+                (16, 256, "base"),
+                (17, 0, "base"),
+                (C + 1, 0, "base"),
+            ]
+        else:
+            cases = [
+                (C, 256, "base"),
+                (17, 256, "base"),
+                (C, CAPACITY - 8, "base"),
+                (16, 256, "base"),
+                (0, 0, "base"),
+                (-1, 0, "base"),
+                (C + 1, 0, "base"),
+                (C, -1, "base"),
+                (C, CAPACITY, "base"),
+                (min(C, 17), 0, "base"),
+            ]
+        cases = list(dict.fromkeys(cases))
+        if C == 128:
+            cases += [
+                # Retain the already-measured ordinary C128 lower-edge control.
+                (65, 256, "base"),
+                (127, 256, "base"),
+                (128, 255, "base"),
+                (128, 384, "base"),
+                (128, 0, "base"),
+            ]
+    if continuation and C == 32:
+        cases.append((32, 256, "dense"))
+    if gqa4_role:
+        cases = [(17, 240, "channels"), (17, 256, "query_residual")]
+    return cases
+
+
 @lru_cache(maxsize=None)
 def reference(row, head, base, count, staged, precise=False, profile="base"):
     p = base + row
@@ -279,15 +348,13 @@ def emit(
     ko, vo, co, mo = 64, 64 + CAPACITY * KH * H * 2, (0 if native_packet else 16), 16
     cache_bytes = vo + CAPACITY * KH * H * 2 + 64
     mapping = [3, 6, 1, 4, 7, 2, 5, 0]
-    profiles = (
-        ["base", "channels", "underflow", "query_residual", "normalized"]
-        if precise
-        else ["base"]
-    )
-    if continuation and C == 32:
-        profiles.append("dense")
-    if gqa4_role:
-        profiles = ["channels", "query_residual"]
+    cases = fixture_cases(precise, continuation, gqa4_role)
+    cases = [
+        case
+        for case_index, case in enumerate(cases)
+        if case_index % precision_groups == precision_group
+    ]
+    profiles = list(dict.fromkeys(profile for _, _, profile in cases))
     for profile in profiles:
         cache = bytearray(b"\xcd" * cache_bytes)
         dims = dimensions(profile)
@@ -307,74 +374,7 @@ def emit(
                     *[logical_value(t, head, d % columns, profile) for d in range(H)],
                 )
         raw.blob_initializer(out, "flash.cache." + profile, [(0, bytes(cache))])
-    cases = [
-        (32, 256),
-        (17, 256),
-        (32, CAPACITY - 24),
-        (17, 240),
-        (16, 256),
-        (0, 0),
-        (-1, 0),
-        (33, 0),
-        (32, -1),
-        (32, CAPACITY),
-        (32, CAPACITY - 8),
-    ]
-    cases = [(n, b, "base") for n, b in cases]
-    if precise:
-        cases += [
-            (32, 0, "base"),
-            (17, 0, "base"),
-            (32, 240, "base"),
-            (17, 256, "channels"),
-            (32, 240, "channels"),
-            (32, 256, "underflow"),
-            (32, 247, "base"),
-            (32, 247, "channels"),
-            (32, 256, "query_residual"),
-            (32, 0, "normalized"),
-            (32, 0, "channels"),
-        ]
-    if continuation and C != 32:
-        if C >= 128:
-            cases = [
-                (C, 256, "base"),
-                (17, 256, "base"),
-                (C, CAPACITY - 24, "base"),
-                (16, 256, "base"),
-                (17, 0, "base"),
-                (C + 1, 0, "base"),
-            ]
-        else:
-            cases = [
-                (C, 256, "base"),
-                (17, 256, "base"),
-                (C, CAPACITY - 8, "base"),
-                (16, 256, "base"),
-                (0, 0, "base"),
-                (-1, 0, "base"),
-                (C + 1, 0, "base"),
-                (C, -1, "base"),
-                (C, CAPACITY, "base"),
-                (min(C, 17), 0, "base"),
-            ]
-        cases = list(dict.fromkeys(cases))
-        if C == 128:
-            cases += [
-                # Retain the already-measured ordinary C128 lower-edge control.
-                (65, 256, "base"),
-                (127, 256, "base"),
-                (128, 255, "base"),
-                (128, 384, "base"),
-                (128, 0, "base"),
-            ]
-    if continuation and C == 32:
-        cases.append((32, 256, "dense"))
-    if gqa4_role:
-        cases = [(17, 240, "channels"), (17, 256, "query_residual")]
-    for case_index, (count, base, profile) in enumerate(cases):
-        if case_index % precision_groups != precision_group:
-            continue
+    for count, base, profile in cases:
         active = (
             min(count, CAPACITY - base)
             if 0 < count <= C and 0 <= base < CAPACITY
@@ -387,10 +387,12 @@ def emit(
                 q[at : at + H] = [0.0] * H
                 for d, x in zip(dimensions(profile), query_values(r, head, profile)):
                     q[at + d] = x
+        case_name = f"c{C}_a{active}_n{count}_b{base}".replace("-", "m")
+        if profile != "base":
+            case_name += "_" + profile
+        raw.blob_initializer(out, case_name + ".q", [(0, pack(q))])
         for route in ["baseline", "candidate"]:
-            name = f"{route}_c{C}_a{active}_n{count}_b{base}".replace("-", "m")
-            if profile != "base":
-                name += "_" + profile
+            name = route + "_" + case_name
             expected = [0.0] * len(q)
             legacy = [0.0] * len(q)
             staged = route == "candidate" and (
@@ -420,14 +422,19 @@ def emit(
             assert all(
                 abs(a - b) <= 3e-6 + 1e-5 * abs(b) for a, b in zip(expected, legacy)
             ), name
+            compare_legacy = route == "candidate" and staged
+            gold_name = (
+                "baseline_" + case_name if route == "candidate" and not staged else name
+            )
             # Frozen native region allowance, not fitted to device observations.
             # Keep candidate's staged-policy and baseline-policy checks separate.
-            raw.blob_initializer(out, name + ".gold", [(0, pack(expected))])
-            raw.blob_initializer(out, name + ".legacy", [(0, pack(legacy))])
-            raw.blob_initializer(out, name + ".q", [(0, pack(q))])
+            if gold_name == name:
+                raw.blob_initializer(out, name + ".gold", [(0, pack(expected))])
+            if compare_legacy:
+                raw.blob_initializer(out, name + ".legacy", [(0, pack(legacy))])
             out.func(name + ".init", args)
             out.add(f"  func.call @flash.cache.{profile}(%cache):(buffer)")
-            out.add(f"  func.call @{name}.q(%query):(buffer)")
+            out.add(f"  func.call @{case_name}.q(%query):(buffer)")
             out.view("control", control_words, "i32")
             words = (
                 [count, base, 0x13579BDF] if native_packet else [count, base, 0, 0, 1]
@@ -438,11 +445,15 @@ def emit(
             for i, block in enumerate(mapping):
                 out.put("map", i + 4, block if active else -1, 12, "i32")
             out.end()
-            for suffix in ["expected", "legacy_expected"]:
-                out.func(name + "." + suffix, args)
-                out.add(
-                    f'  func.call @{name}.{ "gold" if suffix == "expected" else "legacy"}(%output):(buffer)'
+            expected_suffixes = ["expected"]
+            if compare_legacy:
+                expected_suffixes.append("legacy_expected")
+            for suffix in expected_suffixes:
+                source_name = (
+                    gold_name + ".gold" if suffix == "expected" else name + ".legacy"
                 )
+                out.func(name + "." + suffix, args)
+                out.add(f"  func.call @{source_name}(%output):(buffer)")
                 out.end()
             body = "\n".join(
                 f"  %{k}=index.constant {v}:{typ}"
@@ -504,7 +515,7 @@ def emit(
             )
             # The second scenario checks candidate against original production
             # policy independently of its staged-half conformance gold.
-            if route == "candidate":
+            if compare_legacy:
                 alias = name + "_legacy_policy"
                 out.func(alias + ".init", args)
                 out.add(
