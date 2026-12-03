@@ -117,9 +117,37 @@ loom_checks(
     1,
     16,
     17,
-    32,
     128,
     512,
+]]
+
+# Keep every C32 tuple and its policy checks together while preserving the
+# original 60-second hardware budget for each leaf.
+[genrule(
+    name = "continuation_c32_" + str(group) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["continuation_c32_" + str(group) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --continuation --native-packet --rows=32 --precision-group=" + str(group) + " --precision-groups=6 $@",
+) for group in range(6)]
+
+[loom_checks(
+    name = "continuation_c32_" + str(group),
+    checks = [":continuation_c32_" + str(group) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "continuation_provider",
+) for group in range(6)]
+
+[test_suite(
+    name = "continuation_c32_" + form + "_test",
+    tags = ["manual"] if form == "text" else [],
+    tests = [":continuation_c32_" + str(group) + "_" + form + "_test" for group in range(6)],
+) for form in [
+    "text",
+    "bc",
 ]]
 
 genrule(

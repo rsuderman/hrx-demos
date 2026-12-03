@@ -233,8 +233,15 @@ extend to other regressions. The
 short-prefix precision and the existing visible2048 split policy. Singleton phase0
 selection uses the common H64/H128 divisible-head/cache descriptor at context>=2048,
 rather than a QH24/KH8/H128 allowlist. The retained fallback owns short and invalid
-work. Legacy phase1 remains native; multirow calls retain their existing selection,
-including the separately qualified A1 phase0 continuation specialization.
+work. Legacy phase1 remains native. H128/G3 phase0 prefill admits static rows17..512
+and at least17 valid active rows through the shared descriptor/count policy,
+including fresh and mixed prefixes, dense or sufficiently backed paged caches.
+The existing normalized-half P/PV policy below absolute position256 and F32
+policy afterwards remain unchanged; this boundary is arithmetic, not a timing
+cutoff. Other head geometry and short/invalid work retain native/A3 selection.
+Focused SOURCE/bytecode production-adapter checks preserve staged and legacy
+anchors, inactive zeros and the strict packet; one short actual-model interface
+smoke supplements reused state/ABI evidence. No new throughput gain is claimed.
 Query preparation, KV publication, projection/residual and persistent model state
 remain with each caller. These adapters do not admit windows, sinks or gates through
 this first common descriptor; isolated support is not a consumer binding.

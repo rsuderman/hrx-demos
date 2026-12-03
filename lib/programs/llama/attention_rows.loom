@@ -43,13 +43,12 @@ template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: inde
   template.return
 }
 
-// Multirow phase0 may use the shared continuation evaluator. The position
-// permission comes from native's arithmetic boundary, not a checkpoint name.
-func.decl readonly @llm.attention.flash_prefill_full_chunk_counts(%C: index, %KH: index, %capacity: index, %required_base: index, %co: offset, %control: buffer) -> (index, index)
+// Multirow phase0 shares prefill while retaining native's positional precision.
+func.decl readonly @llm.attention.flash_prefill_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer) -> (index, index)
 
 kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%C$115: index, %launch_kh: index, %prefix_limit$117: index) launch(%C$118: index, %KH: index, %prefix_limit$120: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
-template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_continuation(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer) where [eq(%phase, 0), eq(%rows, 128)] {
+template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_prefill(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer) where [eq(%phase, 0), range(%rows, 17, 512)] {
   %qh = config.get @loomify.model.query_heads : index
   %kh = config.get @loomify.model.kv_heads : index
   %h = config.get @loomify.model.head_size : index
@@ -58,8 +57,6 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_cont
   %three = index.constant 3 : index
   %h128 = index.constant 128 : index
   %kh_max = index.constant 42 : index
-  %qualified_kh = index.constant 8 : index
-  %qualified_capacity = index.constant 512 : index
   %capacity = config.get @loomify.attention.cache_capacity : index
   %pool = config.get @loomify.attention.pool_capacity : index
   %expected_qh = index.mul %kh, %three : index
@@ -73,23 +70,25 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_cont
   %keys = scalar.andi %positive, %bounded : i1
   %layout = scalar.andi %heads, %kv_ok : i1
   %available = scalar.andi %layout, %keys : i1
-  // Backend availability is wider than this first qualified route geometry.
-  %measured_heads = index.cmp eq, %kh, %qualified_kh : index
-  %capacity_ok = index.cmp eq, %capacity, %qualified_capacity : index
-  %pool_ok = index.cmp eq, %pool, %qualified_capacity : index
-  %cache_ok = scalar.andi %capacity_ok, %pool_ok : i1
-  %qualified = scalar.andi %measured_heads, %cache_ok : i1
-  %eligible = scalar.andi %available, %qualified : i1
+  %half_bytes = index.constant 2 : offset
+  %row_stride = index.scale %expected_kv, %half_bytes : index, offset -> offset
+  %no = scalar.constant false : i1
+  %geometry = func.call pure @llm.attention.descriptor_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %row_stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
+  %dense = index.cmp eq, %pool, %zero : index
+  %enough_pool = index.cmp uge, %pool, %capacity : index
+  %pool_ok = scalar.ori %dense, %enough_pool : i1
+  %minimum = index.constant 17 : index
+  %enough_capacity = index.cmp uge, %capacity, %minimum : index
+  %storage = scalar.andi %pool_ok, %enough_capacity : i1
+  %shape = scalar.andi %available, %geometry : i1
+  %eligible = scalar.andi %shape, %storage : i1
   scf.if %eligible {
     %scale = config.get @loomify.model.attention_scale : f32
-    // Only the demonstrated full128/base256 operating point is admitted.
-    // Other counts/bases retain native evaluation and full logical zeroing.
-    %required_base = index.constant 256 : index
-    %scalar_rows, %bulk_heads = func.call readonly @llm.attention.flash_prefill_full_chunk_counts(%rows, %kh, %capacity, %required_base, %control_origin, %control) : (index, index, index, index, offset, buffer) -> (index, index)
+    // Active>=17 implies native's original query_count>16. Short/invalid
+    // packets keep native; workload-derived permission affects only grids.
+    %scalar_rows, %bulk_heads = func.call readonly @llm.attention.flash_prefill_counts(%rows, %kh, %capacity, %minimum, %zero, %control_origin, %control) : (index, index, index, index, index, offset, buffer) -> (index, index)
     %pooled = index.cmp ne, %pool, %zero : index
     %physical_rows = scf.select %pooled, %pool, %capacity : index
-    %half_bytes = index.constant 2 : offset
-    %row_stride = index.scale %expected_kv, %half_bytes : index, offset -> offset
     %plane_stride = index.scale %physical_rows, %row_stride : index, offset -> offset
     %two = index.constant 2 : index
     %key_plane = index.mul %layer, %two : index
@@ -97,9 +96,9 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_cont
     %ko = index.add %cache_base, %key_add : offset
     %vo = index.add %ko, %plane_stride : offset
     %origin = index.constant 0 : offset
-    // Selected base>=256 proves all active query positions use native F32 PV.
-    // Literal0 removes normalized-half work from the compiled specialization.
-    %prefix_limit = index.constant 0 : index
+    // Preserve normalized-half P/PV below absolute position256, then F32.
+    // This is native's arithmetic boundary, not a performance cutoff.
+    %prefix_limit = index.constant 256 : index
     kernel.launch @llama32_attention_rows[%scalar_rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)
     kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   } else {

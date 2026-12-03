@@ -245,7 +245,7 @@ def emit(
     precision_groups=1,
 ):
     assert precision_groups > 0 and 0 <= precision_group < precision_groups
-    assert precision_groups == 1 or (precise and not continuation)
+    assert precision_groups == 1 or (precise and (not continuation or C == 32))
     out = helper.Emit()
     args = ["control", "map", "query", "cache", "output"]
     out.add(

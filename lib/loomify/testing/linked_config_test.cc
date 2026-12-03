@@ -2315,6 +2315,64 @@ TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
 
 // Actual generated model roots; synthetic admitted model facts, not checkpoint
 // fidelity.
+TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
+  struct Case {
+    int rows, phase, capacity, heads;
+    bool bulk;
+  };
+  for (const auto c : {Case{17, 0, 1024, 24, true},
+                       {32, 0, 512, 24, true},
+                       {128, 0, 8192, 24, true},
+                       {16, 0, 512, 24, false},
+                       {32, 1, 512, 24, false},
+                       {1, 0, 4096, 24, false},
+                       {32, 0, 512, 32, false}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.phase) + "/" +
+                 std::to_string(c.capacity) + "/" + std::to_string(c.heads));
+    auto descriptor = hrx::loomify_gguf::testing::LlamaModelFacts(
+        c.heads * 128, 128256, 8192, 1, c.heads);
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture",
+                                    {uint64_t(c.rows), uint64_t(c.capacity)},
+                                    &facts, &error))
+        << error;
+    std::ostringstream source;
+    source
+        << facts.source << hrx::loomify_gguf::testing::StopFacts({})
+        << "template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%co:offset,%cb:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%out:buffer)\n"
+        << "command.def public @proof.root() launch(%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%out:buffer){\n"
+        << "%rows=index.constant " << c.rows << ":index\n%phase=index.constant "
+        << c.phase
+        << ":index\n%layer=index.constant 0:index\n%co=index.constant 12:offset\n%cb=index.constant 64:offset\n%mo=index.constant 16:offset\n"
+        << "template.apply<@loomify.llama.attend_rows>(%layer,%phase,%rows,%co,%cb,%mo,%control,%map,%query,%cache,%out):(index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\ncommand.return\n}\n";
+    const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+    ASSERT_NE(platform, nullptr);
+    std::vector<std::string> products{
+        Fragment("lib/architectures/llama", "implementation"),
+        Product(platform->targets)};
+    for (const auto *provider : platform->products)
+      products.push_back(Product(provider));
+    auto module = Link(source.str(), products);
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    const std::regex call(
+        R"(kernel\.launch @llm\.platform\.attention\.flash_prefill_h128_gqa3_precise_bulk\[[^\n]*?\]\([^,]+, [^,]+, (%[^, ]+),)");
+    std::smatch match;
+    EXPECT_EQ(std::regex_search(text, match, call), c.bulk);
+    if (c.bulk) {
+      ASSERT_EQ(match.size(), 2u);
+      EXPECT_NE(text.find(match[1].str() + " = index.constant 256 : index"),
+                std::string::npos);
+    }
+    Observe(module.get(),
+            "llama-general-r" + std::to_string(c.rows) + "-phase" +
+                std::to_string(c.phase) + "-c" + std::to_string(c.capacity) +
+                "-qh" + std::to_string(c.heads),
+            false);
+  }
+}
+
 TEST_P(LinkedConfigTest, SharedSingletonSelectionPreservesLlamaPolicy) {
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
   for (auto &metadata : catalog.metadata)
