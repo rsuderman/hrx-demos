@@ -755,6 +755,7 @@ cc_test(
     srcs = ["//lib/loomify/testing:qwen35moe_configuration_test.cc"],
     copts = _CXXOPTS,
     data = [
+        "//lib/architectures/qwen35moe:block_fixture",
         "//lib/architectures/qwen35moe:implementation",
         "//lib/architectures/qwen35moe:implementation_text",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",

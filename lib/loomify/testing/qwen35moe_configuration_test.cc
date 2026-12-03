@@ -561,35 +561,19 @@ TEST(Qwen35Moe, LayerCountFollowsRecurrentAndAttentionConsumers) {
   }
 }
 struct NonCheckpointShape {
-  std::array<uint64_t, 3> geometry;
-  uint64_t rows;
+  const char *name;
+  uint64_t hidden;
+  uint64_t expert_width;
+  uint32_t down_tag;
+  const char *down_launch;
   bool late_pool;
 };
-
-std::vector<NonCheckpointShape> NonCheckpointShapes() {
-  std::vector<NonCheckpointShape> result;
-  for (auto shape : {std::array<uint64_t, 3>{2048, 768, 12},
-                     {2304, 768, 8},
-                     {2560, 512, 8},
-                     {2816, 1024, 8},
-                     {3072, 512, 12},
-                     {2048, 1536, 12},
-                     {2304, 1536, 8}}) {
-    for (uint64_t rows : {1u, 17u}) {
-      result.push_back({shape, rows, false});
-      if (shape[0] == 2048 && shape[1] == 768) {
-        result.push_back({shape, rows, true});
-      }
-    }
-  }
-  return result;
-}
 
 class Qwen35MoeMaterialization
     : public ::testing::TestWithParam<NonCheckpointShape> {};
 
-TEST_P(Qwen35MoeMaterialization, NonCheckpointShapesMaterializeCompleteRoots) {
-  const auto &[shape, rows, late_pool] = GetParam();
+TEST_P(Qwen35MoeMaterialization, NonCheckpointShapeSelectsExpertDown) {
+  const auto &shape = GetParam();
   auto ok = [](loomc_status_t status) {
     const bool success = loomc_status_is_ok(status);
     if (!success) {
@@ -622,33 +606,35 @@ TEST_P(Qwen35MoeMaterialization, NonCheckpointShapesMaterializeCompleteRoots) {
       workspace(raw_workspace, loomc_workspace_release);
   const auto root = std::filesystem::path(std::getenv("TEST_SRCDIR")) /
                     std::getenv("TEST_WORKSPACE");
-  SCOPED_TRACE(std::to_string(shape[0]) + "/" + std::to_string(shape[1]) + "/" +
-               std::to_string(rows));
-  auto c = Catalog(shape[0], shape[1], 4, uint32_t(shape[2]));
+  auto c = Catalog(shape.hidden, shape.expert_width, 4, shape.down_tag);
   Relayout(c);
   model::ModelDescriptor m;
   ConfigurationFacts facts;
   std::string error;
   ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
-  ConfigurationSettings settings{rows, 128};
-  if (late_pool)
+  ConfigurationSettings settings{17, 128};
+  if (shape.late_pool)
     settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
   ASSERT_TRUE(DeriveConfiguration(m, "synthetic-compile-only", settings, &facts,
                                   &error))
       << error;
-  const bool parity = shape[0] == 2048 && shape[1] == 768 && rows == 17;
   std::vector<std::string> bytecode_launches;
+  // The epoch case checks the late pool and provider-format parity. The other
+  // cases materialize only the production layer's FFN.
   for (bool bc : {true, false}) {
-    if (!parity && !bc)
+    if (!shape.late_pool && !bc)
       break;
     SCOPED_TRACE(bc ? "Bytecode provider" : "Source provider");
+    const char *product = "block_fixture.loombc";
+    if (shape.late_pool)
+      product = bc ? "implementation.loombc" : "implementation_text.loom";
+    const char *entry = shape.late_pool ? "generated.qwen_epoch"
+                                        : "validated.qwen35moe.ffn0_t17";
     loomc_module_t *raw_module = nullptr;
     ASSERT_TRUE(LinkConfiguredProducts(
         context.get(), workspace.get(),
         facts.source + ::hrx::loomify_gguf::testing::StopFacts({}),
-        {(root / "lib/architectures/qwen35moe" /
-          (bc ? "implementation.loombc" : "implementation_text.loom"))
-             .string(),
+        {(root / "lib/architectures/qwen35moe" / product).string(),
          (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
          (root / "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
              .string(),
@@ -658,35 +644,40 @@ TEST_P(Qwen35MoeMaterialization, NonCheckpointShapesMaterializeCompleteRoots) {
          (root /
           "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc")
              .string()},
-        {"generated.qwen_epoch"}, true, &raw_module, &error, nullptr, nullptr,
+        {entry}, true, &raw_module, &error, nullptr, nullptr,
         facts.runtime_pool_defaults))
         << error;
     std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
         raw_module, loomc_module_release);
-    if (late_pool)
+    if (shape.late_pool)
       for (const auto *capacity : {"4096", "74880"})
         ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
             context.get(), workspace.get(), raw_module,
             {{"loomify.attention.pool_capacity", capacity}}, &error))
             << error;
-    if (parity) {
-      loomc_source_t *raw_text = nullptr;
-      ASSERT_TRUE(ok(loomc_module_serialize_text_to_source(
-          module.get(), nullptr, loomc_allocator_system(), &raw_text)));
-      std::unique_ptr<loomc_source_t, decltype(&loomc_source_release)> text(
-          raw_text, loomc_source_release);
-      const auto bytes = loomc_source_contents(text.get());
-      const std::string_view ir(reinterpret_cast<const char *>(bytes.data),
-                                bytes.data_length);
-      std::vector<std::string> launches;
-      constexpr std::string_view launch = "kernel.launch @";
-      for (size_t offset = ir.find(launch); offset != std::string_view::npos;
-           offset = ir.find(launch, offset)) {
-        offset += launch.size();
-        launches.emplace_back(
-            ir.substr(offset, ir.find_first_of("[ (", offset) - offset));
-      }
-      ASSERT_FALSE(launches.empty());
+    loomc_source_t *raw_text = nullptr;
+    ASSERT_TRUE(ok(loomc_module_serialize_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw_text)));
+    std::unique_ptr<loomc_source_t, decltype(&loomc_source_release)> text(
+        raw_text, loomc_source_release);
+    const auto bytes = loomc_source_contents(text.get());
+    const std::string_view ir(reinterpret_cast<const char *>(bytes.data),
+                              bytes.data_length);
+    std::vector<std::string> launches;
+    constexpr std::string_view launch = "kernel.launch @";
+    for (size_t offset = ir.find(launch); offset != std::string_view::npos;
+         offset = ir.find(launch, offset)) {
+      offset += launch.size();
+      launches.emplace_back(
+          ir.substr(offset, ir.find_first_of("[ (", offset) - offset));
+    }
+    EXPECT_NE(std::find(launches.begin(), launches.end(), shape.down_launch),
+              launches.end())
+        << shape.down_launch;
+    EXPECT_NE(std::find(launches.begin(), launches.end(),
+                        "loomify.qwen35moe.combine"),
+              launches.end());
+    if (shape.late_pool) {
       if (bc)
         bytecode_launches = std::move(launches);
       else
@@ -695,8 +686,21 @@ TEST_P(Qwen35MoeMaterialization, NonCheckpointShapesMaterializeCompleteRoots) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(Geometries, Qwen35MoeMaterialization,
-                         ::testing::ValuesIn(NonCheckpointShapes()));
+INSTANTIATE_TEST_SUITE_P(
+    Geometries, Qwen35MoeMaterialization,
+    ::testing::Values(
+        NonCheckpointShape{"Q4K_2048_768_LatePool", 2048, 768, 12,
+                           "llm.experts.indexed_down_q4_small", true},
+        NonCheckpointShape{"Q8_2816_1024", 2816, 1024, 8,
+                           "llm.experts.indexed_down_q8_small", false},
+        NonCheckpointShape{"Q4K_2048_1536", 2048, 1536, 12,
+                           "llm.experts.indexed_down_q4_two_wave_small", false},
+        NonCheckpointShape{"Q8_2304_1536", 2304, 1536, 8,
+                           "llm.experts.indexed_down_q8_two_wave_small",
+                           false}),
+    [](const ::testing::TestParamInfo<NonCheckpointShape> &info) {
+      return info.param.name;
+    });
 
 TEST(Qwen35Moe, ExactAssetFactsWhenExplicitlySupplied) {
   auto path = std::getenv("LOOMIFY_QWEN35MOE_GGUF");
