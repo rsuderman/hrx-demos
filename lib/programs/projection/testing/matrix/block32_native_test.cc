@@ -86,11 +86,14 @@ void CheckCommands(int family) {
               continue;
             const std::string name =
                 "local_tiles_" + profile + "_r" + std::to_string(rows);
+            // Public P256 routing emits complementary M128 and M64
+            // descriptors. Direct experimental tile arms keep one route.
+            const size_t requests = rows == 256 && arm == "baseline" ? 4u : 2u;
             subjects.push_back({form,
                                 "REGION/" + name + "_" + form +
                                     (form == "text" ? ".loom" : ".loombc"),
                                 name + "_" + arm + ".actual",
-                                form + "-" + name + "-" + arm, 2u});
+                                form + "-" + name + "-" + arm, requests});
           }
       continue;
     }

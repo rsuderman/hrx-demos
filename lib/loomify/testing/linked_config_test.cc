@@ -629,7 +629,7 @@ protected:
   void Observe(loomc_module_t *module, const std::string &name, bool compile,
                const std::vector<uint32_t> &expected_grid = {},
                const std::string &root_name = "proof.root",
-               bool export_proof = true) {
+               bool export_proof = true, bool counted_projection = false) {
     const char *directory =
         export_proof ? std::getenv("LOOMIFY_LINKED_CONFIG_PROOF_DIR") : nullptr;
     const auto output =
@@ -826,6 +826,28 @@ protected:
     }
     ASSERT_EQ(listing_count, 1u);
     ASSERT_FALSE(listing.empty());
+    if (counted_projection) {
+      const std::regex dispatch(R"(cmd\.dispatch\.[^\n]+)");
+      std::vector<std::string> dispatches;
+      for (std::sregex_iterator it(listing.begin(), listing.end(), dispatch),
+           end;
+           it != end; ++it)
+        dispatches.push_back(it->str());
+      // The count producer runs after preparation and publishes separate
+      // indirect grids for the wide product and the original fallback.
+      ASSERT_EQ(dispatches.size(), 4u) << listing;
+      EXPECT_NE(dispatches[0].find("cmd.dispatch.direct<"), std::string::npos);
+      EXPECT_NE(dispatches[1].find("cmd.dispatch.direct.barrier<"),
+                std::string::npos);
+      const std::regex indirect(
+          R"(cmd\.dispatch\.indirect\.dynamic\.barrier<[^>]+>\[([^\]]+)\])");
+      std::smatch wide_grid, fallback_grid;
+      ASSERT_TRUE(std::regex_search(dispatches[2], wide_grid, indirect))
+          << listing;
+      ASSERT_TRUE(std::regex_search(dispatches[3], fallback_grid, indirect))
+          << listing;
+      EXPECT_NE(wide_grid[1].str(), fallback_grid[1].str());
+    }
     if (!expected_grid.empty()) {
       ASSERT_EQ(expected_grid.size(), 3u);
       // The public cmd-assembly diagnostic spells direct counts as references
@@ -916,7 +938,7 @@ protected:
   }
 };
 TEST_P(LinkedConfigTest, MatrixAllocationsAndActualRequests) {
-  for (int rows : {1, 16, 17, 64, 65, 128, 129, 257, 512}) {
+  for (int rows : {1, 16, 17, 64, 65, 128, 129, 256, 257, 512}) {
     SCOPED_TRACE(rows);
     auto module = Link(MatrixRoot(rows), MatrixProducts());
     ASSERT_NE(module, nullptr);
@@ -924,9 +946,16 @@ TEST_P(LinkedConfigTest, MatrixAllocationsAndActualRequests) {
     const auto padded = rows <= 16 ? rows : (rows + 63) / 64 * 64;
     // Actual first caller allocation uses the selected query, before dispatch.
     EXPECT_EQ(FirstAllocation(module.get()), padded * 256 * 4) << text;
+    const bool counted = rows == 256;
+    const std::regex wide(
+        R"(kernel\.launch @llm\.platform\.regular_projection\.codec12_m128\[)");
+    EXPECT_EQ(std::regex_search(text, wide), counted) << text;
+    const std::vector<uint32_t> direct_grid =
+        rows > 16 && !counted
+            ? std::vector<uint32_t>{4u, uint32_t(padded / 64), 1u}
+            : std::vector<uint32_t>{};
     Observe(module.get(), "matrix-t" + std::to_string(rows), rows == 17,
-            rows > 16 ? std::vector<uint32_t>{4u, uint32_t(padded / 64), 1u}
-                      : std::vector<uint32_t>{});
+            direct_grid, "proof.root", true, counted);
   }
 }
 TEST_P(LinkedConfigTest, AttentionActualDenseAndSpanRequests) {

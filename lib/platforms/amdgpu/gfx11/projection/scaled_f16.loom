@@ -91,3 +91,17 @@ template.def<@llm.platform.projection.scaled_f16.epilogue_body> device @llm_plat
   template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store>(%reject_invalid_count, %epilogue, %single, %tag, %tag, %depth, %factor, %accumulation, %tile, %tile, %logical_capacity, %rows_arg, %k, %n_arg, %row_bytes, %row_bytes, %count, %x, %scales, %w, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   template.return
 }
+
+// Both launches share an immutable signed count. A partial or malformed count
+// uses the original 64x64 path, including its existing publication semantics.
+func.def readonly inline @llm.platform.projection.full_count_rows(%rows: index, %count: buffer) -> (index, index) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %expected = index.cast %rows : index to i32
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active = view.load %control[%zero] : view<3xi32> -> i32
+  %full = scalar.cmpi eq, %active, %expected : i32
+  %full_rows = scf.select %full, %rows, %zero : index
+  %fallback_rows = scf.select %full, %zero, %rows : index
+  func.return %full_rows, %fallback_rows : index, index
+}

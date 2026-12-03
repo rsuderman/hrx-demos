@@ -215,6 +215,66 @@ func.def pure inline @llm.platform.paired_local_m128(%gt: index, %ut: index, %C:
   func.return %selected : i1
 }
 
+// Fixed tile constants keep the shared paired panel's shape facts available
+// during configured-product materialization.
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection.full_m128(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
+  %one = index.constant 1 : index
+  %tile = index.constant 64 : index
+  %threads = index.constant 256 : index
+  %m = index.constant 128 : index
+  %rt = index.div %P, %m : index
+  %nt = index.div %N, %tile : index
+  kernel.launch.config workgroups(%nt, %rt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%gt: index, %ut: index, %C: index, %rows_arg: index, %K: index, %columns_arg: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %binding = index.constant 1 : index
+  %epilogue = index.constant 0 : index
+  %reject = index.constant 1 : index
+  %products = index.constant 2 : index
+  %depth = index.constant 1 : index
+  %factor = index.constant 4 : index
+  %ordinary = index.constant 0 : index
+  %m = index.constant 128 : index
+  %tile = index.constant 64 : index
+  %P = index.assume %rows_arg [range(%rows_arg, 128, 512), multiple_of(%rows_arg, 128)] : index
+  %N = index.assume %columns_arg [range(%columns_arg, 64, 32768), multiple_of(%columns_arg, 64)] : index
+  %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
+  %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %m, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def pure inline @llm.platform.projection.m128_fast_codec(%tag: index) -> (i1) {
+  %tag0 = index.constant 0 : index
+  %is0 = index.cmp eq, %tag, %tag0 : index
+  %tag1 = index.constant 1 : index
+  %is1 = index.cmp eq, %tag, %tag1 : index
+  %tag2 = index.constant 2 : index
+  %is2 = index.cmp eq, %tag, %tag2 : index
+  %tag6 = index.constant 6 : index
+  %is6 = index.cmp eq, %tag, %tag6 : index
+  %tag8 = index.constant 8 : index
+  %is8 = index.cmp eq, %tag, %tag8 : index
+  %tag12 = index.constant 12 : index
+  %is12 = index.cmp eq, %tag, %tag12 : index
+  %tag13 = index.constant 13 : index
+  %is13 = index.cmp eq, %tag, %tag13 : index
+  %tag14 = index.constant 14 : index
+  %is14 = index.cmp eq, %tag, %tag14 : index
+  %tag30 = index.constant 30 : index
+  %is30 = index.cmp eq, %tag, %tag30 : index
+  %known1 = scalar.ori %is0, %is1 : i1
+  %known2 = scalar.ori %known1, %is2 : i1
+  %known6 = scalar.ori %known2, %is6 : i1
+  %known8 = scalar.ori %known6, %is8 : i1
+  %known12 = scalar.ori %known8, %is12 : i1
+  %known13 = scalar.ori %known12, %is13 : i1
+  %known14 = scalar.ori %known13, %is14 : i1
+  %known30 = scalar.ori %known14, %is30 : i1
+  func.return %known30 : i1
+}
+
+func.decl readonly @llm.platform.projection.full_count_rows(%rows: index, %count: buffer) -> (index, index)
+
 template.decl @llm.platform.paired_projection_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
 template.def<@llm.platform.paired_projection_store> @llm_platform_paired_projection_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) {
@@ -225,6 +285,27 @@ template.def<@llm.platform.paired_projection_store> @llm_platform_paired_project
     kernel.launch @llm.platform.paired_projection.local_m128[%gt, %ut, %m, %tn, %C, %P, %K, %N](%gt, %ut, %m, %tn, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index, index, index](index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
   } else {
     kernel.launch @llm.platform.paired_projection[%gt, %ut, %C, %P, %K, %N](%gt, %ut, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  }
+  template.return
+}
+
+template.def<@llm.platform.paired_projection_store> priority(20) @llm_platform_paired_projection_store_full_m128(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) where [eq(%C, %P), eq(%P, 256), range(%N, 64, 32768), multiple_of(%N, 64), range(%K, 64, 32768), multiple_of(%K, 64)] {
+  %local = func.call pure @llm.platform.paired_local_m128(%gt, %ut, %C, %P, %K, %N) : (index, index, index, index, index, index) -> (i1)
+  scf.if %local {
+    %m = index.constant 128 : index
+    %tn = index.constant 64 : index
+    kernel.launch @llm.platform.paired_projection.local_m128[%gt, %ut, %m, %tn, %C, %P, %K, %N](%gt, %ut, %m, %tn, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index, index, index](index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  } else {
+    %gate_fast = func.call pure @llm.platform.projection.m128_fast_codec(%gt) : (index) -> (i1)
+    %up_fast = func.call pure @llm.platform.projection.m128_fast_codec(%ut) : (index) -> (i1)
+    %fast = scalar.andi %gate_fast, %up_fast : i1
+    scf.if %fast {
+      %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%P, %count) : (index, buffer) -> (index, index)
+      kernel.launch @llm.platform.paired_projection.full_m128[%gt, %ut, %C, %full_rows, %K, %N](%gt, %ut, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+      kernel.launch @llm.platform.paired_projection[%gt, %ut, %C, %fallback_rows, %K, %N](%gt, %ut, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+    } else {
+      kernel.launch @llm.platform.paired_projection[%gt, %ut, %C, %P, %K, %N](%gt, %ut, %C, %P, %K, %N, %count, %input, %scales, %gate, %up, %output) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+    }
   }
   template.return
 }
