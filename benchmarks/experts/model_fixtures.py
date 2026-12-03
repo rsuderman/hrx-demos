@@ -326,11 +326,7 @@ kernel.def @model_fixture.fill_f32(%n:index) {
             shape = next(shape for key, _, shape, _ in roles if key == role)
             command += f"  kernel.launch @model_fixture.pattern_{role}[](%{role}):[](view<{shape}>)\n"
     command += f"  %bank_size=index.constant {bank}:index\n  %row_bytes=index.constant {capacity*width*4}:index\n  kernel.launch @model_fixture.copy[%bank_size](%bank_size,%root,%root_copy):[index](index,buffer,buffer)\n"
-    family = (
-        ("decoder" if profile == "qwen3moe" else "mellum")
-        if swiglu
-        else ("decoder" if gpt else "gemma4")
-    )
+    family = "decoder" if gpt or swiglu else "gemma4"
     text.append(
         f"command.decl @loomify.{family}.ffn(%layer:index,"
         + ("%phase:index," if gpt or swiglu else "")

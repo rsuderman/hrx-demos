@@ -6,6 +6,8 @@ Consume emit_epoch_validation outputs at T8/C64 (Gemma: local window +64). Compa
 with the same logical inputs, position and persistent state; then continuation,
 reset and no-output. Source/bytecode, full state, active residuals and output
 slots must match bitwise. Run only in the coordinator's isolated venv/GPU lane.
+The Mellum/Laguna opt-in window contract compares slots within each root;
+partitioned singleton and sequential full-row attention need not match bitwise.
 The opt-in Qwen specialization mode uses actual T128/C512 geometry, poisoned
 unconsumed residual rows, mapped-page boundaries and dependent mixed epochs.
 """
@@ -319,9 +321,11 @@ def main():
         help="bounded T8/C4096 singleton feedback/reset for Llama/Qwen2/Phi3 and GPT-OSS sinks",
     )
     parser.add_argument(
+        "--same-root-window",
         "--mellum-singleton-window",
+        dest="same_root_window",
         action="store_true",
-        help="Mellum window/state equality across slots in the same singleton root; not cross-root bitwise parity",
+        help="Mellum/Laguna bitwise window/state equality across slots within each singleton and full root",
     )
     parser.add_argument(
         "--llama-continuation",
@@ -420,8 +424,9 @@ def validate(args):
         assert not args.ordinary_offsets_only and not args.phi_late_history
         assert not args.benchmark_tool
 
-    if args.mellum_singleton_window:
-        assert family == "mellum" and context == 1152 and layout["tokens"] == 8
+    if args.same_root_window:
+        assert family in ("mellum", "laguna") and layout["tokens"] == 8
+        assert context == (1152 if family == "mellum" else 640)
         assert args.decode_root and args.decode_root == layout["decode_root"]
         assert not args.ordinary_shapes and not args.specialized_qwen
         assert not args.phi_late_history and not args.singleton_late_history
@@ -2184,10 +2189,10 @@ def validate(args):
             window_decode_offset, window_decode_offset_state = run(
                 (
                     "window_same_route_slot_decode"
-                    if args.mellum_singleton_window
+                    if args.same_root_window
                     else "window_offset_decode"
                 ),
-                0 if args.mellum_singleton_window else 2,
+                0 if args.same_root_window else 2,
                 7,
                 decode_position,
                 [400],
@@ -2197,7 +2202,7 @@ def validate(args):
                 form,
                 "window dependent decode",
             )
-            if args.mellum_singleton_window:
+            if args.same_root_window:
                 pair = record["comparisons"][-2:]
                 assert all(
                     item["root"] == args.decode_root
@@ -2223,6 +2228,52 @@ def validate(args):
                         "cross_root_bitwise_equivalence": "not asserted by this opt-in mode; default cross-root check unchanged",
                     }
                 )
+                full_decode, full_decode_state = run(
+                    "window_full_route_decode",
+                    0,
+                    0,
+                    decode_position,
+                    [400],
+                    window_state,
+                    force_prefill=True,
+                )
+                full_decode_offset, full_decode_offset_state = run(
+                    "window_full_route_slot_decode",
+                    2,
+                    7,
+                    decode_position,
+                    [400],
+                    window_offset_state,
+                    force_prefill=True,
+                )
+                assert full_decode == full_decode_offset, (
+                    form,
+                    "same-root full-row dependent decode",
+                )
+                pair = record["comparisons"][-2:]
+                assert all(
+                    item["root"] == root and item["execution_rows"] == tokens_capacity
+                    for item in pair
+                )
+                assert [item["begin"] for item in pair] == [0, 2]
+                assert [item["slot"] for item in pair] == [0, 7]
+                assert state_digest(full_decode_state) == state_digest(
+                    full_decode_offset_state
+                ), (form, "same-root full-row full state")
+                record["window_validation"].setdefault(
+                    "same_route_full_slots", []
+                ).append(
+                    {
+                        "form": form,
+                        "root": root,
+                        "execution_rows": tokens_capacity,
+                        "input_begins": [0, 2],
+                        "output_slots": [0, 7],
+                        "active_selected_written_kv_exact": True,
+                        "full_state_exact": True,
+                    }
+                )
+                del full_decode_state, full_decode_offset_state
             del window_decode_state, window_decode_offset_state
             excluded = bytearray(window_state)
             for layer, window_size in enumerate(layout["layer_windows"]):

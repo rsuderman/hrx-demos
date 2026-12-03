@@ -31,7 +31,7 @@ template.def<@llm.decoder.prepare_qkv> @laguna_prepare_qkv(%layer: index, %rows:
   template.return
 }
 
-command.def @loomify.laguna.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+command.def @loomify.decoder.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %kv = config.get @loomify.model.kv_size : index
   %kh = config.get @loomify.model.kv_heads : index

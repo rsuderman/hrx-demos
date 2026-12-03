@@ -881,9 +881,12 @@ canonical policy1.
 
 Mellum2.1 uses the shared [architecture specification](../../tools/model/architecture_spec.cc),
 [reader](../../tools/model/architecture_spec.cc), [mapper](../loomify/architectures/ordinary_decoder.cc) and maintained
-[layer sequence](../programs/mellum/layer.loom). Its bounded profile is
+[layer sequence](../programs/decoder/layer.loom) and ordinary model loop,
+with family attention/FFN hooks and retained public roots. Its bounded profile is
 E2304/Q4096/KV512/H128, routed F896/64 experts/top8, Q8_0 dense projections
-and independent output, with original rank3 expert ranges and independent
+and independent output. The effective output policy preserves original-F32 raw
+heads, compatible Q4_K/Q6_K heads and canonical Q8_0 heads; Q4_K/Q6_K facts
+encode that existing compatible behavior. Original rank3 expert ranges retain independent
 Q4_K/Q5_K/Q6_K/Q8_0 gate/up and Q5_0/Q8_0 down encodings. Dense FFN metadata
 is not the routed width. Per-head Q/K RMS precedes plain local rotary or the
 resolved global YaRN profile. Per-layer window facts select local1024 or full
@@ -909,7 +912,8 @@ accuracy, performance, media support or a different device backend.
 
 Laguna XS uses the shared [architecture spec and reader](../../tools/model/architecture_spec.cc),
 [numerical configuration](../loomify/architectures/ordinary_decoder.cc) and authored
-[family sequence](../architectures/laguna/model.loom). Per-layer facts preserve
+[public family roots](../architectures/laguna/model.loom) forwarding to the ordinary
+model loop and decoder layer, with family attention/FFN hooks. Per-layer facts preserve
 E2048/H128/KV8 with global QH48/partialR64/YaRN32 and local
 QH64/fullR128/plain rotary/window512. Weighted Q/K head RMS covers all128
 channels; the partial global tail is normalized without rotary amplification.

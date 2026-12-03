@@ -192,7 +192,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        {},
        DecoderWindow::kBooleanWindow,
        {128, 32, 128, 0, 262144},
-       {0, 1, 0, ArithmeticMode::kCanonicalQ8},
+       {0, 1, 0, ArithmeticMode::kCompatibleQ8},
        DecoderRouting::kDirectNormalizedSoftmax,
        false,
        false,

@@ -197,6 +197,7 @@ ASSEMBLIES = [
         context_limit = None,
         unsupported = "Mellum requires ordinary greedy stages and the supported expert profile",
         architecture_srcs = [
+            "//lib/architectures/qwen3:model.loom",
             "//lib/architectures/mellum:model.loom",
             "//lib/programs/mellum:implementation_sources",
         ],
@@ -218,6 +219,7 @@ ASSEMBLIES = [
         context_limit = None,
         unsupported = "Laguna requires ordinary greedy stages and the supported expert profile",
         architecture_srcs = [
+            "//lib/architectures/qwen3:model.loom",
             "//lib/architectures/laguna:model.loom",
             "//lib/programs/laguna:implementation_sources",
         ],

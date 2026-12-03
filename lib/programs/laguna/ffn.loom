@@ -20,7 +20,7 @@ template.decl @llm.routing.sigmoid_bias_top8(%C: index, %D: index, %X: index, %T
 
 template.decl @llm.ffn.selected_experts(%C: index, %D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
 
-command.def @loomify.laguna.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
+command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
   %hidden = index.constant 2048 : index
   %zero = index.constant 0 : index
   %origin = index.constant 0 : offset

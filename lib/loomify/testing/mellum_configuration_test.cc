@@ -173,6 +173,107 @@ TEST(MellumConfiguration, OperationVariantsNeedOnlyCatalogFacts) {
     testing::CheckPlatformMaterialization(descriptor);
   }
 }
+// Header-only variants describe their own encoded spans; no real checkpoint
+// bytes are reinterpreted. The expected head policy is the old profile0 policy.
+TEST(MellumConfiguration, SharedHeadPreservesEveryAdmittedEncodingClass) {
+  for (uint32_t tag : {0u, 1u, 2u, 3u, 6u, 7u, 8u, 11u, 12u, 13u, 14u, 20u, 21u,
+                       22u, 23u, 30u, 41u}) {
+    SCOPED_TRACE(tag);
+    auto catalog = testing::mellum::Catalog(2);
+    Field(catalog, "tokenizer.ggml.tokens").element_count = 32768;
+    uint64_t next = 4096;
+    for (auto &tensor : catalog.tensors) {
+      if (tensor.name == "token_embd.weight" ||
+          tensor.name == "output.weight") {
+        tensor.normalized_extents[1] = 32768;
+        if (tensor.name == "output.weight")
+          tensor.storage_type = tag;
+        ASSERT_TRUE(model::EncodedTensorByteSize(tensor.storage_type, 2304,
+                                                 32768, &tensor.byte_size));
+      }
+      tensor.absolute_offset = next;
+      next += (tensor.byte_size + 31) / 32 * 32;
+    }
+    model::ModelDescriptor descriptor;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+        << error;
+    ConfigurationFacts facts;
+    ASSERT_TRUE(DeriveConfiguration(descriptor, "header-only", {17, 1152},
+                                    &facts, &error))
+        << error;
+    ExpectPreserved(catalog, facts);
+    const bool raw = tag == 0 || tag == 1 || tag == 30;
+    const bool compatible = tag == 12 || tag == 14;
+    const auto mode = raw ? 3 : compatible ? 0 : 1;
+    EXPECT_NE(facts.source.find("@loomify.model.output_arithmetic = " +
+                                std::to_string(mode) + " : index"),
+              std::string::npos);
+    if (raw || compatible || tag == 8) {
+      std::string ir;
+      testing::CheckPlatformMaterialization(descriptor, &ir);
+      const auto begin =
+          ir.find("kernel.launch @llm.decoder.output_norm_last[");
+      ASSERT_NE(begin, std::string::npos);
+      const auto end = ir.find(
+          "kernel.launch @qwen38_greedy_argmax_partial_rows_f32[", begin);
+      ASSERT_NE(end, std::string::npos);
+      const auto head = ir.substr(begin, end - begin);
+      EXPECT_EQ(
+          head.find("kernel.launch @ggml_quantize_q8_1_x4_qk_compat_f32[") !=
+              std::string::npos,
+          compatible);
+      EXPECT_EQ(head.find("kernel.launch @ggml_quantize_q8_1_x4_f32[") !=
+                    std::string::npos,
+                !raw && !compatible);
+    }
+  }
+}
+TEST(MellumConfiguration, SharedCompatibleHeadKeepsVocabularyBoundary) {
+  model::ModelDescriptor original;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(testing::mellum::Catalog(2), &original,
+                                         &error))
+      << error;
+  for (uint64_t vocabulary : {262144u, 262145u, 262208u}) {
+    auto descriptor = original;
+    descriptor.vocabulary_size = vocabulary;
+    for (auto &binding : descriptor.globals) {
+      if (binding.role == "token_embedding" || binding.role == "output") {
+        auto &tensor = binding.tensor;
+        tensor.normalized_extents[1] = vocabulary;
+        if (binding.role == "output")
+          tensor.storage_type = 14;
+        ASSERT_TRUE(model::EncodedTensorByteSize(
+            tensor.storage_type, 2304, vocabulary, &tensor.byte_size));
+      }
+    }
+    ConfigurationFacts facts;
+    facts.source = "preserved";
+    if (vocabulary == 262144) {
+      ASSERT_TRUE(DeriveConfiguration(descriptor, "boundary", {17, 1152},
+                                      &facts, &error))
+          << error;
+      std::string ir;
+      testing::CheckPlatformMaterialization(descriptor, &ir);
+      const auto begin =
+          ir.find("kernel.launch @llm.decoder.output_norm_last[");
+      ASSERT_NE(begin, std::string::npos);
+      const auto end = ir.find(
+          "kernel.launch @qwen38_greedy_argmax_partial_rows_f32[", begin);
+      ASSERT_NE(end, std::string::npos);
+      EXPECT_NE(
+          ir.substr(begin, end - begin)
+              .find("kernel.launch @ggml_quantize_q8_1_x4_qk_compat_f32["),
+          std::string::npos);
+    } else {
+      EXPECT_FALSE(DeriveConfiguration(descriptor, "boundary", {17, 1152},
+                                       &facts, &error));
+      EXPECT_EQ(facts.source, "preserved");
+      EXPECT_FALSE(error.empty());
+    }
+  }
+}
 TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
   const auto c = testing::mellum::Catalog();
   model::ModelDescriptor original;
