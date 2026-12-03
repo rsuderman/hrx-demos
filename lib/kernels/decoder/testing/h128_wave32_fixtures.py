@@ -200,18 +200,37 @@ def emit(
     h64_gqa7_first=False,
     h64_gqa7_residual=False,
     h64_gqa7_region=False,
+    gqa6_expanded_first=False,
 ):
     h64 = h64_gqa7_first or h64_gqa7_residual or h64_gqa7_region
     H = 64 if h64 else 128
     scale = f32(1 / math.sqrt(H))
     columns = COLUMNS if H == 128 else (0, 1, 15, 16, 31, 32, 47, 63)
-    gqa6 = gqa6_first or gqa6_residual or gqa6_region
+    gqa6 = gqa6_first or gqa6_residual or gqa6_region or gqa6_expanded_first
     gqa2_flash = gqa2_first or gqa2_residual or gqa2_region
     gqa4 = gqa4_first or gqa4_residual or gqa4_region
     gqa = 7 if h64 else 6 if gqa6 else 4 if gqa4 else 2
     cases = [("op_g6_long", 128, 512, 512, 256, 128, 2, False)] if gqa6_first else CASES
     if gqa6_residual:
         cases = [("op_g6_residual", 128, 512, 512, 256, 128, 2, False)]
+    if gqa6_expanded_first:
+        assert not any(
+            (
+                gqa6_first,
+                gqa6_residual,
+                gqa6_region,
+                gqa2_first,
+                gqa2_residual,
+                gqa2_region,
+                gqa4_first,
+                gqa4_residual,
+                gqa4_region,
+                h64_gqa7_first,
+                h64_gqa7_residual,
+                h64_gqa7_region,
+            )
+        )
+        cases = [("g6_dense", 32, 4096, 4224, 256, 32, 2, False)]
     arms = (
         ("baseline", "flash")
         if gqa6
@@ -358,6 +377,20 @@ def emit(
             ("g7_padded_pool", 128, 512, 576, 256, 128, 2, False),
         ]
         arms = ("baseline", "selected")
+    # Finite structural admission witnesses, not a Cartesian shape sweep.
+    if gqa2_region or gqa6_region or h64_gqa7_region:
+        maximum_kh = 64 if gqa2_region else 21 if gqa6_region else 18
+        prefix = f"g{gqa}_structural"
+        cases += [
+            (prefix + "_n17", 32, 512, 576, 63, 17, 2, False),
+            (prefix + "_n16_native", 32, 512, 576, 63, 16, 2, False),
+            (prefix + "_clipped17", 32, 17, 64, 0, 32, 1, False),
+            (prefix + "_clipped16_native", 32, 16, 64, 0, 32, 1, False),
+            (prefix + "_maxheads", 17, 64, 128, 31, 17, maximum_kh, False),
+            (prefix + "_long_prefix", 17, 4096, 4224, 4032, 17, 1, False),
+        ]
+    if gqa2_region:
+        cases += [("g2_smaller_pool_native", 32, 512, 448, 63, 32, 2, False)]
     o = ["""// Generated independent prepared H128/GQA2 fixtures.
 kernel.decl @llm.decoder.attention_rows_h128(%R:index,%Q:index,%K:index) launch(%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
@@ -555,7 +588,12 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
                 "  %off = index.constant 12 : offset\n  %desc = buffer.view %epoch[%off] : buffer -> view<5xi32>\n  %neg = scalar.constant -1 : i32\n  view.store %neg,%desc[1] : i32,view<5xi32>\n"
             )
         if P:
-            o.append(f"""  %pages = index.constant {(C+63)//64} : index
+            # The new global case keeps EVERY visible key, while invalidating
+            # only wholly unread map entries. Old fixtures remain byte exact.
+            map_pages = (
+                (base + active + 63) // 64 if gqa6_expanded_first else (C + 63) // 64
+            )
+            o.append(f"""  %pages = index.constant {map_pages} : index
   %sixtyfour = index.constant 64 : index
   %mo = index.constant {mo} : offset
   %table = buffer.view %map[%mo] : buffer -> view<{(C+63)//64}xi32>
@@ -909,6 +947,7 @@ if __name__ == "__main__":
     emit(
         sys.argv[-1],
         gqa6_first="--gqa6-first" in sys.argv[1:-1],
+        gqa6_expanded_first="--gqa6-expanded-first" in sys.argv[1:-1],
         gqa6_residual="--gqa6-residual" in sys.argv[1:-1],
         gqa6_region="--gqa6-region" in sys.argv[1:-1],
         gqa2_first="--gqa2-first" in sys.argv[1:-1],

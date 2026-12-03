@@ -801,3 +801,23 @@ loom_checks(
     "guards",
     "selected",
 ]]
+
+# One wider-context direct operation before structural caller admission.
+genrule(
+    name = "h128_gqa6_expanded_first_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa6_expanded_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa6-expanded-first $@",
+)
+
+loom_checks(
+    name = "h128_gqa6_expanded_first",
+    checks = [":h128_gqa6_expanded_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
