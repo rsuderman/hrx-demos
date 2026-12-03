@@ -5,7 +5,8 @@ The shared gfx11 wide backend ports the per-head U16 traversal from
 `9df25ce99b1ea7c9ad5c4a1ead3a2e6d57459f5a`. It uses one Wave32 per query head,
 block butterfly sums, block-max rescaling, ordered F32 value FMA and a separately
 named global-max two-pass combine. Existing sequential merge policies remain
-unchanged. Qwen singleton H256, QH8 or QH16, KH2 callers select this evaluator;
+unchanged. Qwen singleton H256 callers with (QH, KH) equal to (8, 2), (16, 2), or
+(24, 4) select this evaluator;
 other geometries retain their native paths.
 
 The Qwen adapter preserves its span/row records and 64-position cache pages.
@@ -54,3 +55,13 @@ SOURCE and bytecode for all admitted profiles and shared-cache read roles.
 These checks make no model-throughput claim. Historical W2/W3 region scores
 remain tied to their original operations; the newly selected wrapper has no
 new performance score.
+
+`qwen_q24_k4_{paged,long,dense}_{text,bc}_test` extends the same independent
+normal-operation oracle to the actual dense27B head geometry. The generator's
+optional KV-head argument defaults to two, preserving prior input banks.
+Paired SOURCE checks remain manual and bytecode checks run by default.
+The bounded Qwen block helper's `--attention-only` mode uses the unedited
+production attention command with an exclusive neutral final FFN provider.
+It reflects only the seven actual attention tensors and validates page feedback
+and replay for the admitted dense/MoE geometry tuples. This tests attention
+composition and state ownership; it does not certify FFN or whole-model serving.

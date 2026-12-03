@@ -293,3 +293,53 @@ _SHARED_PROFILES = [
     "text",
     "bc",
 ]]
+
+# Actual dense27B geometry; other24-head/KV2 work remains the native control.
+[genrule(
+    name = "qwen_q24_k4_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        "qwen_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+    ],
+    outs = ["qwen_q24_k4_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ 24 " + mode + " evaluator 4",
+) for mode in [
+    "paged",
+    "long",
+    "dense",
+]]
+
+[loom_merge(
+    name = "qwen_q24_k4_" + mode + "_module_" + form,
+    testonly = True,
+    srcs = [
+        ":qwen_q24_k4_" + mode + "_fixtures",
+        ":qwen_sources",
+    ],
+    output_format = form,
+) for mode in [
+    "paged",
+    "long",
+    "dense",
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "qwen_q24_k4_" + mode + "_" + form + "_test",
+    size = "medium",
+    srcs = [":qwen_q24_k4_" + mode + "_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for mode in [
+    "paged",
+    "long",
+    "dense",
+] for form in [
+    "text",
+    "bc",
+]]

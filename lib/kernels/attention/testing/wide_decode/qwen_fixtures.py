@@ -14,10 +14,10 @@ import struct
 import sys
 
 
-def generate(helper, destination, heads, mode, scope="component"):
+def generate(helper, destination, heads, mode, scope="component", kv_heads=2):
     if scope == "comparison":
-        baseline = generate(helper, None, heads, mode, "baseline")
-        candidate = generate(helper, None, heads, mode, "candidate")
+        baseline = generate(helper, None, heads, mode, "baseline", kv_heads)
+        candidate = generate(helper, None, heads, mode, "candidate", kv_heads)
         # One shared configuration/declaration prelude, two matched scenarios.
         candidate = candidate[candidate.index("global.rodata.def @") :]
         control = f"\ncheck.benchmark<@qwen_prepared_q{heads}_{mode}_baseline> @bench_qwen_prepared_q{heads}_{mode}_baseline_control\n"
@@ -30,8 +30,8 @@ def generate(helper, destination, heads, mode, scope="component"):
     complete = scope != "component"
     performance = scope in ("baseline", "candidate")
     guard = 64 if performance else 1
-    QH, KH, H, C = int(heads), 2, 256, 1
-    assert QH in (8, 16, 24) and mode in (
+    QH, KH, H, C = int(heads), int(kv_heads), 256, 1
+    assert (QH, KH) in ((8, 2), (16, 2), (24, 2), (24, 4)) and mode in (
         "paged",
         "adversarial",
         "dense",
@@ -81,10 +81,10 @@ def generate(helper, destination, heads, mode, scope="component"):
                 ("outside_extent", 64, 0, 2, 7, 1, 1),
             ]
     if scope == "native":
-        assert QH == 24 and mode == "paged"
+        assert (QH, KH) == (24, 2) and mode == "paged"
         cases = [("boundary_1", 0, 0, 1, 7, 1, 1)]
     if performance:
-        assert QH == 8 and mode in (
+        assert (QH, KH) == (8, 2) and mode in (
             "long",
             "short_hot",
             "short_single",
@@ -115,8 +115,8 @@ kernel.decl @qwen38_attention_clear_attended(%C:index) launch(%C:index,%output:b
 """]
 
     if complete:
-        lines.append("""config.def @loomify.model.head_size = 256 : index
-config.def @loomify.model.kv_size = 512 : index
+        lines.append(f"""config.def @loomify.model.head_size = 256 : index
+config.def @loomify.model.kv_size = {KH*H} : index
 template.decl @llm.attention.decode_qwen(%C:index,%spans:index,%layer:offset,%epoch:buffer,%rows:buffer,%query:buffer,%factor:buffer,%cache:buffer,%out:buffer)
 kernel.decl @qwen38_attention_spans_f16_wmma(%C:index,%spans:index) launch(%epoch:buffer,%rows:buffer,%layer:offset,%query:buffer,%factor:buffer,%cache:buffer,%out:buffer)
 """)

@@ -41,7 +41,8 @@ int main(int argc, char **argv) {
   if (!(members.size() == 1
             ? GgufModelBuilder::Open(members.front(), &builder, &error)
             : GgufModelBuilder::OpenSplit(members, &builder, &error)) ||
-      builder->descriptor().family != "qwen35moe") {
+      (builder->descriptor().family != "qwen35moe" &&
+       !(attention_only && builder->descriptor().family == "qwen35"))) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -124,7 +125,7 @@ int main(int argc, char **argv) {
   const uint64_t history = 4 * descriptor.ssm->convolution_history_elements;
   const uint64_t recurrent = 4 * descriptor.ssm->recurrent_state_elements;
   const uint64_t plane =
-      2 * descriptor.layers.front().kv_heads * descriptor.key_head_width;
+      2 * descriptor.layers.at(3).kv_heads * descriptor.key_head_width;
   const uint64_t attention_width =
       descriptor.layers.at(3).query_heads * descriptor.key_head_width;
   std::ofstream layout(std::string(argv[3]) + "/layout.json");

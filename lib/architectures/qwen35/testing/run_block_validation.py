@@ -67,9 +67,14 @@ def raw_four_billion(args, geometry):
     attention_only = args.attention_only
     if attention_only:
         assert geometry["attention_only"] is True
-        assert geometry["hidden"] == 2048 and geometry["pool"] == 128
-        assert geometry["head_size"] == 256 and geometry["query_heads"] == 16
-        assert geometry["kv_heads"] == 2 and geometry["query_width"] == 4096
+        assert geometry["pool"] == 128 and geometry["head_size"] == 256
+        assert (geometry["hidden"], geometry["query_heads"], geometry["kv_heads"]) in (
+            (2048, 16, 2),
+            (5120, 24, 4),
+        )
+        assert (
+            geometry["query_width"] == geometry["query_heads"] * geometry["head_size"]
+        )
     else:
         assert geometry["hidden"] == 2560 and geometry["pool"] == 64
     env = dict(os.environ, PYTHONNOUSERSITE="1", PARAMETER_GGUF=str(args.gguf))
@@ -325,7 +330,7 @@ def raw_four_billion(args, geometry):
                     floats(active)
                     if attention_only:
                         attended = load(capture / "product0_call0_after_arg4.npy")
-                        # Actual QH16/H256 complete attended output; all other
+                        # Actual H256 complete attended output; all other
                         # caller-owned bytes remain the original sentinel.
                         used = geometry["query_width"] * 4
                         floats(attended[:used])
@@ -460,7 +465,7 @@ def main():
     parser.add_argument(
         "--attention-only",
         action="store_true",
-        help="Bounded actual MoE attention state; requires exclusive neutral-FFN test product",
+        help="Bounded actual Qwen attention state; requires exclusive neutral-FFN test product",
     )
     args = parser.parse_args()
     assert sys.prefix != sys.base_prefix and not site.ENABLE_USER_SITE
