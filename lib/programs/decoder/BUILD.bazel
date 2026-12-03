@@ -31,6 +31,7 @@ filegroup(
     srcs = [
         "padded_attention.loom",
         "padded_split.loom",
+        "//lib/programs/attention:decode_wide.loom",
         "//lib/kernels/attention:padded_split.loom",
         "//lib/kernels/attention:padded_rows.loom",
         "//lib/kernels/attention:proportional_rotary.loom",
@@ -40,7 +41,10 @@ filegroup(
 
 [loom_merge(
     name = "padded_attention" + ("_text" if format == "text" else ""),
-    srcs = [":padded_attention_sources"],
+    srcs = [
+        ":padded_attention_sources",
+        "//lib/kernels/attention:decode_state.loom",
+    ],
     output_format = format,
 ) for format in [
     "bc",
@@ -53,7 +57,11 @@ filegroup(
     name = "scaled_attention_sources",
     srcs = [
         "scaled_attention.loom",
+        "//lib/programs/attention:decode_wide.loom",
         "//lib/kernels/attention:scaled_rows.loom",
+        "//lib/kernels/attention:padded_split.loom",
+        "//lib/kernels/attention:padded_rows.loom",
+        "//lib/kernels/attention:proportional_rotary.loom",
         "//lib/kernels/decoder:implementation_sources",
     ],
 )

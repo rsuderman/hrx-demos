@@ -18,6 +18,7 @@ loom_merge(
     testonly = True,
     srcs = [
         ":implementation",
+        "//lib/kernels/attention:decode_state.loom",
         "//lib/architectures/gemma4/testing:layer_roots.loom",
         "//lib/architectures/gemma4/testing:seam_roots.loom",
         "//lib/architectures/gemma4/testing:projection_replay.loom",

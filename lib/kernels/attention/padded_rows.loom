@@ -179,7 +179,7 @@ func.def public inline @llm.attention.attend_padded_body(%C: index, %heads: inde
 
 kernel.def @llm.attention.attend_padded_h256(%C: index, %heads: index) {
   %rows = index.assume %C [range(%C, 1, 512)] : index
-  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %groups = index.assume %heads [range(%heads, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
@@ -191,7 +191,7 @@ kernel.def @llm.attention.attend_padded_h256(%C: index, %heads: index) {
 
 kernel.def @llm.attention.attend_padded_h512(%C: index, %heads: index) {
   %rows = index.assume %C [range(%C, 1, 512)] : index
-  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %groups = index.assume %heads [range(%heads, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 512 : index
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
@@ -203,7 +203,7 @@ kernel.def @llm.attention.attend_padded_h512(%C: index, %heads: index) {
 
 kernel.def @llm.attention.attend_padded_h512_small(%C: index, %heads: index) {
   %rows = index.assume %C [range(%C, 1, 512)] : index
-  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %groups = index.assume %heads [range(%heads, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 512 : index
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
@@ -222,7 +222,7 @@ kernel.def @llm.attention.attend_padded_h512_small(%C: index, %heads: index) {
 
 kernel.def @llm.attention.attend_padded_h256_small(%C: index, %heads: index) {
   %rows = index.assume %C [range(%C, 1, 512)] : index
-  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %groups = index.assume %heads [range(%heads, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index

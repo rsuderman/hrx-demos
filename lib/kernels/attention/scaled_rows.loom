@@ -53,7 +53,7 @@ func.def inline @llm.attention.scaled_h256_body(%C: index, %heads: index, %kh: i
 
 kernel.def @llm.attention.attend_h256_scaled_rows(%C0: index, %heads0: index) {
   %C = index.assume %C0 [range(%C0, 1, 512)] : index
-  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%heads, %C, %one) workgroup_size(%threads, %one, %one) : index
@@ -64,7 +64,7 @@ kernel.def @llm.attention.attend_h256_scaled_rows(%C0: index, %heads0: index) {
 
 kernel.def @llm.attention.attend_h256_scaled_small(%C0: index, %heads0: index) {
   %C = index.assume %C0 [range(%C0, 1, 512)] : index
-  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%heads, %C, %one) workgroup_size(%threads, %one, %one) : index

@@ -238,3 +238,58 @@ genrule(
     "text",
     "bc",
 ]]
+
+# Distinct grouped KV-sharing body; Qwen per-head checks above remain separate.
+_SHARED_PROFILES = [
+    ("g4_local16", 256, 16, 8, 2048, 1024),
+    ("g4_local32", 256, 32, 16, 4096, 1024),
+    ("g4_e2_local", 256, 8, 1, 512, 512),
+    ("g4_e4_local", 256, 8, 2, 1024, 512),
+    ("g4_global12", 512, 16, 1, 2048, 0),
+    ("g4_global26", 512, 16, 2, 2048, 0),
+    ("g4_global31", 512, 32, 4, 4096, 0),
+    ("g4_e2_global", 512, 8, 1, 512, 0),
+    ("g4_e4_global", 512, 8, 2, 1024, 0),
+    ("gemma3_global", 256, 16, 8, 2048, 0),
+]
+
+[genrule(
+    name = "shared_" + name + "_fixtures",
+    testonly = True,
+    srcs = [
+        "shared_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+    ],
+    outs = ["shared_" + name + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location shared_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ " + str(h) + " owners " + str(qh) + " " + str(kh) + " " + str(width) + " " + str(window),
+) for name, h, qh, kh, width, window in _SHARED_PROFILES]
+
+[loom_merge(
+    name = "shared_" + name + "_module_" + form,
+    testonly = True,
+    srcs = [
+        ":shared_" + name + "_fixtures",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
+        "//lib/programs/decoder:padded_attention_sources",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/programs/decoder:scaled_attention_sources",
+    ],
+    output_format = form,
+) for name, _h, _qh, _kh, _width, _window in _SHARED_PROFILES for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "shared_" + name + "_" + form + "_test",
+    size = "medium",
+    srcs = [":shared_" + name + "_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for name, _h, _qh, _kh, _width, _window in _SHARED_PROFILES for form in [
+    "text",
+    "bc",
+]]

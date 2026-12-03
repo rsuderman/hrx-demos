@@ -442,7 +442,7 @@ kernel.def target(@llm.platform.attention.h512_prefill.wave32) @llm.attention.at
 
 kernel.def target(@llm.platform.attention.h512_prefill.wave32) @llm.attention.attend_padded_h512_bulk(%C0: index, %heads0: index) {
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
-  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   %c1 = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -478,7 +478,7 @@ kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.at
 
 kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.attend_padded_h256_bulk(%C0: index, %heads0: index) {
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
-  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   %c1 = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -499,7 +499,7 @@ kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.at
 
 kernel.def target(@llm.platform.attention.h256_prefill.wave32) @llm.attention.attend_padded_h256_scaled_bulk(%C0: index, %heads0: index) {
   %C = index.assume %C0 [range(%C0, 17, 512)] : index
-  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   %c1 = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index

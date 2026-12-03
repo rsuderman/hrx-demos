@@ -151,9 +151,10 @@ cc_binary(
     testonly = True,
     srcs = [
         ":" + family + "_configuration",
+        "//lib/kernels/attention:decode_state.loom",
         "//lib/architectures/" + family + ":implementation_text" if form == "text" else "//lib/architectures/" + family + ":implementation",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/platforms/amdgpu/gfx11:attention_h512.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation_text" if form == "text" else "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     output_format = form,

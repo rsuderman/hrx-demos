@@ -184,10 +184,28 @@ TEST(Gemma4Materialization,
                 loomc_source_release(text);
                 loomc_module_release(bound);
               }
-            if (format == LOOMC_SOURCE_FORMAT_TEXT) {
-              std::ifstream input(path);
-              const std::string source((std::istreambuf_iterator<char>(input)),
-                                       {});
+            if (format == LOOMC_SOURCE_FORMAT_TEXT || !late_pool) {
+              std::string source;
+              if (late_pool) {
+                std::ifstream input(path);
+                source.assign((std::istreambuf_iterator<char>(input)), {});
+              } else {
+                // Reparse both actual generated forms before checking selected
+                // local/global and shared-read routes, including routed models.
+                loomc_module_t *roundtrip = nullptr;
+                ASSERT_TRUE(LinkConfiguredProducts(context, workspace, "",
+                                                   {path.string()}, roots, true,
+                                                   &roundtrip, &error))
+                    << error;
+                loomc_source_t *selected = nullptr;
+                ASSERT_TRUE(Ok(loomc_module_serialize_text_to_source(
+                    roundtrip, nullptr, loomc_allocator_system(), &selected)));
+                const auto bytes = loomc_source_contents(selected);
+                source.assign(reinterpret_cast<const char *>(bytes.data),
+                              bytes.data_length);
+                loomc_source_release(selected);
+                loomc_module_release(roundtrip);
+              }
               for (const char *expert : {"ffn_gate_inp", "ffn_gate_up_exps",
                                          "ffn_down_exps", "pre_ffw_norm_2"}) {
                 if (profile == -1)
@@ -216,6 +234,24 @@ TEST(Gemma4Materialization,
                             std::string::npos)
                       << kernel;
               }
+              // Each admitted actual profile exposes local and global attention
+              // roots (including shared-cache read roles for layer-input
+              // models). Runtime singleton admission is shared across C1 and
+              // larger C.
+              for (const char *kernel :
+                   {"llm.platform.attention.decode_wide_h256_state",
+                    "llm.platform.attention.decode_wide_h512_state",
+                    "llm.platform.attention.combine_decode_wide_state"})
+                EXPECT_NE(
+                    source.find(std::string("kernel.launch @") + kernel + "["),
+                    std::string::npos)
+                    << "profile=" << profile << ", rows=" << rows << ", "
+                    << kernel;
+              if (rows > 1)
+                EXPECT_NE(source.find("kernel.launch @llm.attention."
+                                      "publish_wide_singleton["),
+                          std::string::npos)
+                    << "profile=" << profile << ", rows=" << rows;
               EXPECT_NE(source.find("ffn_gate.weight"), std::string::npos);
             }
           }

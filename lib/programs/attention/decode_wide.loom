@@ -1,0 +1,224 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Grouped wide singleton adapter. Architecture preparation, scale, window and
+// optional head-logit sigmoid remain explicit owner policies. Native head grids
+// returned by this template must never replace ordinary positive launch scalars.
+target.decl @llm.platform.attention.decode.wave32
+
+func.decl readonly @llm.attention.decode_interval(%capacity: index, %window: index, %slots: index, %co: offset, %control: buffer) -> (i1, index, index, index)
+
+func.def pure inline @llm.attention.wide_domain(%H: index, %heads: index, %kh: index, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %oo: offset) -> (i1) {
+  %zero = index.constant 0 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %limit = index.constant 32768 : index
+  %max_stride = index.constant 2147483648 : index
+  %width = index.mul %kh, %H : index
+  %bounded = index.cmp ule, %width, %limit : index
+  %required = index.mul %width, %two : index
+  %row = index.cast %stride : offset to index
+  %enough = index.cmp uge, %row, %required : index
+  %small = index.cmp ule, %row, %max_stride : index
+  %rem = index.rem %row, %two : index
+  %even = index.cmp eq, %rem, %zero : index
+  %a = scalar.andi %bounded, %enough : i1
+  %b = scalar.andi %small, %even : i1
+  %c = scalar.andi %a, %b : i1
+  %o0 = index.cast %ko : offset to index
+  %r0 = index.rem %o0, %two : index
+  %ok0 = index.cmp eq, %r0, %zero : index
+  %admit0 = scalar.andi %c, %ok0 : i1
+  %o1 = index.cast %vo : offset to index
+  %r1 = index.rem %o1, %two : index
+  %ok1 = index.cmp eq, %r1, %zero : index
+  %admit1 = scalar.andi %admit0, %ok1 : i1
+  %o2 = index.cast %co : offset to index
+  %r2 = index.rem %o2, %four : index
+  %ok2 = index.cmp eq, %r2, %zero : index
+  %admit2 = scalar.andi %admit1, %ok2 : i1
+  %o3 = index.cast %mo : offset to index
+  %r3 = index.rem %o3, %four : index
+  %ok3 = index.cmp eq, %r3, %zero : index
+  %admit3 = scalar.andi %admit2, %ok3 : i1
+  %o4 = index.cast %qo : offset to index
+  %r4 = index.rem %o4, %four : index
+  %ok4 = index.cmp eq, %r4, %zero : index
+  %admit4 = scalar.andi %admit3, %ok4 : i1
+  %o5 = index.cast %oo : offset to index
+  %r5 = index.rem %o5, %four : index
+  %ok5 = index.cmp eq, %r5, %zero : index
+  %admit5 = scalar.andi %admit4, %ok5 : i1
+  func.return %admit5 : i1
+}
+
+func.def pure inline @llm.attention.wide_count_values(%capacity: index, %window: index, %heads: index, %slots: index, %count: i32, %base: i32) -> (index, index, index, index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %cap32 = index.cast %capacity : index to i32
+  %single = scalar.cmpi eq, %count, %one32 : i32
+  %nonnegative = scalar.cmpi sge, %base, %zero32 : i32
+  %inside = scalar.cmpi slt, %base, %cap32 : i32
+  %valid_base = scalar.andi %nonnegative, %inside : i1
+  %valid = scalar.andi %single, %valid_base : i1
+  %safe = scf.select %valid, %base, %zero32 : i32
+  %position0 = index.cast %safe : i32 to index
+  %position = index.assume %position0 [range(%position0, 0, 262143)] : index
+  %end = index.add %position, %one : index
+  %local = index.cmp ne, %window, %zero : index
+  %requested = scf.select %local, %window, %end : index
+  %visible0 = index.min %requested, %end : index
+  %visible = index.assume %visible0 [range(%visible0, 1, 262144)] : index
+  %bias = index.constant 31 : index
+  %grain = index.constant 32 : index
+  %rounded = index.add %visible, %bias : index
+  %needed = index.div %rounded, %grain : index
+  %parts = index.min %needed, %slots : index
+  %multiple = index.cmp ugt, %parts, %one : index
+  %merge = scalar.andi %valid, %multiple : i1
+  %native = scf.select %valid, %zero, %heads : index
+  %produce = scf.select %valid, %parts, %zero : index
+  %combine = scf.select %merge, %heads, %zero : index
+  %publish = scf.select %valid, %heads, %zero : index
+  func.return %native, %produce, %combine, %publish : index, index, index, index
+}
+
+func.def readonly inline @llm.attention.wide_counts(%capacity: index, %window: index, %heads: index, %slots: index, %co: offset, %control: buffer) -> (index, index, index, index) {
+  %packet = buffer.view %control[%co] : buffer -> view<2xi32>
+  %count = view.load %packet[0] : view<2xi32> -> i32
+  %base = view.load %packet[1] : view<2xi32> -> i32
+  %native, %parts, %combine, %publish = func.call pure @llm.attention.wide_count_values(%capacity, %window, %heads, %slots, %count, %base) : (index, index, index, index, i32, i32) -> (index, index, index, index)
+  func.return %native, %parts, %combine, %publish : index, index, index, index
+}
+
+func.def readonly inline @llm.attention.padded_wide_counts(%capacity: index, %window: index, %heads: index, %slots: index, %co: offset, %control: view<5xi32>) -> (index, index, index, index) {
+  %count = view.load %control[0] : view<5xi32> -> i32
+  %base = view.load %control[1] : view<5xi32> -> i32
+  %native, %parts, %combine, %publish = func.call pure @llm.attention.wide_count_values(%capacity, %window, %heads, %slots, %count, %base) : (index, index, index, index, i32, i32) -> (index, index, index, index)
+  func.return %native, %parts, %combine, %publish : index, index, index, index
+}
+
+// Selected singleton publication: valid row0 alone may read a gate or result;
+// all inactive rows are zero-defined for full-capacity downstream consumers.
+kernel.def target(@llm.platform.attention.decode.wave32) @llm.attention.publish_wide_singleton(%grid_heads: index) {
+  %heads = index.assume %grid_heads [range(%grid_heads, 0, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C0: index, %H0: index, %heads0: index, %oo: offset, %output: buffer, %head_gate: i1, %go: offset, %gate: buffer) {
+  %C = index.assume %C0 [range(%C0, 1, 512)] : index
+  %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %step = index.constant 32 : index
+  %width = index.mul %heads, %H : index
+  %out = buffer.view %output[%oo] : buffer -> view<[%C]x[%width]xf32>
+  %head_base = index.mul %head, %H : index
+  scf.if %head_gate {
+    %gates = buffer.view %gate[%go] : buffer -> view<[%C]x[%heads]xf32>
+    %logit = view.load %gates[0, %head] : view<[%C]x[%heads]xf32> -> f32
+    %negative = scalar.negf %logit : f32
+    %exponential = scalar.expf<afn> %negative : f32
+    %unit = scalar.constant 1.0 : f32
+    %denominator = scalar.addf %unit, %exponential : f32
+    %factor = scalar.divf %unit, %denominator : f32
+    scf.for %dim = [%lane to %H step %step] {
+      %element = index.add %head_base, %dim : index
+      %plain = view.load %out[0, %element] : view<[%C]x[%width]xf32> -> f32
+      %gated = scalar.mulf %plain, %factor : f32
+      view.store %gated, %out[0, %element] : f32, view<[%C]x[%width]xf32>
+    }
+  }
+  %empty = scalar.constant 0.0 : f32
+  scf.for %row = [%one to %C step %one] {
+    scf.for %dim = [%lane to %H step %step] {
+      %element = index.add %head_base, %dim : index
+      view.store %empty, %out[%row, %element] : f32, view<[%C]x[%width]xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.decl @llm.platform.attention.decode_wide_h512_state(%QH0: index, %KH0: index, %parts0: index) launch(%QH: index, %KH: index, %capacity: index, %window: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.combine_decode_wide_state(%heads0: index) launch(%H: index, %QH: index, %capacity: index, %window: index, %slots: index, %co: offset, %so: offset, %oo: offset, %control: buffer, %state: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.decode_wide_h256_state(%QH0: index, %KH0: index, %parts0: index) launch(%QH: index, %KH: index, %capacity: index, %window: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer)
+
+template.decl @llm.attention.decode_wide(%C: index, %H: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %head_gate: i1, %gate_origin: offset, %gate: buffer) -> (index)
+
+template.def<@llm.attention.decode_wide> @llm_attention_decode_wide(%C: index, %H: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %head_gate: i1, %gate_origin: offset, %gate: buffer) -> (index) where [range(%C, 1, 512), range(%H, 256, 512), multiple_of(%H, 256), range(%heads, 1, 128), range(%kh, 1, 128), le(%kh, %heads), multiple_of(%heads, %kh), range(%capacity, 1, 262144), range(%window, 0, 262144), range(%pool, 0, 4194304), multiple_of(%pool, 64)] {
+  %eligible = func.call pure @llm.attention.wide_domain(%H, %heads, %kh, %stride, %ko, %vo, %co, %mo, %qo, %oo) : (index, index, index, offset, offset, offset, offset, offset, offset, offset) -> (i1)
+  %native_heads = scf.if %eligible -> (index) {
+    %slots = index.constant 64 : index
+    %zero = index.constant 0 : offset
+    %two = index.constant 2 : index
+    %word = index.constant 4 : offset
+    %record = index.add %H, %two : index
+    %records = index.mul %heads, %slots : index
+    %elements = index.mul %records, %record : index
+    %bytes = index.scale %elements, %word : index, offset -> offset
+    %state = buffer.alloca<global> align(256) %bytes : buffer
+    %native, %parts, %combine, %publish = func.call readonly @llm.attention.wide_counts(%capacity, %window, %heads, %slots, %co, %control) : (index, index, index, index, offset, buffer) -> (index, index, index, index)
+    %h256 = index.constant 256 : index
+    %narrow = index.cmp eq, %H, %h256 : index
+    scf.if %narrow {
+      kernel.launch @llm.platform.attention.decode_wide_h256_state[%heads, %kh, %parts](%heads, %kh, %capacity, %window, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %qo, %zero, %oo, %control, %map, %query, %cache, %state, %output) : [index, index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm.platform.attention.decode_wide_h512_state[%heads, %kh, %parts](%heads, %kh, %capacity, %window, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %qo, %zero, %oo, %control, %map, %query, %cache, %state, %output) : [index, index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    }
+    kernel.launch @llm.platform.attention.combine_decode_wide_state[%combine](%H, %heads, %capacity, %window, %slots, %co, %zero, %oo, %control, %state, %output) : [index](index, index, index, index, index, offset, offset, offset, buffer, buffer, buffer)
+    %one = index.constant 1 : index
+    %multiple_rows = index.cmp ugt, %C, %one : index
+    %needs_publication = scalar.ori %multiple_rows, %head_gate : i1
+    scf.if %needs_publication {
+      kernel.launch @llm.attention.publish_wide_singleton[%publish](%C, %H, %heads, %oo, %output, %head_gate, %gate_origin, %gate) : [index](index, index, index, offset, buffer, i1, offset, buffer)
+    }
+    scf.yield %native : index
+  } else {
+    scf.yield %heads : index
+  }
+  template.return %native_heads : index
+}
+
+template.decl @llm.attention.decode_wide_padded(%map_count: index, %cache_bytes: index, %C: index, %H: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: view<5xi32>, %map: view<[%map_count]xi32>, %query: view<[%C]x[%heads]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%heads]x[%H]xf32>, %head_gate: i1, %gate_origin: offset, %gate: view<[%C]x[%heads]x[%H]xf32>) -> (index)
+
+template.def<@llm.attention.decode_wide_padded> @llm_attention_decode_wide_padded(%map_count: index, %cache_bytes: index, %C: index, %H: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: view<5xi32>, %map: view<[%map_count]xi32>, %query: view<[%C]x[%heads]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%heads]x[%H]xf32>, %head_gate: i1, %gate_origin: offset, %gate: view<[%C]x[%heads]x[%H]xf32>) -> (index) where [range(%C, 1, 512), range(%H, 256, 512), multiple_of(%H, 256), range(%heads, 1, 128), range(%kh, 1, 128), le(%kh, %heads), multiple_of(%heads, %kh), range(%capacity, 1, 262144), range(%window, 0, 262144), range(%pool, 0, 4194304), multiple_of(%pool, 64)] {
+  %eligible = func.call pure @llm.attention.wide_domain(%H, %heads, %kh, %stride, %ko, %vo, %co, %mo, %qo, %oo) : (index, index, index, offset, offset, offset, offset, offset, offset, offset) -> (i1)
+  %native_heads = scf.if %eligible -> (index) {
+    %slots = index.constant 64 : index
+    %zero = index.constant 0 : offset
+    %two = index.constant 2 : index
+    %word = index.constant 4 : offset
+    %record = index.add %H, %two : index
+    %records = index.mul %heads, %slots : index
+    %elements = index.mul %records, %record : index
+    %bytes = index.scale %elements, %word : index, offset -> offset
+    %state = buffer.alloca<global> align(256) %bytes : buffer
+    %native, %parts, %combine, %publish = func.call readonly @llm.attention.padded_wide_counts(%capacity, %window, %heads, %slots, %co, %control) : (index, index, index, index, offset, view<5xi32>) -> (index, index, index, index)
+    %h256 = index.constant 256 : index
+    %narrow = index.cmp eq, %H, %h256 : index
+    scf.if %narrow {
+      kernel.launch @llm.platform.attention.decode_wide_h256_state[%heads, %kh, %parts](%heads, %kh, %capacity, %window, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %qo, %zero, %oo, %control, %map, %query, %cache, %state, %output) : [index, index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%heads]x[%H]xf32>, view<[%cache_bytes]xi8>, buffer, view<[%C]x[%heads]x[%H]xf32>)
+    } else {
+      kernel.launch @llm.platform.attention.decode_wide_h512_state[%heads, %kh, %parts](%heads, %kh, %capacity, %window, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %qo, %zero, %oo, %control, %map, %query, %cache, %state, %output) : [index, index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%heads]x[%H]xf32>, view<[%cache_bytes]xi8>, buffer, view<[%C]x[%heads]x[%H]xf32>)
+    }
+    kernel.launch @llm.platform.attention.combine_decode_wide_state[%combine](%H, %heads, %capacity, %window, %slots, %co, %zero, %oo, %control, %state, %output) : [index](index, index, index, index, index, offset, offset, offset, view<5xi32>, buffer, view<[%C]x[%heads]x[%H]xf32>)
+    %one = index.constant 1 : index
+    %multiple_rows = index.cmp ugt, %C, %one : index
+    %needs_publication = scalar.ori %multiple_rows, %head_gate : i1
+    scf.if %needs_publication {
+      kernel.launch @llm.attention.publish_wide_singleton[%publish](%C, %H, %heads, %oo, %output, %head_gate, %gate_origin, %gate) : [index](index, index, index, offset, view<[%C]x[%heads]x[%H]xf32>, i1, offset, view<[%C]x[%heads]x[%H]xf32>)
+    }
+    scf.yield %native : index
+  } else {
+    scf.yield %heads : index
+  }
+  template.return %native_heads : index
+}

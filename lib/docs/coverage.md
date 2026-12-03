@@ -2008,3 +2008,21 @@ Their actual nongated scalar-core consumers use H64/Q14/K2 and H128/Q24/K8,
 dense/paged caches, independent origins, padded strides, invalid output zeroing
 and an independent two-key oracle. These checks establish the common contract;
 they do not establish any new production model route or performance gain.
+
+### Wide grouped singleton evaluation
+
+Gemma4 padded H256/H512 evaluation and the shared Gemma3/Spark scaled H256
+operation select the grouped F32 partial-state producer for a valid signed
+singleton count/base. The adapter retains explicit cache stride/origins,
+64-position paging, local windows and caller-specific native fallback. It
+zeroes inactive output rows at the complete operation boundary and applies
+Spark's head-logit sigmoid once. Query/KV preparation and publication stay in
+their existing callers.
+
+`//lib/kernels/attention/testing/wide_decode:shared_*_{text,bc}_test` supplies
+independent numerical, full-output, guard and readonly checks at all nine
+Gemma4 head geometries. Actual Gemma3/Spark attention-command fixtures check
+local/global projection and dependent cache steps; Gemma4 generated-profile
+checks reparse both SOURCE and bytecode, including shared-cache readers.
+The direct fixed-split operation keeps its existing call contract. This
+correctness qualification does not supply a new wrapper or model speed claim.

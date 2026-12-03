@@ -1,0 +1,355 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Wide singleton KV-sharing adaptation of landed attention_decode.loom (a051).
+// REAL8/16 columns per Wave32 lane at H256/H512, up to4 queries sharing each KV
+// load. No narrow-body assumption is widened. F32 Q/O/M,D,N and F16 cache.
+// Config/launch geometry agrees; divisible QH/KH<=128, KH*H<=32768, S1..64.
+// Caller admits aligned disjoint origins/extents, even stride>=2*KH*H and map64.
+// Only live P is launched; no gate/sink or production selector is supplied here.
+target.decl @llm.platform.attention.decode.wave32
+
+func.decl readonly @llm.attention.decode_interval(%capacity: index, %window: index, %slots: index, %co: offset, %control: buffer) -> (i1, index, index, index)
+
+func.decl @llm.attention.merge_partial_f32(%m: f32, %d: f32, %n: f32, %pm: f32, %pd: f32, %pn: f32) -> (f32, f32, f32)
+
+func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
+
+func.decl @llm_attention_online_softmax_update(%m: f32, %d: f32, %n: f32, %score: f32, %value: f32) -> (f32, f32, f32)
+
+// Adapted from the landed A3 pair/tree score with REAL eight/sixteen columns.
+// Four adjacent pairs form one balanced group; H512 combines two real groups.
+func.def inline @llm.platform.attention.wide_score(%columns: index, %query: vector<[%columns]xf32>, %keys: vector<[%columns]xf32>, %scale: f32) -> (f32) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %pairs_count = index.div %columns, %two : index
+  %empty = vector.splatf 0.0 : vector<[%pairs_count]xf32>
+  %pairs = scf.for %j = [%zero to %columns step %two](%bank = %empty : vector<[%pairs_count]xf32>) -> (vector<[%pairs_count]xf32>) unroll {
+    %next = index.add %j, %one : index
+    %q0 = vector.extract %query[%j] : vector<[%columns]xf32> -> f32
+    %q1 = vector.extract %query[%next] : vector<[%columns]xf32> -> f32
+    %k0 = vector.extract %keys[%j] : vector<[%columns]xf32> -> f32
+    %k1 = vector.extract %keys[%next] : vector<[%columns]xf32> -> f32
+    %qk0 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %q0, %k0 : f32
+    %qk1 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %q1, %k1 : f32
+    %dot0 = scalar.mulf<reassoc|nnan|ninf|nsz> %qk0, %scale : f32
+    %dot1 = scalar.mulf<reassoc|nnan|ninf|nsz> %qk1, %scale : f32
+    %pair = scalar.addf %dot0, %dot1 : f32
+    %slot = index.div %j, %two : index
+    %updated = vector.insert %pair into %bank[%slot] : f32, vector<[%pairs_count]xf32>
+    scf.yield %updated : vector<[%pairs_count]xf32>
+  }
+  %zero_value = scalar.constant 0.0 : f32
+  %local = scf.for %group = [%zero to %pairs_count step %four](%acc = %zero_value : f32) -> (f32) unroll {
+    %i1 = index.add %group, %one : index
+    %i2 = index.add %group, %two : index
+    %i3 = index.add %i2, %one : index
+    %p0 = vector.extract %pairs[%group] : vector<[%pairs_count]xf32> -> f32
+    %p1 = vector.extract %pairs[%i1] : vector<[%pairs_count]xf32> -> f32
+    %p2 = vector.extract %pairs[%i2] : vector<[%pairs_count]xf32> -> f32
+    %p3 = vector.extract %pairs[%i3] : vector<[%pairs_count]xf32> -> f32
+    %low = scalar.addf %p0, %p1 : f32
+    %high = scalar.addf %p2, %p3 : f32
+    %sum = scalar.addf %low, %high : f32
+    %next = scalar.addf %acc, %sum : f32
+    scf.yield %next : f32
+  }
+  %width = scalar.constant 32 : i32
+  %mask16 = scalar.constant 16 : i32
+  %peer16, %unused16 = kernel.subgroup.shuffle<xor> %local, %mask16, %width : f32, i32, i32
+  %sum16 = scalar.addf %local, %peer16 : f32
+  %mask8 = scalar.constant 8 : i32
+  %peer8, %unused8 = kernel.subgroup.shuffle<xor> %sum16, %mask8, %width : f32, i32, i32
+  %sum8 = scalar.addf %sum16, %peer8 : f32
+  %mask4 = scalar.constant 4 : i32
+  %peer4, %unused4 = kernel.subgroup.shuffle<xor> %sum8, %mask4, %width : f32, i32, i32
+  %sum4 = scalar.addf %sum8, %peer4 : f32
+  %mask2 = scalar.constant 2 : i32
+  %peer2, %unused2 = kernel.subgroup.shuffle<xor> %sum4, %mask2, %width : f32, i32, i32
+  %sum2 = scalar.addf %sum4, %peer2 : f32
+  %mask1 = scalar.constant 1 : i32
+  %peer1, %unused1 = kernel.subgroup.shuffle<xor> %sum2, %mask1, %width : f32, i32, i32
+  %sum1 = scalar.addf %sum2, %peer1 : f32
+  func.return %sum1 : f32
+}
+
+func.def inline @llm.platform.attention.wide_update(%columns: index, %state_values: index, %query: vector<[%columns]xf32>, %keys: vector<[%columns]xf32>, %values: vector<[%columns]xf32>, %old: vector<[%state_values]xf32>, %scale: f32) -> (vector<[%state_values]xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %m = vector.extract %old[%zero] : vector<[%state_values]xf32> -> f32
+  %l = vector.extract %old[%one] : vector<[%state_values]xf32> -> f32
+  %score = func.call @llm.platform.attention.wide_score(%columns, %query, %keys, %scale) : (index, vector<[%columns]xf32>, vector<[%columns]xf32>, f32) -> (f32)
+  %result = scf.for %j = [%zero to %columns step %one](%bank = %old : vector<[%state_values]xf32>) -> (vector<[%state_values]xf32>) unroll {
+    %slot = index.add %j, %two : index
+    %n = vector.extract %old[%slot] : vector<[%state_values]xf32> -> f32
+    %v = vector.extract %values[%j] : vector<[%columns]xf32> -> f32
+    %nm, %nl, %nn = func.call @llm_attention_online_softmax_update(%m, %l, %n, %score, %v) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+    %b0 = vector.insert %nm into %bank[%zero] : f32, vector<[%state_values]xf32>
+    %b1 = vector.insert %nl into %b0[%one] : f32, vector<[%state_values]xf32>
+    %b2 = vector.insert %nn into %b1[%slot] : f32, vector<[%state_values]xf32>
+    scf.yield %b2 : vector<[%state_values]xf32>
+  }
+  func.return %result : vector<[%state_values]xf32>
+}
+
+func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+  %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
+  %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
+  %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
+  %pool = index.assume %pool0 [range(%pool0, 0, 4194304), multiple_of(%pool0, 64)] : index
+  %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
+  %stride = index.assume %stride0 [range(%stride0, 2, 2147483648), multiple_of(%stride0, 2)] : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %thirtytwo = index.constant 32 : index
+  %ratio = index.div %QH, %KH : index
+  %share = index.min %ratio, %four : index
+  %less = index.sub %share, %one : index
+  %rounded = index.add %ratio, %less : index
+  %groups = index.div %rounded, %share : index
+  %total = index.mul %KH, %groups : index
+  %group0 = kernel.workgroup.id<x> : index
+  %group = index.assume %group0 [range(%group0, 0, 127), lt(%group0, %total)] : index
+  %kv0 = index.div %group, %groups : index
+  %kv = index.assume %kv0 [range(%kv0, 0, 127), lt(%kv0, %KH)] : index
+  %local_group = index.rem %group, %groups : index
+  %first = index.mul %local_group, %share : index
+  %lane = kernel.subgroup.lane.id : index
+  %columns = index.div %H, %thirtytwo : index
+  %state_values = index.add %columns, %two : index
+  %record_values = index.add %H, %two : index
+  %qwidth = index.mul %QH, %H : index
+  %kvwidth0 = index.mul %KH, %H : index
+  %kvwidth = index.assume %kvwidth0 [range(%kvwidth0, 256, 32768)] : index
+  %lane_base = index.mul %lane, %columns : index
+  %kv_base = index.mul %kv, %H : index
+  %part0 = kernel.workgroup.id<y> : index
+  %part = index.assume %part0 [range(%part0, 0, 63), lt(%part0, %slots)] : index
+  %valid, %begin, %visible, %parts0 = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
+  %parts = index.assume %parts0 [range(%parts0, 1, 64), le(%parts0, %slots)] : index
+  %p_less = index.sub %parts, %one : index
+  %padded = index.add %visible, %p_less : index
+  %per = index.div %padded, %parts : index
+  %lo0 = index.mul %part, %per : index
+  %hi0 = index.add %lo0, %per : index
+  %lo = index.min %lo0, %visible : index
+  %hi = index.min %hi0, %visible : index
+  %start = index.add %begin, %lo : index
+  %stop = index.add %begin, %hi : index
+  %nonempty = index.cmp ult, %start, %stop : index
+  %needed = scalar.andi %valid, %nonempty : i1
+  %negative = scalar.constant -3.4028234663852886e+38 : f32
+  %zero_value = scalar.constant 0.0 : f32
+  %empty_state = vector.splatf 0.0 : vector<[%share]x[%state_values]xf32>
+  %initial = scf.for %slot = [%zero to %share step %one](%bank = %empty_state : vector<[%share]x[%state_values]xf32>) -> (vector<[%share]x[%state_values]xf32>) unroll {
+    %updated = vector.insert %negative into %bank[%slot, %zero] : f32, vector<[%share]x[%state_values]xf32>
+    scf.yield %updated : vector<[%share]x[%state_values]xf32>
+  }
+  %final = scf.if %needed -> (vector<[%share]x[%state_values]xf32>) {
+    %q = buffer.view %query[%qo] : buffer -> view<[%qwidth]xf32>
+    %empty_q = vector.splatf 0.0 : vector<[%share]x[%columns]xf32>
+    %queries = scf.for %slot = [%zero to %share step %one](%bank = %empty_q : vector<[%share]x[%columns]xf32>) -> (vector<[%share]x[%columns]xf32>) unroll {
+      %within = index.add %first, %slot : index
+      %active = index.cmp ult, %within, %ratio : index
+      %updated = scf.if %active -> (vector<[%share]x[%columns]xf32>) {
+        %head0 = index.madd %kv, %ratio, %within : index
+        %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %QH)] : index
+        %head_base = index.mul %head, %H : index
+        %row = scf.for %j = [%zero to %columns step %one](%values = %bank : vector<[%share]x[%columns]xf32>) -> (vector<[%share]x[%columns]xf32>) unroll {
+          %col = index.add %lane_base, %j : index
+          %element0 = index.add %head_base, %col : index
+          %element = index.assume %element0 [range(%element0, 0, 65535), lt(%element0, %qwidth)] : index
+          %value = view.load %q[%element] : view<[%qwidth]xf32> -> f32
+          %next = vector.insert %value into %values[%slot, %j] : f32, vector<[%share]x[%columns]xf32>
+          scf.yield %next : vector<[%share]x[%columns]xf32>
+        }
+        scf.yield %row : vector<[%share]x[%columns]xf32>
+      } else {
+        scf.yield %bank : vector<[%share]x[%columns]xf32>
+      }
+      scf.yield %updated : vector<[%share]x[%columns]xf32>
+    }
+    %pooled = index.cmp ne, %pool, %zero : index
+    %physical = scf.select %pooled, %pool, %capacity : index
+    %empty_kv = vector.splatf 0.0 : vector<[%columns]xf32>
+    %result = scf.for %token = [%start to %stop step %one](%bank = %initial : vector<[%share]x[%state_values]xf32>) -> (vector<[%share]x[%state_values]xf32>) {
+      %logical = index.assume %token [range(%token, 0, 262143), lt(%token, %capacity)] : index
+      %mapped0 = scf.if %pooled -> (index) {
+        %mapped = func.call @qwen38_kv_position(%capacity, %map, %mo, %logical, %pool) : (index, buffer, offset, index, index) -> (index)
+        scf.yield %mapped : index
+      } else {
+        scf.yield %logical : index
+      }
+      %mapped = index.assume %mapped0 [range(%mapped0, 0, 4194303), lt(%mapped0, %physical)] : index
+      %row_bytes = index.scale %mapped, %stride : index, offset -> offset
+      %key_row = index.add %ko, %row_bytes : offset
+      %value_row = index.add %vo, %row_bytes : offset
+      %keys = buffer.view %cache[%key_row] : buffer -> view<[%kvwidth]xf16>
+      %values = buffer.view %cache[%value_row] : buffer -> view<[%kvwidth]xf16>
+      // K/V loads are shared by every admitted query slot of this KV group.
+      %k, %v = scf.for %j = [%zero to %columns step %one](%ks = %empty_kv : vector<[%columns]xf32>, %vs = %empty_kv : vector<[%columns]xf32>) -> (vector<[%columns]xf32>, vector<[%columns]xf32>) unroll {
+        %col = index.add %lane_base, %j : index
+        %element0 = index.add %kv_base, %col : index
+        %element = index.assume %element0 [range(%element0, 0, 32767), lt(%element0, %kvwidth)] : index
+        %kh = view.load %keys[%element] : view<[%kvwidth]xf16> -> f16
+        %vh = view.load %values[%element] : view<[%kvwidth]xf16> -> f16
+        %kf = scalar.extf %kh : f16 to f32
+        %vf = scalar.extf %vh : f16 to f32
+        %kn = vector.insert %kf into %ks[%j] : f32, vector<[%columns]xf32>
+        %vn = vector.insert %vf into %vs[%j] : f32, vector<[%columns]xf32>
+        scf.yield %kn, %vn : vector<[%columns]xf32>, vector<[%columns]xf32>
+      }
+      %updated = scf.for %slot = [%zero to %share step %one](%states = %bank : vector<[%share]x[%state_values]xf32>) -> (vector<[%share]x[%state_values]xf32>) unroll {
+        %within = index.add %first, %slot : index
+        %active = index.cmp ult, %within, %ratio : index
+        %next = scf.if %active -> (vector<[%share]x[%state_values]xf32>) {
+          %qv = vector.extract %queries[%slot] : vector<[%share]x[%columns]xf32> -> vector<[%columns]xf32>
+          %old = vector.extract %states[%slot] : vector<[%share]x[%state_values]xf32> -> vector<[%state_values]xf32>
+          %new = func.call @llm.platform.attention.wide_update(%columns, %state_values, %qv, %k, %v, %old, %scale) : (index, index, vector<[%columns]xf32>, vector<[%columns]xf32>, vector<[%columns]xf32>, vector<[%state_values]xf32>, f32) -> (vector<[%state_values]xf32>)
+          %inserted = vector.insert %new into %states[%slot] : vector<[%state_values]xf32>, vector<[%share]x[%state_values]xf32>
+          scf.yield %inserted : vector<[%share]x[%state_values]xf32>
+        } else {
+          scf.yield %states : vector<[%share]x[%state_values]xf32>
+        }
+        scf.yield %next : vector<[%share]x[%state_values]xf32>
+      }
+      scf.yield %updated : vector<[%share]x[%state_values]xf32>
+    }
+    scf.yield %result : vector<[%share]x[%state_values]xf32>
+  } else {
+    scf.yield %initial : vector<[%share]x[%state_values]xf32>
+  }
+  %partials = buffer.view %state[%so] : buffer -> view<[%QH]x[%slots]x[%record_values]xf32>
+  %out = buffer.view %output[%oo] : buffer -> view<[%qwidth]xf32>
+  %single = index.cmp eq, %parts, %one : index
+  %first_lane = index.cmp eq, %lane, %zero : index
+  scf.for %slot = [%zero to %share step %one] unroll {
+    %within = index.add %first, %slot : index
+    %active = index.cmp ult, %within, %ratio : index
+    scf.if %active {
+      %head0 = index.madd %kv, %ratio, %within : index
+      %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %QH)] : index
+      %m = vector.extract %final[%slot, %zero] : vector<[%share]x[%state_values]xf32> -> f32
+      %l = vector.extract %final[%slot, %one] : vector<[%share]x[%state_values]xf32> -> f32
+      scf.if %first_lane {
+        view.store %m, %partials[%head, %part, 0] : f32, view<[%QH]x[%slots]x[%record_values]xf32>
+        view.store %l, %partials[%head, %part, 1] : f32, view<[%QH]x[%slots]x[%record_values]xf32>
+      }
+      scf.for %j = [%zero to %columns step %one] unroll {
+        %column = index.add %lane_base, %j : index
+        %acc_column = index.add %column, %two : index
+        %state_column = index.add %j, %two : index
+        %n = vector.extract %final[%slot, %state_column] : vector<[%share]x[%state_values]xf32> -> f32
+        view.store %n, %partials[%head, %part, %acc_column] : f32, view<[%QH]x[%slots]x[%record_values]xf32>
+        scf.if %single {
+          %value = scf.if %valid -> (f32) {
+            %normalized = scalar.divf<nnan|ninf|nsz|arcp> %n, %l : f32
+            scf.yield %normalized : f32
+          } else {
+            scf.yield %zero_value : f32
+          }
+          %head_base = index.mul %head, %H : index
+          %element0 = index.add %head_base, %column : index
+          %element = index.assume %element0 [range(%element0, 0, 65535), lt(%element0, %qwidth)] : index
+          view.store %value, %out[%element] : f32, view<[%qwidth]xf32>
+        }
+      }
+    }
+  }
+  func.return
+}
+
+kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.decode_wide_h256_state(%QH0: index, %KH0: index, %grid_parts0: index) {
+  %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
+  %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
+  %parts = index.assume %grid_parts0 [range(%grid_parts0, 0, 64)] : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 32 : index
+  %ratio = index.div %QH, %KH : index
+  %share = index.min %ratio, %four : index
+  %less = index.sub %share, %one : index
+  %rounded = index.add %ratio, %less : index
+  %groups = index.div %rounded, %share : index
+  %total0 = index.mul %KH, %groups : index
+  %total = index.assume %total0 [range(%total0, 1, 128)] : index
+  kernel.launch.config workgroups(%total, %parts, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+  %H = index.constant 256 : index
+  func.call @llm.platform.attention.decode_wide_body(%H, %QH0, %KH0, %capacity, %window, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.decode_wide_h512_state(%QH0: index, %KH0: index, %grid_parts0: index) {
+  %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
+  %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
+  %parts = index.assume %grid_parts0 [range(%grid_parts0, 0, 64)] : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 32 : index
+  %ratio = index.div %QH, %KH : index
+  %share = index.min %ratio, %four : index
+  %less = index.sub %share, %one : index
+  %rounded = index.add %ratio, %less : index
+  %groups = index.div %rounded, %share : index
+  %total0 = index.mul %KH, %groups : index
+  %total = index.assume %total0 [range(%total0, 1, 128)] : index
+  kernel.launch.config workgroups(%total, %parts, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+  %H = index.constant 512 : index
+  func.call @llm.platform.attention.decode_wide_body(%H, %QH0, %KH0, %capacity, %window, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.combine_decode_wide_state(%heads0: index) {
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%H0: index, %QH0: index, %capacity: index, %window: index, %slots0: index, %co: offset, %so: offset, %oo: offset, %control: buffer, %state: buffer, %output: buffer) {
+  %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
+  %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
+  %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %QH)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %valid, %begin, %visible, %parts0 = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
+  %parts = index.assume %parts0 [range(%parts0, 1, 64), le(%parts0, %slots)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %negative = scalar.constant -3.4028234663852886e+38 : f32
+  %zero_value = scalar.constant 0.0 : f32
+  // Literal launch extent; each lane independently finalizes its wide columns.
+  %step = index.constant 32 : index
+  scf.for %dim = [%lane to %H step %step] {
+    %value = scf.if %valid -> (f32) {
+      %record_values = index.add %H, %two : index
+      %column = index.add %dim, %two : index
+      %partials = buffer.view %state[%so] : buffer -> view<[%QH]x[%slots]x[%record_values]xf32>
+      %m, %d, %n = scf.for %part = [%zero to %parts step %one](%old_m = %negative : f32, %old_d = %zero_value : f32, %old_n = %zero_value : f32) -> (f32, f32, f32) {
+        %pm = view.load %partials[%head, %part, 0] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+        %pd = view.load %partials[%head, %part, 1] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+        %pn = view.load %partials[%head, %part, %column] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+        %next_m, %next_d, %next_n = func.call @llm.attention.merge_partial_f32(%old_m, %old_d, %old_n, %pm, %pd, %pn) : (f32, f32, f32, f32, f32, f32) -> (f32, f32, f32)
+        scf.yield %next_m, %next_d, %next_n : f32, f32, f32
+      }
+      %normalized = scalar.divf<nnan|ninf|nsz|arcp> %n, %d : f32
+      scf.yield %normalized : f32
+    } else {
+      // A direct invalid combine does not inspect stale/poisoned state.
+      scf.yield %zero_value : f32
+    }
+    %width = index.mul %QH, %H : index
+    %head_base = index.mul %head, %H : index
+    %element = index.add %head_base, %dim : index
+    %out = buffer.view %output[%oo] : buffer -> view<[%width]xf32>
+    view.store %value, %out[%element] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}

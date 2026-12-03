@@ -32,3 +32,25 @@ is outside this cut; these are operation fixtures, not model throughput proof.
 Actual model selection/state/reset/serving and other wide consumers require
 separate qualification. The H512 body parameter has no qualification from these
 H256 fixtures alone.
+
+## Grouped padded and scaled singletons
+
+`shared_*_{text,bc}_test` covers the separate H256/H512 grouped evaluator for
+Gemma4, Gemma3 and Spark. It shares each KV load across up to four query heads,
+keeps F32 query/partial/output arithmetic and reads F16 cache planes at explicit
+strides and origins. Signed count/base admission selects one active row. Native
+fallback preserves the caller's other count policies and bulk operation.
+
+The complete adapter checks windows and page mapping, defines every inactive
+output row, and applies Spark's sigmoid factor once after normalization. Tests
+cover all nine Gemma4 head geometries, short and long contexts, larger output
+capacities, poisoned inactive inputs, exact guards and unsupported width/stride
+admission. Existing direct split-operation arguments remain supported.
+
+The actual Gemma3/Spark command fixtures additionally cover preparation,
+publication, projection, local/global attention and dependent page-boundary
+steps with repeated fresh state. Gemma4 materialization checks reparse both
+SOURCE and bytecode for all admitted profiles and shared-cache read roles.
+These checks make no model-throughput claim. Historical W2/W3 region scores
+remain tied to their original operations; the newly selected wrapper has no
+new performance score.

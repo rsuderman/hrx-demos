@@ -10,6 +10,7 @@ exports_files([
     "attention_decode.loom",
     "attention_decode_native.loom",
     "attention_decode_wide.loom",
+    "attention_decode_wide_shared.loom",
     "attention_h256_schedule.loom",
     "attention_h256_config.loom",
 ])
@@ -39,7 +40,10 @@ exports_files(["attention_h512.loom"])
 
 loom_merge(
     name = "attention_h512_implementation",
-    srcs = ["attention_h512.loom"],
+    srcs = [
+        "attention_h512.loom",
+        "attention_decode_wide_shared.loom",
+    ],
 )
 
 # Operation adapter and hardware body form one selected implementation product.

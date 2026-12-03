@@ -230,8 +230,10 @@ kernel.def @attention_fixture.sparse(%n:index) {
     for layer, window in (
         [(1, 512), (5, 0)] if family == "gemma3" else [(1, 0), (2, 512)]
     ):
-        for count in (17, 1, 0):
+        for count, steps in ((17, 1), (1, 1), (0, 1), (1, 2)):
             name = f"actual_attention_{family}_l{layer}_n{count}"
+            if steps == 2:
+                name += "_feedback_reset"
             ko = cache_base + 2 * layer * capacity * KV * 2
             vo = ko + capacity * KV * 2
             cache = bytearray([99]) * cache_bytes
@@ -251,7 +253,7 @@ kernel.def @attention_fixture.sparse(%n:index) {
                             struct.pack_into("<H", cache, vo + at, 0x7E05)
             gold_cache = bytearray(cache)
             cache_mask = bytearray([255]) * cache_bytes
-            for r in range(count):
+            for r in range(count * steps):
                 physical = mapping[(base + r) // 64] * 64 + (base + r) % 64
                 for head in range(kh):
                     for d in range(H):
@@ -273,42 +275,45 @@ kernel.def @attention_fixture.sparse(%n:index) {
                         else [0.0] * E
                     )
                     continue
-                first = max(0, base + r + 1 - window) if window else 0
-                length = base + r + 1 - first
-                old_high = max(0, min(64, base) - first)
-                attended = []
-                for query_head in range(qh):
-                    head = query_head // (qh // kh)
-                    for d in range(H):
-                        value = F(
-                            new_value(head, d)
-                            + (0.5 * old_high / length if d % 2 == 0 else 0)
-                        )
-                        attended.append(
-                            F(value * 0.5) if family == "spark2_5" else value
-                        )
-                if family == "spark2_5":
-                    # Retain the independent legacy Q8 numerical anchor and
-                    # its original budget. The current wide output stages half;
-                    # this publication-only repair does not change live golds.
-                    attended = canonical_q8(attended)
-                projected = [
-                    F(attended[(i % qh) * H + i % 16] * (-0.5 if i % 2 else 1.0))
-                    for i in range(E)
-                ]
-                if family == "gemma3":
-                    inverse = F(
-                        1.0
-                        / math.sqrt(
-                            F(math.fsum(v * v for v in projected) / E) + F(1e-6)
-                        )
-                    )
-                    gold += [
-                        F(initial[r * E + i] + F(v * inverse))
-                        for i, v in enumerate(projected)
+                row_gold = initial[r * E : (r + 1) * E]
+                for step in range(steps):
+                    first = max(0, base + r + step + 1 - window) if window else 0
+                    length = base + r + step + 1 - first
+                    old_high = max(0, min(64, base) - first)
+                    attended = []
+                    for query_head in range(qh):
+                        head = query_head // (qh // kh)
+                        for d in range(H):
+                            value = F(
+                                new_value(head, d)
+                                + (0.5 * old_high / length if d % 2 == 0 else 0)
+                            )
+                            attended.append(
+                                F(value * 0.5) if family == "spark2_5" else value
+                            )
+                    if family == "spark2_5":
+                        # Retain the independent legacy Q8 numerical anchor and
+                        # its original budget. The current wide output stages half;
+                        # this publication-only repair does not change live golds.
+                        attended = canonical_q8(attended)
+                    projected = [
+                        F(attended[(i % qh) * H + i % 16] * (-0.5 if i % 2 else 1.0))
+                        for i in range(E)
                     ]
-                else:
-                    gold += projected
+                    if family == "gemma3":
+                        inverse = F(
+                            1.0
+                            / math.sqrt(
+                                F(math.fsum(v * v for v in projected) / E) + F(1e-6)
+                            )
+                        )
+                        row_gold = [
+                            F(row_gold[i] + F(v * inverse))
+                            for i, v in enumerate(projected)
+                        ]
+                    else:
+                        row_gold = projected
+                gold += row_gold
             product_initial = initial + [99.0] * ((P - C) * E)
             gold += [0.0] * ((P - C) * E)
             buffers = [
@@ -347,6 +352,10 @@ kernel.def @attention_fixture.sparse(%n:index) {
                 cache_flags=prep.bytes_of([1] * 256, "i"),
                 flags=prep.bytes_of([1] * 256, "i"),
             )
+            if steps == 2:
+                outputs["epoch"] = prep.bytes_of(
+                    [99] * 4 + [count, base + 1, 31, 37, 41] + [99] * 4, "i"
+                )
             command = f"  %L=index.constant {layer}:index\n  %C=index.constant {C}:index\n  %co=index.constant 16:offset\n  %zero=scalar.constant 0:i32\n  %onebits=scalar.constant 1065353216:i32\n  %z=index.constant 0:index\n  %o=index.constant 0:offset\n  %qh=index.constant {qh}:index\n  %out_matrix=scalar.constant true:i1\n  %value_matrix=scalar.constant false:i1\n"
             command += (
                 f"  %encoded_q8=scalar.constant {str(family=='spark2_5').lower()}:i1\n"
@@ -382,31 +391,39 @@ kernel.def @attention_fixture.sparse(%n:index) {
             # GPU copy is setup only; the measured evaluator suites do not include it.
             command += "  kernel.launch @attention_fixture.copy[%bank](%bank,%root,%root_copy):[index](index,buffer,buffer)\n"
             if family == "gemma3":
-                command += "  %phase=index.constant 0:index\n  command.launch @loomify.gemma3.attention[%L,%phase,%C,%co](%root,%normalized,%product,%count,%epoch,%map,%cache):[index,index,index,offset](buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n"
-            else:
-                command += "  command.launch @loomify.spark2_5.attention[%L,%C,%co](%root,%normalized,%count,%epoch,%map,%cache,%product):[index,index,offset](buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                command += "  %phase=index.constant 0:index\n"
+            for step in range(steps):
+                if step:
+                    command += f"  %next_base=scalar.constant {base + step}:i32\n  kernel.launch @attention_fixture.advance[](%epoch,%next_base):[](buffer,i32)\n"
+                if family == "gemma3":
+                    command += "  command.launch @loomify.gemma3.attention[%L,%phase,%C,%co](%root,%normalized,%product,%count,%epoch,%map,%cache):[index,index,index,offset](buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                else:
+                    command += "  command.launch @loomify.spark2_5.attention[%L,%C,%co](%root,%normalized,%count,%epoch,%map,%cache,%product):[index,index,offset](buffer,buffer,buffer,buffer,buffer,buffer,buffer)\n"
             command += "  kernel.launch @attention_fixture.equal[%bank](%bank,%root,%root_copy,%flags):[index](index,buffer,buffer,buffer)\n"
             command += f"  %cache_words=index.constant {cache_bytes//4}:index\n  kernel.launch @attention_fixture.cache_equal[](%cache_words,%cache,%gold_cache,%cache_mask,%cache_flags):[](index,buffer,buffer,buffer,buffer)\n"
-            text.append(
-                prep.scenario(
-                    name,
-                    buffers,
-                    inputs,
-                    outputs,
-                    command,
-                    approximate=["product"],
-                    inactive=(P - count) * E if family == "spark2_5" else 0,
-                    inactive_numeric_zero=True,
-                    tolerances={"product": (0.002, 0.002)},
-                    unchecked=["root", "root_copy", "cache"],
-                )
+            scenario = prep.scenario(
+                name,
+                buffers,
+                inputs,
+                outputs,
+                command,
+                approximate=["product"],
+                inactive=(P - count) * E if family == "spark2_5" else 0,
+                inactive_numeric_zero=True,
+                tolerances={"product": (0.002, 0.002)},
+                unchecked=["root", "root_copy", "cache"],
             )
+            if steps == 2:
+                scenario = scenario.replace("check.trial[1]", "check.trial[2]")
+            text.append(scenario)
             summaries.append(
                 dict(
                     name=name,
                     layer=layer,
                     window=window,
                     count=count,
+                    dependent_steps=steps,
+                    reset_trials=2 if steps == 2 else 1,
                     logical_rows=C,
                     output_storage_rows=P,
                     inactive_zero_rows=P - count if family == "spark2_5" else 0,
@@ -447,6 +464,17 @@ kernel.def @attention_fixture.sparse(%n:index) {
  kernel.return
 }
 """
+    advance = """kernel.def @attention_fixture.advance() {
+ %one=index.constant 1:index
+ kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%one,%one,%one):index
+} launch(%epoch:buffer,%next:i32) {
+ %co=index.constant 16:offset
+ %packet=buffer.view %epoch[%co]:buffer -> view<5xi32>
+ view.store %next,%packet[1]:i32,view<5xi32>
+ kernel.return
+}
+"""
+    text.insert(1, advance)
     text.insert(1, copy)
     Path(output).write_text("".join(text))
     Path(output + ".oracle.json").write_text(json.dumps(summaries, indent=2) + "\n")

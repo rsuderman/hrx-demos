@@ -75,7 +75,7 @@ func.def public inline @llm.attention.padded_split_eligible(%C: index, %capacity
 
 kernel.def @llm.attention.attend_padded_split4_h512(%C: index, %heads: index) {
   %rows = index.assume %C [range(%C, 1, 512)] : index
-  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %groups = index.assume %heads [range(%heads, 0, 128)] : index
   %four = index.constant 4 : index
   %slots = index.add %rows, %four : index
   %one = index.constant 1 : index
@@ -130,7 +130,7 @@ kernel.def @llm.attention.attend_padded_split4_h512(%C: index, %heads: index) {
 }
 
 kernel.def @llm.attention.merge_padded_split4_h512(%heads: index) {
-  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %groups = index.assume %heads [range(%heads, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 512 : index
   kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index

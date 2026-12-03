@@ -19,6 +19,7 @@ loom_merge(
     testonly = True,
     srcs = [
         ":implementation",
+        "//lib/kernels/attention:decode_state.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "testing/layer_roots.loom",
     ],
