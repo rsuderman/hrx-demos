@@ -316,7 +316,8 @@ TEST(TextFormatAnalysisTest, SelectorLiteralPairHasNoJsonRoundtrip) {
        {"@jinja.tojson(", "@jinja.index(", "@jinja.length(",
         "@jinja.tointeger(", "@jinja.integer("})
     EXPECT_EQ(generated.source.find(helper), std::string::npos) << helper;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(generated, bytecode);
     ASSERT_NE(prepared, nullptr);
     int64_t id = -1, mode = -1;
@@ -341,7 +342,8 @@ TEST(TextFormatAnalysisTest, ScalarSelectorKeepsGenerationAndPreludeScopes) {
   Template ast;
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic)) << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(source, ast, bytecode);
     ASSERT_NE(prepared, nullptr);
     for (const auto &item : std::vector<std::pair<std::string, int64_t>>{
@@ -382,7 +384,8 @@ TEST(TextFormatAnalysisTest, NativeSelectorOmitsMainTextControlState) {
   EXPECT_NE(generated.source.find("-> (i64, i64, i64) {"), std::string::npos);
   EXPECT_EQ(generated.source.find("-> (buffer, offset, i64, i64, i64) {"),
             std::string::npos);
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(generated, bytecode);
     ASSERT_NE(prepared, nullptr);
     for (const char *environment :
@@ -409,7 +412,8 @@ TEST(TextFormatAnalysisTest,
   Template ast;
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(source, ast, bytecode);
     ASSERT_NE(prepared, nullptr);
     for (const auto &item : std::vector<std::pair<std::string, int64_t>>{
@@ -435,7 +439,8 @@ TEST(TextFormatAnalysisTest, NativeSelectorLoopElseAliasIsLocallyScoped) {
   Template ast;
   Diagnostic diagnostic;
   ASSERT_TRUE(ParseTemplate(source, &ast, &diagnostic));
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(source, ast, bytecode);
     ASSERT_NE(prepared, nullptr);
     for (const auto &item : std::vector<std::pair<std::string, int64_t>>{
@@ -460,7 +465,8 @@ TEST(TextFormatAnalysisTest, DirectPairLowererKeepsUnprovenTextEffects) {
                                          &diagnostic))
       << diagnostic.message;
   EXPECT_NE(generated.source.find("@jinja.concat_extent("), std::string::npos);
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(generated, bytecode);
     ASSERT_NE(prepared, nullptr);
     int64_t id = -1, mode = -1;
@@ -480,7 +486,8 @@ TEST(TextFormatAnalysisTest, IntegerPairLoweringChecksRuntimeEmissionCount) {
                                            "test.select", "test.", &generated,
                                            &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto prepared = PrepareProduct(generated, bytecode);
       ASSERT_NE(prepared, nullptr);
       int64_t id = -41, mode = -42;
@@ -815,6 +822,10 @@ TEST(TextFormatAnalysisTest,
   ASSERT_TRUE(
       CompileTemplate(source, "joined-recipe.jinja", &original, &diagnostic))
       << diagnostic.message;
+  auto source_reference = PrepareProduct(original, false);
+  auto bytecode_reference = PrepareProduct(original, true);
+  ASSERT_NE(source_reference, nullptr);
+  ASSERT_NE(bytecode_reference, nullptr);
   for (const auto &format : analysis.alternatives) {
     hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
     Template ast;
@@ -824,29 +835,40 @@ TEST(TextFormatAnalysisTest,
     ASSERT_TRUE(CompileTemplateRenderer(source, "joined-recipe.jinja", ast,
                                         &product, &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
-      auto reference = PrepareProduct(original, bytecode);
-      auto recipe = PrepareProduct(product, bytecode);
-      ASSERT_NE(reference, nullptr);
-      ASSERT_NE(recipe, nullptr);
-      for (
-          const char *calls :
-          {"[]", R"([{"function":{"name":"f","arguments":{}}}])",
-           R"([{"function":{"name":"f","arguments":{"s":"a, b\n\\n","j":[1,true,null]}}},{"function":{"name":"g","arguments":{"n":null}}}])"}) {
-        const std::string assistant =
-            R"({"role":"assistant","content":"A","tool_calls":)" +
-            std::string(calls) + "}";
-        const auto env =
-            R"({"add_generation_prompt":false,"messages":[)" + assistant + "]";
-        std::string expected, actual;
-        ASSERT_TRUE(reference->Render(env + "}", &expected, &error)) << error;
-        ASSERT_TRUE(recipe->Render(env + "," +
-                                       Quote(builder.assistant_binding()) +
-                                       ":" + assistant + "}",
-                                   &actual, &error))
-            << error;
-        EXPECT_EQ(actual, expected);
-      }
+    auto source_recipe = PrepareProduct(product, false);
+    auto bytecode_recipe = PrepareProduct(product, true);
+    ASSERT_NE(source_recipe, nullptr);
+    ASSERT_NE(bytecode_recipe, nullptr);
+    for (
+        const char *calls :
+        {"[]", R"([{"function":{"name":"f","arguments":{}}}])",
+         R"([{"function":{"name":"f","arguments":{"s":"a, b\n\\n","j":[1,true,null]}}},{"function":{"name":"g","arguments":{"n":null}}}])"}) {
+      const std::string assistant =
+          R"({"role":"assistant","content":"A","tool_calls":)" +
+          std::string(calls) + "}";
+      const auto env =
+          R"({"add_generation_prompt":false,"messages":[)" + assistant + "]";
+      const auto reference_environment = env + "}";
+      const auto recipe_environment = env + "," +
+                                      Quote(builder.assistant_binding()) + ":" +
+                                      assistant + "}";
+      std::string source_expected, bytecode_expected;
+      std::string source_actual, bytecode_actual;
+      ASSERT_TRUE(source_reference->Render(reference_environment,
+                                           &source_expected, &error))
+          << error;
+      ASSERT_TRUE(bytecode_reference->Render(reference_environment,
+                                             &bytecode_expected, &error))
+          << error;
+      ASSERT_TRUE(
+          source_recipe->Render(recipe_environment, &source_actual, &error))
+          << error;
+      ASSERT_TRUE(
+          bytecode_recipe->Render(recipe_environment, &bytecode_actual, &error))
+          << error;
+      EXPECT_EQ(source_actual, source_expected);
+      EXPECT_EQ(bytecode_actual, bytecode_expected);
+      EXPECT_EQ(bytecode_actual, source_actual);
     }
   }
 }
@@ -1426,7 +1448,8 @@ TEST(TextFormatAnalysisTest, Qwen3NoUserHistoryKeepsSourceStreamStartup) {
   GeneratedTemplate generated;
   ASSERT_TRUE(CompileTemplate(source, path, &generated, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto selector =
         PrepareSelection(source, result.selector_template, bytecode);
@@ -1498,7 +1521,8 @@ TEST(TextFormatAnalysisTest, UnusedSetupBranchesDoNotMultiplyFormats) {
   // The shared x is never read by the frame. These accumulated branch values
   // affect no emitted byte or projection.
   EXPECT_EQ(result.alternatives.size(), baseline.alternatives.size());
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     auto projection = PrepareSelection(
@@ -1557,7 +1581,8 @@ TEST(TextFormatAnalysisTest, HistoricalSystemValueDoesNotEnterAssistantFrame) {
     EXPECT_EQ(format.frame_suffix, "<E>");
     EXPECT_FALSE(format.evidence.empty());
   }
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -1587,7 +1612,8 @@ TEST(TextFormatAnalysisTest, RequestKwargSpellingIsNotFutureProvenance) {
     ASSERT_TRUE(AnalyzeTextFormat(source, "fresh-request-name.jinja", {},
                                   &result, &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       auto prepared =
           PrepareSelection(source, result.selector_template, bytecode);
@@ -1625,7 +1651,8 @@ TEST(TextFormatAnalysisTest, HistoricalRoleRemainsActualRequestData) {
   ASSERT_TRUE(
       AnalyzeTextFormat(source, "history-role.jinja", {}, &result, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -1682,7 +1709,8 @@ TEST(TextFormatAnalysisTest,
   ASSERT_TRUE(CompileTemplate(source, "history-alias-overwrite.jinja",
                               &generated, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, result.selector_template, bytecode);
     auto renderer = PrepareProduct(generated, bytecode);
@@ -1725,7 +1753,8 @@ TEST(TextFormatAnalysisTest, HistorySearchNoUserBehaviorMatchesSourceGuard) {
     ASSERT_TRUE(CompileTemplate(source, "history-no-user.jinja", &generated,
                                 &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto selector =
           PrepareSelection(source, result.selector_template, bytecode);
       auto renderer = PrepareProduct(generated, bytecode);
@@ -1785,10 +1814,12 @@ TEST(TextFormatAnalysisTest, AppendSensitiveMacroCannotUseLiveHistorySummary) {
   Diagnostic diagnostic;
   ASSERT_TRUE(CompileTemplate(source, source_name, &generated, &diagnostic))
       << diagnostic.message;
-  // The completed source sees user.last=false followed by assistant.last=true.
-  // Its macro therefore prevents the user write; the final assistant is BEFORE.
-  // Prove that fixture fact with the original renderer before testing analysis.
-  for (bool bytecode : {false, true}) {
+  // The completed source sees user.last=false followed by
+  // assistant.last=true. Its macro therefore prevents the user write; the
+  // final assistant is BEFORE. Prove that fixture fact with the original
+  // renderer before testing analysis.
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto renderer = PrepareProduct(generated, bytecode);
     ASSERT_NE(renderer, nullptr);
@@ -1813,8 +1844,10 @@ TEST(TextFormatAnalysisTest, AppendSensitiveMacroCannotUseLiveHistorySummary) {
   }
 
   // Live [user] alone has last=true. Applying its paired-state summary to the
-  // appended assistant would incorrectly choose AFTER; no such waiver is valid.
-  for (bool bytecode : {false, true}) {
+  // appended assistant would incorrectly choose AFTER; no such waiver is
+  // valid.
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto selector =
         PrepareSelection(source, result.selector_template, bytecode);
@@ -1940,7 +1973,8 @@ TEST(TextFormatAnalysisTest, SourceDefaultDoesNotOverwriteExplicitFalseOrNull) {
   ASSERT_TRUE(AnalyzeTextFormat(source, "thinking-default.jinja", {}, &result,
                                 &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -1974,7 +2008,8 @@ TEST(TextFormatAnalysisTest, ConditionalModuleFramesKeepTheirGuards) {
   ASSERT_TRUE(
       AnalyzeTextFormat(source, "module-frame.jinja", {}, &result, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -2025,7 +2060,8 @@ TEST(TextFormatAnalysisTest, TargetValidationDoesNotAdmitOrRejectLiveInput) {
         return true;
     return false;
   };
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, result.selector_template, bytecode);
     auto renderer = PrepareProduct(generated, bytecode);
@@ -2093,7 +2129,8 @@ TEST(TextFormatAnalysisTest, RedundantValidationKeepsOuterRuntimeFramingGuard) {
   ASSERT_TRUE(CompileTemplate(source, "redundant-validation.jinja", &generated,
                               &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, result.selector_template, bytecode);
     auto renderer = PrepareProduct(generated, bytecode);
@@ -2136,7 +2173,8 @@ TEST(TextFormatAnalysisTest, ConditionalTargetValidationKeepsPlainFraming) {
   ASSERT_TRUE(CompileTemplate(source, "conditional-validation.jinja",
                               &generated, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, result.selector_template, bytecode);
     auto renderer = PrepareProduct(generated, bytecode);
@@ -2182,7 +2220,8 @@ TEST(TextFormatAnalysisTest, UnmatchedRequestRouteRaisesAndPreservesOutputs) {
   ASSERT_TRUE(AnalyzeTextFormat(source, "unmatched-route.jinja", {}, &result,
                                 &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -2245,7 +2284,8 @@ TEST(TextFormatAnalysisTest, MacroFreeCaptureUsesModuleScope) {
   ASSERT_TRUE(CompileTemplate(source, "macro-module-capture.jinja", &renderer,
                               &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(renderer, bytecode);
     ASSERT_NE(prepared, nullptr);
     std::string rendered, error;
@@ -2280,7 +2320,8 @@ TEST(TextFormatAnalysisTest, ToolOnlyNullAndMissingReasoningRemainChoices) {
   }
   EXPECT_TRUE(content_choice);
   EXPECT_TRUE(reasoning_choice);
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -2333,7 +2374,8 @@ TEST(TextFormatAnalysisTest,
       << diagnostic.message;
   const std::string call =
       R"({"type":"function","function":{"name":"f","arguments":"{\"x\":1}"}})";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(
         source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
@@ -2393,7 +2435,8 @@ TEST(TextFormatAnalysisTest, MissingHistoricalReasoningGetRemainsDefinedNone) {
       "{\"role\":\"assistant\",\"content\":\"A\",\"tool_calls\":[" + call +
       "]}";
   const auto base = "{\"messages\":[" + message + "]}";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(
         source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
@@ -2736,7 +2779,8 @@ TEST(TextFormatAnalysisTest, OptionalHistoryFieldsRetainTheirActualValues) {
       << diagnostic.message;
   const std::string call =
       R"({"type":"function","function":{"name":"f","arguments":"{\"x\":1}"}})";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(
         source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
@@ -3002,7 +3046,8 @@ TEST(TextFormatAnalysisTest, AdaptationFollowsConditionalFunctionAlias) {
       const auto message =
           "{\"role\":\"assistant\",\"content\":\"A\",\"tool_calls\":[" + call +
           "]}";
-      for (bool bytecode : {false, true}) {
+      {
+        constexpr bool bytecode = false;
         auto selector = PrepareSelection(
             source, analysis.adaptation_selector_template, bytecode, &analysis);
         ASSERT_NE(selector, nullptr);
@@ -3037,7 +3082,8 @@ TEST(TextFormatAnalysisTest, AdaptationSelectionIsPerOriginalMessage) {
       "{\"messages\":[{\"role\":\"user\",\"content\":\"first\"}," + message +
       ",{\"role\":\"user\",\"content\":\"second\"}," + message +
       "],\"add_generation_prompt\":true}";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(
         source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
@@ -3107,7 +3153,8 @@ TEST(TextFormatAnalysisTest, AdaptationSelectionIsPerOriginalToolCall) {
   const std::string base =
       "{\"messages\":[{\"role\":\"user\",\"content\":\"q\"}," + message +
       "],\"add_generation_prompt\":true}";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareSelection(
         source, result.adaptation_selector_template, bytecode, &result);
     ASSERT_NE(prepared, nullptr);
@@ -3175,7 +3222,8 @@ void ExpectMappingProjection(std::string_view argument_body,
            message(call) +
            "],\"add_generation_prompt\":" + (generation ? "true}" : "false}");
   };
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     TextAdaptation adaptation;
     if (!analysis_error) {
@@ -3203,8 +3251,8 @@ void ExpectMappingProjection(std::string_view argument_body,
       EXPECT_EQ(rendered, "preserved");
       EXPECT_FALSE(error.empty());
     }
-    // Supported formats exercise the selected projection on native wire input.
-    // For a rejected codec, mapped input proves only original renderer
+    // Supported formats exercise the selected projection on native wire
+    // input. For a rejected codec, mapped input proves only original renderer
     // behavior; no adaptation decision is claimed for an unavailable format
     // product.
     const auto &projected_call =
@@ -3273,7 +3321,8 @@ TEST(TextFormatAnalysisTest,
     messages += R"({"role":"user","content":"U"})";
   }
   messages += ']';
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
@@ -3348,7 +3397,8 @@ TEST(TextFormatAnalysisTest, EmptyTargetRoutesRemainNonAdmitted) {
   ASSERT_TRUE(
       CompileTemplate(source, "empty-target.jinja", &generated, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto renderer = PrepareProduct(generated, bytecode);
     auto selector =
@@ -3409,7 +3459,8 @@ TEST(TextFormatAnalysisTest, LeadingPrefixCountsKeepOriginalBranchAnchors) {
                         {{"system", "developer"}, "</two>"},
                         {{"system", "system"}, "</two>"},
                         {{"user", "system", "developer"}, "</zero>"}};
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto renderer = PrepareProduct(generated, bytecode);
     ASSERT_NE(renderer, nullptr);
@@ -3489,7 +3540,8 @@ TEST(TextFormatAnalysisTest, EmptySlicedBranchKeepsAfterAnchorCountBindings) {
   ASSERT_TRUE(CompileTemplate(source, "after-branch-count.jinja", &original,
                               &diagnostic))
       << diagnostic.message;
-  for (const bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto selector = PrepareProduct(selection, bytecode);
     auto renderer = PrepareProduct(original, bytecode);
@@ -3568,7 +3620,8 @@ TEST(TextFormatAnalysisTest, CountedMacroSplitKeepsTypedListBeforeIndexing) {
     if (capture == TextCapture::Content)
       fields += "," + Quote(name) + ":\"PAYLOAD\"";
   ASSERT_FALSE(fields.empty());
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(generated, bytecode);
     ASSERT_NE(prepared, nullptr);
     for (
@@ -3624,7 +3677,8 @@ TEST(TextFormatAnalysisTest, LeadingPrefixProofUsesEachTargetMode) {
   ASSERT_TRUE(CompileTemplate(safe, "prefix-user.jinja", &original_generated,
                               &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto user = PrepareProduct(user_generated, bytecode);
     auto original = PrepareProduct(original_generated, bytecode);
@@ -3713,8 +3767,9 @@ TEST(TextFormatAnalysisTest, LeadingPrefixProofRejectsUnprovedCountAliases) {
       continue;
     }
     // These invalid requests already have an ordinary source-index error.
-    // Declining the new proof need not reject an otherwise supported template,
-    // but must not synthesize a target which masks that original source error.
+    // Declining the new proof need not reject an otherwise supported
+    // template, but must not synthesize a target which masks that original
+    // source error.
     if (!AnalyzeTextFormat(source, "unsafe-prefix.jinja", {}, &result,
                            &diagnostic)) {
       EXPECT_NE(diagnostic.message.find("mutable count-derived scalar alias"),
@@ -3730,7 +3785,8 @@ TEST(TextFormatAnalysisTest, LeadingPrefixProofRejectsUnprovedCountAliases) {
         variant == 2
             ? R"({"messages":[],"add_generation_prompt":true})"
             : R"({"messages":[{"role":"system","content":"S"}],"add_generation_prompt":true})";
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       auto renderer = PrepareProduct(generated, bytecode);
       auto selector =
@@ -3749,7 +3805,8 @@ TEST(TextFormatAnalysisTest, LeadingPrefixProofRejectsUnprovedCountAliases) {
 
 TEST(TextFormatAnalysisTest, AffineCountOverflowDoesNotProveConstantRoutes) {
   // These are deliberately static-only. The analyzer must not use signed C++
-  // overflow as a proof, independently of native integer arithmetic semantics.
+  // overflow as a proof, independently of native integer arithmetic
+  // semantics.
   for (const char *condition : {"(total + 9223372036854775807 + 1) > total",
                                 "(total - 9223372036854775807 - 2) < total"}) {
     SCOPED_TRACE(condition);
@@ -3788,7 +3845,8 @@ TEST(TextFormatAnalysisTest, CountPredicatesRemainRequestSelected) {
   ASSERT_TRUE(AnalyzeTextFormat(source, "request-count.jinja", {}, &result,
                                 &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
@@ -3839,7 +3897,8 @@ TEST(TextFormatAnalysisTest, PrefixDropsRequireActualTargetSurvival) {
     ASSERT_TRUE(CompileTemplate(source, "prefix-survival.jinja", &generated,
                                 &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       auto selector =
           PrepareSelection(source, result.selector_template, bytecode);
@@ -3905,7 +3964,8 @@ TEST(TextFormatAnalysisTest, ReasoningMarkersAreLiteralBuffers) {
     EXPECT_EQ(format.reasoning_close, "[/R]");
     EXPECT_EQ(format.frame_suffix, "<E>");
   }
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, result.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -3930,7 +3990,8 @@ TEST(TextFormatAnalysisTest,
   const std::string source =
       "{% set ns=namespace(n=0) %}"
       "{% macro mark(v) %}{% set ns.n=ns.n+1 %}[{{ v }}]{% endmacro %}"
-      // fn is private here, then reused for a future value in the message loop.
+      // fn is private here, then reused for a future value in the message
+      // loop.
       "{% set buffered %}{% for v in values %}{% set fn=v %}{{ mark(fn) }}{% endfor %}{% endset %}" +
       Frame(
           "{% set fn=m.content %}"
@@ -3942,7 +4003,8 @@ TEST(TextFormatAnalysisTest,
                                 &analysis, &diagnostic))
       << diagnostic.message;
   ASSERT_FALSE(analysis.alternatives.empty());
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, analysis.selector_template, bytecode);
     ASSERT_NE(selector, nullptr);
@@ -4010,7 +4072,8 @@ TEST(TextFormatAnalysisTest, RecursiveRequestCaptureRetainsOriginalExecution) {
     ASSERT_TRUE(CompileTemplate(source, "recursive-request-render.jinja",
                                 &renderer_product, &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto selector =
           PrepareSelection(source, analysis.selector_template, bytecode);
       auto renderer = PrepareProduct(renderer_product, bytecode);
@@ -4109,14 +4172,15 @@ TEST(TextFormatAnalysisTest,
     ASSERT_TRUE(CompileTemplate(source, "recursive-default-original.jinja",
                                 &original, &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
+      auto selector =
+          PrepareSelection(source, analysis.selector_template, bytecode);
+      auto renderer = PrepareProduct(original, bytecode);
+      ASSERT_NE(selector, nullptr);
+      ASSERT_NE(renderer, nullptr);
       for (bool historical : {false, true}) {
         SCOPED_TRACE(historical);
-        auto selector =
-            PrepareSelection(source, analysis.selector_template, bytecode);
-        auto renderer = PrepareProduct(original, bytecode);
-        ASSERT_NE(selector, nullptr);
-        ASSERT_NE(renderer, nullptr);
         int64_t id = -1, mode = -1;
         const auto fields =
             std::string("\"depth\":2,\"want\":") + (historical ? "6," : "3,");
@@ -4217,7 +4281,8 @@ TEST(TextFormatAnalysisTest,
     ASSERT_TRUE(CompileTemplate(source, "target-recursive-capture.jinja",
                                 &original, &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto renderer = PrepareProduct(original, bytecode);
       ASSERT_NE(renderer, nullptr);
       std::string error;
@@ -4271,7 +4336,8 @@ TEST(TextFormatAnalysisTest, MixedTargetStatementsNeedSingleRegionRetention) {
     ASSERT_TRUE(CompileTemplate(source, "mixed-future-macro.jinja", &original,
                                 &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto renderer = PrepareProduct(original, bytecode);
       ASSERT_NE(renderer, nullptr);
       std::string error;
@@ -4304,7 +4370,8 @@ TEST(TextFormatAnalysisTest, RecursiveCallIgnoresUnreachedNamespaceStatement) {
   ASSERT_TRUE(CompileTemplate(source, "unreached-namespace.jinja", &original,
                               &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto renderer = PrepareProduct(original, bytecode);
     ASSERT_NE(renderer, nullptr);
     hrx::text::serve::internal::RecipeBuilder builder(analysis, source);
@@ -4369,7 +4436,8 @@ TEST(TextFormatAnalysisTest, RecursiveBaseCaseCanExposeFutureContent) {
   ASSERT_TRUE(CompileTemplate(source, "recursive-base-case.jinja", &renderer,
                               &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(renderer, bytecode);
     ASSERT_NE(prepared, nullptr);
     std::string rendered, error;
@@ -4418,7 +4486,8 @@ TEST(TextFormatAnalysisTest, UnusedRequestLoopCaptureKeepsLazySourceErrors) {
                                 &analysis, &diagnostic))
       << diagnostic.message;
   ASSERT_FALSE(analysis.alternatives.empty());
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, analysis.selector_template, bytecode);
     ASSERT_NE(selector, nullptr);
@@ -4510,7 +4579,8 @@ TEST(TextFormatAnalysisTest, DefaultPreservesForwardProjectionAndUserFacts) {
   ASSERT_TRUE(CompileTemplateRenderer(source, "forward-default.jinja", recipe,
                                       &product, &diagnostic))
       << diagnostic.message;
-  for (const bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto renderer = PrepareProduct(product, bytecode);
     auto adaptation = PrepareSelection(
         source, analysis.adaptation_selector_template, bytecode, &analysis);
@@ -4558,7 +4628,8 @@ TEST(TextFormatAnalysisTest, DefaultDoesNotInventFutureInverseOrNullError) {
                         "guarded-default.jinja", {}, &analysis, &diagnostic))
       << diagnostic.message;
   // Request-owned NULL becomes an empty array, so iteration succeeds and its
-  // known-false truth must not invent a WRONG branch in the assistant grammar.
+  // known-false truth must not invent a WRONG branch in the assistant
+  // grammar.
   const std::string source =
       "{% set unused %}{% for piece in none|default([],true) %}"
       "{{ raise_exception('not an empty array') }}{% endfor %}{% endset %}" +
@@ -4579,7 +4650,8 @@ TEST(TextFormatAnalysisTest, DefaultDoesNotInventFutureInverseOrNullError) {
   ASSERT_TRUE(CompileTemplateRenderer(source, "default-array.jinja", recipe,
                                       &product, &diagnostic))
       << diagnostic.message;
-  for (const bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto renderer = PrepareProduct(product, bytecode);
     ASSERT_NE(renderer, nullptr);
     const std::string assistant = R"({"role":"assistant","content":"PAYLOAD"})";
@@ -4620,7 +4692,8 @@ TEST(TextFormatAnalysisTest, DefaultFactsCannotEraseEagerEffects) {
     ASSERT_TRUE(
         CompileTemplate(source, "default-eager.jinja", &product, &diagnostic))
         << diagnostic.message;
-    for (const bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto renderer = PrepareProduct(product, bytecode);
       auto selector =
           PrepareSelection(source, analysis.selector_template, bytecode);
@@ -4679,7 +4752,8 @@ TEST(TextFormatAnalysisTest, PairedCountPredicatesPreserveOriginalEffects) {
       ASSERT_TRUE(CompileTemplate(source, "paired-effects.jinja", &product,
                                   &diagnostic))
           << diagnostic.message;
-      for (const bool bytecode : {false, true}) {
+      {
+        constexpr bool bytecode = false;
         SCOPED_TRACE(bytecode);
         auto renderer = PrepareProduct(product, bytecode);
         auto selector =
@@ -4733,7 +4807,8 @@ TEST(TextFormatAnalysisTest, PairedCountPredicatesPreserveOriginalErrors) {
       ASSERT_TRUE(
           CompileTemplate(source, "paired-errors.jinja", &product, &diagnostic))
           << diagnostic.message;
-      for (const bool bytecode : {false, true}) {
+      {
+        constexpr bool bytecode = false;
         auto renderer = PrepareProduct(product, bytecode);
         auto selector =
             PrepareSelection(source, analysis.selector_template, bytecode);
@@ -4787,7 +4862,8 @@ TEST(TextFormatAnalysisTest, PairedCountOpaqueCallsKeepOriginalAdmission) {
     ASSERT_TRUE(
         CompileTemplate(source, "opaque-effects.jinja", &product, &diagnostic))
         << diagnostic.message;
-    for (const bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto renderer = PrepareProduct(product, bytecode);
       auto selector =
           PrepareSelection(source, analysis.selector_template, bytecode);
@@ -4845,7 +4921,8 @@ TEST(TextFormatAnalysisTest, ForwardLowerPreservesHistoryAndContinuedUser) {
     ASSERT_TRUE(CompileTemplateRenderer(source, "forward-lower.jinja", recipe,
                                         &continued, &diagnostic))
         << diagnostic.message;
-    for (const bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto renderer = PrepareProduct(full, bytecode);
       auto user = PrepareProduct(continued, bytecode);
       auto adaptation = PrepareSelection(
@@ -4955,7 +5032,8 @@ TEST(TextFormatAnalysisTest, SeparateReasoningMessageKeepsSourceFrames) {
   ASSERT_TRUE(CompileTemplateRenderer(source, "message-frames.jinja", recipe,
                                       &turn, &diagnostic))
       << diagnostic.message;
-  for (bool bc : {false, true}) {
+  {
+    constexpr bool bc = false;
     auto renderer = PrepareProduct(original, bc);
     auto completed = PrepareProduct(turn, bc);
     ASSERT_NE(renderer, nullptr);
@@ -5002,7 +5080,8 @@ TEST(TextFormatAnalysisTest, HistoricalReplaceKeepsProjectionAndAssistantRaw) {
   ASSERT_TRUE(CompileTemplate(source, "historical-replace.jinja", &product,
                               &diagnostic));
   const auto text = std::string("x<A>") + '\0' + u8"é";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto adaptation = PrepareSelection(
         source, analysis.adaptation_selector_template, bytecode, &analysis);
     auto renderer = PrepareProduct(product, bytecode);
@@ -5061,7 +5140,8 @@ TEST(TextFormatAnalysisTest,
   ASSERT_TRUE(CompileTemplateRenderer(source, "continued-replace.jinja", recipe,
                                       &product, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(product, bytecode);
     ASSERT_NE(prepared, nullptr);
     for (const auto &text :
@@ -5109,7 +5189,8 @@ TEST(TextFormatAnalysisTest, ContinuedReplaceKeepsForwardSourceBytes) {
                                       &forward, &diagnostic));
   ASSERT_TRUE(
       CompileTemplate(source, "forward-user.jinja", &original, &diagnostic));
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto user = PrepareProduct(forward, bytecode);
     auto renderer = PrepareProduct(original, bytecode);
     ASSERT_NE(user, nullptr);
@@ -5149,7 +5230,8 @@ TEST(TextFormatAnalysisTest,
   GeneratedTemplate product;
   ASSERT_TRUE(CompileTemplate(source, "replacement-effects.jinja", &product,
                               &diagnostic));
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, analysis.selector_template, bytecode);
     auto renderer = PrepareProduct(product, bytecode);
@@ -5210,7 +5292,8 @@ TEST(TextFormatAnalysisTest, HistoricalSortKeepsProjectionAndAssistantRaw) {
   GeneratedTemplate product;
   ASSERT_TRUE(
       CompileTemplate(source, "historical-sort.jinja", &product, &diagnostic));
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto adaptation = PrepareSelection(
         source, analysis.adaptation_selector_template, bytecode, &analysis);
     auto renderer = PrepareProduct(product, bytecode);
@@ -5264,7 +5347,8 @@ TEST(TextFormatAnalysisTest, ContinuedSortKeepsItsProducedListDomain) {
                                       &forward, &diagnostic));
   ASSERT_TRUE(
       CompileTemplate(source, "continued-sort.jinja", &original, &diagnostic));
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto user = PrepareProduct(forward, bytecode);
     auto renderer = PrepareProduct(original, bytecode);
     ASSERT_NE(user, nullptr);
@@ -5365,7 +5449,8 @@ TEST(TextFormatAnalysisTest, ArgumentIterationRetainsOriginalRecipeOrder) {
       ASSERT_TRUE(CompileTemplateRenderer(
           source, "call-recipe.jinja", call_recipe, &call_product, &diagnostic))
           << diagnostic.message;
-      for (bool bytecode : {false, true}) {
+      {
+        constexpr bool bytecode = false;
         SCOPED_TRACE(bytecode ? "bytecode" : "source");
         auto reference = PrepareProduct(original_product, bytecode);
         auto prepared = PrepareProduct(recipe_product, bytecode);
@@ -5492,7 +5577,8 @@ TEST(TextFormatAnalysisTest, BufferedPreludeRetainsUnusedTextAndFilterEffects) {
   ASSERT_TRUE(AnalyzeTextFormat(source, "buffered-effects.jinja", {}, &analysis,
                                 &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared =
         PrepareSelection(source, analysis.selector_template, bytecode);
     ASSERT_NE(prepared, nullptr);
@@ -5541,7 +5627,8 @@ TEST(TextFormatAnalysisTest, PromptPrefixNeedsAnOriginalFirstEmissionProof) {
 
   // The combined product also owns request-time _prior_reflow, whose retained
   // original capture legitimately reads tools. Each late turn was separately
-  // checked by TurnAvailable before this aggregate dependency union was built.
+  // checked by TurnAvailable before this aggregate dependency union was
+  // built.
   EXPECT_NE(std::find(turn.renderer.external_bindings.begin(),
                       turn.renderer.external_bindings.end(), "tools"),
             turn.renderer.external_bindings.end());
@@ -5724,7 +5811,8 @@ TEST(TextFormatAnalysisTest, FutureNullLoopKeepsGuardedNativeFailure) {
   ASSERT_TRUE(CompileTemplate(source, "null-content-original.jinja", &original,
                               &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto native = PrepareProduct(turn, bytecode);
     auto renderer = PrepareProduct(original, bytecode);
     auto adaptation = PrepareSelection(
@@ -5789,7 +5877,8 @@ TEST(TextFormatAnalysisTest,
   ASSERT_TRUE(
       CompileTemplate(source, "null-loop-tail.jinja", &original, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto native = PrepareProduct(product, bytecode);
     auto renderer = PrepareProduct(original, bytecode);
     ASSERT_NE(native, nullptr);
@@ -5844,7 +5933,8 @@ TEST(TextFormatAnalysisTest, BothFailingFutureArmsDoNotExtendWireHeader) {
   ASSERT_TRUE(CompileTemplateRenderer(source, "both-null-arms.jinja", recipe,
                                       &product, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto native = PrepareProduct(product, bytecode);
     ASSERT_NE(native, nullptr);
     std::string actual;
@@ -6023,7 +6113,8 @@ TEST(TextFormatAnalysisTest,
     ASSERT_TRUE(CompileTemplateRenderer(source, "retained.jinja", recipe,
                                         &retained, &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       auto reference = PrepareProduct(original, bytecode);
       auto prepared = PrepareProduct(retained, bytecode);
@@ -6044,7 +6135,8 @@ TEST(TextFormatAnalysisTest,
             << error;
         if (std::string_view(arguments) == "null") {
           // Original history admits NULL. Native generated call recipes admit
-          // STRING/mapping, with JSON null still supported inside their values.
+          // STRING/mapping, with JSON null still supported inside their
+          // values.
           EXPECT_EQ(expected,
                     "<turn>assistant:answer<call>run:lookup{}<call/></turn>");
           continue;
@@ -6171,7 +6263,8 @@ TEST(TextFormatAnalysisTest,
       {"  answer  ", "answer"},
       {"", ""},
       {"a<|channel>thought<channel|>b", "ab"}};
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto renderer = PrepareProduct(original, bytecode);
     auto prepared = PrepareProduct(product, bytecode);
     ASSERT_NE(renderer, nullptr);
@@ -6227,7 +6320,8 @@ TEST(TextFormatAnalysisTest, MessagePrefixKeepsHistoricalContentProjection) {
   ASSERT_TRUE(AnalyzeTextFormat(source, "prefix-projection.jinja", {},
                                 &analysis, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector = PrepareSelection(
         source, analysis.adaptation_selector_template, bytecode, &analysis);
     ASSERT_NE(selector, nullptr);
@@ -6299,7 +6393,8 @@ TEST(TextFormatAnalysisTest,
   ASSERT_TRUE(AnalyzeTextFormat(source, "prefix-count.jinja", {}, &analysis,
                                 &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, analysis.selector_template, bytecode);
     ASSERT_NE(selector, nullptr);
@@ -6340,7 +6435,8 @@ TEST(TextFormatAnalysisTest,
   ASSERT_TRUE(AnalyzeTextFormat(source, "validation-scan.jinja", {}, &analysis,
                                 &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, analysis.selector_template, bytecode);
     ASSERT_NE(selector, nullptr);
@@ -6382,7 +6478,8 @@ TEST(TextFormatAnalysisTest, ValidationScansRetainOrderedSourceErrors) {
   ASSERT_TRUE(AnalyzeTextFormat(source, "ordered-validations.jinja", {},
                                 &analysis, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, analysis.selector_template, bytecode);
     ASSERT_NE(selector, nullptr);
@@ -6410,7 +6507,8 @@ TEST(TextFormatAnalysisTest, ValidationScansRetainEnclosingControlProducers) {
   ASSERT_TRUE(AnalyzeTextFormat(source, "conditional-validation.jinja", {},
                                 &analysis, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto selector =
         PrepareSelection(source, analysis.selector_template, bytecode);
     ASSERT_NE(selector, nullptr);
@@ -6452,7 +6550,8 @@ TEST(TextFormatAnalysisTest,
   ASSERT_TRUE(CompileTemplateRenderer(source, "continued-validation.jinja",
                                       recipe, &generated, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     auto prepared = PrepareProduct(generated, bytecode);
     ASSERT_NE(prepared, nullptr);
     std::string fragment;

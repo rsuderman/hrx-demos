@@ -96,7 +96,10 @@ def outside(path, source):
 def identity(source):
     module = (source / "MODULE.bazel").read_text()
     match = re.search(
-        r'git_override\(\s*module_name\s*=\s*"hrx",\s*commit\s*=\s*"([0-9a-f]{40})",\s*remote\s*=\s*"(https://[^"\n]+)",?\s*\)',
+        r'git_override\(\s*module_name\s*=\s*"hrx",\s*commit\s*=\s*"([0-9a-f]{40})",'
+        r'(?:\s*patch_strip\s*=\s*1,\s*patches\s*=\s*\["//'
+        r'(?P<patch_package>[\w./-]*):(?P<patch_file>[\w./-]+\.patch)"\],)?'
+        r'\s*remote\s*=\s*"(?P<remote>https://[^"\n]+)",?\s*\)',
         module,
     )
     if not match or re.search(r"\b(local_path_override|archive_override)\s*\(", module):
@@ -105,6 +108,17 @@ def identity(source):
         path = source / name
         if path.is_file() and "--override_module" in path.read_text():
             return None
+    input_names = ["MODULE.bazel", "MODULE.bazel.lock", ".bazelversion"]
+    if match["patch_file"] is not None:
+        patch_name = Path(match["patch_package"]) / match["patch_file"]
+        patch = source / patch_name
+        if (
+            not patch.is_relative_to(source)
+            or patch.resolve() != patch
+            or not patch.is_file()
+        ):
+            return None
+        input_names.append(patch_name.as_posix())
     version = (source / ".bazelversion").read_text().strip()
     allowed = BAZEL_DIGESTS.get((version, platform.system(), platform.machine()))
     if not allowed:
@@ -115,11 +129,8 @@ def identity(source):
     return {
         "schema": 1,
         "pin": match[1],
-        "remote": match[2],
-        "inputs": {
-            name: digest(source / name)
-            for name in ("MODULE.bazel", "MODULE.bazel.lock", ".bazelversion")
-        },
+        "remote": match["remote"],
+        "inputs": {name: digest(source / name) for name in input_names},
         "host": [platform.system(), platform.machine(), *platform.libc_ver()],
         "recipe": digest(Path(__file__)),
         "python": {

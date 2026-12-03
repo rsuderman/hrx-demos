@@ -351,6 +351,26 @@ class FormatterIdentityTest(unittest.TestCase):
                 self.assertIsNotNone(expected)
                 (source / "MODULE.bazel.lock").write_text("changed")
                 self.assertNotEqual(cache.identity(source), expected)
+                patch = source / "build_tools" / "fix.patch"
+                patch.parent.mkdir()
+                patch.write_text("original patch")
+                module = source / "MODULE.bazel"
+                unpatched = module.read_text()
+                module.write_text(
+                    unpatched.replace(
+                        "remote = ",
+                        'patch_strip = 1, patches = ["//build_tools:fix.patch"], remote = ',
+                    )
+                )
+                patched = cache.identity(source)
+                self.assertEqual(
+                    patched["inputs"]["build_tools/fix.patch"], cache.digest(patch)
+                )
+                patch.write_text("changed patch")
+                self.assertNotEqual(cache.identity(source), patched)
+                patch.unlink()
+                self.assertIsNone(cache.identity(source))
+                patch.write_text("changed patch")
                 (source / ".bazelrc.local").write_text(
                     "common --override_module=hrx=/local"
                 )

@@ -39,6 +39,7 @@ cc_test(
         "//lib/text/common:unicode_collections.loom",
     ],
     linkstatic = True,
+    shard_count = 2,
     deps = [
         "//lib/text/serve:template_analysis",
         "//lib/text/serve:discovery_support",

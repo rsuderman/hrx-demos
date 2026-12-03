@@ -1,0 +1,135 @@
+diff --git a/loom/src/loom/transforms/symbol/BUILD.bazel b/loom/src/loom/transforms/symbol/BUILD.bazel
+index daf38188ed..5736319dd9 100644
+--- a/loom/src/loom/transforms/symbol/BUILD.bazel
++++ b/loom/src/loom/transforms/symbol/BUILD.bazel
+@@ -309,6 +309,7 @@ loom_cc_library(
+         "//loom/src/loom/target:provider",
+         "//loom/src/loom/transforms/cleanup:canonicalizer",
+         "//loom/src/loom/transforms/cleanup:pass_environment",
++        "//loom/src/loom/util:cfg_graph",
+         "//loom/src/loom/util:walk",
+         "//runtime/src/iree/base",
+     ],
+diff --git a/loom/src/loom/transforms/symbol/inline_execution.c b/loom/src/loom/transforms/symbol/inline_execution.c
+index 09cd156de6..c499a11af7 100644
+--- a/loom/src/loom/transforms/symbol/inline_execution.c
++++ b/loom/src/loom/transforms/symbol/inline_execution.c
+@@ -24,6 +24,7 @@
+ #include "loom/target/facts.h"
+ #include "loom/target/function_version.h"
+ #include "loom/transforms/symbol/inline_plan.h"
++#include "loom/util/cfg_graph.h"
+ 
+ //===----------------------------------------------------------------------===//
+ // Execution planning
+@@ -213,6 +214,31 @@ static iree_status_t loom_inline_low_products(
+   return iree_ok_status();
+ }
+ 
++// A dead Low block can use a value from a different block without a
++// dominance relation. The CFG splice preserves that dead control-flow path.
++static bool loom_inline_use_cfg_for_unreachable_low_call(
++    const loom_availability_analysis_t* availability,
++    const loom_inline_plan_entry_t* entry) {
++  if (!availability ||
++      loom_call_like_kind(entry->call) != LOOM_CALL_LIKE_KIND_LOW_INTERNAL) {
++    return false;
++  }
++  const loom_block_t* block = entry->call_op->parent_block;
++  const loom_cfg_graph_t* graph = NULL;
++  const loom_cfg_dominance_t* dominance = NULL;
++  if (!block ||
++      !loom_dominance_info_lookup_cfg_region(
++          &availability->dominance, block->parent_region, &graph, &dominance) ||
++      graph->malformed) {
++    return false;
++  }
++  const iree_host_size_t block_index = loom_cfg_graph_block_index(graph, block);
++  return block_index < graph->block_count &&
++         !loom_cfg_graph_block_is_reachable(graph, (uint16_t)block_index) &&
++         loom_callable_call_site_allows_cfg_splice(availability->module,
++                                                   entry->call_op);
++}
++
+ static iree_status_t loom_inline_execute_entry(
+     loom_inline_callables_plan_t* state, loom_rewriter_t* rewriter,
+     const loom_availability_analysis_t* transfer_availability,
+@@ -721,7 +747,8 @@ iree_status_t loom_inline_execute_plan(loom_inline_callables_plan_t* state) {
+     }
+ 
+     uint32_t entry_index = LOOM_INLINE_PLAN_ENTRY_INVALID;
+-    if (ready.linear_count > 0) {
++    const bool from_linear_queue = ready.linear_count > 0;
++    if (from_linear_queue) {
+       entry_index = execution_entries[--ready.linear_count].linear_ready_entry;
+     } else if (ready.clone_count > 0) {
+       entry_index = ready.first_clone;
+@@ -747,6 +774,15 @@ iree_status_t loom_inline_execute_plan(loom_inline_callables_plan_t* state) {
+     const loom_availability_analysis_t* availability =
+         body_is_linear && transfer_availability_valid ? &transfer_availability
+                                                       : NULL;
++    if (loom_inline_use_cfg_for_unreachable_low_call(availability, entry)) {
++      // Keep the availability snapshot for other ready linear transfers.
++      // A CFG splice invalidates it, so defer this site to the CFG queue.
++      if (from_linear_queue) {
++        execution_entries[ready.cfg_count++].cfg_ready_entry = entry_index;
++        continue;
++      }
++      availability = NULL;
++    }
+     status = loom_inline_execute_entry(state, &rewriter, availability, entry,
+                                        &changed_cfg_topology);
+     if (!iree_status_is_ok(status)) {
+diff --git a/loom/src/loom/transforms/symbol/test/inline_callables.loom-test b/loom/src/loom/transforms/symbol/test/inline_callables.loom-test
+index 30ea4c2b9b..d43ee03b74 100644
+--- a/loom/src/loom/transforms/symbol/test/inline_callables.loom-test
++++ b/loom/src/loom/transforms/symbol/test/inline_callables.loom-test
+@@ -1093,3 +1093,48 @@ func.def public @caller(%value: i32) -> (i32) {
+ CHECK: func.def retain inline @retained*
+ CHECK: func.def public @caller*
+ CHECK-NOT: *func.call*
++
++// ====
++
++// RUN: with-low-asm pass inline-callables
++
++// A dead call can reference a value defined in a reachable block. Consuming
++// that call must not require the live definition to dominate the dead block.
++test.target<low_core> @dead_call_target
++
++low.func.def inline target<test.low.core>(@dead_call_target) @dead_add(%value: reg<test.i32>) -> (reg<test.i32>) asm {
++  %dead_double = test.add.i32 %value, %value
++  return %dead_double
++}
++
++low.func.def inline target<test.low.core>(@dead_call_target) @live_add(%value: reg<test.i32>) -> (reg<test.i32>) asm {
++  %live_double = test.add.i32 %value, %value
++  return %live_double
++}
++
++low.func.def public target<test.low.core>(@dead_call_target) @dead_call(%value: reg<test.i32>) -> (reg<test.i32>) asm {
++  low.br ^live
++^live:
++  %sum = low.func.call @live_add(%value) : (reg<test.i32>) -> (reg<test.i32>)
++  return %sum
++^dead:
++  %unused = low.func.call @dead_add(%sum) : (reg<test.i32>) -> (reg<test.i32>)
++  return %unused
++}
++
++// ----
++test.target<low_core> @dead_call_target
++
++low.func.def public target<test.low.core>(@dead_call_target) @dead_call(%value: reg<test.i32>) -> (reg<test.i32>) asm {
++  low.br ^live
++^live:
++  %live_double = test.add.i32 %value, %value
++  return %live_double
++^dead:
++  low.br ^_bb3
++^_bb3:
++  %dead_double = test.add.i32 %live_double, %live_double
++  low.br ^_bb4(%dead_double: reg<test.i32>)
++^_bb4(%unused: reg<test.i32>):
++  return %unused
++}
