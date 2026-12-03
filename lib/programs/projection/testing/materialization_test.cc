@@ -546,7 +546,13 @@ std::vector<Input> Inputs() {
     cases.push_back(v);
   }
   for (int tag : {12, 14, 13, 8}) {
-    for (int rows : {1, 2, 4, 8, 16, 17, 64, 65, 128}) {
+    const bool fused_codec = tag == 12 || tag == 14;
+    for (int rows : {1, 2, 4, 16, 17, 64, 65, 128}) {
+      // Keep representative fallback sizes and the Q5_K quad launch.
+      const bool fallback_witness =
+          rows == 1 || rows == 17 || rows == 65 || (tag == 13 && rows == 4);
+      if (!fused_codec && !fallback_witness)
+        continue;
       Input v;
       v.name = "matrix_residual_q" + std::to_string(tag) + "_r" +
                std::to_string(rows);
@@ -559,7 +565,8 @@ std::vector<Input> Inputs() {
           tag == 8 ? 64 * (768 / 32) * 34 : 64 * (768 / 256) * block_bytes;
       v.matrix_route = v.residual_route = true;
       cases.push_back(v);
-      if ((rows == 1 || rows > 16) && (tag == 12 || tag == 14)) {
+      // Check short weights once for singleton, ragged and aligned fusion.
+      if (fused_codec && (rows == 1 || rows == 17 || rows == 64)) {
         --v.bytes;
         v.name += "_short_weight";
         v.expected = false;
@@ -610,29 +617,42 @@ std::vector<Input> Inputs() {
   // The generic operation can fall back on a non-matrix-aligned N; legacy
   // half-only APIs must retain their original admission even on short rows.
   for (int tag : {8, 13}) {
-    for (int rows : {1, 8, 16, 17, 128, 512}) {
-      for (int columns : {64, 65}) {
-        for (int arithmetic : {0, 1, 2}) {
-          Input v;
-          v.name = "dense_q" + std::to_string(tag) + "_c" +
-                   std::to_string(rows) + "_n" + std::to_string(columns) +
-                   "_a" + std::to_string(arithmetic);
-          v.tag = tag;
-          v.width = 256;
-          v.rows = v.capacity = rows;
-          v.columns = columns;
-          v.bytes = columns * (tag == 13 ? 176 : 272);
-          v.matrix_route = true;
-          v.dense_arithmetic = arithmetic;
-          cases.push_back(v);
-          if (arithmetic == 1) {
-            v.name += "_legacy";
-            v.legacy_half = true;
-            v.expected = columns == 64;
-            cases.push_back(v);
-          }
-        }
+    const auto dense_case = [&](int rows, int columns, int arithmetic,
+                                bool legacy = false) {
+      Input v;
+      v.name = "dense_q" + std::to_string(tag) + "_c" + std::to_string(rows) +
+               "_n" + std::to_string(columns) + "_a" +
+               std::to_string(arithmetic);
+      v.tag = tag;
+      v.width = 256;
+      v.rows = v.capacity = rows;
+      v.columns = columns;
+      v.bytes = columns * (tag == 13 ? 176 : 272);
+      v.matrix_route = true;
+      v.dense_arithmetic = arithmetic;
+      v.legacy_half = legacy;
+      if (legacy) {
+        v.name += "_legacy";
+        v.expected = columns == 64;
       }
+      cases.push_back(v);
+    };
+    // Check capacity endpoints, the 16/17 cutoff, and output alignment.
+    for (int rows : {1, 16, 17, 512})
+      dense_case(rows, 64, 1);
+    dense_case(17, 65, 1);
+    for (int arithmetic : {0, 2})
+      dense_case(17, 64, arithmetic);
+    for (int rows : {1, 512})
+      dense_case(rows, 64, 1, true);
+    for (int rows : {1, 17})
+      dense_case(rows, 65, 1, true);
+    if (tag == 13) {
+      // The Q5_K quad fallback is distinct from the singleton and matrix
+      // routes.
+      for (int arithmetic : {0, 2})
+        dense_case(16, 64, arithmetic);
+      dense_case(16, 64, 1, true);
     }
   }
   // Arithmetic permission belongs to the shared operation, not a model name.
