@@ -28,6 +28,7 @@ filegroup(
         "indexed.loom",
         "pack_split_q8.loom",
         "swiglu.loom",
+        "//lib/kernels/quantization:split_q8.loom",
         "//lib/kernels/projection:block32.loom",
         "//lib/kernels/projection:q5k_codec.loom",
         "//lib/kernels/projection:qk_common.loom",
