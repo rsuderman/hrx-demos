@@ -4,6 +4,7 @@
 #define HRX_SOLUTIONS_LIB_LOOMIFY_LINKING_H_
 #include "loomc/module.h"
 #include "lib/loom/native_linking.h"
+#include <memory>
 #include <string>
 #include <vector>
 namespace hrx::loomify_gguf {
@@ -33,5 +34,27 @@ bool LinkConfiguredProducts(loomc_context_t *, loomc_workspace_t *,
                             bool *resources_unavailable = nullptr,
                             bool *internal_error = nullptr,
                             const hrx::loom::LateConfiguration &late = {});
+// Reuse immutable numerical inputs for a series of same-target materialization
+// cases. Prepare providers before linking so setup failures cannot satisfy a
+// caller's expected case rejection. Each case gets its own temporary workspace.
+class PreparedNumericalLinker {
+public:
+  static std::unique_ptr<PreparedNumericalLinker>
+  Create(loomc_target_environment_t *environment, std::string *error);
+  ~PreparedNumericalLinker();
+
+  bool Prepare(const std::vector<std::string> &product_paths,
+               std::string *error);
+  bool Link(const std::string &configuration,
+            const std::vector<std::string> &product_paths,
+            const std::vector<const char *> &roots, loomc_module_t **out,
+            std::string *error, bool *internal_error = nullptr);
+
+private:
+  struct State;
+  explicit PreparedNumericalLinker(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+};
+
 } // namespace hrx::loomify_gguf
 #endif

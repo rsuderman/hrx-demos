@@ -13,6 +13,23 @@ _CXXOPTS = select({
     "//conditions:default": ["-std=c++17"],
 })
 
+iree_cc_library(
+    name = "prepared_linker_fixture",
+    testonly = True,
+    hdrs = ["prepared_linker_fixture.h"],
+    cxxopts = _CXXOPTS,
+    visibility = [
+        "//lib/programs/ffn/testing:__pkg__",
+        "//lib/programs/ffn/testing/routed:__pkg__",
+        "//lib/programs/projection/testing:__pkg__",
+    ],
+    deps = [
+        "//lib/loomify:native_linking",
+        "@googletest//:gtest",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
 cc_binary(
     name = "command_observer_link_test",
     testonly = True,

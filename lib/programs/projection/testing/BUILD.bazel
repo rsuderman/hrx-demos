@@ -70,9 +70,9 @@ cc_test(
         "//lib/programs/projection:prepared_rows_text",
     ],
     linkstatic = True,
-    shard_count = 2,
+    shard_count = 4,
     deps = [
-        "//lib/loomify:native_linking",
+        "//lib/loomify/testing:prepared_linker_fixture",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
         "@hrx_system//loom/binding/c:loomc",

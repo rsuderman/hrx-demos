@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <filesystem>
 #include "lib/loomify/materialize_source.h"
+#include "loomc/context.h"
 #include "loomc/pass.h"
+#include "loomc/workspace.h"
+#include <map>
 #include <memory>
 namespace hrx::loomify_gguf {
 namespace {
@@ -37,6 +40,86 @@ bool Result(loomc_result_t *result, std::string *error) {
       }
   }
   return false;
+}
+using Module = Owner<loomc_module_t, loomc_module_release>;
+using Workspace = Owner<loomc_workspace_t, loomc_workspace_release>;
+using PassProgram = Owner<loomc_pass_program_t, loomc_pass_program_release>;
+
+PassProgram LoadMaterializationPass(loomc_context_t *context,
+                                    loomc_workspace_t *workspace,
+                                    std::string *error,
+                                    bool *resources_unavailable,
+                                    bool *internal_error) {
+  PassProgram failed(nullptr, loomc_pass_program_release);
+  loomc_result_t *raw_result = nullptr;
+  Owner<loomc_result_t, loomc_result_release> result(nullptr,
+                                                     loomc_result_release);
+  const auto *pass_files = materialize_source_create();
+  if (materialize_source_size() != 1) {
+    if (resources_unavailable)
+      *resources_unavailable = true;
+    if (error)
+      *error = "native materialization asset is missing";
+    return failed;
+  }
+
+  loomc_source_options_t pass_source_options{};
+  pass_source_options.format = LOOMC_SOURCE_FORMAT_TEXT;
+  pass_source_options.identifier =
+      loomc_make_cstring_view("loomify-numerical-passes.loom");
+  pass_source_options.contents =
+      loomc_make_byte_span(pass_files[0].data, pass_files[0].size);
+  pass_source_options.storage = LOOMC_SOURCE_STORAGE_COPY;
+  loomc_source_t *raw_pass_source = nullptr;
+  if (!Status(loomc_source_create(&pass_source_options,
+                                  loomc_allocator_system(), &raw_pass_source),
+              error, internal_error))
+    return failed;
+  Owner<loomc_source_t, loomc_source_release> pass_source(raw_pass_source,
+                                                          loomc_source_release);
+  loomc_module_t *raw_pass_module = nullptr;
+  raw_result = nullptr;
+  auto status = loomc_module_deserialize_from_source(
+      context, workspace, pass_source.get(), nullptr, loomc_allocator_system(),
+      &raw_pass_module, &raw_result);
+  Owner<loomc_module_t, loomc_module_release> pass_module(raw_pass_module,
+                                                          loomc_module_release);
+  result.reset(raw_result);
+  if (!Status(status, error, internal_error) || !Result(result.get(), error))
+    return failed;
+  loomc_pass_program_t *raw_passes = nullptr;
+  raw_result = nullptr;
+  status = loomc_pass_program_create_from_module_symbol(
+      pass_module.get(), loomc_make_cstring_view("materialize"), nullptr,
+      loomc_allocator_system(), &raw_passes, &raw_result);
+  Owner<loomc_pass_program_t, loomc_pass_program_release> passes(
+      raw_passes, loomc_pass_program_release);
+  result.reset(raw_result);
+  if (!Status(status, error, internal_error) || !Result(result.get(), error))
+    return failed;
+  return passes;
+}
+
+bool Materialize(loomc_pass_program_t *passes, loomc_workspace_t *workspace,
+                 loomc_module_t *module, std::string *error,
+                 bool *internal_error) {
+  loomc_result_t *raw_result = nullptr;
+  auto status = loomc_pass_program_run(passes, workspace, module, nullptr,
+                                       loomc_allocator_system(), &raw_result);
+  Owner<loomc_result_t, loomc_result_release> result(raw_result,
+                                                     loomc_result_release);
+  return Status(status, error, internal_error) && Result(result.get(), error);
+}
+
+Workspace CreateWorkspace(std::string *error, bool *internal_error = nullptr) {
+  loomc_workspace_t *raw = nullptr;
+  const bool ok =
+      Status(loomc_workspace_create(nullptr, loomc_allocator_system(), &raw),
+             error, internal_error);
+  Workspace workspace(raw, loomc_workspace_release);
+  if (!ok)
+    workspace.reset();
+  return workspace;
 }
 } // namespace
 bool LinkNumericalProducts(loomc_context_t *context,
@@ -104,63 +187,13 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     return false;
   Owner<loomc_module_t, loomc_module_release> linked(raw_linked,
                                                      loomc_module_release);
-  loomc_result_t *raw_result = nullptr;
-  Owner<loomc_result_t, loomc_result_release> result(nullptr,
-                                                     loomc_result_release);
-  loomc_status_t status;
   if (normalize_numerical) {
-    // Instantiate nested authoring templates to a native fixed point before
-    // enforcing final operation predicates. Ordinary DCE must follow selection:
-    // template providers remain needed while family applications are pending.
-    const auto *pass_files = materialize_source_create();
-    if (materialize_source_size() != 1) {
-      if (resources_unavailable)
-        *resources_unavailable = true;
-      if (error)
-        *error = "native materialization asset is missing";
-      return false;
-    }
-
-    loomc_source_options_t pass_source_options{};
-    pass_source_options.format = LOOMC_SOURCE_FORMAT_TEXT;
-    pass_source_options.identifier =
-        loomc_make_cstring_view("loomify-numerical-passes.loom");
-    pass_source_options.contents =
-        loomc_make_byte_span(pass_files[0].data, pass_files[0].size);
-    pass_source_options.storage = LOOMC_SOURCE_STORAGE_COPY;
-    loomc_source_t *raw_pass_source = nullptr;
-    if (!Status(loomc_source_create(&pass_source_options,
-                                    loomc_allocator_system(), &raw_pass_source),
-                error, internal_error))
-      return false;
-    Owner<loomc_source_t, loomc_source_release> pass_source(
-        raw_pass_source, loomc_source_release);
-    loomc_module_t *raw_pass_module = nullptr;
-    raw_result = nullptr;
-    status = loomc_module_deserialize_from_source(
-        context, workspace, pass_source.get(), nullptr,
-        loomc_allocator_system(), &raw_pass_module, &raw_result);
-    Owner<loomc_module_t, loomc_module_release> pass_module(
-        raw_pass_module, loomc_module_release);
-    result.reset(raw_result);
-    if (!Status(status, error, internal_error) || !Result(result.get(), error))
-      return false;
-    loomc_pass_program_t *raw_passes = nullptr;
-    raw_result = nullptr;
-    status = loomc_pass_program_create_from_module_symbol(
-        pass_module.get(), loomc_make_cstring_view("materialize"), nullptr,
-        loomc_allocator_system(), &raw_passes, &raw_result);
-    Owner<loomc_pass_program_t, loomc_pass_program_release> passes(
-        raw_passes, loomc_pass_program_release);
-    result.reset(raw_result);
-    if (!Status(status, error, internal_error) || !Result(result.get(), error))
-      return false;
-    raw_result = nullptr;
-    status =
-        loomc_pass_program_run(passes.get(), workspace, linked.get(), nullptr,
-                               loomc_allocator_system(), &raw_result);
-    result.reset(raw_result);
-    if (!Status(status, error, internal_error) || !Result(result.get(), error))
+    // Instantiate authoring templates before validating final operation
+    // predicates and concrete roots.
+    auto passes = LoadMaterializationPass(
+        context, workspace, error, resources_unavailable, internal_error);
+    if (!passes || !Materialize(passes.get(), workspace, linked.get(), error,
+                                internal_error))
       return false;
   }
   if (!late.empty() &&
@@ -175,4 +208,118 @@ bool LinkConfiguredProducts(loomc_context_t *context,
     error->clear();
   return true;
 }
+
+struct PreparedNumericalLinker::State {
+  Owner<loomc_context_t, loomc_context_release> context{nullptr,
+                                                        loomc_context_release};
+  Owner<loomc_linker_t, loomc_linker_release> linker{nullptr,
+                                                     loomc_linker_release};
+  PassProgram materialize{nullptr, loomc_pass_program_release};
+  std::map<std::string, Module> providers;
+};
+
+PreparedNumericalLinker::PreparedNumericalLinker(std::unique_ptr<State> state)
+    : state_(std::move(state)) {}
+PreparedNumericalLinker::~PreparedNumericalLinker() = default;
+
+std::unique_ptr<PreparedNumericalLinker>
+PreparedNumericalLinker::Create(loomc_target_environment_t *environment,
+                                std::string *error) {
+  auto state = std::make_unique<State>();
+  loomc_context_target_options_t target{};
+  target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
+  target.target_environment = environment;
+  loomc_context_options_t options{};
+  options.next = &target;
+  loomc_context_t *raw_context = nullptr;
+  if (!Status(loomc_context_create(&options, loomc_allocator_system(),
+                                   &raw_context),
+              error))
+    return nullptr;
+  state->context.reset(raw_context);
+  loomc_linker_t *raw_linker = nullptr;
+  if (!Status(loomc_linker_create(state->context.get(), nullptr,
+                                  loomc_allocator_system(), &raw_linker),
+              error))
+    return nullptr;
+  state->linker.reset(raw_linker);
+  auto workspace = CreateWorkspace(error);
+  if (!workspace)
+    return nullptr;
+  state->materialize = LoadMaterializationPass(
+      state->context.get(), workspace.get(), error, nullptr, nullptr);
+  if (!state->materialize)
+    return nullptr;
+  return std::unique_ptr<PreparedNumericalLinker>(
+      new PreparedNumericalLinker(std::move(state)));
+}
+
+bool PreparedNumericalLinker::Prepare(
+    const std::vector<std::string> &product_paths, std::string *error) {
+  for (const auto &path : product_paths) {
+    if (state_->providers.count(path))
+      continue;
+    auto workspace = CreateWorkspace(error);
+    if (!workspace)
+      return false;
+    loomc_module_t *raw_module = nullptr;
+    if (!hrx::loom::ReadLinkProduct(state_->context.get(), workspace.get(),
+                                    path, &raw_module, error, nullptr, nullptr))
+      return false;
+    state_->providers.emplace(path, Module(raw_module, loomc_module_release));
+  }
+  return true;
+}
+
+bool PreparedNumericalLinker::Link(
+    const std::string &configuration,
+    const std::vector<std::string> &product_paths,
+    const std::vector<const char *> &roots, loomc_module_t **out,
+    std::string *error, bool *internal_error) {
+  if (internal_error)
+    *internal_error = false;
+  if (!out || roots.empty()) {
+    if (internal_error)
+      *internal_error = true;
+    if (error)
+      *error = "native link requires roots and output";
+    return false;
+  }
+  std::vector<loomc_link_module_provider_t> providers;
+  providers.reserve(product_paths.size());
+  for (const auto &path : product_paths) {
+    const auto entry = state_->providers.find(path);
+    if (entry == state_->providers.end()) {
+      if (internal_error)
+        *internal_error = true;
+      if (error)
+        *error = "unprepared numerical provider: " + path;
+      return false;
+    }
+    providers.push_back({entry->second.get(),
+                         loomc_make_cstring_view(entry->first.c_str()),
+                         LOOMC_LINK_PROVIDER_ROLE_INPUT});
+  }
+  auto workspace = CreateWorkspace(error, internal_error);
+  if (!workspace)
+    return false;
+  loomc_module_t *raw_module = nullptr;
+  // An index containing INPUT providers cannot be combined with the fresh
+  // configuration INPUT. Pass the cached immutable modules directly.
+  if (!hrx::loom::LinkPreparedProducts(
+          state_->context.get(), state_->linker.get(), workspace.get(), nullptr,
+          providers, configuration, roots, &raw_module, error, internal_error))
+    return false;
+  Module module(raw_module, loomc_module_release);
+  if (!Materialize(state_->materialize.get(), workspace.get(), module.get(),
+                   error, internal_error) ||
+      !hrx::loom::RequireRootDefinitions(state_->context.get(), module.get(),
+                                         roots, error, internal_error))
+    return false;
+  *out = module.release();
+  if (error)
+    error->clear();
+  return true;
+}
+
 } // namespace hrx::loomify_gguf

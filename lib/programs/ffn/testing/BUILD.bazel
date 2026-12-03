@@ -261,7 +261,7 @@ cc_test(
     linkstatic = True,
     shard_count = 2,
     deps = [
-        "//lib/loomify:native_linking",
+        "//lib/loomify/testing:prepared_linker_fixture",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
         "@hrx_system//loom/binding/c:loomc",

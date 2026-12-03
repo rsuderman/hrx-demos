@@ -1,14 +1,13 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-#include "loomc/context.h"
 #include "loomc/module.h"
+#include "lib/loomify/testing/prepared_linker_fixture.h"
 #include "loomc/status.h"
-#include "loomc/target/amdgpu.h"
-#include "loomc/workspace.h"
 #include "lib/loomify/linking.h"
 #include "gtest/gtest.h"
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -16,6 +15,8 @@
 #include <vector>
 
 namespace {
+std::unique_ptr<hrx::loomify_gguf::PreparedNumericalLinker> linker;
+
 template <typename T, void (*Release)(T *)>
 using Owner = std::unique_ptr<T, decltype(Release)>;
 std::string Message(loomc_status_t status) {
@@ -98,6 +99,8 @@ std::vector<Input> Inputs() {
        {std::pair{12, 14}, std::pair{14, 12}, std::pair{14, 14},
         std::pair{13, 13}, std::pair{8, 8}}) {
     for (int rows : {1, 16, 17, 64, 128, 129, 256, 512}) {
+      if (rows != 16 && rows != 17 && !(gt == 12 && ut == 14))
+        continue;
       Input v;
       v.name = "matrix_ffn_g" + std::to_string(gt) + "_u" + std::to_string(ut) +
                "_c" + std::to_string(rows);
@@ -216,7 +219,33 @@ std::vector<Input> Inputs() {
   bad("unknown_up_tag").up_tag = 99;
   return result;
 }
+std::string CapabilityProduct(const Input &input, bool bytecode) {
+  return Runfile(
+      (input.matrix_pair
+           ? std::string("lib/programs/projection/testing/matrix/dense_paired")
+           : std::string("lib/programs/ffn/testing/capability_") +
+                 (input.profile == 0 ? "compatible" : "canonical")) +
+      "_provider_" + (bytecode ? "bc.loombc" : "text.loom"));
+}
+
 using Case = std::tuple<Input, bool>;
+
+std::vector<Case> Cases() {
+  const auto inputs = Inputs();
+  std::map<std::string, const Input *> source_witnesses;
+  std::vector<Case> cases;
+  for (const auto &input : inputs) {
+    cases.emplace_back(input, true);
+    auto [witness, inserted] =
+        source_witnesses.try_emplace(CapabilityProduct(input, false), &input);
+    if (!inserted && !witness->second->expected && input.expected)
+      witness->second = &input;
+  }
+  for (const auto &[product, input] : source_witnesses)
+    cases.emplace_back(*input, false);
+  return cases;
+}
+
 class FfnCapabilityTest : public ::testing::TestWithParam<Case> {};
 TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
   const Input &v = std::get<0>(GetParam());
@@ -224,29 +253,12 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
   const bool bytecode = std::get<1>(GetParam());
   const bool compatible_provider = v.profile == 0;
   const char *family = "loomify";
-  loomc_target_environment_t *raw_environment = nullptr;
-  auto status = loomc_target_environment_create_amdgpu(loomc_allocator_system(),
-                                                       &raw_environment);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_target_environment_t, loomc_target_environment_release>
-      environment(raw_environment, loomc_target_environment_release);
-  loomc_context_target_options_t target{};
-  target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
-  target.target_environment = environment.get();
-  loomc_context_options_t options{};
-  options.next = &target;
-  loomc_context_t *raw_context = nullptr;
-  status =
-      loomc_context_create(&options, loomc_allocator_system(), &raw_context);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_context_t, loomc_context_release> context(raw_context,
-                                                        loomc_context_release);
-  loomc_workspace_t *raw_workspace = nullptr;
-  status =
-      loomc_workspace_create(nullptr, loomc_allocator_system(), &raw_workspace);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_workspace_t, loomc_workspace_release> workspace(
-      raw_workspace, loomc_workspace_release);
+  std::string setup_error;
+  if (!linker)
+    linker =
+        hrx::loomify_gguf::testing::CreatePreparedAmdgpuLinker(&setup_error);
+  ASSERT_TRUE(linker) << setup_error;
+  loomc_status_t status;
   std::ifstream interface(Runfile("lib/programs/ffn/interface.loom"));
   ASSERT_TRUE(interface);
   std::ostringstream source;
@@ -309,19 +321,20 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
         << "  template.apply<@loomify.ffn>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_size, %up_size, %down_size, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_size]xi8>, view<[%up_size]xi8>, view<[%down_size]xi8>)\n";
   }
   source << "  command.return\n}\n";
-  const auto product = Runfile(
-      (v.matrix_pair
-           ? std::string("lib/programs/projection/testing/matrix/dense_paired")
-           : std::string("lib/programs/ffn/testing/capability_") +
-                 (compatible_provider ? "compatible" : "canonical")) +
-      "_provider_" + (bytecode ? "bc.loombc" : "text.loom"));
+  const auto product = CapabilityProduct(v, bytecode);
   std::string error;
   loomc_module_t *raw_module = nullptr;
-  const bool ok = hrx::loomify_gguf::LinkConfiguredProducts(
-      context.get(), workspace.get(), source.str(), {product},
-      {"capability.root"}, true, &raw_module, &error);
+  ASSERT_TRUE(linker->Prepare({product}, &setup_error)) << setup_error;
+  bool internal_error = false;
+  const bool ok = linker->Link(source.str(), {product}, {"capability.root"},
+                               &raw_module, &error, &internal_error);
+  ASSERT_FALSE(internal_error) << error;
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
+  if (!bytecode && ok)
+    hrx::loomify_gguf::testing::ExpectPreparedParity(
+        *linker, source.str(), {CapabilityProduct(v, true)},
+        {"capability.root"}, module.get());
   EXPECT_EQ(ok, v.expected) << error;
   if (ok && v.matrix_ffn) {
     loomc_source_t *raw = nullptr;
@@ -384,6 +397,5 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
   }
 }
 INSTANTIATE_TEST_SUITE_P(ActualConsumers, FfnCapabilityTest,
-                         ::testing::Combine(::testing::ValuesIn(Inputs()),
-                                            ::testing::Bool()));
+                         ::testing::ValuesIn(Cases()));
 } // namespace

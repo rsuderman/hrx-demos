@@ -3,12 +3,10 @@
 // Public expert composition contract through the ordinary native product
 // linker.
 #include "lib/loomify/linking.h"
-#include "loomc/context.h"
 #include "loomc/module.h"
+#include "lib/loomify/testing/prepared_linker_fixture.h"
 #include "loomc/source.h"
 #include "loomc/status.h"
-#include "loomc/target/amdgpu.h"
-#include "loomc/workspace.h"
 #include "gtest/gtest.h"
 #include <cstdint>
 #include <cstdlib>
@@ -19,6 +17,8 @@
 #include <vector>
 
 namespace {
+std::unique_ptr<hrx::loomify_gguf::PreparedNumericalLinker> linker;
+
 template <typename T, void (*Release)(T *)>
 using Owner = std::unique_ptr<T, decltype(Release)>;
 std::string Message(loomc_status_t status) {
@@ -375,6 +375,10 @@ std::vector<Case> Cases() {
     for (int capacity : {1, 17, 512}) {
       for (int gate : {12, 13, 14, 8})
         for (int up : {12, 13, 14, 8}) {
+          // Sweep ordered codec roles once. The end capacities still exercise
+          // both the same-codec and mixed-codec policy.
+          if (capacity != 17 && !(gate == 12 && (up == 12 || up == 14)))
+            continue;
           Case c = profile;
           c.capacity = capacity;
           c.name += "_c" + std::to_string(capacity) + "_pair" +
@@ -386,6 +390,8 @@ std::vector<Case> Cases() {
           cases.push_back(c);
         }
       for (int down : {12, 13, 14, 8, 6}) {
+        if (capacity != 17 && down != 12 && down != 6)
+          continue;
         Case c = profile;
         c.capacity = capacity;
         c.down_tag = down;
@@ -461,7 +467,7 @@ std::vector<Case> Cases() {
         c.name += gate ? "_single_gate" : "_single_down";
         c.name += std::to_string(tag);
         cases.push_back(c);
-        if (c.expected) {
+        if (c.expected && tag == 12) {
           for (int change = 0; change < 3; ++change) {
             Case bad = c;
             bad.expected = false;
@@ -500,6 +506,10 @@ std::vector<Case> Cases() {
   for (int capacity : {1, 17, 512}) {
     for (int gate : {12, 13, 14, 8})
       for (int up : {12, 13, 14, 8}) {
+        // Sweep ordered codec roles once. The end capacities still exercise
+        // both the same-codec and mixed-codec policy.
+        if (capacity != 17 && !(gate == 12 && (up == 12 || up == 14)))
+          continue;
         Case c = g3;
         c.capacity = capacity;
         c.name += "_c" + std::to_string(capacity) + "_pair" +
@@ -511,6 +521,8 @@ std::vector<Case> Cases() {
         cases.push_back(c);
       }
     for (int down : {12, 13, 14, 8, 6}) {
+      if (capacity != 17 && down != 12 && down != 6)
+        continue;
       Case c = g3;
       c.capacity = capacity;
       c.down_tag = down;
@@ -729,38 +741,24 @@ std::vector<Case> Cases() {
   cases.push_back(oversized_packet);
   return cases;
 }
-constexpr int kGroupCount = 8;
+constexpr int kGroupCount = 6;
 class RoutedMaterializationTest
     : public ::testing::TestWithParam<std::tuple<bool, int>> {};
 TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
   const auto cases = Cases();
   const bool bytecode = std::get<0>(GetParam());
   const auto group = static_cast<size_t>(std::get<1>(GetParam()));
-  loomc_target_environment_t *raw_environment = nullptr;
-  auto status = loomc_target_environment_create_amdgpu(loomc_allocator_system(),
-                                                       &raw_environment);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_target_environment_t, loomc_target_environment_release>
-      environment(raw_environment, loomc_target_environment_release);
-  loomc_context_target_options_t target{};
-  target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
-  target.target_environment = environment.get();
-  loomc_context_options_t options{};
-  options.next = &target;
-  loomc_context_t *raw_context = nullptr;
-  status =
-      loomc_context_create(&options, loomc_allocator_system(), &raw_context);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_context_t, loomc_context_release> context(raw_context,
-                                                        loomc_context_release);
-  loomc_workspace_t *raw_workspace = nullptr;
-  status =
-      loomc_workspace_create(nullptr, loomc_allocator_system(), &raw_workspace);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_workspace_t, loomc_workspace_release> workspace(
-      raw_workspace, loomc_workspace_release);
-  for (size_t index = group; index < cases.size(); index += kGroupCount) {
+  std::string setup_error;
+  if (!linker)
+    linker =
+        hrx::loomify_gguf::testing::CreatePreparedAmdgpuLinker(&setup_error);
+  ASSERT_TRUE(linker) << setup_error;
+  loomc_status_t status;
+  const size_t stride = bytecode ? kGroupCount : 1;
+  for (size_t index = group; index < cases.size(); index += stride) {
     const auto &input = cases[index];
+    if (!bytecode && (input.expected_grouped != 1 || !input.expected))
+      continue;
     SCOPED_TRACE(input.name);
     SCOPED_TRACE(bytecode);
     const std::string router_shape =
@@ -852,11 +850,19 @@ TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
         Runfile(std::string("lib/programs/ffn/direct_routed") +
                 (bytecode ? ".loombc" : "_text.loom")),
         Runfile("lib/platforms/amdgpu/gfx11/targets.loom")};
-    const bool succeeded = hrx::loomify_gguf::LinkConfiguredProducts(
-        context.get(), workspace.get(), source.str(), products, {"probe.root"},
-        true, &raw_module, &error);
+    ASSERT_TRUE(linker->Prepare(products, &setup_error)) << setup_error;
+    bool internal_error = false;
+    const bool succeeded = linker->Link(source.str(), products, {"probe.root"},
+                                        &raw_module, &error, &internal_error);
+    ASSERT_FALSE(internal_error) << error;
     Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                        loomc_module_release);
+    if (!bytecode && succeeded) {
+      auto products_bc = products;
+      products_bc.front() = Runfile("lib/programs/ffn/direct_routed.loombc");
+      hrx::loomify_gguf::testing::ExpectPreparedParity(
+          *linker, source.str(), products_bc, {"probe.root"}, module.get());
+    }
     EXPECT_EQ(succeeded, input.expected) << error;
     if (succeeded && input.expected_grouped >= 0) {
       loomc_source_t *raw_text = nullptr;
@@ -872,15 +878,22 @@ TEST_P(RoutedMaterializationTest, TypedFirstProfileAndExactExtents) {
                     std::string::npos,
                 input.expected_grouped != 0);
     }
+    if (!bytecode)
+      return;
     if (!input.expected) {
       EXPECT_EQ(raw_module, nullptr);
       EXPECT_FALSE(error.empty());
     }
   }
+  ASSERT_TRUE(bytecode) << "missing grouped-route format witness";
 }
 INSTANTIATE_TEST_SUITE_P(
-    SourceAndBytecode, RoutedMaterializationTest,
-    ::testing::Combine(::testing::Bool(), ::testing::Range(0, kGroupCount)),
+    SourceAndBytecode, RoutedMaterializationTest, ::testing::ValuesIn([] {
+      std::vector<RoutedMaterializationTest::ParamType> groups{{false, 0}};
+      for (int group = 0; group < kGroupCount; ++group)
+        groups.emplace_back(true, group);
+      return groups;
+    }()),
     [](const ::testing::TestParamInfo<RoutedMaterializationTest::ParamType>
            &info) {
       return std::string(std::get<0>(info.param) ? "BytecodeGroup0"

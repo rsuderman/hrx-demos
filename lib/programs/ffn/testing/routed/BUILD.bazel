@@ -276,9 +276,9 @@ cc_test(
         "//lib/programs/ffn:direct_routed_text",
     ],
     linkstatic = True,
-    shard_count = 4,
+    shard_count = 6,
     deps = [
-        "//lib/loomify:native_linking",
+        "//lib/loomify/testing:prepared_linker_fixture",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
         "@hrx_system//loom/binding/c:loomc",

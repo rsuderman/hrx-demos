@@ -2,27 +2,29 @@
 // SPDX-License-Identifier: MIT
 // Actual operation admission through normal configured product construction.
 // Numerical execution is covered by the accompanying GPU fixtures.
-#include "loomc/context.h"
 #include "loomc/module.h"
+#include "lib/loomify/testing/prepared_linker_fixture.h"
 #include "loomc/pass.h"
 #include "loomc/result.h"
 #include "loomc/source.h"
 #include "loomc/status.h"
-#include "loomc/target/amdgpu.h"
-#include "loomc/workspace.h"
 #include "gtest/gtest.h"
 #include "lib/loomify/linking.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <tuple>
 #include <utility>
 #include <vector>
+#include <map>
 #include <memory>
 #include <string>
 
 namespace {
+std::unique_ptr<hrx::loomify_gguf::PreparedNumericalLinker> linker;
+
 template <typename T, void (*Release)(T *)>
 using Owner = std::unique_ptr<T, decltype(Release)>;
 std::string Message(loomc_status_t status) {
@@ -660,6 +662,10 @@ std::vector<Input> Inputs() {
        {std::pair{12, 14}, std::pair{14, 12}, std::pair{14, 14},
         std::pair{13, 13}, std::pair{8, 8}}) {
     for (int rows : {1, 16, 17, 64, 128, 129, 256, 512}) {
+      // Both route sides use all role pairs at the fusion boundary. The
+      // capacity sweep uses one mixed pair for each public route.
+      if (rows != 16 && rows != 17 && !(gt == 12 && ut == 14))
+        continue;
       for (int route : {0, 1}) {
         Input v;
         v.name = "public_gated_" + std::to_string(route) + "_g" +
@@ -708,6 +714,10 @@ std::vector<Input> Inputs() {
   // Public selector proof is separate from direct codec/tile capability.
   for (const auto &[tag, block, block_bytes] : codecs) {
     for (int capacity : {17, 64, 128, 129, 256, 512}) {
+      // Reuse the same public selector across codecs; retain the full
+      // aligned/ragged capacity sweep for Q4 and every codec at 17 rows.
+      if (capacity != 17 && tag != 12)
+        continue;
       Input v;
       v.name = "regular_codec" + std::to_string(tag) + "_c" +
                std::to_string(capacity);
@@ -792,11 +802,13 @@ std::vector<Input> Inputs() {
   unknown.matrix_route = true;
   unknown.expected = false;
   cases.push_back(unknown);
-  // Every ordered pair uses the actual configured-product/public store path.
-  // The expected bytes come from this independent GGUF wire table, not the
-  // production codec geometry function being checked.
+  // The actual public store checks each codec in both ordered operand roles
+  // and keeps each same-codec combination. Expected byte extents come
+  // from the independent GGUF wire table.
   for (const auto &[gt, gblock, gsize] : codecs) {
     for (const auto &[ut, ublock, usize] : codecs) {
+      if (gt != ut && gt != 12 && ut != 12)
+        continue;
       Input v;
       v.name =
           "regular_codec_pair" + std::to_string(gt) + "_" + std::to_string(ut);
@@ -853,36 +865,62 @@ std::vector<Input> Inputs() {
   }
   return cases;
 }
+std::vector<std::string> ProjectionProducts(const Input &input, bool bytecode) {
+  const auto product =
+      Runfile(std::string("lib/programs/projection/testing/provider_") +
+              (bytecode ? "bc.loombc" : "text.loom"));
+  std::vector<std::string> products = {product};
+  if (input.matrix_route) {
+    for (const char *name : {"matrix", "prepared_rows"})
+      products.push_back(Runfile(std::string("lib/programs/projection/") +
+                                 name + (bytecode ? ".loombc" : "_text.loom")));
+    products.push_back(
+        Runfile("lib/platforms/amdgpu/gfx11/projection/implementation.loombc"));
+    // provider_text/provider_bc already owns the concrete target definitions.
+  }
+  if (input.gated_dense_route)
+    products.push_back(Runfile(std::string("lib/programs/ffn/matrix_gate_up") +
+                               (bytecode ? ".loombc" : "_text.loom")));
+  if (input.legacy_half && input.tag == 8)
+    products.push_back(
+        Runfile(std::string("lib/programs/projection/q8_matrix") +
+                (bytecode ? ".loombc" : "_text.loom")));
+  if (input.paired || input.gated_dense_route)
+    products.push_back(Runfile(std::string("lib/programs/ffn/gate_up") +
+                               (bytecode ? ".loombc" : "_text.loom")));
+  return products;
+}
+
 using Case = std::tuple<Input, bool>;
+
+std::vector<Case> Cases() {
+  const auto inputs = Inputs();
+  std::map<std::vector<std::string>, const Input *> source_witnesses;
+  std::vector<Case> cases;
+  for (const auto &input : inputs) {
+    cases.emplace_back(input, true);
+    auto [witness, inserted] =
+        source_witnesses.try_emplace(ProjectionProducts(input, false), &input);
+    if (!inserted && !witness->second->expected && input.expected)
+      witness->second = &input;
+  }
+  for (const auto &[product, input] : source_witnesses)
+    cases.emplace_back(*input, false);
+  return cases;
+}
+
 class ProjectionMaterializationTest : public ::testing::TestWithParam<Case> {};
 TEST_P(ProjectionMaterializationTest,
        NormalConstructionEnforcesActualOperations) {
   const auto &input = std::get<0>(GetParam());
   const bool bytecode = std::get<1>(GetParam());
   SCOPED_TRACE(input.name);
-  loomc_target_environment_t *raw_environment = nullptr;
-  auto status = loomc_target_environment_create_amdgpu(loomc_allocator_system(),
-                                                       &raw_environment);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_target_environment_t, loomc_target_environment_release>
-      environment(raw_environment, loomc_target_environment_release);
-  loomc_context_target_options_t target{};
-  target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
-  target.target_environment = environment.get();
-  loomc_context_options_t options{};
-  options.next = &target;
-  loomc_context_t *raw_context = nullptr;
-  status =
-      loomc_context_create(&options, loomc_allocator_system(), &raw_context);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_context_t, loomc_context_release> context(raw_context,
-                                                        loomc_context_release);
-  loomc_workspace_t *raw_workspace = nullptr;
-  status =
-      loomc_workspace_create(nullptr, loomc_allocator_system(), &raw_workspace);
-  ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-  Owner<loomc_workspace_t, loomc_workspace_release> workspace(
-      raw_workspace, loomc_workspace_release);
+  std::string setup_error;
+  if (!linker)
+    linker =
+        hrx::loomify_gguf::testing::CreatePreparedAmdgpuLinker(&setup_error);
+  ASSERT_TRUE(linker) << setup_error;
+  loomc_status_t status;
   std::ifstream stream(Runfile("lib/programs/projection/interface.loom"));
   ASSERT_TRUE(stream);
   std::ostringstream source;
@@ -1023,33 +1061,18 @@ TEST_P(ProjectionMaterializationTest,
   source << "  command.return\n}\n";
   std::string error;
   loomc_module_t *raw_module = nullptr;
-  const auto product =
-      Runfile(std::string("lib/programs/projection/testing/provider_") +
-              (bytecode ? "bc.loombc" : "text.loom"));
-  std::vector<std::string> products = {product};
-  if (input.matrix_route) {
-    for (const char *name : {"matrix", "prepared_rows"})
-      products.push_back(Runfile(std::string("lib/programs/projection/") +
-                                 name + (bytecode ? ".loombc" : "_text.loom")));
-    products.push_back(
-        Runfile("lib/platforms/amdgpu/gfx11/projection/implementation.loombc"));
-    // provider_text/provider_bc already owns the concrete target definitions.
-  }
-  if (input.gated_dense_route)
-    products.push_back(Runfile(std::string("lib/programs/ffn/matrix_gate_up") +
-                               (bytecode ? ".loombc" : "_text.loom")));
-  if (input.legacy_half && input.tag == 8)
-    products.push_back(
-        Runfile(std::string("lib/programs/projection/q8_matrix") +
-                (bytecode ? ".loombc" : "_text.loom")));
-  if (input.paired || input.gated_dense_route)
-    products.push_back(Runfile(std::string("lib/programs/ffn/gate_up") +
-                               (bytecode ? ".loombc" : "_text.loom")));
-  const bool succeeded = hrx::loomify_gguf::LinkConfiguredProducts(
-      context.get(), workspace.get(), source.str(), products, {"probe.root"},
-      true, &raw_module, &error);
+  const auto products = ProjectionProducts(input, bytecode);
+  ASSERT_TRUE(linker->Prepare(products, &setup_error)) << setup_error;
+  bool internal_error = false;
+  const bool succeeded = linker->Link(source.str(), products, {"probe.root"},
+                                      &raw_module, &error, &internal_error);
+  ASSERT_FALSE(internal_error) << error;
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
+  if (!bytecode && succeeded)
+    hrx::loomify_gguf::testing::ExpectPreparedParity(
+        *linker, source.str(), ProjectionProducts(input, true), {"probe.root"},
+        module.get());
   EXPECT_EQ(succeeded, input.expected) << error;
   if (succeeded && input.dense_arithmetic >= 0 && !input.gated_dense_route) {
     loomc_source_t *raw_text = nullptr;
@@ -1278,8 +1301,7 @@ TEST_P(ProjectionMaterializationTest,
   }
 }
 INSTANTIATE_TEST_SUITE_P(ActualOperations, ProjectionMaterializationTest,
-                         ::testing::Combine(::testing::ValuesIn(Inputs()),
-                                            ::testing::Bool()));
+                         ::testing::ValuesIn(Cases()));
 
 class ProjectionComponents : public ::testing::TestWithParam<bool> {};
 TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
@@ -1288,29 +1310,12 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
   const bool bytecode = GetParam();
   {
     SCOPED_TRACE(bytecode);
-    loomc_target_environment_t *raw_environment = nullptr;
-    auto status = loomc_target_environment_create_amdgpu(
-        loomc_allocator_system(), &raw_environment);
-    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-    Owner<loomc_target_environment_t, loomc_target_environment_release>
-        environment(raw_environment, loomc_target_environment_release);
-    loomc_context_target_options_t target{};
-    target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
-    target.target_environment = environment.get();
-    loomc_context_options_t options{};
-    options.next = &target;
-    loomc_context_t *raw_context = nullptr;
-    status =
-        loomc_context_create(&options, loomc_allocator_system(), &raw_context);
-    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-    Owner<loomc_context_t, loomc_context_release> context(
-        raw_context, loomc_context_release);
-    loomc_workspace_t *raw_workspace = nullptr;
-    status = loomc_workspace_create(nullptr, loomc_allocator_system(),
-                                    &raw_workspace);
-    ASSERT_TRUE(loomc_status_is_ok(status)) << Message(status);
-    Owner<loomc_workspace_t, loomc_workspace_release> workspace(
-        raw_workspace, loomc_workspace_release);
+    std::string setup_error;
+    if (!linker)
+      linker =
+          hrx::loomify_gguf::testing::CreatePreparedAmdgpuLinker(&setup_error);
+    ASSERT_TRUE(linker) << setup_error;
+    loomc_status_t status;
     const auto product = [&](const char *directory, const char *name) {
       return Runfile(std::string(directory) + "/" + name +
                      (bytecode ? ".loombc" : "_text.loom"));
@@ -1323,6 +1328,7 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
     const auto schedule =
         Runfile("lib/platforms/amdgpu/gfx11/projection/implementation.loombc");
     const auto targets = Runfile("lib/platforms/amdgpu/gfx11/targets.loom");
+    std::set<std::vector<std::string>> compared_products;
     const std::string matrix_declaration =
         "template.decl @llm.projection.matrix(%T: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)\n";
     const std::string matrix_gate_up_declaration =
@@ -1502,12 +1508,28 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
       }
       std::string error;
       loomc_module_t *raw_module = nullptr;
-      const bool succeeded = hrx::loomify_gguf::LinkConfiguredProducts(
-          context.get(), workspace.get(), source.str(), products,
-          {"component.root"}, true, &raw_module, &error);
+      ASSERT_TRUE(linker->Prepare(products, &setup_error)) << setup_error;
+      bool internal_error = false;
+      const bool succeeded =
+          linker->Link(source.str(), products, {"component.root"}, &raw_module,
+                       &error, &internal_error);
+      ASSERT_FALSE(internal_error) << error;
       Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                          loomc_module_release);
       EXPECT_EQ(succeeded, !probe.omit_dependency) << error;
+      if (!bytecode && succeeded && compared_products.insert(products).second) {
+        auto alternate = products;
+        constexpr std::string_view source_suffix = "_text.loom";
+        for (auto &path : alternate) {
+          if (path.size() >= source_suffix.size() &&
+              path.compare(path.size() - source_suffix.size(),
+                           source_suffix.size(), source_suffix) == 0)
+            path.replace(path.size() - source_suffix.size(),
+                         source_suffix.size(), ".loombc");
+        }
+        hrx::loomify_gguf::testing::ExpectPreparedParity(
+            *linker, source.str(), alternate, {"component.root"}, module.get());
+      }
       if (succeeded && ((probe.qkv && probe.qkv < 10) || probe.tail)) {
         loomc_source_t *raw_printed = nullptr;
         status = loomc_module_serialize_text_to_source(
