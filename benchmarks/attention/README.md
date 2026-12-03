@@ -356,3 +356,11 @@ shared attention body; it excludes Q/K preparation, KV publication and output
 projection. Definitions and correctness do not imply a timing result. The dense
 case touches288keys at2048KV bytes/key (0.5625MiB); future streaming qualification
 needs128 independent effective rotations for72MiB touched KV, with hot1 separate.
+
+H128/GQA3 uses `h128_gqa3_ordinary_c32_{text,bc}` with
+`bench_g3_dense_{baseline,baseline_control,selected}`. This includes the maintained
+prepared evaluator's count/eligibility/native exclusion and shared attention;
+it excludes Q/K preparation, KV publication and output projection. Definitions
+and correctness are not timings. The actual Q24/K8 case touches288keys at4096KV
+bytes/key (1.125MiB); future streaming qualification needs64 independent effective
+rotations for72MiB touched KV, with hot1 separate.

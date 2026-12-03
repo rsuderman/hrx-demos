@@ -215,6 +215,11 @@ class Qwen2VLPrefillAdmissionTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             epoch.qwen2vl_prefill_validation_mode(self.args, self.layout)
 
+    def test_phi_prefill_cannot_overlap(self):
+        self.args.phi3_prefill = True
+        with self.assertRaises(AssertionError):
+            epoch.qwen2vl_prefill_validation_mode(self.args, self.layout)
+
 
 class MiniCpm3PrefillAdmissionTest(unittest.TestCase):
     def setUp(self):
@@ -281,6 +286,77 @@ class MiniCpm3PrefillAdmissionTest(unittest.TestCase):
         epoch.minicpm3_prefill_validation_mode(
             SimpleNamespace(minicpm3_prefill=False), {}
         )
+
+    def test_phi_prefill_cannot_overlap(self):
+        self.args.phi3_prefill = True
+        with self.assertRaises(AssertionError):
+            epoch.minicpm3_prefill_validation_mode(self.args, self.layout)
+
+
+class Phi3PrefillAdmissionTest(unittest.TestCase):
+    def setUp(self):
+        self.layout = dict(
+            family="phi3",
+            tokens=32,
+            context=512,
+            decode_root="generated.phi3_decode_epoch",
+        )
+        names = (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+        self.args = SimpleNamespace(
+            mellum_prefill_window=False,
+            laguna_prefill_window=False,
+            qwen2vl_prefill=False,
+            minicpm3_prefill=False,
+            phi3_prefill=True,
+            same_root_window=False,
+            decode_root=self.layout["decode_root"],
+            **dict.fromkeys(names, False),
+        )
+
+    def test_exact_profile_is_admitted(self):
+        epoch.phi3_prefill_validation_mode(self.args, self.layout)
+
+    def test_wrong_geometry_family_or_root_is_rejected(self):
+        for key, value in (
+            ("family", "mellum"),
+            ("tokens", 8),
+            ("context", 576),
+            ("decode_root", "other"),
+        ):
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                epoch.phi3_prefill_validation_mode(
+                    self.args, dict(self.layout, **{key: value})
+                )
+        self.args.decode_root = None
+        with self.assertRaises(AssertionError):
+            epoch.phi3_prefill_validation_mode(self.args, self.layout)
+
+    def test_mixed_modes_are_rejected(self):
+        for key in vars(self.args):
+            if key in ("phi3_prefill", "decode_root"):
+                continue
+            args = SimpleNamespace(**vars(self.args))
+            setattr(args, key, True)
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                epoch.phi3_prefill_validation_mode(args, self.layout)
+
+    def test_disabled_mode_preserves_other_profiles(self):
+        epoch.phi3_prefill_validation_mode(SimpleNamespace(phi3_prefill=False), {})
 
 
 class Lfm3LayoutTest(unittest.TestCase):

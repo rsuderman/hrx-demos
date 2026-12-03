@@ -77,7 +77,15 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
             for head in range(kh)
         ]
         if kind
-        in ("g6_dense", "g2_dense", "g7_dense", "g4_dense", "g8_dense", "g1_dense")
+        in (
+            "g6_dense",
+            "g2_dense",
+            "g7_dense",
+            "g4_dense",
+            "g8_dense",
+            "g1_dense",
+            "g3_dense",
+        )
         else None
     )
     for row in range(rows):
@@ -211,6 +219,8 @@ def emit(
     h128_gqa7_region=False,
     gqa1_first=False,
     gqa1_region=False,
+    gqa3_first=False,
+    gqa3_region=False,
 ):
     h64 = (
         h64_gqa7_first
@@ -523,7 +533,34 @@ def emit(
                 ("g1_clipped16", 32, 16, 64, 0, 32, 1, False),
                 ("g1_maxheads", 17, 64, 128, 31, 17, 64, False),
                 ("g1_smaller_pool_native", 32, 512, 448, 63, 32, 4, False),
+                # Historical name: ordinary selected now uses G3; G1-only forwarded stays native.
                 ("g1_group3_native", 32, 512, 576, 63, 32, 4, False, 3),
+            ]
+    if gqa3_first or gqa3_region:
+        assert not (gqa3_first and gqa3_region)
+        assert not any(
+            (gqa6, gqa2_flash, gqa4, gqa8, gqa7, h64, gqa1_first, gqa1_region)
+        )
+        gqa = 3
+        arms = ("baseline", "flash")
+        cases = [("g3_dense", 32, 512, 576, 256, 32, 8, False)]
+        if gqa3_region:
+            arms = ("baseline", "selected")
+            cases += [
+                ("g3_fresh", 32, 512, 576, 0, 32, 8, False),
+                ("g3_partial17", 32, 512, 576, 63, 17, 8, False),
+                ("g3_short16", 32, 512, 576, 63, 16, 8, False),
+                ("g3_zero", 32, 512, 576, 0, 0, 8, False),
+                ("g3_negative_count", 32, 512, 576, 0, -1, 8, False),
+                ("g3_negative_base", 32, 512, 576, -1, 32, 8, False),
+                ("g3_excess_count", 32, 512, 576, 0, 33, 8, False),
+                ("g3_clipped12", 32, 512, 576, 500, 32, 8, False),
+                ("g3_dense_cache", 32, 512, 0, 256, 32, 8, False),
+                ("g3_clipped17", 32, 17, 64, 0, 32, 1, False),
+                ("g3_clipped16", 32, 16, 64, 0, 32, 1, False),
+                ("g3_maxheads", 17, 64, 128, 31, 17, 42, False),
+                ("g3_smaller_pool_native", 32, 512, 448, 63, 32, 8, False),
+                ("g3_group5_native", 32, 512, 576, 63, 32, 8, False, 5),
             ]
     if gqa2_region or gqa6_region or h64_gqa7_region or h64_gqa4_region:
         maximum_kh = (
@@ -546,7 +583,17 @@ kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%la
 kernel.decl @llm.platform.attention.h128_gqa2_rows_pair(%R:index,%K:index) launch(%R:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 """]
-    if gqa6 or h64 or gqa4 or gqa8 or gqa7 or gqa1_first or gqa1_region:
+    if (
+        gqa6
+        or h64
+        or gqa4
+        or gqa8
+        or gqa7
+        or gqa1_first
+        or gqa1_region
+        or gqa3_first
+        or gqa3_region
+    ):
         o = [
             "// Generated independent prepared H128/GQA6 first checkpoint.\n"
             + o[0].splitlines(keepends=True)[1]
@@ -573,6 +620,15 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         o = [o[0].replace("H128/GQA6", "H128/GQA1")]
         o.append(
             "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa1_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+        )
+    if gqa3_first or gqa3_region:
+        o = [o[0].replace("H128/GQA6", "H128/GQA3")]
+        o.append(
+            "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+        )
+    if gqa3_region:
+        o.append(
+            "template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
     if gqa1_region:
         o.append(
@@ -767,6 +823,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
                 or gqa8_first
                 or h128_gqa7_first
                 or gqa1_first
+                or gqa3_first
                 else (C + 63) // 64
             )
             o.append(f"""  %pages = index.constant {map_pages} : index
@@ -812,6 +869,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
             "g4_dense",
             "g8_dense",
             "g1_dense",
+            "g3_dense",
         ):
             o.append("""        %dense_two = index.constant 2 : index
         %dense_col = index.add %lane,%dense_two : index
@@ -1122,12 +1180,15 @@ kernel.def @{name}.advance() {{
             o.append("    }\n  }\n  check.return\n}\n")
             g7_benchmark = h128_gqa7_region and tag == "g7_dense"
             g1_benchmark = gqa1_region and tag == "g1_dense"
-            if tag.startswith("op_") or g7_benchmark or g1_benchmark:
+            g3_benchmark = gqa3_region and tag == "g3_dense"
+            if tag.startswith("op_") or g7_benchmark or g1_benchmark or g3_benchmark:
                 o.append(f"check.benchmark<@{name}.{arm}.case> @bench_{tag}_{arm}\n")
                 if (
                     tag.startswith("op_t")
                     and (arm == "baseline" or (gqa2_region and arm == "paired"))
-                ) or ((g7_benchmark or g1_benchmark) and arm == "baseline"):
+                ) or (
+                    (g7_benchmark or g1_benchmark or g3_benchmark) and arm == "baseline"
+                ):
                     o.append(
                         f"check.benchmark<@{name}.{arm}.case> @bench_{tag}_{arm}_control\n"
                     )
@@ -1145,6 +1206,8 @@ if __name__ == "__main__":
         h128_gqa7_region="--h128-gqa7-region" in sys.argv[1:-1],
         gqa1_first="--gqa1-first" in sys.argv[1:-1],
         gqa1_region="--gqa1-region" in sys.argv[1:-1],
+        gqa3_first="--gqa3-first" in sys.argv[1:-1],
+        gqa3_region="--gqa3-region" in sys.argv[1:-1],
         gqa6_first="--gqa6-first" in sys.argv[1:-1],
         gqa6_expanded_first="--gqa6-expanded-first" in sys.argv[1:-1],
         gqa6_residual="--gqa6-residual" in sys.argv[1:-1],

@@ -1270,3 +1270,56 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+# Existing three-head body, independent full-width Phi-geometry preparation.
+genrule(
+    name = "h128_gqa3_first_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa3_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa3-first $@",
+)
+
+loom_checks(
+    name = "h128_gqa3_first",
+    checks = [":h128_gqa3_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+# Existing three-head body, independent full-width Phi-geometry preparation.
+genrule(
+    name = "h128_gqa3_region_fixtures",
+    testonly = True,
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa3_region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa3-region $@",
+)
+
+loom_checks(
+    name = "h128_gqa3_region",
+    checks = [":h128_gqa3_region_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+[loom_merge(
+    name = "h128_gqa3_region_module_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa3_region_fixtures",
+        ":h128_gqa6_provider_" + form,
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]

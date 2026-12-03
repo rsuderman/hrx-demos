@@ -357,6 +357,11 @@ def main():
         action="store_true",
         help="bounded MiniCPM3 P32/C512 same-root bulk state and offset checks",
     )
+    parser.add_argument(
+        "--phi3-prefill",
+        action="store_true",
+        help="bounded Phi3 P32/C512 same-root bulk state and offset checks",
+    )
     parser.add_argument("--execution-timeout", type=float, default=420)
     args = parser.parse_args()
     assert args.execution_timeout > 0
@@ -487,7 +492,9 @@ def qwen2vl_prefill_validation_mode(args, layout):
     """Admit only the actual seven-head model's bounded bulk-state profile."""
     if not args.qwen2vl_prefill:
         return
-    assert not getattr(args, "minicpm3_prefill", False)
+    assert not getattr(args, "minicpm3_prefill", False) and not getattr(
+        args, "phi3_prefill", False
+    )
     assert layout["family"] == "qwen2vl"
     assert layout["tokens"] == 32 and layout["context"] == 512
     assert args.decode_root and args.decode_root == layout["decode_root"]
@@ -519,8 +526,40 @@ def minicpm3_prefill_validation_mode(args, layout):
     """Admit only the actual one-head-group model's bounded bulk-state profile."""
     if not args.minicpm3_prefill:
         return
-    assert not args.qwen2vl_prefill
+    assert not args.qwen2vl_prefill and not getattr(args, "phi3_prefill", False)
     assert layout["family"] == "minicpm3"
+    assert layout["tokens"] == 32 and layout["context"] == 512
+    assert args.decode_root and args.decode_root == layout["decode_root"]
+    assert not any(
+        getattr(args, name)
+        for name in (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "same_root_window",
+            "mellum_prefill_window",
+            "laguna_prefill_window",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+    )
+
+
+def phi3_prefill_validation_mode(args, layout):
+    """Admit only the actual three-head-group model's bounded bulk-state profile."""
+    if not args.phi3_prefill:
+        return
+    assert not args.qwen2vl_prefill and not args.minicpm3_prefill
+    assert layout["family"] == "phi3"
     assert layout["tokens"] == 32 and layout["context"] == 512
     assert args.decode_root and args.decode_root == layout["decode_root"]
     assert not any(
@@ -647,7 +686,8 @@ def validate(args):
     laguna_prefill_validation_mode(args, layout)
     qwen2vl_prefill_validation_mode(args, layout)
     minicpm3_prefill_validation_mode(args, layout)
-    plain_prefill = args.qwen2vl_prefill or args.minicpm3_prefill
+    phi3_prefill_validation_mode(args, layout)
+    plain_prefill = args.qwen2vl_prefill or args.minicpm3_prefill or args.phi3_prefill
     prefill_window = args.mellum_prefill_window or args.laguna_prefill_window
     lfm3 = family == "lfm3"
     assert not args.lfm3_window_continuation or lfm3

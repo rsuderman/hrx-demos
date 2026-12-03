@@ -13,6 +13,7 @@
 #include "lib/loomify/testing/mellum_fixture.h"
 #include "lib/loomify/testing/laguna_fixture.h"
 #include "lib/loomify/testing/qwen2_fixture.h"
+#include "lib/loomify/testing/phi3_fixture.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "loomc/artifact.h"
 #include "loomc/compile.h"
@@ -773,6 +774,8 @@ protected:
               ? "flash_prefill_h128_gqa8_window_bulk"
           : name.rfind("gated-prefill-", 0) == 0
               ? "flash_prefill_h128_gqa4_sigmoid_bulk"
+          : name.rfind("ordinary-prefill-gqa3-h128-", 0) == 0
+              ? "flash_prefill_h128_gqa3_precise_bulk"
           : name.rfind("ordinary-prefill-gqa1-h128-", 0) == 0
               ? "flash_prefill_h128_gqa1_precise_bulk"
           : name.rfind("ordinary-prefill-gqa7-h128-", 0) == 0
@@ -3329,4 +3332,170 @@ TEST_P(LinkedConfigTest,
   ASSERT_NE(raw, nullptr);
   EXPECT_EQ(Text(raw.get()).find("flash_prefill_h128_gqa1_precise_bulk"),
             std::string::npos);
+}
+
+TEST_P(LinkedConfigTest,
+       OrdinaryGqa3H128PrefillUsesProductionProductsAndBoundedGeometry) {
+  struct Case {
+    int rows, qh, kh, capacity, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{17, 3, 1, 65, 128, true},
+                       {32, 24, 8, 512, 576, true},
+                       {128, 6, 2, 512, 0, true},
+                       {512, 3, 1, 512, 512, true},
+                       {17, 126, 42, 64, 128, true},
+                       {32, 24, 8, 17, 64, true},
+                       {32, 24, 8, 16, 64, false},
+                       {16, 24, 8, 512, 576, false},
+                       {1, 24, 8, 512, 576, false},
+                       {32, 24, 8, 512, 448, false},
+                       {32, 24, 8, 512, 575, false},
+                       {32, 40, 8, 512, 576, false},
+                       {32, 24, 8, 8192, 8256, true}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.capacity) + "/" + std::to_string(c.pool));
+    auto module = Link(H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool),
+                       H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk[") !=
+            std::string::npos,
+        c.bulk);
+    if (c.bulk)
+      Observe(module.get(),
+              "ordinary-prefill-gqa3-h128-r" + std::to_string(c.rows) + "-qh" +
+                  std::to_string(c.qh) + "-c" + std::to_string(c.capacity) +
+                  "-p" + std::to_string(c.pool),
+              false);
+  }
+  auto raw = Link(H128Root(32, 24, 8, 512, 576), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  EXPECT_EQ(Text(raw.get()).find("flash_prefill_h128_gqa3_precise_bulk"),
+            std::string::npos);
+}
+
+TEST_P(LinkedConfigTest, Phi3G3PrefillPreservesPartialFactorsAndLatePool) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::loomify_gguf::testing::Phi3Catalog(), &descriptor, &error))
+      << error;
+  ASSERT_EQ(descriptor.family, "phi3");
+  ASSERT_EQ(descriptor.key_head_width, 128u);
+  ASSERT_EQ(descriptor.rope.width, 96u);
+  for (const auto &layer : descriptor.layers) {
+    ASSERT_EQ(layer.query_heads, 24u);
+    ASSERT_EQ(layer.kv_heads, 8u);
+  }
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  for (const int capacity : {512, 8192}) {
+    SCOPED_TRACE(capacity);
+    ConfigurationSettings settings{32, uint64_t(capacity)};
+    settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+        << error;
+    const std::string factor =
+        capacity > 4096 ? "rope_factors_long" : "rope_factors_short";
+    const std::string other =
+        capacity > 4096 ? "rope_factors_short" : "rope_factors_long";
+    EXPECT_EQ(std::count_if(facts.parameters.begin(), facts.parameters.end(),
+                            [&](const auto &p) { return p.role == factor; }),
+              1);
+    EXPECT_EQ(std::count_if(facts.parameters.begin(), facts.parameters.end(),
+                            [&](const auto &p) { return p.role == other; }),
+              0);
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    std::vector<std::string> products{
+        Fragment("lib/architectures/phi3", "implementation"),
+        Product(platform->targets)};
+    for (const auto *provider : platform->products)
+      products.push_back(Product(provider));
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkConfiguredProducts(
+        context.get(), workspace.get(), facts.source, products,
+        {"generated.phi3_epoch"}, true, &raw, &error, nullptr, nullptr,
+        facts.runtime_pool_defaults))
+        << error;
+    Module module(raw, loomc_module_release);
+    EXPECT_NE(
+        Text(module.get())
+            .find(
+                "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk["),
+        std::string::npos);
+    EXPECT_NE(
+        Text(module.get()).find("config.get @loomify.attention.pool_capacity"),
+        std::string::npos);
+    for (const int pool : {capacity, capacity + 64}) {
+      const auto value = std::to_string(pool);
+      ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+          context.get(), workspace.get(), module.get(),
+          {{"loomify.attention.pool_capacity", value}}, &error))
+          << error;
+      loomc_module_t *copy = nullptr;
+      ASSERT_TRUE(Ok(loomc_module_clone(module.get(), workspace.get(),
+                                        loomc_allocator_system(), &copy)));
+      Module bound(copy, loomc_module_release);
+      loomc_config_binding_t binding{
+          loomc_make_cstring_view("loomify.attention.pool_capacity"),
+          loomc_make_cstring_view(value.c_str())};
+      loomc_module_config_options_t options{};
+      options.config.bindings = &binding;
+      options.config.binding_count = 1;
+      options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+      loomc_result_t *configured = nullptr;
+      ASSERT_TRUE(
+          Ok(loomc_module_apply_config(bound.get(), workspace.get(), &options,
+                                       loomc_allocator_system(), &configured)));
+      Owner<loomc_result_t, loomc_result_release> result(configured,
+                                                         loomc_result_release);
+      ASSERT_TRUE(configured && loomc_result_succeeded(configured))
+          << Diagnostics(configured);
+      Observe(bound.get(),
+              "ordinary-prefill-gqa3-h128-phi-c" + std::to_string(capacity) +
+                  "-pool" + value,
+              false, {}, "generated.phi3_epoch");
+    }
+  }
+}
+
+TEST_P(LinkedConfigTest, Phi3NonG3PrefillKeepsNativeOwner) {
+  // GQA2 is an admitted custom shape whose prior fallback is raw F32 rows,
+  // rather than the ordinary decoder's paired GQA2 arithmetic policy.
+  auto descriptor =
+      hrx::loomify_gguf::testing::Phi3ModelFacts(2, 2048, 8192, 16, 8);
+  ConfigurationFacts facts;
+  std::string error;
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", {32, 512}, &facts, &error))
+      << error;
+  facts.source += hrx::loomify_gguf::testing::StopFacts({});
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  std::vector<std::string> products{
+      Fragment("lib/architectures/phi3", "implementation"),
+      Product(platform->targets)};
+  for (const auto *provider : platform->products)
+    products.push_back(Product(provider));
+  loomc_module_t *raw = nullptr;
+  ASSERT_TRUE(LinkConfiguredProducts(
+      context.get(), workspace.get(), facts.source, products,
+      {"generated.phi3_epoch"}, true, &raw, &error))
+      << error;
+  Module module(raw, loomc_module_release);
+  const auto text = Text(module.get());
+  EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+            std::string::npos);
+  EXPECT_EQ(text.find("kernel.launch @llm.platform.attention.flash_prefill_"),
+            std::string::npos);
+  EXPECT_EQ(
+      text.find("kernel.launch @llm.platform.attention.h128_gqa2_rows_pair["),
+      std::string::npos);
+  Observe(module.get(), "phi-native-nong3-prefill-gqa2", false, {},
+          "generated.phi3_epoch");
 }
