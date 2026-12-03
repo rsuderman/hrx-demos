@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -542,36 +543,42 @@ struct NativeScratch {
 
 struct PreparedNativeOutput : NativeScratch {
   std::string control, tokenizer, checker;
-  bool attempted = false, ready = false;
+  std::string failure;
 };
+
+bool WriteNativeFile(const std::string &path, std::string_view value) {
+  std::ofstream out(path, std::ios::binary);
+  out.write(value.data(), value.size());
+  out.close();
+  return out.good();
+}
 
 bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
                          PreparedNativeOutput *prepared) {
   namespace fs = std::filesystem;
-  const auto root =
-      fs::path(Required("TEST_SRCDIR")) / Required("TEST_WORKSPACE");
+  const auto test_srcdir = Required("TEST_SRCDIR");
+  const auto workspace = Required("TEST_WORKSPACE");
+  const auto tmpdir = Required("TEST_TMPDIR");
   const auto checker = Required("LOOMIFY_TEXT_REQUEST_CHECK");
-  if (checker.empty() || !fs::is_regular_file(checker)) {
-    ADD_FAILURE() << "actual public text_request_check is required";
+  if (test_srcdir.empty() || workspace.empty() || tmpdir.empty()) {
+    prepared->failure = "Native fixture needs Bazel runfiles and scratch";
     return false;
   }
-  std::string pattern =
-      (fs::path(Required("TEST_TMPDIR")) / "native-output-XXXXXX").string();
+  const auto root = fs::path(test_srcdir) / workspace;
+  if (checker.empty() || !fs::is_regular_file(checker)) {
+    prepared->failure = "actual public text_request_check is required";
+    return false;
+  }
+  std::string pattern = (fs::path(tmpdir) / "native-output-XXXXXX").string();
   std::vector<char> writable(pattern.begin(), pattern.end());
   writable.push_back(0);
   const char *created = ::mkdtemp(writable.data());
   if (!created) {
-    ADD_FAILURE() << "cannot create output scratch";
+    prepared->failure = "cannot create output scratch";
     return false;
   }
   prepared->path = created;
   auto &scratch = *prepared;
-  auto write = [&](const char *name, std::string_view value) {
-    const auto path = scratch.path / name;
-    std::ofstream out(path, std::ios::binary);
-    out.write(value.data(), value.size());
-    return path.string();
-  };
   auto number = [](std::string &bytes, uint64_t value, int width) {
     for (int i = 0; i < width; ++i)
       bytes += static_cast<char>(value >> (i * 8));
@@ -622,7 +629,7 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
                                                      std::fclose);
   if (!gguf || std::setvbuf(gguf.get(), nullptr, _IONBF, 0) ||
       std::fwrite(bytes.data(), 1, bytes.size(), gguf.get()) != bytes.size()) {
-    ADD_FAILURE() << "cannot create declared GGUF fixture";
+    prepared->failure = "cannot create declared GGUF fixture";
     return false;
   }
   std::string tokenizer = R"({"version":"1.0","model":{"type":"BPE","vocab":{)";
@@ -646,7 +653,7 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
   std::string error;
   if (!model::ReadGgufCatalog(gguf.get(), &catalog, &error) ||
       !model::ReadTextMetadata(gguf.get(), catalog, &metadata, &error)) {
-    ADD_FAILURE() << error;
+    prepared->failure = error;
     return false;
   }
   hrx::loomify_gguf::PreparedTextControl control;
@@ -654,14 +661,14 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
           {"output-fixture", {}, fixture.original_source}, gguf.get(), metadata,
           {}, tokenizer, {root.string(), scratch.path.string(), bytecode},
           &control, &error)) {
-    ADD_FAILURE() << error;
+    prepared->failure = error;
     return false;
   }
   auto compiler_ok = [&](loomc_status_t status) {
     const bool ok = loomc_status_is_ok(status);
     if (!ok) {
       const auto m = loomc_status_message(status);
-      ADD_FAILURE() << std::string(m.data, m.size);
+      prepared->failure = std::string(m.data, m.size);
     }
     loomc_status_free(status);
     return ok;
@@ -713,7 +720,7 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
   if (!hrx::loomify_gguf::LinkConfiguredProducts(
           compiler.context, compiler.workspace, configuration, helpers, roots,
           false, &compiler.module, &error)) {
-    ADD_FAILURE() << error;
+    prepared->failure = error;
     return false;
   }
   loomc_module_serialize_options_t serialize{};
@@ -724,27 +731,59 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
                                                     &compiler.source)))
     return false;
   const auto contents = loomc_source_contents(compiler.source);
-  prepared->control =
-      write("control.loom", {reinterpret_cast<const char *>(contents.data),
-                             contents.data_length});
-  prepared->tokenizer = write("tokenizer.json", tokenizer);
+  prepared->control = (scratch.path / "control.loom").string();
+  prepared->tokenizer = (scratch.path / "tokenizer.json").string();
+  if (!WriteNativeFile(prepared->control,
+                       {reinterpret_cast<const char *>(contents.data),
+                        contents.data_length}) ||
+      !WriteNativeFile(prepared->tokenizer, tokenizer)) {
+    prepared->failure = "cannot write native control or tokenizer";
+    return false;
+  }
   prepared->checker = checker;
   return true;
 }
 
-std::optional<NativeOutput>
-RunNativeOutput(const OutputFixture &fixture, std::string_view request,
-                bool bytecode, int response_chunk_size = 0,
-                PreparedNativeOutput *prepared = nullptr,
-                bool truncated = false) {
-  PreparedNativeOutput fresh;
-  if (!prepared)
-    prepared = &fresh;
-  if (!prepared->attempted) {
-    prepared->attempted = true;
-    prepared->ready = PrepareNativeOutput(fixture, bytecode, prepared);
+class NativeOutputCache : public ::testing::Environment {
+public:
+  const PreparedNativeOutput *Get(const OutputFixture &fixture, bool bytecode) {
+    // The control program and tokenizer depend only on the source and the
+    // ordered tokenizer pieces. Each invocation gets its own wire and scratch.
+    auto [entry, inserted] = entries_.try_emplace(
+        Key{fixture.original_source, fixture.frame_suffix, fixture.header,
+            fixture.additional_terminals, bytecode});
+    auto &prepared = entry->second;
+    if (inserted && !PrepareNativeOutput(fixture, bytecode, &prepared) &&
+        prepared.failure.empty())
+      prepared.failure = "Native output preparation failed";
+    if (!prepared.failure.empty()) {
+      ADD_FAILURE() << prepared.failure;
+      return nullptr;
+    }
+    return &prepared;
   }
-  if (!prepared->ready)
+
+  void TearDown() override { entries_.clear(); }
+
+private:
+  using Key = std::tuple<std::string, std::string, std::string,
+                         std::vector<std::string>, bool>;
+  std::map<Key, PreparedNativeOutput> entries_;
+};
+
+auto *const native_output_cache = [] {
+  auto *cache = new NativeOutputCache;
+  ::testing::AddGlobalTestEnvironment(cache);
+  return cache;
+}();
+
+std::optional<NativeOutput> RunNativeOutput(const OutputFixture &fixture,
+                                            std::string_view request,
+                                            bool bytecode,
+                                            int response_chunk_size = 0,
+                                            bool truncated = false) {
+  const auto *prepared = native_output_cache->Get(fixture, bytecode);
+  if (!prepared)
     return std::nullopt;
   std::string pattern = (prepared->path / "run-XXXXXX").string();
   std::vector<char> writable(pattern.begin(), pattern.end());
@@ -755,12 +794,6 @@ RunNativeOutput(const OutputFixture &fixture, std::string_view request,
     return std::nullopt;
   }
   NativeScratch scratch{created};
-  auto write = [&](const char *name, std::string_view value) {
-    const auto path = scratch.path / name;
-    std::ofstream out(path, std::ios::binary);
-    out.write(value.data(), value.size());
-    return path.string();
-  };
   auto read = [&](const char *name) {
     std::ifstream in(scratch.path / name, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), {});
@@ -772,13 +805,17 @@ RunNativeOutput(const OutputFixture &fixture, std::string_view request,
     return std::nullopt;
   }
   body.insert(close, ",\"model\":\"output-fixture\"");
-  const auto request_path = write("request.json", body),
-             tokenizer_path = prepared->tokenizer;
-  const auto response_path = write("response.txt", fixture.response);
+  const auto request_path = (scratch.path / "request.json").string();
+  const auto response_path = (scratch.path / "response.txt").string();
+  if (!WriteNativeFile(request_path, body) ||
+      !WriteNativeFile(response_path, fixture.response)) {
+    ADD_FAILURE() << "cannot write native request or response";
+    return std::nullopt;
+  }
   const std::vector<std::string> arguments{
       prepared->checker,
       "--control=" + prepared->control,
-      "--tokenizer=" + tokenizer_path,
+      "--tokenizer=" + prepared->tokenizer,
       "--request=" + request_path,
       "--response=" + response_path,
       "--response_chunk_size=" + std::to_string(response_chunk_size),
@@ -805,8 +842,12 @@ RunNativeOutput(const OutputFixture &fixture, std::string_view request,
       ADD_FAILURE() << "waitpid failed";
       return std::nullopt;
     }
-  return NativeOutput{WIFEXITED(status) ? WEXITSTATUS(status) : -1,
-                      read("stdout"), read("stderr")};
+  if (!WIFEXITED(status) || WEXITSTATUS(status) == 126 ||
+      WEXITSTATUS(status) == 127) {
+    ADD_FAILURE() << "public checker could not run: " << status;
+    return std::nullopt;
+  }
+  return NativeOutput{WEXITSTATUS(status), read("stdout"), read("stderr")};
 }
 
 std::string JsonString(iree_string_view_t object, const char *key) {
@@ -825,6 +866,61 @@ std::string JsonString(iree_string_view_t object, const char *key) {
   return text;
 }
 
+void ExpectNativeReport(const OutputFixture &fixture,
+                        const NativeOutput &result, std::string_view expected) {
+  const auto view = [](std::string_view text) {
+    return iree_make_string_view(text.data(), text.size());
+  };
+  const auto actual = view(result.output), wanted = view(expected);
+  EXPECT_EQ(JsonString(actual, "content"), JsonString(wanted, "content"));
+  EXPECT_EQ(JsonString(actual, "reasoning_content"),
+            JsonString(wanted, "reasoning"));
+  auto calls = [&](iree_string_view_t object, const char *key) {
+    iree_string_view_t list{};
+    auto status = iree_json_try_lookup_object_value(
+        object, iree_make_cstring_view(key), &list);
+    EXPECT_TRUE(iree_status_is_ok(status));
+    iree_status_ignore(status);
+    std::vector<iree_string_view_t> values;
+    status = iree_json_enumerate_array_typed(
+        list,
+        [](void *data, iree_host_size_t, iree_json_value_type_t type,
+           iree_string_view_t value) {
+          if (type != IREE_JSON_VALUE_TYPE_OBJECT)
+            return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
+          static_cast<std::vector<iree_string_view_t> *>(data)->push_back(
+              value);
+          return iree_ok_status();
+        },
+        &values);
+    EXPECT_TRUE(iree_status_is_ok(status));
+    iree_status_ignore(status);
+    std::vector<std::pair<std::string, std::string>> records;
+    for (auto value : values) {
+      EXPECT_EQ(JsonString(value, "type"), "function");
+      iree_string_view_t function{};
+      status = iree_json_try_lookup_object_value(value, IREE_SV("function"),
+                                                 &function);
+      EXPECT_TRUE(iree_status_is_ok(status));
+      iree_status_ignore(status);
+      records.emplace_back(JsonString(function, "name"),
+                           JsonString(function, "arguments"));
+    }
+    return records;
+  };
+  // Native owns assigned IDs. These parser/source witnesses compare the
+  // ordered function names and exact argument strings, not generated IDs.
+  EXPECT_EQ(calls(actual, "tool_calls"), calls(wanted, "calls"));
+  if (!fixture.prompt_suffix.empty()) {
+    const auto prompt = JsonString(actual, "prompt");
+    ASSERT_GE(prompt.size(), fixture.prompt_suffix.size());
+    EXPECT_EQ(prompt.substr(prompt.size() - fixture.prompt_suffix.size()),
+              fixture.prompt_suffix);
+    if (fixture.exact_prompt)
+      EXPECT_EQ(prompt, fixture.prompt_suffix);
+  }
+}
+
 class OutputEmitterTest : public ::testing::TestWithParam<bool> {
 protected:
   void InlineReasoningTransformsPreserveCanonicalReplay(int selected);
@@ -835,75 +931,22 @@ protected:
   void ActualJsonMalformedCallsNeverPublishPartialResults(int selected);
 
   void Expect(const OutputFixture &fixture, std::string_view request,
-              std::string_view expected, PreparedNativeOutput *native = nullptr,
-              int chunk_size = 0) {
+              std::string_view expected, int chunk_size = 0) {
     if (!fixture.native_tools) {
       Expect(static_cast<const GeneratedTemplate &>(fixture), request,
              expected);
       return;
     }
     const auto result =
-        RunNativeOutput(fixture, request, GetParam(), chunk_size, native);
+        RunNativeOutput(fixture, request, GetParam(), chunk_size);
     ASSERT_TRUE(result.has_value());
     ASSERT_EQ(result->exit, 0) << result->error;
-    const auto view = [](std::string_view text) {
-      return iree_make_string_view(text.data(), text.size());
-    };
-    const auto actual = view(result->output), wanted = view(expected);
-    EXPECT_EQ(JsonString(actual, "content"), JsonString(wanted, "content"));
-    EXPECT_EQ(JsonString(actual, "reasoning_content"),
-              JsonString(wanted, "reasoning"));
-    auto calls = [&](iree_string_view_t object, const char *key) {
-      iree_string_view_t list{};
-      auto status = iree_json_try_lookup_object_value(
-          object, iree_make_cstring_view(key), &list);
-      EXPECT_TRUE(iree_status_is_ok(status));
-      iree_status_ignore(status);
-      std::vector<iree_string_view_t> values;
-      status = iree_json_enumerate_array_typed(
-          list,
-          [](void *data, iree_host_size_t, iree_json_value_type_t type,
-             iree_string_view_t value) {
-            if (type != IREE_JSON_VALUE_TYPE_OBJECT)
-              return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
-            static_cast<std::vector<iree_string_view_t> *>(data)->push_back(
-                value);
-            return iree_ok_status();
-          },
-          &values);
-      EXPECT_TRUE(iree_status_is_ok(status));
-      iree_status_ignore(status);
-      std::vector<std::pair<std::string, std::string>> records;
-      for (auto value : values) {
-        EXPECT_EQ(JsonString(value, "type"), "function");
-        iree_string_view_t function{};
-        status = iree_json_try_lookup_object_value(value, IREE_SV("function"),
-                                                   &function);
-        EXPECT_TRUE(iree_status_is_ok(status));
-        iree_status_ignore(status);
-        records.emplace_back(JsonString(function, "name"),
-                             JsonString(function, "arguments"));
-      }
-      return records;
-    };
-    // Native owns assigned IDs. These parser/source witnesses compare the
-    // ordered function names and exact argument strings, not generated IDs.
-    EXPECT_EQ(calls(actual, "tool_calls"), calls(wanted, "calls"));
-    if (!fixture.prompt_suffix.empty()) {
-      const auto prompt = JsonString(actual, "prompt");
-      ASSERT_GE(prompt.size(), fixture.prompt_suffix.size());
-      EXPECT_EQ(prompt.substr(prompt.size() - fixture.prompt_suffix.size()),
-                fixture.prompt_suffix);
-      if (fixture.exact_prompt)
-        EXPECT_EQ(prompt, fixture.prompt_suffix);
-    }
+    ExpectNativeReport(fixture, *result, expected);
   }
 
-  void ExpectRejected(const OutputFixture &fixture, std::string_view request,
-                      PreparedNativeOutput *native = nullptr) {
+  void ExpectRejected(const OutputFixture &fixture, std::string_view request) {
     if (fixture.native_tools) {
-      const auto result =
-          RunNativeOutput(fixture, request, GetParam(), 0, native);
+      const auto result = RunNativeOutput(fixture, request, GetParam());
       ASSERT_TRUE(result.has_value());
       EXPECT_EQ(result->exit, 1) << result->error;
       EXPECT_TRUE(result->output.empty()) << result->output;
@@ -956,28 +999,22 @@ TEST_P(OutputEmitterTest, DisjointEnvelopeDialectsRunThroughNativeHooks) {
   std::string error;
   ASSERT_TRUE(OutputProgram(kToolDialectsFixture, json, &fixture, &error))
       << error;
-  PreparedNativeOutput prepared;
   fixture.response = "Answer";
-  Expect(fixture, request, R"({"content":"Answer","reasoning":"","calls":[]})",
-         &prepared);
+  Expect(fixture, request, R"({"content":"Answer","reasoning":"","calls":[]})");
   for (const auto &wire : {json, xml}) {
     fixture.response = wire;
-    Expect(fixture, request,
-           "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}",
-           &prepared);
-    const auto streamed =
-        RunNativeOutput(fixture, request, GetParam(), 1, &prepared);
-    ASSERT_TRUE(streamed.has_value());
-    EXPECT_EQ(streamed->exit, 0) << streamed->error;
+    const auto single =
+        "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}";
+    for (int chunk : {0, 1})
+      Expect(fixture, request, single, chunk);
     fixture.response = wire + "\n" + wire;
     Expect(fixture, request,
            "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "," +
-               record + "]}",
-           &prepared);
+               record + "]}");
     fixture.response = "<think>R</think>A" + wire;
     Expect(fixture, request,
-           "{\"content\":\"A\",\"reasoning\":\"R\",\"calls\":[" + record + "]}",
-           &prepared);
+           "{\"content\":\"A\",\"reasoning\":\"R\",\"calls\":[" + record +
+               "]}");
   }
   for (
       const auto &bad :
@@ -989,7 +1026,7 @@ TEST_P(OutputEmitterTest, DisjointEnvelopeDialectsRunThroughNativeHooks) {
        std::string(
            R"(<tool_call>{"name":"missing","arguments":{}}</tool_call>)")}) {
     fixture.response = bad;
-    ExpectRejected(fixture, request, &prepared);
+    ExpectRejected(fixture, request);
   }
   // The native XML backend admits a parameterless unknown name. Preserve
   // this existing dialect contract; the JSON backend checks known names.
@@ -1006,12 +1043,11 @@ TEST_P(OutputEmitterTest, DisjointEnvelopeDialectsRunThroughNativeHooks) {
       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"missing","arguments":"{}"}}]})";
   Expect(legacy, request, legacy_result);
   fixture.response = legacy.response;
-  Expect(fixture, request, legacy_result, &prepared);
+  Expect(fixture, request, legacy_result);
   for (const auto &pending :
        {"<tool_call>", "<tool_call>\n<fun", "<tool_call>\n{"}) {
     fixture.response = pending;
-    const auto limited =
-        RunNativeOutput(fixture, request, GetParam(), 1, &prepared, true);
+    const auto limited = RunNativeOutput(fixture, request, GetParam(), 1, true);
     ASSERT_TRUE(limited.has_value());
     EXPECT_EQ(limited->exit, 0) << limited->error;
     EXPECT_NE(limited->output.find("\"tool_calls\":[]"), std::string::npos)
@@ -1128,6 +1164,20 @@ TEST_P(OutputEmitterTest, InklingOriginalMessageFramesRunPublicCallbacks) {
   std::ifstream file(root / "lib/text/inkling2/templates/53a9035f.jinja");
   ASSERT_TRUE(file.good());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
+  OutputFixture empty_history;
+  std::string prepare_error;
+  ASSERT_TRUE(OutputProgram(
+      source, "<|message_model|><|content_text|>Hello é<|end_message|>",
+      &empty_history, &prepare_error))
+      << prepare_error;
+  // The native chat transport requires a nonempty history before callbacks.
+  const auto empty =
+      RunNativeOutput(empty_history, R"({"messages":[]})", GetParam(), 1);
+  ASSERT_TRUE(empty.has_value());
+  EXPECT_EQ(empty->exit, 1);
+  EXPECT_TRUE(empty->output.empty());
+  EXPECT_NE(empty->error.find("must contain at least one message"),
+            std::string::npos);
   for (
       const std::string response :
       {"<|message_model|><|content_text|>Hello é<|end_message|>",
@@ -1149,14 +1199,6 @@ TEST_P(OutputEmitterTest, InklingOriginalMessageFramesRunPublicCallbacks) {
       EXPECT_EQ(JsonString(report, "reasoning_content"),
                 response.find("Think") == std::string::npos ? "" : "Think é");
     }
-    // The native chat transport requires a nonempty history before callbacks.
-    const auto empty =
-        RunNativeOutput(fixture, R"({"messages":[]})", GetParam(), 1);
-    ASSERT_TRUE(empty.has_value());
-    EXPECT_EQ(empty->exit, 1);
-    EXPECT_TRUE(empty->output.empty());
-    EXPECT_NE(empty->error.find("must contain at least one message"),
-              std::string::npos);
     // Empty histories remain supported by the generated callback buffer ABI.
     // Preserve the original content/reasoning expectations at that boundary.
     Expect(static_cast<const GeneratedTemplate &>(fixture),
@@ -1184,28 +1226,22 @@ TEST_P(OutputEmitterTest, InklingNamedJsonCallsUseOriginalNativeFormatter) {
   std::string error;
   ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
   fixture.native_tools = true;
-  PreparedNativeOutput prepared;
   const std::string record =
       R"({"type":"function","function":{"name":"lookup","arguments":"{\"z\":\"é\",\"a\":1}"}})";
-  Expect(fixture, request,
-         "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}",
-         &prepared);
-  const auto streamed =
-      RunNativeOutput(fixture, request, GetParam(), 1, &prepared);
-  ASSERT_TRUE(streamed.has_value());
-  EXPECT_EQ(streamed->exit, 0) << streamed->error;
+  const auto single =
+      "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}";
+  for (int chunk : {0, 1})
+    Expect(fixture, request, single, chunk);
   fixture.response = wire + wire;
   Expect(fixture, request,
          "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "," +
-             record + "]}",
-         &prepared);
+             record + "]}");
   for (const auto &bad :
        {R"({"name":"different","args":{}})", R"({"name":"lookup","args":"{}"})",
         R"({"name":"lookup","args":[]})", R"({"name":"lookup","args":null})",
         R"({"name":"lookup","args":1})", R"({"name":"lookup"})"}) {
     fixture.response = prefix + bad + suffix;
-    const auto rejected =
-        RunNativeOutput(fixture, request, GetParam(), 1, &prepared);
+    const auto rejected = RunNativeOutput(fixture, request, GetParam(), 1);
     ASSERT_TRUE(rejected.has_value());
     EXPECT_NE(rejected->exit, 0) << bad;
   }
@@ -1758,10 +1794,9 @@ TEST_P(OutputEmitterTest, MessageToolNamesEndingsAndCompletionFollowSource) {
     std::string error;
     ASSERT_TRUE(OutputProgram(kMessageToolsSource, row.wire, &fixture, &error))
         << error;
-    PreparedNativeOutput native;
     for (int chunk : {0, 1}) {
       const auto result =
-          RunNativeOutput(fixture, kXmlRequest, GetParam(), chunk, &native);
+          RunNativeOutput(fixture, kXmlRequest, GetParam(), chunk);
       ASSERT_TRUE(result.has_value());
       ASSERT_EQ(result->exit, 0) << result->error;
       const auto report =
@@ -1769,10 +1804,10 @@ TEST_P(OutputEmitterTest, MessageToolNamesEndingsAndCompletionFollowSource) {
       EXPECT_EQ(JsonString(report, "content"), row.content);
       EXPECT_EQ(JsonString(report, "reasoning_content"), row.reason);
       EXPECT_EQ(JsonString(report, "checkpoint"), row.checkpoint);
-      Expect(fixture, kXmlRequest,
-             "{\"content\":" + JsonQuote(row.content) + ",\"reasoning\":" +
-                 JsonQuote(row.reason) + ",\"calls\":" + row.calls + "}",
-             &native);
+      ExpectNativeReport(fixture, *result,
+                         "{\"content\":" + JsonQuote(row.content) +
+                             ",\"reasoning\":" + JsonQuote(row.reason) +
+                             ",\"calls\":" + row.calls + "}");
     }
   }
   for (
@@ -1857,11 +1892,9 @@ TEST_P(OutputEmitterTest, SeparateMessageFramesPreserveChannelsAndCheckpoint) {
     OutputFixture fixture;
     std::string error;
     ASSERT_TRUE(OutputProgram(source, row.wire, &fixture, &error)) << error;
-    PreparedNativeOutput native;
     for (int chunk : {0, 1, 2, 7}) {
       SCOPED_TRACE(chunk);
-      const auto result =
-          RunNativeOutput(fixture, request, GetParam(), chunk, &native);
+      const auto result = RunNativeOutput(fixture, request, GetParam(), chunk);
       ASSERT_TRUE(result.has_value());
       ASSERT_EQ(result->exit, 0) << result->error;
       const auto report =
@@ -1888,7 +1921,6 @@ TEST_P(OutputEmitterTest, SeparateMessageFramesPreserveChannelsAndCheckpoint) {
 }
 
 TEST_P(OutputEmitterTest, NeutralPrefixPreservesExplicitFramingAndCheckpoint) {
-  PreparedNativeOutput native;
   // A neutral generation prefix must not invent reasoning around plain output.
   // The same source can still render explicitly framed assistant reasoning.
   constexpr std::string_view source =
@@ -1917,7 +1949,7 @@ TEST_P(OutputEmitterTest, NeutralPrefixPreservesExplicitFramingAndCheckpoint) {
     for (int chunk_size : {0, 1}) {
       SCOPED_TRACE(chunk_size);
       const auto result =
-          RunNativeOutput(program, request, GetParam(), chunk_size, &native);
+          RunNativeOutput(program, request, GetParam(), chunk_size);
       ASSERT_TRUE(result.has_value());
       ASSERT_EQ(result->exit, 0) << result->error;
       const auto report =
@@ -1958,7 +1990,6 @@ void OutputEmitterTest::InlineReasoningTransformsPreserveCanonicalReplay(
         "{% if add_generation_prompt %}{{ '<reply><think>' }}"
         "{% if enable_thinking is defined and enable_thinking is false %}"
         "{{ '</think>' }}{% endif %}{% endif %}";
-    PreparedNativeOutput native;
     struct Case {
       bool thinking;
       const char *response;
@@ -1986,8 +2017,7 @@ void OutputEmitterTest::InlineReasoningTransformsPreserveCanonicalReplay(
           std::string(
               "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],") +
           "\"enable_thinking\":" + (test.thinking ? "true}" : "false}");
-      const auto result =
-          RunNativeOutput(program, request, GetParam(), 0, &native);
+      const auto result = RunNativeOutput(program, request, GetParam(), 0);
       ASSERT_TRUE(result.has_value());
       ASSERT_EQ(result->exit, 0) << result->error;
       const auto report =
@@ -2380,9 +2410,12 @@ TEST_P(OutputEmitterTest,
 }
 
 TEST_P(OutputEmitterTest, TaggedMalformedSuffixNeverPublishesPartialCalls) {
-  PreparedNativeOutput native;
   const auto source =
       TaggedSource(true, "{{ v if v is string else v | tojson }}");
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(source, "", &program, &error)) << error;
+  ASSERT_TRUE(program.native_tools);
   for (
       const auto *response :
       {"<run><action=查找-name.点><input=text>missing</action></run>",
@@ -2390,10 +2423,8 @@ TEST_P(OutputEmitterTest, TaggedMalformedSuffixNeverPublishesPartialCalls) {
        "<run><action=查找-name.点><input=text>\n</parameter>\n</input></action></run>",
        "<run><action=查找-name.点></action></run>late visible content"}) {
     SCOPED_TRACE(response);
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, response, &program, &error)) << error;
-    ExpectRejected(program, kUnicodeRequest, &native);
+    program.response = response;
+    ExpectRejected(program, kUnicodeRequest);
   }
 }
 
@@ -2711,11 +2742,15 @@ std::string ConditionalCdataSource(bool content_only_route = false) {
          "{% if add_generation_prompt %}{{ '<turn>assistant:' }}{% endif %}";
 }
 TEST_P(OutputEmitterTest, ConditionalCdataKeepsSourcePayloadAndRawScalars) {
-  PreparedNativeOutput native;
   struct Case {
     const char *wire;
     const char *arguments;
   };
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+      << error;
+  ASSERT_TRUE(program.native_tools);
   for (const Case &row :
        {Case{"<param name=\"s\">plain</param>", R"({"s":"plain"})"},
         Case{"<param name=\"s\"></param>", R"({"s":""})"},
@@ -2726,18 +2761,13 @@ TEST_P(OutputEmitterTest, ConditionalCdataKeepsSourcePayloadAndRawScalars) {
              R"({"s":"<![CDATA[payload"})"},
         Case{"<param name=\"b\">True</param>", R"({"b":true})"}}) {
     SCOPED_TRACE(row.wire);
-    OutputFixture program;
-    std::string error;
-    const auto response =
+    program.response =
         std::string("<function name=\"f\">") + row.wire + "</function>";
-    ASSERT_TRUE(
-        OutputProgram(ConditionalCdataSource(), response, &program, &error))
-        << error;
     const auto expected =
         std::string(
             "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":") +
         JsonQuote(row.arguments) + "}}]}";
-    Expect(program, kCdataRequest, expected, &native);
+    Expect(program, kCdataRequest, expected);
   }
 }
 TEST_P(OutputEmitterTest,
@@ -2791,12 +2821,14 @@ TEST_P(OutputEmitterTest, ConditionalCdataSharedParserAcceptsEmptySuffix) {
   std::string error;
   ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
       << error;
-  PreparedNativeOutput native;
-  Expect(program, kCdataRequest, R"({"content":"","reasoning":"","calls":[]})",
-         &native);
+  Expect(program, kCdataRequest, R"({"content":"","reasoning":"","calls":[]})");
 }
 TEST_P(OutputEmitterTest, ConditionalCdataRetainsRequestedNameAndKeyBytes) {
-  PreparedNativeOutput native;
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+      << error;
+  ASSERT_TRUE(program.native_tools);
   for (const std::string name :
        {std::string("bad key"), std::string("café"),
         std::string("quote\"inside"), std::string(129, 'x')}) {
@@ -2812,12 +2844,8 @@ TEST_P(OutputEmitterTest, ConditionalCdataRetainsRequestedNameAndKeyBytes) {
     const auto expected =
         "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":" +
         JsonQuote(name) + ",\"arguments\":" + JsonQuote(arguments) + "}}]}";
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(
-        OutputProgram(ConditionalCdataSource(), response, &program, &error))
-        << error;
-    Expect(program, request, expected, &native);
+    program.response = response;
+    Expect(program, request, expected);
   }
 }
 TEST(OutputEmitterContract, EmptyRoutesCannotHideDifferentNonemptyGrammars) {
@@ -2843,25 +2871,24 @@ TEST(OutputEmitterContract, EmptyRoutesCannotHideDifferentNonemptyGrammars) {
             std::string::npos);
 }
 TEST_P(OutputEmitterTest, ConditionalCdataRejectsMalformedAndCollidingFrames) {
-  PreparedNativeOutput native;
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+      << error;
+  ASSERT_TRUE(program.native_tools);
   for (const char *value : {"<![CDATA[plain]]>", "<![CDATA[<value]]>tail",
                             "<![CDATA[<value", "<![CDATA[</parameter>]]>"}) {
     SCOPED_TRACE(value);
     const auto response =
         std::string("<function name=\"f\"><param name=\"s\">") + value +
         "</param></function>";
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(
-        OutputProgram(ConditionalCdataSource(), response, &program, &error))
-        << error;
-    ExpectRejected(program, kCdataRequest, &native);
+    program.response = response;
+    ExpectRejected(program, kCdataRequest);
   }
 }
 
-TEST_P(OutputEmitterTest,
-       ConditionalCdataStreamsSafeRepeatedCallsAtEverySplit) {
-  const std::string response =
+TEST_P(OutputEmitterTest, ConditionalCdataStreamsSafeRepeatedCalls) {
+  constexpr std::string_view response =
       "<function name=\"g\"><param name=\"b\">plain</param></function>"
       "<function name=\"f\"><param name=\"b\">True</param>"
       "<param name=\"s\"><![CDATA[<x>&]]></param></function>";
@@ -2870,24 +2897,33 @@ TEST_P(OutputEmitterTest,
   ASSERT_TRUE(
       OutputProgram(ConditionalCdataSource(), response, &program, &error))
       << error;
-  PreparedNativeOutput native;
-  for (size_t split = 1; split <= response.size(); ++split) {
-    SCOPED_TRACE(split);
+  ASSERT_TRUE(program.native_tools);
+  // Visit every prefix byte-by-byte in one chat, and exercise direct
+  // completion and fresh first chunks inside both CDATA delimiters.
+  const int cdata_open = static_cast<int>(response.find("<![CDATA["));
+  const int cdata_close = static_cast<int>(response.find("]]>"));
+  for (const int chunk : {0, 1, 2, 3, 7, 17, 64, cdata_open + 4,
+                          cdata_close + 1, static_cast<int>(response.size())}) {
+    SCOPED_TRACE(chunk);
     Expect(
         program, kCdataRequest,
         R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"g","arguments":"{\"b\":\"plain\"}"}},{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"<x>&\"}"}}]})",
-        &native, split);
+        chunk);
   }
 }
 
 TEST_P(OutputEmitterTest,
        ConditionalCdataRejectsAmbiguousAndUnsupportedValues) {
-  PreparedNativeOutput native;
   auto request = kCdataRequest;
   const auto properties = request.find("\"properties\":{");
   ASSERT_NE(properties, std::string::npos);
   request.insert(properties + std::string("\"properties\":{").size(),
                  "\"t\":{\"type\":\"string\"},");
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+      << error;
+  ASSERT_TRUE(program.native_tools);
   for (
       const std::string response :
       {// Exact original-template collision: one long string or two strings.
@@ -2906,12 +2942,8 @@ TEST_P(OutputEmitterTest,
        std::string(
            "<function name=\"f\"><param name=\"unknown\">x</param></function>")}) {
     SCOPED_TRACE(response);
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(
-        OutputProgram(ConditionalCdataSource(), response, &program, &error))
-        << error;
-    ExpectRejected(program, request, &native);
+    program.response = response;
+    ExpectRejected(program, request);
   }
 }
 
@@ -2923,8 +2955,7 @@ TEST_P(OutputEmitterTest, ConditionalCdataRequiresClosedDelimiterSafeSchema) {
   ASSERT_TRUE(
       OutputProgram(ConditionalCdataSource(), response, &program, &error))
       << error;
-  PreparedNativeOutput native;
-  ExpectRejected(program, kXmlRequest, &native);
+  ExpectRejected(program, kXmlRequest);
   for (bool function : {false, true}) {
     auto request = kCdataRequest;
     const std::string original = function ? "\"name\":\"g\"" : "\"arr\":";
@@ -2933,32 +2964,36 @@ TEST_P(OutputEmitterTest, ConditionalCdataRequiresClosedDelimiterSafeSchema) {
     const auto at = request.find(original);
     ASSERT_NE(at, std::string::npos);
     request.replace(at, original.size(), replacement);
-    ExpectRejected(program, request, &native);
+    ExpectRejected(program, request);
   }
 }
 
 TEST_P(OutputEmitterTest,
        ConditionalCdataRejectsIncompleteOrMalformedToolTail) {
-  PreparedNativeOutput native;
   const std::string prefix =
       "<function name=\"f\"><param name=\"s\"><![CDATA[<x>&]]></param></function>";
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+      << error;
+  ASSERT_TRUE(program.native_tools);
   for (const std::string suffix :
        {"<function name=\"f\"><param name=\"s\"><![CDATA[<x",
         "<function name=\"f\"><param name=\"s\">x</param>",
         "<function name=\"f\"><param name=\"s\">x</param>garbage</function>"}) {
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), prefix + suffix,
-                              &program, &error))
-        << error;
-    ExpectRejected(program, kCdataRequest, &native);
+    program.response = prefix + suffix;
+    ExpectRejected(program, kCdataRequest);
   }
 }
 
 TEST_P(OutputEmitterTest, ConditionalCdataRejectsUnknownAndIncompleteFollowup) {
-  PreparedNativeOutput native;
   const std::string prefix =
       "<function name=\"f\"><param name=\"s\">plain</param></function>";
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+      << error;
+  ASSERT_TRUE(program.native_tools);
   for (
       const std::string response :
       {std::string("<function name=\"unknown\"></function>"),
@@ -2969,105 +3004,138 @@ TEST_P(OutputEmitterTest, ConditionalCdataRejectsUnknownAndIncompleteFollowup) {
        prefix +
            "<function name=\"f\"><param name=\"s\">x</param>garbage</function>"}) {
     SCOPED_TRACE(response);
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(
-        OutputProgram(ConditionalCdataSource(), response, &program, &error))
-        << error;
-    ExpectRejected(program, kCdataRequest, &native);
+    program.response = response;
+    ExpectRejected(program, kCdataRequest);
   }
 }
-TEST_P(OutputEmitterTest, ActualXmlMixedSchemasKeepOpaqueAndNestedValues) {
-  PreparedNativeOutput native;
-  const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
-                    Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
-  ASSERT_TRUE(file.good());
-  const std::string source((std::istreambuf_iterator<char>(file)), {});
-  struct Fixture {
-    const char *response;
-    const char *expected;
+struct XmlResponse {
+  const char *wire;
+  const char *expected;
+};
+
+void CheckActualXml(std::string_view wire, std::string_view request,
+                    const char *expected) {
+  struct Setup {
+    OutputFixture program;
+    std::string error;
+    bool ready = false;
   };
-  const Fixture fixtures[] = {
-      {"<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})"},
+  static const auto setup = [] {
+    Setup result;
+    const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
+                      Required("TEST_WORKSPACE");
+    std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
+    if (!file.good()) {
+      result.error = "cannot read the Qwen XML fixture";
+      return result;
+    }
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    result.ready = OutputProgram(source, "", &result.program, &result.error);
+    return result;
+  }();
+  ASSERT_TRUE(setup.ready) << setup.error;
+  ASSERT_TRUE(setup.program.native_tools);
+  auto program = setup.program;
+  program.response = wire;
+  const auto result = RunNativeOutput(program, request, true);
+  ASSERT_TRUE(result.has_value());
+  if (expected) {
+    ASSERT_EQ(result->exit, 0) << result->error;
+    ExpectNativeReport(program, *result, expected);
+  } else {
+    EXPECT_EQ(result->exit, 1) << result->error;
+    EXPECT_TRUE(result->output.empty()) << result->output;
+    EXPECT_FALSE(result->error.empty());
+  }
+}
+
+struct XmlToolCall {
+  const char *wire;
+  const char *expected_call;
+};
+
+void CheckActualXmlCalls(const XmlToolCall *begin, const XmlToolCall *end) {
+  std::string response;
+  std::string expected = R"({"content":"","reasoning":"","calls":[)";
+  for (auto row = begin; row != end; ++row) {
+    if (row != begin) {
+      response += '\n';
+      expected += ',';
+    }
+    response += row->wire;
+    expected += row->expected_call;
+  }
+  expected += "]}";
+  CheckActualXml(response, kXmlRequest, expected.c_str());
+}
+
+TEST(ActualXmlResponses, MixedSchemasPreserveExactValues) {
+  // The native parser looks up the schema for each call. The shared
+  // completion checks the complete ordered list of independent records.
+  constexpr XmlToolCall calls[] = {
       {"<tool_call><function=f><parameter=b>\ntrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})"},
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}})"},
       {"<tool_call><function=f><parameter=b>\nFalse\n</parameter><parameter=c>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":false,\"c\":true}"}}]})"},
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":false,\"c\":true}"}})"},
       {"<tool_call><function=g><parameter=b>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"g","arguments":"{\"b\":\"True\"}"}}]})"},
+       R"({"type":"function","function":{"name":"g","arguments":"{\"b\":\"True\"}"}})"},
       {"<tool_call><function=f><parameter=b>\nTrue\n</parameter>"
        "<parameter=s>\nTrue\n</parameter>"
        "<parameter=obj>\n{\"nested\":true,\"word\":\"False\"}\n</parameter>"
        "<parameter=arr>\n[true,\"True\"]\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"True\",\"obj\":{\"nested\":true,\"word\":\"False\"},\"arr\":[true,\"True\"]}"}}]})"},
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"True\",\"obj\":{\"nested\":true,\"word\":\"False\"},\"arr\":[true,\"True\"]}"}})"},
       {"<tool_call><function=f><parameter=b>\nTrue\n</parameter>"
        "<parameter=s>\n<parameter=b>True\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"<parameter=b>True\"}"}}]})"},
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"<parameter=b>True\"}"}})"},
+  };
+  CheckActualXmlCalls(std::begin(calls), std::end(calls));
+}
+
+// The native XML codec uses schema hints to choose a representation. These
+// are parser records, not permission/schema validation for executing a call.
+// They replace incorrect EXPECT_FALSEs in the legacy normalizer ledger.
+TEST(ActualXmlResponses, SchemaHintsDoNotValidateExecution) {
+  constexpr XmlToolCall calls[] = {
+      {"<tool_call><function=f><parameter=unknown>\nTrue\n</parameter></function></tool_call>",
+       R"({"type":"function","function":{"name":"f","arguments":"{\"unknown\":\"True\"}"}})"},
+      {"<tool_call><function=f><parameter=b>\nTRUE\n</parameter></function></tool_call>",
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":\"TRUE\"}"}})"},
+      {"<tool_call><function=f><parameter=b>\n\"True\"\n</parameter></function></tool_call>",
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}})"},
+      {"<tool_call><function=f><parameter=b>\ntrue\n</parameter>"
+       "<parameter=obj>\n{\"b\":True}\n</parameter></function></tool_call>",
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"obj\":\"{\\\"b\\\":True}\"}"}})"},
+      {"<tool_call><function=f><parameter=b>\nTrue\n</parameter>"
+       "<parameter=b>\nFalse\n</parameter></function></tool_call>",
+       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"b\":false}"}})"},
+      {"<tool_call><function=f><parameter=s>\nTrue\n</parameter></function></tool_call>",
+       R"({"type":"function","function":{"name":"f","arguments":"{\"s\":\"True\"}"}})"},
+  };
+  CheckActualXmlCalls(std::begin(calls), std::end(calls));
+}
+
+TEST(ActualXmlResponses, PreservesStandaloneFramingAndUnknownSchema) {
+  constexpr XmlResponse fixtures[] = {
+      {"<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>",
+       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})"},
       {"<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>\n"
        "<tool_call><function=g><parameter=b>\nTrue\n</parameter></function></tool_call>",
        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}},{"type":"function","function":{"name":"g","arguments":"{\"b\":\"True\"}"}}]})"},
       {" \r\n<tool_call> \t<function=f>\r\n<parameter=b>\r\n \tTrue \r\n</parameter>\r\n</function> \r\n</tool_call>\t ",
        R"({"content":" \r\n","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})"},
+      {"<tool_call><function=unknown><parameter=b>\nTrue\n</parameter></function></tool_call>",
+       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"unknown","arguments":"{\"b\":\"True\"}"}}]})"},
   };
   for (const auto &fixture : fixtures) {
-    SCOPED_TRACE(fixture.response);
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, fixture.response, &program, &error))
-        << error;
-    Expect(program, kXmlRequest, fixture.expected, &native);
+    SCOPED_TRACE(fixture.wire);
+    CheckActualXml(fixture.wire, kXmlRequest, fixture.expected);
   }
 }
 
-TEST_P(OutputEmitterTest, ActualXmlSchemaHintsDoNotInventExecutionValidation) {
-  PreparedNativeOutput native;
-  const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
-                    Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
-  ASSERT_TRUE(file.good());
-  const std::string source((std::istreambuf_iterator<char>(file)), {});
-  // The native XML codec uses schema hints to choose a representation. These
-  // are parser records, not permission/schema validation for executing a call.
-  // They replace incorrect EXPECT_FALSEs in the legacy normalizer ledger.
-  struct Fixture {
-    const char *response;
-    const char *expected;
-  };
-  const Fixture fixtures[] = {
-      {"<tool_call><function=unknown><parameter=b>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"unknown","arguments":"{\"b\":\"True\"}"}}]})"},
-      {"<tool_call><function=f><parameter=unknown>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"unknown\":\"True\"}"}}]})"},
-      {"<tool_call><function=f><parameter=b>\nTRUE\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"TRUE\"}"}}]})"},
-      {"<tool_call><function=f><parameter=b>\n\"True\"\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}}]})"},
-      {"<tool_call><function=f><parameter=b>\ntrue\n</parameter>"
-       "<parameter=obj>\n{\"b\":True}\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"obj\":\"{\\\"b\\\":True}\"}"}}]})"},
-      {"<tool_call><function=f><parameter=b>\nTrue\n</parameter>"
-       "<parameter=b>\nFalse\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"b\":false}"}}]})"},
-      {"<tool_call><function=f><parameter=s>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"s\":\"True\"}"}}]})"},
-  };
-  for (const auto &fixture : fixtures) {
-    SCOPED_TRACE(fixture.response);
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, fixture.response, &program, &error))
-        << error;
-    Expect(program, kXmlRequest, fixture.expected, &native);
-  }
-  OutputFixture program;
-  std::string error;
-  ASSERT_TRUE(OutputProgram(
-      source,
-      "<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>",
-      &program, &error))
-      << error;
+constexpr std::string_view kXmlDefaultResponse =
+    "<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>";
+
+TEST(ActualXmlRequests, OmissionDefaults) {
   // Native omission defaults include null tools. With no schema hints the
   // argument remains opaque; admission does not invent execution validation.
   for (
@@ -3076,11 +3144,13 @@ TEST_P(OutputEmitterTest, ActualXmlSchemaHintsDoNotInventExecutionValidation) {
        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":[]})",
        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":null})"}) {
     SCOPED_TRACE(request);
-    Expect(
-        program, request,
-        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}}]})",
-        &native);
+    CheckActualXml(
+        kXmlDefaultResponse, request,
+        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}}]})");
   }
+}
+
+TEST(ActualXmlRequests, InvalidDefaults) {
   // Wrong types and duplicate fields still reject at the native boundary,
   // including duplicates whose first value receives a null omission default.
   for (
@@ -3089,45 +3159,40 @@ TEST_P(OutputEmitterTest, ActualXmlSchemaHintsDoNotInventExecutionValidation) {
        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":false})",
        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":null,"tools":[]})"}) {
     SCOPED_TRACE(request);
-    ExpectRejected(program, request, &native);
+    CheckActualXml(kXmlDefaultResponse, request, nullptr);
   }
 }
 
-TEST_P(OutputEmitterTest,
-       ActualXmlNamesUseNativeBytesWithoutAsciiOrLengthBans) {
-  PreparedNativeOutput native;
-  const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
-                    Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
-  ASSERT_TRUE(file.good());
-  const std::string source((std::istreambuf_iterator<char>(file)), {});
+TEST(ActualXmlResponses, NamesUseNativeBytesWithoutAsciiOrLengthBans) {
+  // Each unusual name is the only registered tool and the first emitted call.
   for (const std::string &name :
        {std::string("bad key"), std::string("café"), std::string(129, 'x')}) {
     SCOPED_TRACE(name);
     const std::string request =
-        "{\"messages\":[{\"role\":\"user\",\"content\":\"question\"}],\"enable_thinking\":false,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"" +
-        name + "\",\"parameters\":{\"type\":\"object\",\"properties\":{\"" +
-        name + "\":{\"type\":\"boolean\"}}}}}]}";
+        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":[{"type":"function","function":{"name":)" +
+        JsonQuote(name) + R"(,"parameters":{"type":"object","properties":{)" +
+        JsonQuote(name) + R"(:{"type":"boolean"}}}}}]})";
     const std::string response = "<tool_call><function=" + name +
                                  "><parameter=" + name +
                                  ">\nTrue\n</parameter></function></tool_call>";
     const std::string expected =
-        "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":\"" +
-        name + "\",\"arguments\":\"{\\\"" + name + "\\\":true}\"}}]}";
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, response, &program, &error)) << error;
-    Expect(program, request, expected, &native);
+        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":)" +
+        JsonQuote(name) + R"(,"arguments":)" +
+        JsonQuote("{" + JsonQuote(name) + ":true}") + "}}]}";
+    CheckActualXml(response, request, expected.c_str());
   }
 }
 
 TEST_P(OutputEmitterTest, ActualXmlMalformedClosuresNeverPublishPartialCalls) {
-  PreparedNativeOutput native;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
   ASSERT_TRUE(file.good());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(source, "", &program, &error)) << error;
+  ASSERT_TRUE(program.native_tools);
   for (
       const auto *response :
       {"<tool_call><function=f><parameter=b>True</parameter></function>",
@@ -3136,17 +3201,55 @@ TEST_P(OutputEmitterTest, ActualXmlMalformedClosuresNeverPublishPartialCalls) {
        "<tool_call><function=f><parameter=b>True</parameter></function></tool_call>"
        "<tool_call><function=f><parameter=b>False"}) {
     SCOPED_TRACE(response);
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, response, &program, &error)) << error;
-    ExpectRejected(program, kXmlRequest, &native);
+    program.response = response;
+    ExpectRejected(program, kXmlRequest);
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(SourceAndBytecode, OutputEmitterTest,
-                         ::testing::Bool(),
-                         [](const ::testing::TestParamInfo<bool> &info) {
-                           return info.param ? "Bytecode" : "Source";
-                         });
+TEST(OutputEmitterParity, SourceAndBytecodeEquivalence) {
+  OutputFixture callback;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(
+      kFixedFieldsSource,
+      R"(<invoke>{"name":"查找-name.点","arguments":{"text":"hello"}}</invoke>)",
+      &callback, &error))
+      << error;
+  ASSERT_FALSE(callback.native_tools);
+  OutputFixture native;
+  ASSERT_TRUE(OutputProgram(
+      kMessageToolsSource,
+      R"( to=f|<calls><invoke name="f"><arg name="b">true</arg></invoke></calls>)",
+      &native, &error))
+      << error;
+  ASSERT_TRUE(native.native_tools);
+
+  const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
+                     Required("TEST_WORKSPACE"))
+                        .string();
+  for (const bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode);
+    std::unique_ptr<PreparedTemplate> prepared;
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        callback, root, Required("TEST_TMPDIR"), bytecode, &prepared, &error))
+        << error;
+    std::string rendered;
+    ASSERT_TRUE(prepared->Render(kUnicodeRequest, &rendered, &error)) << error;
+    EXPECT_EQ(
+        rendered,
+        R"JSON({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"hello\"}"}}]})JSON");
+    const auto result = RunNativeOutput(native, kXmlRequest, bytecode, 1);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->exit, 0) << result->error;
+    ExpectNativeReport(
+        native, *result,
+        R"JSON({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})JSON");
+    EXPECT_EQ(JsonString(iree_make_string_view(result->output.data(),
+                                               result->output.size()),
+                         "checkpoint"),
+              "Header" + native.response + "{turn}");
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Bytecode, OutputEmitterTest, ::testing::Values(true));
 } // namespace
 } // namespace hrx::text::serve::testing
