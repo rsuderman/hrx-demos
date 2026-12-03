@@ -758,6 +758,8 @@ protected:
               ? "flash_prefill_h64_gqa4_precise_bulk"
           : name.rfind("ordinary-prefill-gqa2-", 0) == 0
               ? "flash_prefill_h128_gqa2_precise_bulk"
+          : name.rfind("ordinary-prefill-gqa8-", 0) == 0
+              ? "flash_prefill_h128_gqa8_precise_bulk"
           : name.rfind("ordinary-prefill-gqa4-", 0) == 0
               ? "flash_prefill_h128_gqa4_precise_bulk"
               : "flash_prefill_h128_gqa6_precise_bulk";
@@ -1270,6 +1272,62 @@ TEST_P(LinkedConfigTest,
             std::string::npos);
 }
 TEST_P(LinkedConfigTest,
+       OrdinaryGqa8PrefillUsesProductionProductsAndBoundedGeometry) {
+  struct Case {
+    int rows, qh, kh, capacity, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{17, 8, 1, 65, 128, true},
+                       {32, 32, 4, 512, 576, true},
+                       {128, 16, 2, 512, 0, true},
+                       {512, 8, 1, 512, 512, true},
+                       {17, 128, 16, 64, 128, true},
+                       {32, 32, 4, 17, 64, true},
+                       {32, 32, 4, 16, 64, false},
+                       {16, 32, 4, 512, 576, false},
+                       {1, 32, 4, 512, 576, false},
+                       {32, 32, 4, 512, 448, false},
+                       {32, 32, 4, 512, 575, false},
+                       {32, 28, 4, 512, 576, false},
+                       {17, 8, 1, 4096, 4224, true}}) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.kh) + "/" + std::to_string(c.capacity) + "/" +
+                 std::to_string(c.pool));
+    auto module = Link(H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool),
+                       H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk[") !=
+            std::string::npos,
+        c.bulk);
+    if (c.bulk) {
+      EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+                std::string::npos);
+      Observe(module.get(),
+              "ordinary-prefill-gqa8-r" + std::to_string(c.rows) + "-qh" +
+                  std::to_string(c.qh) + "-kh" + std::to_string(c.kh) + "-c" +
+                  std::to_string(c.capacity) + "-pool-" +
+                  std::to_string(c.pool),
+              false);
+    }
+  }
+  auto raw = Link(H128Root(128, 32, 4, 512, 576), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  const auto text = Text(raw.get());
+  EXPECT_EQ(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+            std::string::npos);
+  Link(H128Root(513, 32, 4, 1024, 1024), H128Products(true), false,
+       "llm.decoder.attend_h128");
+  Link(H128Root(32, 129, 16, 512, 576), H128Products(true), false,
+       "llm.decoder.attend_h128");
+}
+TEST_P(LinkedConfigTest,
        OrdinaryGqa7H64PrefillUsesProductionProductsAndBoundedGeometry) {
   struct Case {
     int rows, qh, kh, capacity, pool;
@@ -1457,7 +1515,7 @@ TEST_P(LinkedConfigTest,
            {1, 16, 4, 512, 512, 0, false},
            {128, 16, 4, 512, 448, 0, false},
            {128, 16, 4, 512, 575, 0, false},
-           {128, 32, 4, 512, 512, 0, false},
+           {128, 32, 4, 512, 512, 8, false},
            {17, 18, 9, 128, 192, 2, true},
            {128, 16, 8, 512, 512, 2, true},
            {128, 16, 8, 512, 448, 0, true},
@@ -1476,7 +1534,7 @@ TEST_P(LinkedConfigTest,
                        H128Products(true));
     ASSERT_NE(module, nullptr);
     const auto text = Text(module.get());
-    for (const int group : {2, 4, 6})
+    for (const int group : {2, 4, 6, 8})
       EXPECT_EQ(
           text.find(
               "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa" +
@@ -1508,6 +1566,8 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
   const auto qwen2 =
       hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
   const auto qwen3 = hrx::loomify_gguf::testing::Qwen3ModelFacts(1024, 1);
+  const auto qwen2_g8 =
+      hrx::loomify_gguf::testing::qwen2::ModelFacts(2048, 1, 8960);
   hrx::model::ModelDescriptor qwen64;
   std::string fixture_error;
   ASSERT_TRUE(Qwen2H64Facts(&qwen64, &fixture_error)) << fixture_error;
@@ -1517,7 +1577,8 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
       << fixture_error;
   for (const auto &route :
        {std::make_pair(qwen2, "6"), std::make_pair(qwen3, "2"),
-        std::make_pair(qwen64, "7"), std::make_pair(smollm3, "4")}) {
+        std::make_pair(qwen64, "7"), std::make_pair(smollm3, "4"),
+        std::make_pair(qwen2_g8, "8")}) {
     const auto &descriptor = route.first;
     for (const uint64_t capacity : {512u, 4096u}) {
       ConfigurationFacts facts;

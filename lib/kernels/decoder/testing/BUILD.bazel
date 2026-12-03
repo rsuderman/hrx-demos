@@ -858,3 +858,41 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
+
+# First complete H128/eight-head precise prefill operation, before caller adoption.
+genrule(
+    name = "h128_gqa8_first_fixtures",
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa8_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa8-first $@",
+)
+
+loom_checks(
+    name = "h128_gqa8_first",
+    checks = [":h128_gqa8_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+# Structural ordinary G8 prefill and unchanged native fallbacks.
+genrule(
+    name = "h128_gqa8_region_fixtures",
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h128_gqa8_region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --gqa8-region $@",
+)
+
+loom_checks(
+    name = "h128_gqa8_region",
+    checks = [":h128_gqa8_region_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)

@@ -10,6 +10,8 @@ func.decl readonly @llm.attention.flash_prefill_counts(%C: index, %KH: index, %c
 
 kernel.decl @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
+kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
 kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.platform.attention.h128_gqa2_rows_pair(%rows$48: index, %kh: index) launch(%rows$50: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
@@ -83,6 +85,7 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
   %two = index.constant 2 : index
   %four = index.constant 4 : index
   %six = index.constant 6 : index
+  %eight = index.constant 8 : index
   // Requested logical prefill domain; no optimal crossover is asserted.
   %minimum_active = index.constant 17 : index
   %h = index.constant 128 : index
@@ -92,11 +95,14 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
   %twice_kh = index.mul %kh, %two : index
   %four_kh = index.mul %kh, %four : index
   %six_kh = index.mul %kh, %six : index
+  %eight_kh = index.mul %kh, %eight : index
   %gqa2 = index.cmp eq, %qh, %twice_kh : index
   %gqa4 = index.cmp eq, %qh, %four_kh : index
   %gqa6 = index.cmp eq, %qh, %six_kh : index
+  %gqa8 = index.cmp eq, %qh, %eight_kh : index
   %group24 = scalar.ori %gqa2, %gqa4 : i1
-  %group_ok = scalar.ori %group24, %gqa6 : i1
+  %group68 = scalar.ori %gqa6, %gqa8 : i1
+  %group_ok = scalar.ori %group24, %group68 : i1
   %no = scalar.constant false : i1
   %geometry = func.call pure @llm.attention.descriptor_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
   %dense = index.cmp eq, %pool, %zero : index
@@ -127,7 +133,11 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
       scf.if %gqa4 {
         kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
       } else {
-        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        scf.if %gqa6 {
+          kernel.launch @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        } else {
+          kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        }
       }
     }
   } else {

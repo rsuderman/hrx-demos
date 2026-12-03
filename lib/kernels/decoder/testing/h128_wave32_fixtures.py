@@ -76,7 +76,7 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
             ]
             for head in range(kh)
         ]
-        if kind in ("g6_dense", "g2_dense", "g7_dense", "g4_dense")
+        if kind in ("g6_dense", "g2_dense", "g7_dense", "g4_dense", "g8_dense")
         else None
     )
     for row in range(rows):
@@ -97,6 +97,7 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
                 "g4_residual",
                 "g4_maxheads_residual",
                 "g7_residual",
+                "g8_residual",
             ):
                 # Exact-power-of-two keys isolate every private Q-low plane.
                 base_q = f32(1 + (head + 1) / 64)
@@ -203,6 +204,8 @@ def emit(
     gqa6_expanded_first=False,
     h64_gqa4_first=False,
     h64_gqa4_region=False,
+    gqa8_first=False,
+    gqa8_region=False,
 ):
     h64 = (
         h64_gqa7_first
@@ -214,6 +217,7 @@ def emit(
     H = 64 if h64 else 128
     scale = f32(1 / math.sqrt(H))
     columns = COLUMNS if H == 128 else (0, 1, 15, 16, 31, 32, 47, 63)
+    gqa8 = gqa8_first or gqa8_region
     gqa6 = gqa6_first or gqa6_residual or gqa6_region or gqa6_expanded_first
     gqa2_flash = gqa2_first or gqa2_residual or gqa2_region
     gqa4 = gqa4_first or gqa4_residual or gqa4_region
@@ -421,6 +425,49 @@ def emit(
             )
         )
         cases = [("g4_dense", 32, 512, 576, 256, 32, 8, False)]
+    if gqa8:
+        assert not any(
+            (
+                gqa6_first,
+                gqa6_residual,
+                gqa6_region,
+                gqa6_expanded_first,
+                gqa2_first,
+                gqa2_residual,
+                gqa2_region,
+                gqa4_first,
+                gqa4_residual,
+                gqa4_region,
+                h64_gqa7_first,
+                h64_gqa7_residual,
+                h64_gqa7_region,
+                h64_gqa4_first,
+                h64_gqa4_region,
+            )
+        )
+        gqa = 8
+        arms = ("baseline", "flash") if gqa8_first else ("baseline", "selected")
+        cases = [("g8_dense", 32, 512, 576, 256, 32, 4, False)]
+        if gqa8_region:
+            assert not gqa8_first
+            cases += [
+                ("g8_fresh", 32, 512, 576, 0, 32, 4, False),
+                ("g8_residual", 32, 512, 576, 256, 32, 4, False),
+                ("g8_dense_cache", 32, 512, 0, 256, 32, 4, False),
+                ("g8_partial17", 32, 512, 576, 63, 17, 4, False),
+                ("g8_short16", 32, 512, 576, 63, 16, 4, False),
+                ("g8_zero", 32, 512, 576, 0, 0, 4, False),
+                ("g8_negative_base", 32, 512, 576, -1, 32, 4, False),
+                ("g8_negative_count", 32, 512, 576, 0, -1, 4, False),
+                ("g8_excess_count", 32, 512, 576, 0, 33, 4, False),
+                ("g8_out_of_context", 32, 512, 576, 512, 32, 4, False),
+                ("g8_clipped17", 32, 17, 64, 0, 32, 4, False),
+                ("g8_clipped16", 32, 16, 64, 0, 32, 4, False),
+                ("g8_maxheads", 17, 64, 128, 31, 17, 16, False),
+                ("g8_long_prefix", 17, 4096, 4224, 4032, 17, 1, False),
+                ("g8_smaller_pool_native", 32, 512, 448, 63, 32, 4, False),
+                ("g8_group7_native", 32, 512, 576, 63, 32, 4, False, 7),
+            ]
     # Finite structural admission witnesses, not a Cartesian shape sweep.
     if gqa2_region or gqa6_region or h64_gqa7_region or h64_gqa4_region:
         maximum_kh = (
@@ -443,7 +490,7 @@ kernel.decl @llm.platform.attention.h128_gqa2_rows(%R:index,%K:index) launch(%la
 kernel.decl @llm.platform.attention.h128_gqa2_rows_pair(%R:index,%K:index) launch(%R:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
 """]
-    if gqa6 or h64 or gqa4:
+    if gqa6 or h64 or gqa4 or gqa8:
         o = [
             "// Generated independent prepared H128/GQA6 first checkpoint.\n"
             + o[0].splitlines(keepends=True)[1]
@@ -455,6 +502,11 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         o = [o[0].replace("H128/GQA6", "H128/GQA4")]
         o.append(
             "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+        )
+    if gqa8:
+        o = [o[0].replace("H128/GQA6", "H128/GQA8")]
+        o.append(
+            "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
     if h64:
         o = [o[0].replace("h128", "h64").replace("H128/GQA6", f"H64/GQA{gqa}")]
@@ -469,7 +521,7 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         o.append(
             "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
-    if gqa6_region or gqa4_region:
+    if gqa6_region or gqa4_region or gqa8_region:
         o.append(
             "template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
@@ -517,6 +569,7 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
             "g4_residual",
             "g4_maxheads_residual",
             "g7_residual",
+            "g8_residual",
         ):
             cancellation = """      %first = index.cmp eq,%logical,%zero : index
       %key_lane = index.cmp ule,%lane,%one : index
@@ -638,7 +691,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
             # only wholly unread map entries. Old fixtures remain byte exact.
             map_pages = (
                 (base + active + 63) // 64
-                if gqa6_expanded_first or h64_gqa4_first
+                if gqa6_expanded_first or h64_gqa4_first or gqa8_first
                 else (C + 63) // 64
             )
             o.append(f"""  %pages = index.constant {map_pages} : index
@@ -677,7 +730,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
       %hb = index.mul %h,%H : index
       scf.for %lane = [%zero to %H step %one] {{
 """)
-        if tag in ("g6_dense", "g2_dense", "g7_dense", "g4_dense"):
+        if tag in ("g6_dense", "g2_dense", "g7_dense", "g4_dense", "g8_dense"):
             o.append("""        %dense_two = index.constant 2 : index
         %dense_col = index.add %lane,%dense_two : index
         %dense_code = index.madd %h1,%dense_col,%rp : index
@@ -713,6 +766,7 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
                     "g4_residual",
                     "g4_maxheads_residual",
                     "g7_residual",
+                    "g8_residual",
                 ):
                     if j == 0:
                         coef = f"""%g6_base_float = scalar.uitofp %hi : i32 to f32
@@ -996,6 +1050,8 @@ if __name__ == "__main__":
         sys.argv[-1],
         h64_gqa4_first="--h64-gqa4-first" in sys.argv[1:-1],
         h64_gqa4_region="--h64-gqa4-region" in sys.argv[1:-1],
+        gqa8_region="--gqa8-region" in sys.argv[1:-1],
+        gqa8_first="--gqa8-first" in sys.argv[1:-1],
         gqa6_first="--gqa6-first" in sys.argv[1:-1],
         gqa6_expanded_first="--gqa6-expanded-first" in sys.argv[1:-1],
         gqa6_residual="--gqa6-residual" in sys.argv[1:-1],

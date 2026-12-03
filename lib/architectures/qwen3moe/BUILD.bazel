@@ -17,6 +17,9 @@ cc_test(
     data = [
         ":implementation",
         ":implementation_text",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation_text",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",

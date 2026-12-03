@@ -79,14 +79,22 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
             (bytecode ? "implementation.loombc" : "implementation_text.loom");
         const auto targets = root / "lib/platforms/amdgpu/gfx11" /
                              (bytecode ? "targets.loombc" : "targets.loom");
+        const auto attention =
+            root / "lib/platforms/amdgpu/gfx11" /
+            (bytecode ? "attention_h128_implementation.loombc"
+                      : "attention_h128_implementation_text.loom");
+        const auto decode =
+            root /
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc";
         std::vector<const char *> roots = {"generated.qwen3moe_epoch"};
         if (rows == 1)
           roots.push_back("generated.qwen3moe_decode_epoch");
         loomc_module_t *raw_module = nullptr;
         ASSERT_TRUE(LinkConfiguredProducts(
             context.get(), workspace.get(), configuration,
-            {product.string(), targets.string(), projection.string()}, roots,
-            true, &raw_module, &error))
+            {product.string(), targets.string(), projection.string(),
+             attention.string(), decode.string()},
+            roots, true, &raw_module, &error))
             << error;
         std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
             raw_module, loomc_module_release);
@@ -103,6 +111,16 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
           EXPECT_NE(text.find("@generated.qwen3moe_decode_epoch"),
                     std::string::npos);
         EXPECT_EQ(text.find("@generated.qwen3_epoch"), std::string::npos);
+        EXPECT_EQ(
+            text.find(
+                "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk[") !=
+                std::string::npos,
+            rows == 17);
+        if (rows == 17)
+          EXPECT_NE(
+              text.find("kernel.launch @llm.decoder.attention_rows_h128["),
+              std::string::npos);
+
         EXPECT_NE(text.find("kernel.launch @loomify_publish_epoch_id"),
                   std::string::npos);
         // These names are existing routed-operation launch contracts. Strict
