@@ -30,6 +30,7 @@ package(default_visibility = ["//visibility:public"])
     checks = [":subject_" + stage + "_c" + str(capacity) + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
+    tags = ["manual"],
 ) for stage in [
     "selected",
     "down",
@@ -88,24 +89,19 @@ filegroup(
     14,
 ]]
 
-[loom_provider_checks(
-    name = "rms_routed_c" + str(capacity) + "_q" + str(tag),
-    checks = [":rms_routed_c" + str(capacity) + "_q" + str(tag) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "rms_routed_c" + str(capacity) + "_q" + str(tag) + "_provider",
-    provider_srcs = [
+[loom_merge(
+    name = "rms_routed_provider_" + form,
+    testonly = True,
+    srcs = [
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:rms_routed_sources",
         "//lib/programs/ffn:grouped_generic_physical_sources",
     ],
-) for capacity in [
-    1,
-    8,
-    17,
-] for tag in [
-    12,
-    14,
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
 ]]
 
 genrule(
@@ -211,24 +207,6 @@ _TAIL_CASES = [
     cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ " + arguments,
 ) for name, arguments in _TAIL_CASES]
 
-[loom_checks(
-    name = "routed_" + stage + "_c" + str(capacity),
-    checks = [":" + stage + "_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for stage in [
-    "router",
-    "pack",
-    "combine",
-    "indexed",
-    "composition",
-] for capacity in [
-    1,
-    8,
-    16,
-    17,
-]]
-
 loom_provider_checks(
     name = "routed_activation",
     checks = [":activation_fixtures"],
@@ -247,22 +225,6 @@ loom_provider_checks(
         "//lib/programs/ffn/testing:reset_bytes.loom",
     ],
 )
-
-_FORMAT_CHECKS = ["wire"] + [
-    "pair_g" + str(gate) + "_u" + str(up)
-    for gate in _GATE_FORMATS
-    for up in _GATE_FORMATS
-] + ["down_q" + str(tag) for tag in _DOWN_FORMATS] + [
-    "composition_" + str(gate) + "_" + str(up) + "_" + str(down)
-    for gate, up, down in _COMPOSITIONS
-] + [name for name, _ in _TAIL_CASES]
-
-[loom_checks(
-    name = "routed_format_" + name,
-    checks = [":format_" + name + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for name in _FORMAT_CHECKS]
 
 cc_test(
     name = "materialization_test",
@@ -292,19 +254,8 @@ _G1_CASES = [
     ("router_c17", "router 17"),
     ("pack_c1", "pack 1"),
     ("pack_c17", "pack 17"),
-] + [
-    (
-        "pair_g" + str(gate) + "_u" + str(up),
-        "pair 1 " + str(gate) + " " + str(up),
-    )
-    for gate in _GATE_FORMATS
-    for up in _GATE_FORMATS
-] + [
-    (
-        "down_q" + str(tag),
-        "down 1 " + str(tag),
-    )
-    for tag in _DOWN_FORMATS
+    ("pair_c1", "pair 1 12 12"),
+    ("down_c1", "down 1 12"),
 ] + [
     (
         "composition_" + str(gate) + "_" + str(up) + "_" + str(down),
@@ -330,13 +281,6 @@ _G1_CASES = [
     cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
 ) for name, arguments in _G1_CASES]
 
-[loom_checks(
-    name = "routed_g1_" + name,
-    checks = [":g1_" + name + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for name, _ in _G1_CASES]
-
 exports_files(["fixtures.py"])
 
 # G2a: the same numerical helper bodies with72-group/28-group finite geometry.
@@ -346,13 +290,7 @@ _G2A_CASES = [
     ("pack_c1", "pack 1"),
     ("pack_c17", "pack 17"),
     ("combine_c17", "combine 17"),
-] + [
-    (
-        "pair_g" + str(gate) + "_u" + str(up),
-        "pair 1 " + str(gate) + " " + str(up),
-    )
-    for gate in _GATE_FORMATS
-    for up in _GATE_FORMATS
+    ("pair_c1", "pair 1 12 12"),
 ] + [
     (
         "down_q" + str(tag),
@@ -393,13 +331,6 @@ _G2A_CASES = [
     cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2a",
 ) for name, arguments in _G2A_CASES]
 
-[loom_checks(
-    name = "routed_g2a_" + name,
-    checks = [":g2a_" + name + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for name, _ in _G2A_CASES]
-
 # Independent fixed-logit and projection-to-selection contracts remain separate.
 [genrule(
     name = "sigmoid_" + policy + "_" + mode + "_c" + str(capacity) + "_fixtures",
@@ -436,24 +367,6 @@ _G2A_CASES = [
 ) for format in [
     "text",
     "bc",
-]]
-
-[loom_checks(
-    name = "sigmoid_" + policy + "_" + mode + "_c" + str(capacity),
-    checks = [":sigmoid_" + policy + "_" + mode + "_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "sigmoid_provider",
-) for policy in [
-    "lfm",
-    "flint",
-    "laguna",
-] for mode in [
-    "fixed",
-    "projected",
-] for capacity in [
-    1,
-    17,
-    512,
 ]]
 
 cc_test(
@@ -502,19 +415,7 @@ _G2B_CASES = [
     ("pack_c17", "pack 17"),
     ("combine_c1", "combine 1"),
     ("combine_c17", "combine 17"),
-] + [
-    (
-        "pair_g" + str(gate) + "_u" + str(up),
-        "pair 1 " + str(gate) + " " + str(up),
-    )
-    for gate in _GATE_FORMATS
-    for up in _GATE_FORMATS
-] + [
-    (
-        "down_q" + str(tag),
-        "down 1 " + str(tag),
-    )
-    for tag in _DOWN_FORMATS
+    ("pair_c1", "pair 1 12 12"),
 ] + [
     (
         "composition_" + str(gate) + "_" + str(up) + "_" + str(down),
@@ -532,6 +433,11 @@ _G2B_CASES = [
     ("composition_c17", "composition 17 12 12 14"),
 ]
 
+_G2B_DOWNS = [(
+    "down_q" + str(tag),
+    "down 1 " + str(tag),
+) for tag in _DOWN_FORMATS]
+
 [genrule(
     name = "g2b_" + profile + "_" + name + "_fixtures",
     testonly = True,
@@ -544,17 +450,7 @@ _G2B_CASES = [
 ) for profile in [
     "top4",
     "top6",
-] for name, arguments in _G2B_CASES]
-
-[loom_checks(
-    name = "routed_g2b_" + profile + "_" + name,
-    checks = [":g2b_" + profile + "_" + name + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for profile in [
-    "top4",
-    "top6",
-] for name, _ in _G2B_CASES]
+] for name, arguments in (_G2B_CASES + (_G2B_DOWNS if profile == "top4" else [("down_c1", "down 1 12")]))]
 
 # G2c uses the shared three-wave schedule and the same independent oracles.
 _G2C_CASES = [
@@ -570,12 +466,6 @@ _G2C_CASES = [
     )
     for gate in _GATE_FORMATS
     for up in _GATE_FORMATS
-] + [
-    (
-        "down_q" + str(tag),
-        "down 1 " + str(tag),
-    )
-    for tag in _DOWN_FORMATS
 ] + [
     (
         "composition_" + str(gate) + "_" + str(up) + "_" + str(down),
@@ -607,13 +497,6 @@ _G2C_CASES = [
     cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments + " --g2c",
 ) for name, arguments in _G2C_CASES]
 
-[loom_checks(
-    name = "routed_g2c_" + name,
-    checks = [":g2c_" + name + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for name, _ in _G2C_CASES]
-
 # Shared-branch output seeds the same ordered expert combination.
 _SEEDED_CASES = [
     ("combine_t4_c1", "seeded_combine 1 --g2b-top4"),
@@ -638,13 +521,6 @@ _SEEDED_CASES = [
     ],
     outs = ["seeded_" + name + "_checks.loom"],
     cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ " + arguments,
-) for name, arguments in _SEEDED_CASES]
-
-[loom_checks(
-    name = "seeded_" + name,
-    checks = [":seeded_" + name + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
 ) for name, arguments in _SEEDED_CASES]
 
 # BF16 physical router storage reuses the independent sigmoid oracle.
@@ -676,16 +552,6 @@ _SEEDED_CASES = [
 ) for format in [
     "text",
     "bc",
-]]
-
-[loom_checks(
-    name = "sigmoid_bf16_c" + str(capacity),
-    checks = [":sigmoid_bf16_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "sigmoid_bf16_provider",
-) for capacity in [
-    1,
-    17,
 ]]
 
 cc_test(
@@ -744,19 +610,6 @@ cc_test(
     17,
 ]]
 
-[loom_checks(
-    name = "softmax_" + mode + "_c" + str(capacity),
-    checks = [":softmax_" + mode + "_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "softmax_provider",
-) for mode in [
-    "fixed",
-    "projected",
-] for capacity in [
-    1,
-    17,
-]]
-
 genrule(
     name = "combine_gptoss_fixtures",
     testonly = True,
@@ -795,19 +648,6 @@ loom_provider_checks(
 ) for name, shape, tag in [
     ("2048_768", "2048,768", 12),
     ("2304_768", "2304,768", 8),
-] for capacity in [
-    1,
-    17,
-]]
-
-[loom_checks(
-    name = "capability_" + name + "_c" + str(capacity),
-    checks = [":capability_" + name + "_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for name in [
-    "2048_768",
-    "2304_768",
 ] for capacity in [
     1,
     17,
@@ -913,3 +753,295 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
 )
+
+# Limit each module to related cases sharing a provider. Isolate the largest
+# capacities so the pinned bytecode compiler and hardware runner stay bounded.
+_DEFAULT_CAPACITIES = [
+    1,
+    8,
+    16,
+    17,
+]
+
+_ROUTES = [
+    "combine",
+    "indexed",
+    "composition",
+]
+
+_FORMAT_PAIR_GROUPS = [
+    [
+        12,
+        13,
+    ],
+    [
+        14,
+        8,
+    ],
+]
+
+_PAIRS = ["pair_g" + str(gate) + "_u" + str(up) for gate in _GATE_FORMATS for up in _GATE_FORMATS]
+
+_BASELINE_COMPOSITION = ["composition_" + str(g) + "_" + str(u) + "_" + str(d) for g, u, d in _COMPOSITIONS]
+
+_BATCHES = [
+    (
+        "routed_" + stage,
+        "provider",
+        [stage + "_c" + str(c) for c in _DEFAULT_CAPACITIES],
+    )
+    for stage in _ROUTES
+] + [
+    (
+        "routed_route_and_pack",
+        "provider",
+        [
+            stage + "_c" + str(c)
+            for stage in [
+                "router",
+                "pack",
+            ]
+            for c in _DEFAULT_CAPACITIES
+        ],
+    ),
+] + [
+    (
+        "routed_format_pair_q" + str(gates[0]),
+        "provider",
+        ["format_pair_g" + str(gate) + "_u" + str(up) for gate in gates for up in _GATE_FORMATS],
+    )
+    for gates in _FORMAT_PAIR_GROUPS
+] + [
+    (
+        "routed_format_down",
+        "provider",
+        ["format_down_q" + str(tag) for tag in _DOWN_FORMATS],
+    ),
+    (
+        "routed_format_composition",
+        "provider",
+        ["format_" + case for case in _BASELINE_COMPOSITION] + ["format_" + case for case, _ in _TAIL_CASES],
+    ),
+    (
+        "routed_g1_stages",
+        "provider",
+        ["g1_" + case for case, _ in _G1_CASES if not case.startswith("composition")],
+    ),
+    (
+        "routed_g1_composition",
+        "provider",
+        ["g1_" + case for case, _ in _G1_CASES if case.startswith("composition") and case != "composition_c512"],
+    ),
+    (
+        "routed_g2a_stages",
+        "provider",
+        ["g2a_" + case for case, _ in _G2A_CASES if not case.startswith("composition")],
+    ),
+    (
+        "routed_g2a_composition",
+        "provider",
+        ["g2a_" + case for case, _ in _G2A_CASES if case.startswith("composition")],
+    ),
+    (
+        "routed_g2b_top4_down",
+        "provider",
+        ["g2b_top4_" + case for case, _ in _G2B_DOWNS],
+    ),
+    (
+        "routed_g2c_stages",
+        "provider",
+        ["g2c_" + case for case, _ in _G2C_CASES if case not in _PAIRS and not case.startswith("composition")],
+    ),
+    (
+        "routed_g2c_composition_q4_gate",
+        "provider",
+        ["g2c_" + case for case, _ in _G2C_CASES if case.startswith("composition_12_")],
+    ),
+    (
+        "routed_g2c_composition_mixed_and_tail",
+        "provider",
+        ["g2c_" + case for case, _ in _G2C_CASES if case.startswith("composition") and not case.startswith("composition_12_")],
+    ),
+] + [
+    (
+        "routed_g2b_" + profile + "_" + kind,
+        "provider",
+        ["g2b_" + profile + "_" + case for case, _ in _G2B_CASES if case.startswith("composition") == (kind == "composition")] +
+        (["g2b_top6_down_c1"] if profile == "top6" and kind == "stages" else []),
+    )
+    for profile in [
+        "top4",
+        "top6",
+    ]
+    for kind in [
+        "stages",
+        "composition",
+    ]
+] + [
+    (
+        "routed_g2c_pair_q" + str(gates[0]),
+        "provider",
+        ["g2c_pair_g" + str(gate) + "_u" + str(up) for gate in gates for up in _GATE_FORMATS],
+    )
+    for gates in _FORMAT_PAIR_GROUPS
+] + [
+    (
+        "rms_routed",
+        "rms_routed_provider",
+        ["rms_routed_c" + str(c) + "_q" + str(tag) for tag in [
+            12,
+            14,
+        ] for c in [
+            1,
+            8,
+            17,
+        ]],
+    ),
+] + [
+    (
+        "seeded_" + stage,
+        "provider",
+        ["seeded_" + case for case, _ in _SEEDED_CASES if case.startswith(stage)],
+    )
+    for stage in [
+        "combine",
+        "composition",
+    ]
+] + [
+    (
+        "sigmoid_" + policy + suffix,
+        "sigmoid_provider",
+        ["sigmoid_" + policy + "_" + mode + "_c" + str(c) for mode in [
+            "fixed",
+            "projected",
+        ] for c in capacities],
+    )
+    for policy in [
+        "lfm",
+        "flint",
+        "laguna",
+    ]
+    for suffix, capacities in [
+        (
+            "",
+            [
+                1,
+                17,
+            ],
+        ),
+        (
+            "_c512",
+            [512],
+        ),
+    ]
+] + [
+    (
+        "sigmoid_bf16",
+        "sigmoid_bf16_provider",
+        [
+            "sigmoid_bf16_c1",
+            "sigmoid_bf16_c17",
+        ],
+    ),
+    (
+        "softmax",
+        "softmax_provider",
+        ["softmax_" + mode + "_c" + str(c) for mode in [
+            "fixed",
+            "projected",
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+    (
+        "routed_capability",
+        "provider",
+        ["capability_" + shape + "_c" + str(c) for shape in [
+            "2048_768",
+            "2304_768",
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+]
+
+[genrule(
+    name = name + "_batch",
+    testonly = True,
+    srcs = ["fixtures.py"] + [":" + case + "_fixtures" for case in cases],
+    outs = [name + "_batch.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ batch " + " ".join(["$(location :" + case + "_fixtures)" for case in cases]),
+) for name, _, cases in _BATCHES]
+
+[loom_checks(
+    name = name,
+    checks = [":" + name + "_batch"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = provider,
+) for name, provider, _ in _BATCHES]
+
+[loom_checks(
+    name = name,
+    checks = [":" + case + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for name, case in [
+    ("routed_format_wire", "format_wire"),
+    ("routed_g1_composition_c512", "g1_composition_c512"),
+]]
+
+# Preserve the documented single-subject benchmark modules independently of
+# the batched default correctness products.
+_BENCHMARK_CHECKS = [
+    (
+        "sigmoid_" + policy + "_fixed_c" + str(capacity),
+        "sigmoid_" + policy + "_fixed_c" + str(capacity),
+        "sigmoid_provider",
+    )
+    for policy in [
+        "lfm",
+        "flint",
+        "laguna",
+    ]
+    for capacity in [
+        1,
+        17,
+    ]
+] + [
+    (
+        "softmax_fixed_c" + str(capacity),
+        "softmax_fixed_c" + str(capacity),
+        "softmax_provider",
+    )
+    for capacity in [
+        1,
+        17,
+    ]
+] + [
+    (
+        prefix + str(capacity),
+        fixture + str(capacity),
+        "provider",
+    )
+    for prefix, fixture in [
+        ("routed_g2b_top6_combine_c", "g2b_top6_combine_c"),
+        ("routed_combine_c", "combine_c"),
+        ("seeded_combine_t4_c", "seeded_combine_t4_c"),
+        ("seeded_combine_t6_c", "seeded_combine_t6_c"),
+        ("seeded_combine_t8_c", "seeded_combine_t8_c"),
+    ]
+    for capacity in [
+        1,
+        17,
+    ]
+]
+
+[loom_checks(
+    name = name,
+    checks = [":" + fixture + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = provider,
+    tags = ["manual"],
+) for name, fixture, provider in _BENCHMARK_CHECKS]

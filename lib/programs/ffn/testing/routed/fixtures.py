@@ -8,6 +8,7 @@ round-away and half-RNE. Sparse rows make exact full-shape operation checks boun
 The observed providers expose actual intermediate arithmetic, not oracle code.
 """
 
+from collections import Counter
 import ctypes
 import hashlib
 import math
@@ -2297,9 +2298,43 @@ def emit_small_grid(out):
             out.scenario(name, tensors, ["out"], approx=approx)
 
 
+def batch_fixtures(destination, sources):
+    # Each generated module owns its definitions. Keep external declarations and
+    # kernel launch symbols intact while resolving collisions among local cases.
+    symbol = r"@[a-zA-Z0-9_.]+"
+    definitions = re.compile(
+        r"^(?:(?:\w+\.)+def(?: public)?|check\.scenario"
+        r"|check\.benchmark<" + symbol + r">) (" + symbol + r")",
+        re.MULTILINE,
+    )
+    cases = [(Path(path).stem, Path(path).read_text()) for path in sources]
+    duplicates = Counter(
+        name for _, text in cases for name in set(definitions.findall(text))
+    )
+    declarations = set()
+    with Path(destination).open("w") as output:
+        for case, text in cases:
+            renamed = {
+                name: f"@{case}.{name[1:]}"
+                for name in definitions.findall(text)
+                if duplicates[name] > 1
+            }
+            text = re.sub(symbol, lambda match: renamed.get(match[0], match[0]), text)
+            output.write(f"\n// {case}\n")
+            for line in text.splitlines(keepends=True):
+                if re.match(r"^(?:\w+\.)+decl ", line):
+                    if line in declarations:
+                        continue
+                    declarations.add(line)
+                output.write(line)
+
+
 def main():
     global CAPACITIES
     stage = sys.argv[2] if len(sys.argv) > 2 else "all"
+    if stage == "batch":
+        batch_fixtures(sys.argv[1], sys.argv[3:])
+        return
     formats = stage.startswith("formats_") or stage == "parity"
     CAPACITIES = (
         (1,)
