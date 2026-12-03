@@ -27,19 +27,8 @@ template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: inde
   %shape = scalar.andi %singleton, %standard : i1
   %minimum_capacity = index.constant 2048 : index
   %capacity_ok = index.cmp uge, %capacity, %minimum_capacity : index
-  // Retain the already-selected production geometry for this partial milestone.
-  // Broader shapes use the native owner until their complete boundary qualifies.
-  %qh24 = index.constant 24 : index
-  %kh8 = index.constant 8 : index
-  %h128 = index.constant 128 : index
-  %query_ok = index.cmp eq, %q_heads, %qh24 : index
-  %key_ok = index.cmp eq, %kh, %kh8 : index
-  %head_ok = index.cmp eq, %head_size, %h128 : index
-  %heads_ok = scalar.andi %query_ok, %key_ok : i1
-  %old_geometry = scalar.andi %heads_ok, %head_ok : i1
   %admitted = scalar.andi %geometry, %capacity_ok : i1
-  %qualified = scalar.andi %admitted, %old_geometry : i1
-  %eligible = scalar.andi %shape, %qualified : i1
+  %eligible = scalar.andi %shape, %admitted : i1
   scf.if %eligible {
     %scale = config.get @loomify.model.attention_scale : f32
     // Retain the existing visible2048 policy and native short-prefix precision.

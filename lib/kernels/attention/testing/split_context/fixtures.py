@@ -295,6 +295,7 @@ def fixtures(
     native_windows=False,
     sink_callers=None,
     gate_callers=None,
+    llama_adapters=None,
     sink_values=None,
     caller_window=None,
     caller_cases=None,
@@ -309,7 +310,7 @@ def fixtures(
     shared_native = shared_native or native_windows
     projection = projection or partitions
     native_adapters = native_adapters or model_adapters
-    adapters = adapters or native_adapters
+    adapters = adapters or native_adapters or bool(llama_adapters)
     region = region or adapters
     generalized = generalized or region or projection
     decode_state = decode_state or generalized
@@ -456,6 +457,22 @@ template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%
         lines[
             3
         ] += """template.decl @llm.decoder.attend_h64(%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)
+"""
+    if llama_adapters:
+        h, kh, gqa = {"h64": (64, 8, 4), "h128": (128, 4, 4)}[llama_adapters]
+        cases = [
+            tuple(list(c[:5]) + [kh, c[6], gqa, h] + list(c[9:]))
+            for c in cases
+            if c[0].startswith("adapter_llama_")
+        ]
+        lines[1] = f"""config.def @loomify.model.query_heads = {kh*gqa} : index
+config.def @loomify.model.kv_heads = {kh} : index
+config.def @loomify.model.head_size = {h} : index
+config.def @loomify.model.kv_size = {kh*h} : index
+config.def @loomify.model.layer_count = 2 : index
+config.def @loomify.model.attention_scale = {f32(1/math.sqrt(h))!r} : f32
+config.def @loomify.attention.cache_capacity = 4096 : index
+config.def @loomify.attention.pool_capacity = 4096 : index
 """
     if projection:
         cases = [
@@ -798,7 +815,7 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
                 adapters
                 and not shared_native
                 and not model_adapters
-                and head_size == 128
+                and (head_size == 128 or llama_adapters)
                 and 0 < length <= 256
             ):
                 out = half_probability_anchors(length, kh, gqa, head_size)
@@ -1195,7 +1212,7 @@ kernel.def @{n}.snapshot() {{
                         lines.append(
                             "  template.apply<@check.qwen2.baseline_h128>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
-                    elif head_size == 64 or shared_native:
+                    elif (head_size == 64 and not llama_adapters) or shared_native:
                         lines.append(
                             f"  kernel.launch @llm.decoder.attention_rows_h{head_size}[%R,%QH,%KH](%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
@@ -1215,7 +1232,7 @@ kernel.def @{n}.snapshot() {{
                             f"  template.apply<@llm.attention.{'decode_native' if shared_native else 'decode_native_h64'}>(%H{stage},%QH,%KH,%layer,%C,%P,%scale,%cb,%co,%mo,%q,%epoch,%map,%cache,%out) : (index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
                 elif adapters and arm == "grouped":
-                    if head_size == 64:
+                    if head_size == 64 and not llama_adapters:
                         lines.append(
                             "  template.apply<@llm.decoder.attend_h64>(%R,%QH,%KH,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
                         )
@@ -1884,6 +1901,14 @@ if __name__ == "__main__":
             shared_native=any(x.startswith("--shared-native-") for x in sys.argv[2:]),
             model_adapters="--model-adapters" in sys.argv[2:],
             native_windows="--native-windows" in sys.argv[2:],
+            llama_adapters=next(
+                (
+                    x.split("=", 1)[1]
+                    for x in sys.argv[2:]
+                    if x.startswith("--llama-adapters=")
+                ),
+                None,
+            ),
             gate_callers=next(
                 (
                     x.split("=", 1)[1]

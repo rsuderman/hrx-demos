@@ -222,9 +222,11 @@ prepared-operation tradeoff remains accepted and visible: +2.226us/+16.02% short
 regression with15.17x hot and17.42x streaming long4096 gains. This waiver does not
 extend to other regressions. The
 [Llama phase0 adapter](../programs/llama/attention_rows.loom) preserves native
-short-prefix precision, the existing visible2048 split policy and the original
-QH24/KH8/H128 production selector. Generalized component geometry does not grant
-broader production selection. Legacy phase1 and multirow calls remain native.
+short-prefix precision and the existing visible2048 split policy. Singleton phase0
+selection uses the common H64/H128 divisible-head/cache descriptor at context>=2048,
+rather than a QH24/KH8/H128 allowlist. The retained fallback owns short and invalid
+work. Legacy phase1 remains native; multirow calls retain their existing selection,
+including the separately qualified A1 phase0 continuation specialization.
 Query preparation, KV publication, projection/residual and persistent model state
 remain with each caller. These adapters do not admit windows, sinks or gates through
 this first common descriptor; isolated support is not a consumer binding.

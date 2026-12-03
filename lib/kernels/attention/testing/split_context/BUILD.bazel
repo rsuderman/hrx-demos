@@ -404,6 +404,60 @@ genrule(
     "bc",
 ]]
 
+[genrule(
+    name = "llama_" + head + "_adapter_fixtures",
+    srcs = ["fixtures.py"],
+    outs = ["llama_" + head + "_adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --llama-adapters=" + head,
+) for head in [
+    "h64",
+    "h128",
+]]
+
+[loom_merge(
+    name = "llama_" + head + "_adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":llama_" + head + "_adapter_fixtures",
+        "llama_baseline.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/llama:configured_provider_sources",
+        "//lib/programs/attention:decode_global.loom",
+        "qwen2_candidate.loom",
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for head in [
+    "h64",
+    "h128",
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "llama_" + head + "_adapter_" + form + "_test",
+    size = "medium",
+    srcs = [":llama_" + head + "_adapter_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for head in [
+    "h64",
+    "h128",
+] for form in [
+    "text",
+    "bc",
+]]
+
 genrule(
     name = "region_fixtures",
     srcs = ["fixtures.py"],
