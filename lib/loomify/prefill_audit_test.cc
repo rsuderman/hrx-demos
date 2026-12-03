@@ -212,17 +212,16 @@ TEST_F(PrefillAuditTest,
           Case{"llm.projection.q1_0_cohort",
                "%c: index, %r: index, %k: index, %n: index",
                "%four, %rows, %K, %N", "packed_cohort"},
-          Case{"llm.experts.indexed_down_q4",
-               "%n: index, %t: index, %k: index, %e: index, %f: index",
-               "%N, %rows, %K, %four, %four", "indexed_expert"},
           Case{
-              "llm.experts.indexed_down_q4_small",
-              "%n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
-              "%N, %rows, %K, %four, %four, %four, %control", "indexed_expert"},
+              "llm.experts.indexed_swiglu_w2_small",
+              "%gt: index, %ut: index, %n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
+              "%four, %four, %N, %rows, %K, %four, %four, %four, %control",
+              "indexed_expert"},
           Case{
-              "llm.experts.indexed_down_q8_two_wave_small",
-              "%n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
-              "%N, %rows, %K, %four, %four, %four, %control", "indexed_expert"},
+              "llm.experts.indexed_down_w2_small",
+              "%tag: index, %n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
+              "%four, %N, %rows, %K, %four, %four, %four, %control",
+              "indexed_expert"},
           Case{"llm.experts.bf16_project",
                "%c: index, %g: index, %u: index, %gated: i1, %shared: i1",
                "%rows, %four, %four, %yes, %yes", "bf16_expert"},
@@ -256,6 +255,10 @@ TEST_F(PrefillAuditTest,
     ASSERT_EQ(r.finding_count, 1u) << PrefillAuditJson(r);
     EXPECT_EQ(r.findings[0].operation_class, c.category);
     EXPECT_EQ(r.findings[0].launch_rows, 17);
+    if (std::string(c.category) == "indexed_expert") {
+      EXPECT_EQ(r.findings[0].k, 256);
+      EXPECT_EQ(r.findings[0].n, 128);
+    }
     if (std::string(c.category) != "scalar_attention") {
       EXPECT_TRUE(r.findings[0].k);
       EXPECT_TRUE(r.findings[0].n);

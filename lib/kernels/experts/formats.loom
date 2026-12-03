@@ -198,3 +198,49 @@ template.def<@llm.experts.group_dot32> device @llm_experts_q5_0_group_dot32(%tag
   %result = scalar.mulf %weighted, %activation_scale : f32
   template.return %result : f32
 }
+
+// Indexed launches specialize the codec; every template sees a literal tag.
+func.def public inline @llm.experts.group_dot32_dispatch(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %activation_codes: vector<32xi8>, %activation_scale: f32, %raw_activation_sum: f32) -> (f32) {
+  %tag12 = index.constant 12 : index
+  %is12 = index.cmp eq, %tag, %tag12 : index
+  %dot12 = scf.if %is12 -> (f32) {
+    %dot = template.apply<@llm.experts.group_dot32>(%tag12, %weight, %row_origin, %group32, %activation_codes, %activation_scale, %raw_activation_sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+    scf.yield %dot : f32
+  } else {
+    %tag13 = index.constant 13 : index
+    %is13 = index.cmp eq, %tag, %tag13 : index
+    %dot13 = scf.if %is13 -> (f32) {
+      %dot = template.apply<@llm.experts.group_dot32>(%tag13, %weight, %row_origin, %group32, %activation_codes, %activation_scale, %raw_activation_sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+      scf.yield %dot : f32
+    } else {
+      %tag14 = index.constant 14 : index
+      %is14 = index.cmp eq, %tag, %tag14 : index
+      %dot14 = scf.if %is14 -> (f32) {
+        %dot = template.apply<@llm.experts.group_dot32>(%tag14, %weight, %row_origin, %group32, %activation_codes, %activation_scale, %raw_activation_sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+        scf.yield %dot : f32
+      } else {
+        %tag8 = index.constant 8 : index
+        %is8 = index.cmp eq, %tag, %tag8 : index
+        %dot8 = scf.if %is8 -> (f32) {
+          %dot = template.apply<@llm.experts.group_dot32>(%tag8, %weight, %row_origin, %group32, %activation_codes, %activation_scale, %raw_activation_sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+          scf.yield %dot : f32
+        } else {
+          %tag6 = index.constant 6 : index
+          %is6 = index.cmp eq, %tag, %tag6 : index
+          %dot6 = scf.if %is6 -> (f32) {
+            %dot = template.apply<@llm.experts.group_dot32>(%tag6, %weight, %row_origin, %group32, %activation_codes, %activation_scale, %raw_activation_sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+            scf.yield %dot : f32
+          } else {
+            %zero = scalar.constant 0.0 : f32
+            scf.yield %zero : f32
+          }
+          scf.yield %dot6 : f32
+        }
+        scf.yield %dot8 : f32
+      }
+      scf.yield %dot14 : f32
+    }
+    scf.yield %dot13 : f32
+  }
+  func.return %dot12 : f32
+}

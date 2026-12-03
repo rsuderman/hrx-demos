@@ -61,67 +61,15 @@ std::optional<Mapping> Classify(const std::string &name) {
       name == "llm.projection.f16_rows_kernel" ||
       name == "llm.projection.bf16_rows_kernel")
     return Mapping{"unquantized_rows", 1, 0, 0, 1, true, 2};
-  // experts/indexed.loom: (N,tokens,K,experts,fanout).
-  for (const char *symbol : {"llm.experts.indexed_swiglu_q4",
-                             "llm.experts.indexed_swiglu_q4_three_wave",
-                             "llm.experts.indexed_swiglu_g12_u13",
-                             "llm.experts.indexed_swiglu_g12_u13_three_wave",
-                             "llm.experts.indexed_swiglu_g12_u14",
-                             "llm.experts.indexed_swiglu_g12_u14_three_wave",
-                             "llm.experts.indexed_swiglu_g12_u8",
-                             "llm.experts.indexed_swiglu_g12_u8_three_wave",
-                             "llm.experts.indexed_swiglu_g13_u12",
-                             "llm.experts.indexed_swiglu_g13_u12_three_wave",
-                             "llm.experts.indexed_swiglu_g13_u13",
-                             "llm.experts.indexed_swiglu_g13_u13_three_wave",
-                             "llm.experts.indexed_swiglu_g13_u14",
-                             "llm.experts.indexed_swiglu_g13_u14_three_wave",
-                             "llm.experts.indexed_swiglu_g13_u8",
-                             "llm.experts.indexed_swiglu_g13_u8_three_wave",
-                             "llm.experts.indexed_swiglu_g14_u12",
-                             "llm.experts.indexed_swiglu_g14_u12_three_wave",
-                             "llm.experts.indexed_swiglu_g14_u13",
-                             "llm.experts.indexed_swiglu_g14_u13_three_wave",
-                             "llm.experts.indexed_swiglu_g14_u14",
-                             "llm.experts.indexed_swiglu_g14_u14_three_wave",
-                             "llm.experts.indexed_swiglu_g14_u8",
-                             "llm.experts.indexed_swiglu_g14_u8_three_wave",
-                             "llm.experts.indexed_swiglu_g8_u12",
-                             "llm.experts.indexed_swiglu_g8_u12_three_wave",
-                             "llm.experts.indexed_swiglu_g8_u13",
-                             "llm.experts.indexed_swiglu_g8_u13_three_wave",
-                             "llm.experts.indexed_swiglu_g8_u14",
-                             "llm.experts.indexed_swiglu_g8_u14_three_wave",
-                             "llm.experts.indexed_swiglu_g8_u8",
-                             "llm.experts.indexed_swiglu_g8_u8_three_wave",
-                             "llm.experts.indexed_down_q4",
-                             "llm.experts.indexed_down_q4_k1536",
-                             "llm.experts.indexed_down_q5",
-                             "llm.experts.indexed_down_q5_k1536",
-                             "llm.experts.indexed_down_q6",
-                             "llm.experts.indexed_down_q6_k1536",
-                             "llm.experts.indexed_down_q8",
-                             "llm.experts.indexed_down_q8_k1536",
-                             "llm.experts.indexed_down_q5_0",
-                             "llm.experts.indexed_down_q5_0_k1536",
-                             "llm.experts.indexed_gate_q4",
-                             "llm.experts.indexed_gate_q4_three_wave",
-                             "llm.experts.indexed_gate_q5",
-                             "llm.experts.indexed_gate_q5_three_wave",
-                             "llm.experts.indexed_gate_q6",
-                             "llm.experts.indexed_gate_q6_three_wave",
-                             "llm.experts.indexed_gate_q8",
-                             "llm.experts.indexed_gate_q8_three_wave"}) {
-    if (name == symbol)
-      return Mapping{"indexed_expert", 5, 1, 2, 0};
-    // New fixed-schedule adapters add minimum/control workloads. Recognition
-    // preserves findings; a _small name alone proves no runtime exemption.
-    std::string small = symbol;
-    if (Ends(small, "_k1536"))
-      small.replace(small.size() - 6, 6, "_two_wave");
-    if (name == small + "_small")
-      return Mapping{"indexed_expert", 7, 1, 2, 0};
-  }
+  // Fixed wave size, followed by the small-prefix minimum/control workload.
+  if (name == "llm.experts.indexed_swiglu_w2_small" ||
+      name == "llm.experts.indexed_swiglu_w3_small")
+    return Mapping{"indexed_expert", 9, 3, 4, 2};
+  if (name == "llm.experts.indexed_gate_w2_small" ||
+      name == "llm.experts.indexed_gate_w3_small" ||
+      name == "llm.experts.indexed_down_w1_small" ||
+      name == "llm.experts.indexed_down_w2_small")
+    return Mapping{"indexed_expert", 8, 2, 3, 1};
   // bf16_rows is a fixed model-width2560 / hidden640 provider; gated selects N.
   if (name == "llm.experts.bf16_project")
     return Mapping{"bf16_expert", 5, 0, -1, -1};

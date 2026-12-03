@@ -53,7 +53,7 @@ router = replace_once(
     %tid_inactive =""",
 )
 indexed = Path(sys.argv[2]).read_text()
-# Instrument the actual shared production body, not the now-thin fixed-tag
+# Instrument the actual shared production body, not the codec-parameterized
 # kernel wrapper. Keep the body text verbatim except observer arguments/stores.
 marker = "func.def public inline @llm.experts.indexed_swiglu_body("
 start = indexed.index(marker)

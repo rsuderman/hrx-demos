@@ -75,7 +75,9 @@ def main():
         h.emit_combine(out, seeded=True)
     elif stage == "pair":
         assert len(tags) == 2
-        h.emit_formats_pair(out, *tags, c=c, expert_width=hidden, experts=experts)
+        h.emit_formats_pair(
+            out, *tags, c=c, expert_width=hidden, experts=experts, codec_sweep=g2c
+        )
     elif stage == "id_bounds":
         assert len(tags) == 1
         h.emit_formats_down(

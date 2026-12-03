@@ -53,8 +53,8 @@ TEST(PlatformMaterialization, mellum) {
   // three-wave mixed-codec gate/up schedule, and the separate residual add.
   for (const char *kernel :
        {"llm.routing.softmax_top8", "llm.experts.pack_split_q8_small",
-        "llm.experts.indexed_swiglu_g12_u13_three_wave_small",
-        "llm.experts.indexed_down_q5_0_small", "llm.routing.weighted_topk"})
+        "llm.experts.indexed_swiglu_w3_small",
+        "llm.experts.indexed_down_w1_small", "llm.routing.weighted_topk"})
     EXPECT_NE(materialized.find(std::string("kernel.launch @") + kernel + "["),
               std::string::npos)
         << kernel;

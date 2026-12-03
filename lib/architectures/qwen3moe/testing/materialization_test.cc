@@ -25,6 +25,27 @@ bool Ok(loomc_status_t status) {
   return success;
 }
 
+bool HasIndexedDownCodec(const std::string &text, int codec) {
+  const std::string launch =
+      "kernel.launch @llm.experts.indexed_down_w1_small[";
+  const std::string constant =
+      "index.constant " + std::to_string(codec) + " : index";
+  for (auto pos = text.find(launch); pos != std::string::npos;
+       pos = text.find(launch, pos + launch.size())) {
+    const auto start = pos + launch.size();
+    const auto end = text.find(',', start);
+    if (end == std::string::npos)
+      continue;
+    const auto assignment = text.substr(start, end - start) + " = ";
+    const auto definition = text.rfind(assignment, pos);
+    if (definition != std::string::npos &&
+        text.compare(definition + assignment.size(), constant.size(),
+                     constant) == 0)
+      return true;
+  }
+  return false;
+}
+
 TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
   const char *runfiles = std::getenv("TEST_SRCDIR");
   const char *workspace_name = std::getenv("TEST_WORKSPACE");
@@ -127,18 +148,17 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
         // normalization must consume the selected provider to reach them.
         for (const char *kernel :
              {"llm.routing.softmax_top8", "llm.experts.pack_split_q8_small",
-              "llm.experts.indexed_swiglu_q4_small",
-              "llm.experts.indexed_down_q4_small",
+              "llm.experts.indexed_swiglu_w2_small",
+              "llm.experts.indexed_down_w1_small",
               "llm.routing.weighted_topk_residual"})
           EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),
                     std::string::npos)
               << kernel;
         EXPECT_EQ(text.find("kernel.launch @llm.routing.weighted_topk["),
                   std::string::npos);
+        EXPECT_TRUE(HasIndexedDownCodec(text, 12));
         if (!q8)
-          EXPECT_NE(
-              text.find("kernel.launch @llm.experts.indexed_down_q6_small["),
-              std::string::npos);
+          EXPECT_TRUE(HasIndexedDownCodec(text, 14));
         EXPECT_EQ(text.find(".ffn_gate.weight\""), std::string::npos);
         EXPECT_EQ(text.find(".ffn_up.weight\""), std::string::npos);
         EXPECT_EQ(text.find(".ffn_down.weight\""), std::string::npos);

@@ -430,8 +430,8 @@ def commands(h, family, C, D, F, X, T, sizes, tag):
     mixdecl = "kernel.decl @llm.routing.weighted_topk(%C:index,%D:index,%T:index) launch(%C0:index,%D0:index,%T0:index,%count:buffer,%products:buffer,%weights:buffer,%out:buffer)\n"
     mix = "  kernel.launch @llm.routing.weighted_topk[%C,%D,%T](%C,%D,%T,%count,%products,%weights,%output):[index,index,index](index,index,index,buffer,buffer,buffer,buffer)\n"
     if family == "indexed":
-        gu = h.paired_symbol(12, 12)
-        down = h.single_symbol(tag)
+        gu = h.paired_symbol()
+        down = h.single_symbol(reduction_width=F)
         decl = h.Emit()
         decl.lines = []
         h.leaf_declaration(decl, gu, paired=True)
@@ -444,13 +444,15 @@ def commands(h, family, C, D, F, X, T, sizes, tag):
         # Prepared down includes its required pack companion, labeled explicitly.
         downbody = (
             f"  %N = index.constant {D} : index\n  %R = index.constant {A} : index\n"
-            + h.leaf_launch(down, ["down"], "products").replace("%packed", "%packed_h")
+            + h.leaf_launch(down, ["down"], "products", codecs=(tag,)).replace(
+                "%packed", "%packed_h"
+            )
             + "\n"
             + mix
         )
         gatebody = (
             f"  %N = index.constant {F} : index\n  %R = index.constant {A} : index\n"
-            + h.leaf_launch(gu, ["gate", "up"], "hidden")
+            + h.leaf_launch(gu, ["gate", "up"], "hidden", codecs=(12, 12))
             + "\n"
         )
         # Avoid duplicate SSA names between gate and down launches.

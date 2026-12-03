@@ -17,105 +17,17 @@ kernel.decl @llm.routing.weighted_topk_seeded(%tokens: index, %width: index, %to
 
 kernel.decl @llm.routing.softmax_top8(%tokens: index, %experts: index, %width: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer)
 
-kernel.decl @llm.experts.indexed_swiglu_q4_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+kernel.decl @llm.experts.indexed_swiglu_w2_small(%gate_tag$81: index, %up_tag$82: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%gate_tag$90: index, %up_tag$91: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
-kernel.decl @llm.experts.indexed_swiglu_q4_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+kernel.decl @llm.experts.indexed_swiglu_w3_small(%gate_tag$103: index, %up_tag$104: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%gate_tag$112: index, %up_tag$113: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
-kernel.decl @llm.experts.indexed_swiglu_g12_u13_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+kernel.decl @llm.experts.indexed_gate_w2_small(%tag$125: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%tag$133: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
-kernel.decl @llm.experts.indexed_swiglu_g12_u13_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+kernel.decl @llm.experts.indexed_gate_w3_small(%tag$144: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%tag$152: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
-kernel.decl @llm.experts.indexed_swiglu_g12_u14_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
+kernel.decl @llm.experts.indexed_down_w1_small(%tag$163: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%tag$171: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
-kernel.decl @llm.experts.indexed_swiglu_g12_u14_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g12_u8_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g12_u8_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u12_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u12_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u13_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u13_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u14_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u14_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u8_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g13_u8_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u12_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u12_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u13_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u13_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u14_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u14_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u8_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g14_u8_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u12_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u12_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u13_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u13_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u14_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u14_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u8_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_swiglu_g8_u8_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q4_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q4_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q5_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q5_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q6_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q6_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q8_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_gate_q8_three_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q4_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q4_two_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q5_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q5_two_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q6_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q6_two_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q8_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q8_two_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q5_0_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
-
-kernel.decl @llm.experts.indexed_down_q5_0_two_wave_small(%n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
+kernel.decl @llm.experts.indexed_down_w2_small(%tag$182: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%tag$190: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %weight: buffer, %y: buffer)
 
 template.decl @llm.experts.gate_up_tag(%tag: index)
 
@@ -232,101 +144,24 @@ template.def<@llm.experts.single_profile> @llm_experts_single_down_profile(%assi
 
 template.decl @llm.experts.launch_single(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_gate_12(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), range(%N, 512, 1536), multiple_of(%N, 128), eq(%tag, 12)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_single_gate(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), range(%N, 512, 1536), multiple_of(%N, 128)] {
   %pivot = index.constant 2048 : index
   %first = index.cmp eq, %K, %pivot : index
   scf.if %first {
-    kernel.launch @llm.experts.indexed_gate_q4_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+    kernel.launch @llm.experts.indexed_gate_w2_small[%tag, %N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%tag, %N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   } else {
-    kernel.launch @llm.experts.indexed_gate_q4_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+    kernel.launch @llm.experts.indexed_gate_w3_small[%tag, %N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%tag, %N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   }
   template.return
 }
 
-template.def<@llm.experts.launch_single> @llm_experts_launch_gate_13(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), range(%N, 512, 1536), multiple_of(%N, 128), eq(%tag, 13)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_gate_q5_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_gate_q5_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_single> @llm_experts_launch_gate_14(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), range(%N, 512, 1536), multiple_of(%N, 128), eq(%tag, 14)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_gate_q6_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_gate_q6_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_single> @llm_experts_launch_gate_8(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), range(%N, 512, 1536), multiple_of(%N, 128), eq(%tag, 8)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_gate_q8_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_gate_q8_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_12(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1536), multiple_of(%K, 256), range(%N, 2048, 3072), multiple_of(%N, 256), eq(%tag, 12)] {
+template.def<@llm.experts.launch_single> @llm_experts_launch_single_down(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1536), multiple_of(%K, 128), range(%N, 2048, 3072), multiple_of(%N, 256)] {
   %pivot = index.constant 1024 : index
   %first = index.cmp ule, %K, %pivot : index
   scf.if %first {
-    kernel.launch @llm.experts.indexed_down_q4_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+    kernel.launch @llm.experts.indexed_down_w1_small[%tag, %N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%tag, %N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   } else {
-    kernel.launch @llm.experts.indexed_down_q4_two_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_13(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1536), multiple_of(%K, 256), range(%N, 2048, 3072), multiple_of(%N, 256), eq(%tag, 13)] {
-  %pivot = index.constant 1024 : index
-  %first = index.cmp ule, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_down_q5_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_down_q5_two_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_14(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1536), multiple_of(%K, 256), range(%N, 2048, 3072), multiple_of(%N, 256), eq(%tag, 14)] {
-  %pivot = index.constant 1024 : index
-  %first = index.cmp ule, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_down_q6_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_down_q6_two_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_8(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1536), multiple_of(%K, 128), range(%N, 2048, 3072), multiple_of(%N, 256), eq(%tag, 8)] {
-  %pivot = index.constant 1024 : index
-  %first = index.cmp ule, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_down_q8_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_down_q8_two_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_single> @llm_experts_launch_down_6(%experts: index, %K: index, %tag: index, %N: index, %assignments: index, %per_token: index, %bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [range(%K, 512, 1536), multiple_of(%K, 128), range(%N, 2048, 3072), multiple_of(%N, 256), eq(%tag, 6)] {
-  %pivot = index.constant 1024 : index
-  %first = index.cmp ule, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_down_q5_0_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_down_q5_0_two_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+    kernel.launch @llm.experts.indexed_down_w2_small[%tag, %N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%tag, %N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %weight, %output) : [index, index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
   }
   template.return
 }
@@ -353,178 +188,13 @@ template.def<@llm.experts.indexed_matmul_small> @llm_experts_indexed_matmul_smal
 
 template.decl @llm.experts.launch_pair(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer)
 
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 12), eq(%up_tag, 12)] {
+template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_swiglu(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256)] {
   %pivot = index.constant 2048 : index
   %first = index.cmp eq, %K, %pivot : index
   scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_q4_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+    kernel.launch @llm.experts.indexed_swiglu_w2_small[%gate_tag, %up_tag, %N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%gate_tag, %up_tag, %N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   } else {
-    kernel.launch @llm.experts.indexed_swiglu_q4_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 12), eq(%up_tag, 13)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g12_u13_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g12_u13_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 12), eq(%up_tag, 14)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g12_u14_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g12_u14_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_12_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 12), eq(%up_tag, 8)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g12_u8_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g12_u8_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 13), eq(%up_tag, 12)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u12_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u12_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 13), eq(%up_tag, 13)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u13_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u13_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 13), eq(%up_tag, 14)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u14_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u14_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_13_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 13), eq(%up_tag, 8)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u8_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g13_u8_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 14), eq(%up_tag, 12)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u12_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u12_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 14), eq(%up_tag, 13)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u13_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u13_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 14), eq(%up_tag, 14)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u14_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u14_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_14_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 14), eq(%up_tag, 8)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u8_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g14_u8_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_12(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 8), eq(%up_tag, 12)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u12_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u12_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_13(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 8), eq(%up_tag, 13)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u13_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u13_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_14(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 8), eq(%up_tag, 14)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u14_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u14_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  }
-  template.return
-}
-
-template.def<@llm.experts.launch_pair> @llm_experts_launch_pair_8_8(%K: index, %experts: index, %gate_tag: index, %up_tag: index, %N: index, %assignments: index, %per_token: index, %gate_bytes: index, %up_bytes: index, %minimum: index, %selection_control: view<3xi32>, %count: buffer, %ids: buffer, %packed: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %output: buffer) where [range(%K, 2048, 3072), multiple_of(%K, 256), eq(%gate_tag, 8), eq(%up_tag, 8)] {
-  %pivot = index.constant 2048 : index
-  %first = index.cmp eq, %K, %pivot : index
-  scf.if %first {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u8_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
-  } else {
-    kernel.launch @llm.experts.indexed_swiglu_g8_u8_three_wave_small[%N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+    kernel.launch @llm.experts.indexed_swiglu_w3_small[%gate_tag, %up_tag, %N, %assignments, %K, %experts, %per_token, %minimum, %selection_control](%gate_tag, %up_tag, %N, %assignments, %K, %experts, %per_token, %count, %ids, %packed, %gate, %up, %output) : [index, index, index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   }
   template.return
 }

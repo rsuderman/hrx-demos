@@ -1177,8 +1177,8 @@ def emit_indexed(out):
     out.add(
         "kernel.decl @routed.observe_gate_up(%N: index, %R: index, %K: index, %X: index, %T: index) launch(%N0: index, %R0: index, %K0: index, %X0: index, %T0: index, %count: buffer, %ids: buffer, %packed: buffer, %gate: buffer, %up: buffer, %hidden: buffer, %gate_out: buffer, %up_out: buffer)"
     )
-    for tag in (12, 14):
-        leaf_declaration(out, single_symbol(tag))
+    down = single_symbol()
+    leaf_declaration(out, down)
     for c in CAPACITIES:
         for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
             rows = 8 * c
@@ -1226,7 +1226,7 @@ def emit_indexed(out):
                 if gate:
                     body += "  kernel.launch @routed.observe_gate_up[%N, %R, %profile_D, %profile_X, %profile_T](%N, %R, %profile_D, %profile_X, %profile_T, %count, %ids, %packed, %gate, %up, %hidden, %gate_out, %up_out) : [index, index, index, index, index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)"
                 else:
-                    body += leaf_launch(single_symbol(tag), ["down"], "out")
+                    body += leaf_launch(down, ["down"], "out", codecs=(tag,))
                 out.command(name + ".actual", args, body)
                 out.func(name + ".expected", args)
                 for key in outputs:
@@ -1469,35 +1469,24 @@ def emit_denominator(out):
     )
 
 
-def single_symbol(tag, gate=False, model_width=2048, reduction_width=None):
-    suffix = {12: "q4", 13: "q5", 14: "q6", 8: "q8", 6: "q5_0"}[tag]
-    return (
-        "llm.experts.indexed_"
-        + ("gate_" if gate else "down_")
-        + suffix
-        + (
-            "_three_wave"
-            if gate and model_width > 2048
-            else (
-                "_two_wave"
-                if not gate and reduction_width is not None and reduction_width > 1024
-                else ""
-            )
-        )
-    ) + "_small"
+def single_symbol(gate=False, model_width=2048, reduction_width=768):
+    if gate:
+        waves = 3 if model_width > 2048 else 2
+        return f"llm.experts.indexed_gate_w{waves}_small"
+    waves = 2 if reduction_width > 1024 else 1
+    return f"llm.experts.indexed_down_w{waves}_small"
 
 
-def paired_symbol(gate, up, observed=False, model_width=2048):
-    prefix = "routed.observe_gate_up" if observed else "llm.experts.indexed_swiglu"
-    if gate == up == 12:
-        symbol = prefix if observed else prefix + "_q4"
-    else:
-        symbol = prefix + f"_g{gate}_u{up}"
-    return (
-        symbol
-        + ("_three_wave" if model_width > 2048 else "")
-        + ("" if observed else "_small")
-    )
+def paired_symbol(model_width=2048):
+    waves = 3 if model_width > 2048 else 2
+    return f"llm.experts.indexed_swiglu_w{waves}_small"
+
+
+def observed_pair_symbol(gate, up, model_width):
+    symbol = "routed.observe_gate_up"
+    if gate != 12 or up != 12:
+        symbol += f"_g{gate}_u{up}"
+    return symbol + ("_three_wave" if model_width > 2048 else "")
 
 
 def leaf_declaration(out, symbol, paired=False, observed=False):
@@ -1509,24 +1498,32 @@ def leaf_declaration(out, symbol, paired=False, observed=False):
         arguments += ",%gate_out:buffer,%up_out:buffer"
     grid = "%N:index,%R:index,%K:index,%X:index,%T:index"
     if not observed:
-        grid += ",%minimum:index,%control:view<3xi32>"
+        codecs = "%tag:index,%up_tag:index," if paired else "%tag:index,"
+        grid = codecs + grid + ",%minimum:index,%control:view<3xi32>"
+        arguments = codecs + arguments
     out.add(f"kernel.decl @{symbol}({grid}) launch({arguments})")
 
 
-def leaf_launch(symbol, weights, output, observed=(), minimum=0):
+def leaf_launch(symbol, weights, output, observed=(), minimum=0, *, codecs=()):
     old = symbol.startswith("routed.reference.")
     width = "%profile_D" if "gate_" in symbol or "swiglu" in symbol else "%profile_F"
     indices = ["%N", "%R"] + ([] if old else [width, "%profile_X", "%profile_T"])
+    codec_names = [f"%codec_{output}_{i}" for i in range(len(codecs))]
+    indices = codec_names + indices
     names = indices + ["%count", "%ids", "%packed"]
     names += ["%" + key for key in weights + [output] + list(observed)]
     workloads = list(indices)
     workload_types = ["index"] * len(indices)
-    preparation = ""
+    preparation = "".join(
+        f"  {name} = index.constant {tag} : index\n"
+        for name, tag in zip(codec_names, codecs, strict=True)
+    )
     if symbol.startswith("llm.experts.indexed_"):
+        assert len(codecs) == len(weights)
         origin, threshold, control = (
             f"%small_{field}_{output}" for field in ("origin", "minimum", "control")
         )
-        preparation = (
+        preparation += (
             f"  {origin} = index.constant 0 : offset\n"
             f"  {threshold} = index.constant {minimum} : index\n"
             f"  {control} = buffer.view %count[{origin}] : buffer -> view<3xi32>\n"
@@ -1680,7 +1677,9 @@ def format_projection_amplitude(tag):
     return 16 if tag == 14 else 1
 
 
-def emit_formats_pair(out, gate_tag, up_tag, c=1, expert_width=768, experts=128):
+def emit_formats_pair(
+    out, gate_tag, up_tag, c=1, expert_width=768, experts=128, *, codec_sweep=False
+):
     fanout = out.fanout
     model_width = out.model_width
     assert gate_tag in GATE_TAGS and up_tag in GATE_TAGS
@@ -1706,15 +1705,12 @@ def emit_formats_pair(out, gate_tag, up_tag, c=1, expert_width=768, experts=128)
         amplitude=ua,
         experts=experts,
     )
-    pair = paired_symbol(gate_tag, up_tag, model_width=model_width)
-    observer = paired_symbol(gate_tag, up_tag, observed=True, model_width=model_width)
-    single_gate, single_up = single_symbol(
-        gate_tag, True, model_width=model_width
-    ), single_symbol(up_tag, True, model_width=model_width)
+    pair = paired_symbol(model_width)
+    observer = observed_pair_symbol(gate_tag, up_tag, model_width)
+    single = single_symbol(gate=True, model_width=model_width)
     leaf_declaration(out, pair, paired=True)
     leaf_declaration(out, observer, paired=True, observed=True)
-    for symbol in sorted(set((single_gate, single_up))):
-        leaf_declaration(out, symbol)
+    leaf_declaration(out, single)
     comparison_declarations(out)
     rows, columns = fanout * c, expert_width
     float_outputs = [
@@ -1729,7 +1725,11 @@ def emit_formats_pair(out, gate_tag, up_tag, c=1, expert_width=768, experts=128)
     flag_outputs = ["pair_flags", "gate_flags", "up_flags"]
     outputs = float_outputs + flag_outputs
     args = ["packed", "ids", "count", "gate", "up"] + outputs
-    for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
+    counts = sorted({-1, 0, 1, c // 2, c, c + 1})
+    if codec_sweep and c == 1 and (gate_tag, up_tag) != (12, 8):
+        # Keep count-boundary checks on one mixed pair per wave width.
+        counts = (1,)
+    for a in counts:
         name = f'format_pair_g{gate_tag}_u{up_tag}_c{c}_a{a if a >= 0 else "negative"}'
         exact = c == a == 1
         ids, values, tensors = init_indexed_inputs(
@@ -1745,15 +1745,18 @@ def emit_formats_pair(out, gate_tag, up_tag, c=1, expert_width=768, experts=128)
             experts=experts,
         )
         body = f"  %N = index.constant {columns} : index\n  %R = index.constant {rows} : index\n"
-        body += leaf_launch(pair, ["gate", "up"], "hidden") + "\n"
+        body += (
+            leaf_launch(pair, ["gate", "up"], "hidden", codecs=(gate_tag, up_tag))
+            + "\n"
+        )
         body += (
             leaf_launch(
                 observer, ["gate", "up"], "observed_hidden", ("gate_out", "up_out")
             )
             + "\n"
         )
-        body += leaf_launch(single_gate, ["gate"], "gate_single") + "\n"
-        body += leaf_launch(single_up, ["up"], "up_single") + "\n"
+        body += leaf_launch(single, ["gate"], "gate_single", codecs=(gate_tag,)) + "\n"
+        body += leaf_launch(single, ["up"], "up_single", codecs=(up_tag,)) + "\n"
         body += "  kernel.launch @routed.swiglu_rows[%R,%N](%R,%N,%gate_single,%up_single,%separate_hidden) : [index,index](index,index,buffer,buffer,buffer)\n"
         # Comparisons execute on the two real operation outputs. Expected flags
         # remain independently fixed zero; scalar goldens also check each output.
@@ -1826,7 +1829,7 @@ def emit_formats_down(out, tag, c=1, hidden=768, experts=128, invalid_ids=False)
     emit_weight_initializer(
         out, "format_down", tag, hidden, model_width, middle=True, experts=experts
     )
-    symbol = single_symbol(tag, reduction_width=hidden)
+    symbol = single_symbol(reduction_width=hidden)
     leaf_declaration(out, symbol)
     rows = fanout * c
     args = ["packed", "ids", "count", "down", "out"]
@@ -1850,7 +1853,7 @@ def emit_formats_down(out, tag, c=1, hidden=768, experts=128, invalid_ids=False)
             name + ".actual",
             args,
             f"  %N = index.constant {model_width} : index\n  %R = index.constant {rows} : index\n"
-            + leaf_launch(symbol, ["down"], "out"),
+            + leaf_launch(symbol, ["down"], "out", codecs=(tag,)),
         )
         out.func(name + ".expected", args)
         out.zero("out", rows * model_width)
@@ -2111,7 +2114,8 @@ def emit_parity(out, baseline_path, expected_sha256, kind, c):
         emit_weight_initializer(
             out, "parity_up", 12, width, columns, up=True, middle=True
         )
-    symbol = paired_symbol(12, 12) if gate else single_symbol(tag)
+    symbol = paired_symbol() if gate else single_symbol()
+    codecs = (12, 12) if gate else (tag,)
     leaf_declaration(out, symbol, paired=gate)
     comparison_declarations(out)
     rows = 8 * c
@@ -2131,9 +2135,14 @@ def emit_parity(out, baseline_path, expected_sha256, kind, c):
         command.add(
             f"  %N = index.constant {columns} : index\n  %R = index.constant {rows} : index"
         )
-        command.add(leaf_launch(symbol, weights, "new"))
-        old_symbol = symbol.removesuffix("_small").replace(
-            "llm.experts.indexed_", "routed.reference.indexed_"
+        command.add(leaf_launch(symbol, weights, "new", codecs=codecs))
+        old_symbol = (
+            "routed.reference.indexed_"
+            + {
+                "gate": "swiglu_q4",
+                "down4": "down_q4",
+                "down6": "down_q6",
+            }[kind]
         )
         command.add(leaf_launch(old_symbol, weights, "old"))
         compare_rows(command, "new", "old", "flags", exact=True, atol=0.0, rtol=0.0)
@@ -2373,6 +2382,7 @@ def main():
             int(sys.argv[3]),
             int(sys.argv[4]),
             int(sys.argv[5]) if len(sys.argv) > 5 else 1,
+            codec_sweep=len(sys.argv) == 5,
         )
     if stage == "formats_down":
         emit_formats_down(
