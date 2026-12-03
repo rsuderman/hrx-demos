@@ -896,3 +896,98 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
+
+# Actual nongated Mellum scalar control and one shared G8 window operation.
+[loom_merge(
+    name = "mellum_window_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa6_provider_" + form,
+        "//lib/programs/mellum:window.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+genrule(
+    name = "mellum_window_first_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["mellum_window_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --mellum-window-first $@",
+)
+
+loom_checks(
+    name = "mellum_window_first",
+    checks = [":mellum_window_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "mellum_window_provider",
+)
+
+genrule(
+    name = "mellum_window_zero_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["mellum_window_zero_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --mellum-window-zero $@",
+)
+
+loom_checks(
+    name = "mellum_window_zero",
+    checks = [":mellum_window_zero_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "mellum_window_provider",
+)
+
+[loom_merge(
+    name = "mellum_window_selected_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":mellum_window_provider_" + form,
+        "//lib/programs/mellum:decode.loom",
+        "//lib/programs/attention:decode_gated_scalar.loom",
+        "//lib/programs/attention:decode_window_scalar.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "mellum_" + kind + "_selected_fixtures",
+    testonly = True,
+    srcs = [
+        "head_sigmoid_fixtures.py",
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["mellum_" + kind + "_selected_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location head_sigmoid_fixtures.py) --mellum-" + kind + "-selected $@",
+) for kind in [
+    "window",
+    "global",
+]]
+
+[loom_checks(
+    name = "mellum_" + kind + "_selected",
+    checks = [":mellum_" + kind + "_selected_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "mellum_window_selected_provider",
+) for kind in [
+    "window",
+    "global",
+]]

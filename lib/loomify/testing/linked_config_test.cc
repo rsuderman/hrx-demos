@@ -10,6 +10,7 @@
 #include "lib/loomify/testing/qwen3_fixture.h"
 #include "lib/loomify/testing/gemma3_fixture.h"
 #include "lib/loomify/testing/lfm3_fixture.h"
+#include "lib/loomify/testing/mellum_fixture.h"
 #include "lib/loomify/testing/qwen2_fixture.h"
 #include "lib/loomify/testing/publication_fixture.h"
 #include "loomc/artifact.h"
@@ -747,10 +748,13 @@ protected:
             return entry.find("ggml_linear_") != std::string::npos;
           }));
     }
-    if (name.rfind("ordinary-prefill-gqa", 0) == 0 ||
+    if (name.rfind("window-prefill-gqa8-", 0) == 0 ||
+        name.rfind("ordinary-prefill-gqa", 0) == 0 ||
         name.rfind("gated-prefill-", 0) == 0) {
       const std::string expected =
-          name.rfind("gated-prefill-", 0) == 0
+          name.rfind("window-prefill-gqa8-", 0) == 0
+              ? "flash_prefill_h128_gqa8_window_bulk"
+          : name.rfind("gated-prefill-", 0) == 0
               ? "flash_prefill_h128_gqa4_sigmoid_bulk"
           : name.rfind("ordinary-prefill-gqa7-", 0) == 0
               ? "flash_prefill_h64_gqa7_precise_bulk"
@@ -995,6 +999,178 @@ TEST_P(LinkedConfigTest, AttentionActualDenseAndSpanRequests) {
               std::string(spans ? "span-t" : "dense-t") + std::to_string(rows),
               rows == 17, {uint32_t((rows + 15) / 16), 8u, 1u});
     }
+}
+TEST_P(LinkedConfigTest,
+       NongatedWindowPrefillUsesBoundsAndRetainsNativePolicy) {
+  struct Case {
+    int rows, qh, kh, capacity, pool, window;
+    bool bulk;
+  };
+  for (const auto c : {Case{17, 8, 1, 64, 128, 1024, true},
+                       {32, 32, 4, 2048, 2112, 1024, true},
+                       {32, 32, 4, 1152, 0, 0, true},
+                       {32, 32, 4, 16, 64, 1024, false},
+                       {16, 32, 4, 1152, 1152, 1024, false},
+                       {1, 32, 4, 1152, 1152, 1024, false},
+                       {32, 16, 4, 1152, 1152, 1024, false},
+                       {32, 32, 4, 2048, 1984, 1024, false},
+                       {32, 32, 4, 2048, 2111, 1024, false},
+                       {512, 8, 1, 512, 512, 0, true},
+                       {17, 128, 16, 64, 128, 1024, true}}) {
+    for (bool selected : {false, true}) {
+      auto source = H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool);
+      const std::string before = "@llm.decoder.attend_h128";
+      const std::string after = "@llm.attention.decode_window_rows";
+      for (size_t pos = 0;
+           (pos = source.find(before, pos)) != std::string::npos;
+           pos += after.size())
+        source.replace(pos, before.size(), after);
+      auto replace = [&](const std::string &a, const std::string &b) {
+        const auto pos = source.find(a);
+        ASSERT_NE(pos, std::string::npos);
+        source.replace(pos, a.size(), b);
+      };
+      replace("(%R:index", "(%H:index,%R:index");
+      replace("%C:index,%P:index", "%C:index,%W:index,%P:index");
+      replace("%R = index.constant",
+              "%H=index.constant 128:index\n%W=index.constant " +
+                  std::to_string(c.window) + ":index\n%R = index.constant");
+      replace(">(%R,", ">(%H,%R,");
+      replace("%layers,%C,%P", "%layers,%C,%W,%P");
+      replace("):(index", "):(index,index,index");
+      source =
+          "func.def public pure @loomify.config.layer_window(%layer:index)->(index,index) { %W=index.constant " +
+          std::to_string(c.window) + ":index\n%local=index.constant " +
+          std::to_string(int(c.window != 0)) +
+          ":index\nfunc.return %W,%local:index,index }\n" + source;
+      std::vector<std::string> products{
+          Fragment("lib/architectures/mellum", "implementation"),
+          Product("lib/platforms/amdgpu/gfx11/targets.loombc")};
+      if (selected) {
+        products.push_back(Product(
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"));
+        products.push_back(Fragment("lib/platforms/amdgpu/gfx11",
+                                    "attention_h128_implementation"));
+      }
+      auto module = Link(source, products);
+      ASSERT_NE(module, nullptr);
+      const auto text = Text(module.get());
+      EXPECT_EQ(
+          text.find(
+              "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_window_bulk[") !=
+              std::string::npos,
+          selected && c.bulk);
+      if (!(selected && c.rows == 1))
+        EXPECT_NE(text.find("kernel.launch @mellum.attention_rows_h128["),
+                  std::string::npos);
+      else
+        EXPECT_NE(
+            text.find(
+                "kernel.launch @llm.platform.attention.native_window_partition_h128["),
+            std::string::npos);
+      if (selected && c.bulk)
+        Observe(module.get(),
+                "window-prefill-gqa8-r" + std::to_string(c.rows) + "-q" +
+                    std::to_string(c.qh) + "-k" + std::to_string(c.kh) + "-c" +
+                    std::to_string(c.capacity) + "-p" + std::to_string(c.pool) +
+                    "-w" + std::to_string(c.window),
+                false);
+    }
+  }
+}
+
+TEST_P(LinkedConfigTest, MellumPrefillPreservesActualWindowMapAndLatePool) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::loomify_gguf::testing::mellum::Catalog(4), &descriptor, &error))
+      << error;
+  ConfigurationSettings settings{32, 1152};
+  settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+  ConfigurationFacts facts;
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", settings, &facts, &error))
+      << error;
+  facts.source += hrx::loomify_gguf::testing::StopFacts({});
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  std::vector<std::string> products{
+      Fragment("lib/architectures/mellum", "implementation"),
+      Product(platform->targets)};
+  for (const auto *provider : platform->products)
+    products.push_back(Product(provider));
+  loomc_module_t *raw = nullptr;
+  ASSERT_TRUE(LinkConfiguredProducts(
+      context.get(), workspace.get(), facts.source, products,
+      {"generated.mellum_epoch"}, true, &raw, &error, nullptr, nullptr,
+      facts.runtime_pool_defaults))
+      << error;
+  Module module(raw, loomc_module_release);
+  const auto text = Text(module.get());
+  EXPECT_NE(
+      text.find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_window_bulk["),
+      std::string::npos);
+  EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
+            std::string::npos);
+  for (const char *pool : {"1152", "1216"}) {
+    ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+        context.get(), workspace.get(), module.get(),
+        {{"loomify.attention.pool_capacity", pool}}, &error))
+        << error;
+    loomc_module_t *copy = nullptr;
+    ASSERT_TRUE(Ok(loomc_module_clone(module.get(), workspace.get(),
+                                      loomc_allocator_system(), &copy)));
+    Module bound(copy, loomc_module_release);
+    loomc_config_binding_t binding{
+        loomc_make_cstring_view("loomify.attention.pool_capacity"),
+        loomc_make_cstring_view(pool)};
+    loomc_module_config_options_t options{};
+    options.config.bindings = &binding;
+    options.config.binding_count = 1;
+    options.config.flags = LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED;
+    loomc_result_t *configured = nullptr;
+    ASSERT_TRUE(
+        Ok(loomc_module_apply_config(bound.get(), workspace.get(), &options,
+                                     loomc_allocator_system(), &configured)));
+    Owner<loomc_result_t, loomc_result_release> result(configured,
+                                                       loomc_result_release);
+    ASSERT_TRUE(configured && loomc_result_succeeded(configured))
+        << Diagnostics(configured);
+    Observe(bound.get(),
+            "window-prefill-gqa8-actual-mellum-pool-" + std::string(pool),
+            false, {}, "generated.mellum_epoch");
+  }
+}
+
+TEST_P(LinkedConfigTest,
+       MellumNativeZeroGridMaterializesWithoutPositiveDispatch) {
+  const std::string source = R"(
+kernel.decl @mellum.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
+func.def public pure @loomify.config.layer_window(%layer:index)->(index,index) {
+ %W=index.constant 1024:index
+ %local=index.constant 1:index
+ func.return %W,%local:index,index
+}
+command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {
+ %zero=index.constant 0:index
+ %one=index.constant 1:index
+ %QH=index.constant 32:index
+ %KH=index.constant 4:index
+ %C=index.constant 64:index
+ %scale=scalar.constant 0.088388346135616302:f32
+ %cb=index.constant 16:offset
+ %co=index.constant 12:offset
+ %mo=index.constant 0:offset
+ kernel.launch @mellum.attention_rows_h128[%zero,%QH,%KH](%KH,%zero,%one,%C,%zero,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)
+ command.return
+}
+)";
+  auto module =
+      Link(source, {Fragment("lib/architectures/mellum", "implementation"),
+                    Product("lib/platforms/amdgpu/gfx11/targets.loombc")});
+  ASSERT_NE(module, nullptr);
+  Observe(module.get(), "mellum-native-zero", false, {32u, 0u, 1u});
 }
 TEST_P(LinkedConfigTest, GatedSingletonSelectionKeepsModelScalarPolicies) {
   for (const std::string family : {"lfm3", "laguna", "muse-glimmer"}) {

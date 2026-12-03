@@ -328,6 +328,11 @@ def main():
         help="Mellum/Laguna bitwise window/state equality across slots within each singleton and full root",
     )
     parser.add_argument(
+        "--mellum-prefill-window",
+        action="store_true",
+        help="bounded Mellum P32/C1152 window prefill and dependent state checks",
+    )
+    parser.add_argument(
         "--llama-continuation",
         action="store_true",
         help="actual Llama P128/C512 three-chunk continuation and predicted feedback",
@@ -404,6 +409,34 @@ def lfm3_state_layout(facts, tokens, context, hidden):
     assert plane_token_bytes > 0
     state_bytes = kv_begin + plane_count * pool * plane_token_bytes
     return state_begin, kv_begin, state_bytes, plane_count, plane_token_bytes
+
+
+def mellum_prefill_validation_mode(args, layout):
+    """Admit only the reviewed actual-model prefill window profile."""
+    if not args.mellum_prefill_window:
+        return
+    assert args.same_root_window and layout["family"] == "mellum"
+    assert layout["tokens"] == 32 and layout["context"] == 1152
+    assert args.decode_root and args.decode_root == layout["decode_root"]
+    assert not any(
+        getattr(args, name)
+        for name in (
+            "specialized_qwen",
+            "ordinary_shapes",
+            "ordinary_shapes_reference",
+            "ordinary_offsets_only",
+            "phi_late_history",
+            "phi_preflight",
+            "singleton_late_history",
+            "llama_continuation",
+            "lfm3_window_continuation",
+            "stateful_shapes_preflight",
+            "stateful_regime_diagnostic",
+            "stateful_regime_validation",
+            "ordinary_short_benchmarks_only",
+            "benchmark_tool",
+        )
+    )
 
 
 def lfm3_validation_mode(args, layout):
@@ -502,6 +535,7 @@ def validate(args):
         "spark2_5",
         "lfm3",
     )
+    mellum_prefill_validation_mode(args, layout)
     lfm3 = family == "lfm3"
     assert not args.lfm3_window_continuation or lfm3
     if lfm3:
@@ -529,7 +563,8 @@ def validate(args):
         assert not args.benchmark_tool
 
     if args.same_root_window:
-        assert family in ("mellum", "laguna") and layout["tokens"] == 8
+        assert family in ("mellum", "laguna")
+        assert layout["tokens"] == (32 if args.mellum_prefill_window else 8)
         assert context == (1152 if family == "mellum" else 640)
         assert args.decode_root and args.decode_root == layout["decode_root"]
         assert not args.ordinary_shapes and not args.specialized_qwen
@@ -545,6 +580,8 @@ def validate(args):
             and not args.phi_late_history
         )
         assert args.decode_root == layout["decode_root"]
+    elif args.mellum_prefill_window:
+        assert family == "mellum" and tokens_capacity == 32 and context == 1152
     elif (
         lfm3
         or args.specialized_qwen
@@ -811,6 +848,10 @@ def validate(args):
             assert layout["layer_rope_bases"] == [500000] * 28
             assert layout["rope_scaling_factor"] == 16
             assert plane_count == 56 and plane_token_bytes == 1024
+            if args.mellum_prefill_window:
+                assert facts["loomify.model.query_heads"] == 32
+                assert facts["loomify.model.kv_heads"] == 4
+                assert facts["loomify.model.head_size"] == 128
         elif family == "laguna":
             assert layout["layer_windows"] == [512 if i % 4 else 0 for i in range(40)]
             assert layout["layer_rope_bases"] == [
@@ -838,7 +879,11 @@ def validate(args):
             "local_rotary_factor": 1,
             "global_rotary_factor": layout["rope_scaling_factor"],
             "numerical_oracle": "separate owned attention/window oracle; this gate proves actual model routing/state",
-            "criteria": f"P{local_window-1}/N3 then dependent P{local_window+2}/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset",
+            "criteria": (
+                "P1088/N17 then dependent P1105/N1; prefill local NaN exclusion, local exclusion/lower-edge/global-prefix sensitivity and dirty reset; synthetic prefix and fixed token400 feedback"
+                if args.mellum_prefill_window
+                else f"P{local_window-1}/N3 then dependent P{local_window+2}/N1; local exclusion/lower-edge/global-prefix sensitivity and dirty reset"
+            ),
         }
 
     if flint:
@@ -2303,11 +2348,25 @@ def validate(args):
         )
         offset, offset_state = run("offset", 2, 7, 11, [100, 200, 300], initial_state)
         assert canonical == offset, (form, "B0/S0 vs B2/S7")
+        # The P32 opt-in compares slots within one projection/attention root.
+        # Singleton and P32 roots use different projection precision policies.
         continuation, _ = run(
-            "canonical_continuation", 0, 0, 14, [400], canonical_state
+            "canonical_continuation",
+            0,
+            0,
+            14,
+            [400],
+            canonical_state,
+            force_prefill=args.mellum_prefill_window,
         )
         offset_continuation, _ = run(
-            "offset_continuation", 2, 7, 14, [400], offset_state
+            "offset_continuation",
+            2,
+            7,
+            14,
+            [400],
+            offset_state,
+            force_prefill=args.mellum_prefill_window,
         )
         assert continuation == offset_continuation, (form, "dependent continuation")
         reset, _ = run("reset", 2, 7, 11, [100, 200, 300], initial_state)
@@ -2377,8 +2436,12 @@ def validate(args):
         if windowed:
             # Finite, fully defined prior F16 K/V. This is a legal synthetic cache,
             # not a claim that the prefix was produced by a reference tokenizer/model.
-            window_position = local_window - 1
-            decode_position = window_position + 3
+            window_position = 1088 if args.mellum_prefill_window else local_window - 1
+            window_tokens = (
+                list(range(100, 117)) if args.mellum_prefill_window else [100, 200, 300]
+            )
+            decode_position = window_position + len(window_tokens)
+            expired_edge = decode_position + 1 - local_window
             history = bytearray(initial_state)
             width = plane_token_bytes // 2
             for plane in range(plane_count):
@@ -2397,12 +2460,42 @@ def validate(args):
                     )
             history = bytes(history)
             window, window_state = run(
-                "window_prefill", 0, 0, window_position, [100, 200, 300], history
+                "window_prefill", 0, 0, window_position, window_tokens, history
             )
             window_offset, window_offset_state = run(
-                "window_offset", 2, 7, window_position, [100, 200, 300], history
+                "window_offset", 2, 7, window_position, window_tokens, history
             )
             assert window == window_offset, (form, "window crossing B/S equivalence")
+            if args.mellum_prefill_window:
+                masked = bytearray(history)
+                prefill_lower = window_position + 1 - local_window
+                assert prefill_lower == 65 and expired_edge == 82
+                for layer, window_size in enumerate(layout["layer_windows"]):
+                    if not window_size:
+                        continue
+                    for plane in (2 * layer, 2 * layer + 1):
+                        for position in range(prefill_lower):
+                            offset = (
+                                kv_begin
+                                + (plane * pool_capacity + physical_position(position))
+                                * plane_token_bytes
+                            )
+                            masked[offset : offset + plane_token_bytes] = struct.pack(
+                                "<" + "e" * width, *([float("nan")] * width)
+                            )
+                run(
+                    "window_prefill_excluded_local_prefix",
+                    0,
+                    0,
+                    window_position,
+                    window_tokens,
+                    bytes(masked),
+                )
+                assert (
+                    observations["window_prefill_excluded_local_prefix"]
+                    == observations["window_prefill"]
+                ), (form, "excluded local prefix changed prefill computation")
+                del masked
             window_decode, window_decode_state = run(
                 "window_decode", 0, 0, decode_position, [400], window_state
             )
@@ -2502,9 +2595,7 @@ def validate(args):
                 if not window_size:
                     continue
                 for plane in (2 * layer, 2 * layer + 1):
-                    for position in range(
-                        3
-                    ):  # P=W+2 includes [3, W+2], excluding [0, 2].
+                    for position in range(expired_edge):
                         offset = (
                             kv_begin
                             + (plane * pool_capacity + physical_position(position))
@@ -2526,7 +2617,7 @@ def validate(args):
                 observations["window_excluded_local_prefix"]
                 == observations["window_decode"]
             ), (form, "excluded local prefix changed computation")
-            # Position3 is the included lower edge. Change only the first local
+            # Change the included lower edge only in the first local
             # layer's V row so full-model sensitivity has one unambiguous cause.
             included = bytearray(window_state)
             first_local = next(
@@ -2534,7 +2625,7 @@ def validate(args):
             )
             offset = (
                 kv_begin
-                + ((2 * first_local + 1) * context + physical_position(3))
+                + ((2 * first_local + 1) * context + physical_position(expired_edge))
                 * plane_token_bytes
             )
             included[offset : offset + plane_token_bytes] = struct.pack(
@@ -2555,7 +2646,7 @@ def validate(args):
             global_prefix = bytearray(window_state)
             first_global = layout["layer_windows"].index(0)
             plane = 2 * first_global + 1
-            for position in range(3):
+            for position in range(expired_edge):
                 offset = (
                     kv_begin
                     + (plane * pool_capacity + physical_position(position))

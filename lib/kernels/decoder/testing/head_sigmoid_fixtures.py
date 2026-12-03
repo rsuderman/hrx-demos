@@ -25,14 +25,17 @@ def emit_case(
     fill_all=False,
     selected=False,
     window=0,
+    group=4,
+    head_sigmoid=True,
+    zero_grid=False,
 ):
-    heads, width = 4 * kh, 128
+    heads, width = group * kh, 128
     size = rows * heads * width
     scale = f32(1 / math.sqrt(width))
     valid = (
         max(0, min(count, capacity - base)) if 0 < count <= rows and base >= 0 else 0
     )
-    means, _ = oracle(rows, capacity, base, count, kh, "g4_dense", 4, window=window)
+    means, _ = oracle(rows, capacity, base, count, kh, "g4_dense", group, window=window)
     query = [
         value
         for row in range(rows)
@@ -42,7 +45,11 @@ def emit_case(
         )
     ]
     logits = [
-        (-80.0, -3.0, 0.0, 1.5, 80.0)[(row + 2 * head) % 5] if row < valid else math.nan
+        (
+            (-80.0, -3.0, 0.0, 1.5, 80.0)[(row + 2 * head) % 5]
+            if row < valid and head_sigmoid
+            else math.nan
+        )
         for row in range(rows)
         for head in range(heads)
     ]
@@ -64,7 +71,7 @@ def emit_case(
         (
             f32(
                 (means[row * heads + head] + lane % 7 / 32)
-                / (1 + math.exp(-logits[row * heads + head]))
+                / ((1 + math.exp(-logits[row * heads + head])) if head_sigmoid else 1)
             )
             if row < valid
             else 0.0
@@ -73,6 +80,11 @@ def emit_case(
         for head in range(heads)
         for lane in range(width)
     ]
+    if zero_grid:
+        assert not head_sigmoid and not selected
+        expected = [-991.0] * size
+        query = [math.nan] * size
+        cache = [math.nan] * len(cache)
     epoch = [-77, -77, -77, count, base, 0, 0, 0, -77, -77]
     maps = len(page_map) + 2 if pool else 1
     payloads = {
@@ -90,7 +102,7 @@ def emit_case(
         "kernel.decl @llm.attention.gated_window_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%window:index,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n",
         "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk(%R:index,%launch_kh:index) launch(%R:index,%KH:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%go:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n",
     ]
-    if window:
+    if window and head_sigmoid:
         out[-1] = (
             out[-1]
             .replace(
@@ -99,9 +111,21 @@ def emit_case(
             )
             .replace("%out:buffer)\n", "%out:buffer,%window:index)\n")
         )
-    if selected:
+    if not head_sigmoid:
+        assert group == 8 or selected
+        out = [
+            "// Independent F64 nongated Mellum window attention; no observed-output gold.\n",
+            "kernel.decl @mellum.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n",
+            "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_window_bulk(%R:index,%launch_kh:index) launch(%R:index,%KH:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer,%window:index)\n",
+            f"func.def pure @loomify.config.layer_window(%layer:index) -> (index,index) {{\n  %window=index.constant {window}:index\n  %local=index.constant {int(window != 0)}:index\n  func.return %window,%local:index,index\n}}\n",
+        ]
+    if selected and head_sigmoid:
         out.append(
             "template.decl @llm.attention.decode_gated_rows(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%W:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)\n"
+        )
+    if selected and not head_sigmoid:
+        out.append(
+            "template.decl @llm.attention.decode_window_rows(%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%C:index,%W:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%out:buffer)\n"
         )
     declaration_count = len(out)
     for name, (code, values) in payloads.items():
@@ -123,7 +147,15 @@ def emit_case(
     out.append(
         f"func.def @head_sigmoid.expected({signature}) {{\n  %origin=index.constant 0:offset\n  %size=index.constant {size * 4}:offset\n  %source=global.load @head_sigmoid.gold:buffer\n  buffer.copy %source[%origin],%out[%origin],%size\n  func.return\n}}\n"
     )
-    for arm in (("selected",) if selected else ("native", "candidate")):
+    for arm in (
+        ("zero_grid",)
+        if zero_grid
+        else (
+            ("native", "selected")
+            if selected and not head_sigmoid
+            else ("selected",) if selected else ("native", "candidate")
+        )
+    ):
         out.append(f"command.def @head_sigmoid.{arm}() launch({signature}) {{\n")
         for name, value, typ in (
             ("R", rows, "index"),
@@ -142,9 +174,22 @@ def emit_case(
         ):
             out.append(f"  %{name}=index.constant {value}:{typ}\n")
         out.append(f"  %scale=scalar.constant {scale!r}:f32\n")
-        if window:
+        if window or not head_sigmoid:
             out.append(f"  %window=index.constant {window}:index\n")
-        if arm == "selected":
+        if not head_sigmoid:
+            if arm in ("native", "zero_grid"):
+                out.append(
+                    "  kernel.launch @mellum.attention_rows_h128[%R,%QH,%KH](%KH,%zero,%one,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                )
+            elif arm == "selected":
+                out.append(
+                    "  %H=index.constant 128:index\n  template.apply<@llm.attention.decode_window_rows>(%H,%R,%QH,%KH,%zero,%one,%C,%window,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):(index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                )
+            else:
+                out.append(
+                    "  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_window_bulk[%R,%KH](%R,%KH,%C,%P,%scale,%stride,%cb,%vo,%mo,%co,%origin,%origin,%epoch,%map,%q,%cache,%out,%window):[index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,index)\n"
+                )
+        elif arm == "selected":
             out.append(
                 "  %H=index.constant 128:index\n  template.apply<@llm.attention.decode_gated_rows>(%zero,%H,%R,%QH,%KH,%zero,%one,%C,%zero,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%gate,%cache,%out):(index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
             )
@@ -156,7 +201,11 @@ def emit_case(
             out.append(
                 "  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[%R,%KH](%R,%KH,%C,%P,%scale,%stride,%cb,%vo,%mo,%co,%origin,%origin,%origin,%epoch,%map,%q,%gate,%cache,%out):[index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
             )
-        if window:
+        if zero_grid:
+            out[-1] = out[-1].replace(
+                "attention_rows_h128[%R,", "attention_rows_h128[%zero,"
+            )
+        if window and head_sigmoid:
             if arm == "native":
                 out[-1] = out[-1].replace("%scale,%zero,%cb", "%scale,%window,%cb")
             elif arm == "selected":
@@ -194,6 +243,15 @@ def emit_case(
 {inactive}    check.compare<@head_sigmoid.{arm},@head_sigmoid.expected>(%epoch,%map,%q,%gate,%cache,%out):(tensor<10xi32>,tensor<{maps}xi32>,tensor<{size}xf32>,tensor<{rows * heads}xf32>,tensor<{len(cache)}xf16>,tensor<{size}xf32>) -> () {{
       check.expect.approximate actual(%out) expected(%out) atol(0.00001) rtol(0.0) nan(same):tensor<{size}xf32>,tensor<{size}xf32>
 """)
+        if zero_grid:
+            out[-1] = out[-1].replace(
+                "check.expect.approximate actual(%out) expected(%out) atol(0.00001) rtol(0.0) nan(same)",
+                "check.expect.bitwise actual(%out) expected(%out)",
+            )
+            out[-1] = out[-1].replace(
+                f"expected(%out):tensor<{size}xf32>,tensor<{size}xf32>",
+                f"expected(%out):tensor<{size}xf32>",
+            )
         if valid < rows:
             out.append(
                 f"      check.expect.bitwise actual(%inactive) expected(%inactive):tensor<{(rows-valid)*heads*width}xf32>\n"
@@ -216,7 +274,17 @@ def emit_case(
     )
 
 
-def emit(path, guards=False, selected=False, window_first=False, window_guards=False):
+def emit(
+    path,
+    guards=False,
+    selected=False,
+    window_first=False,
+    window_guards=False,
+    mellum_first=False,
+    mellum_zero=False,
+    mellum_selected=False,
+    mellum_global=False,
+):
     cases = [
         ("head_sigmoid", 32, 512, 256, 32, 1, 0, (), True),
     ]
@@ -309,13 +377,80 @@ def emit(path, guards=False, selected=False, window_first=False, window_guards=F
             head_sigmoid_window_fresh=256,
             head_sigmoid_window_oversized=257,
         )
+    if mellum_first or mellum_zero:
+        assert not any((guards, selected, window_first, window_guards))
+        page_map = [-77] * 32
+        for logical in range(1, 18):
+            page_map[logical] = (5 * logical + 7) % 33
+        cases = [
+            ("mellum_window_first", 32, 2048, 1088, 32, 4, 2112, tuple(page_map), False)
+        ]
+        windows = {"mellum_window_first": 1024}
+        if mellum_zero:
+            assert not mellum_first
+            cases = [("mellum_window_zero", 17, 64, 0, 17, 4, 0, (), False)]
+            windows = {"mellum_window_zero": 1024}
+
+    mellum = mellum_first or mellum_zero or mellum_selected or mellum_global
+    assert (
+        sum(
+            bool(flag)
+            for flag in (mellum_first, mellum_zero, mellum_selected, mellum_global)
+        )
+        <= 1
+    )
+    groups = {}
+    if mellum_selected or mellum_global:
+        assert not any((guards, selected, window_first, window_guards))
+        if mellum_global:
+            raw_cases = [
+                ("mellum_global_dense", 32, 512, 576, 256, 32, 4),
+                ("mellum_global_partial17", 32, 512, 576, 63, 17, 1),
+                ("mellum_global_short16", 32, 512, 576, 63, 16, 1),
+            ]
+            selected_window = 0
+        else:
+            raw_cases = [
+                ("mellum_window_dense", 32, 2048, 2112, 1088, 32, 4),
+                ("mellum_window_fresh", 32, 64, 128, 0, 32, 1),
+                ("mellum_window_partial17", 32, 2048, 2112, 1088, 17, 4),
+                ("mellum_window_short16", 32, 2048, 2112, 1088, 16, 4),
+                ("mellum_window_zero", 32, 128, 256, 0, 0, 1),
+                ("mellum_window_negative_base", 32, 128, 256, -1, 17, 1),
+                ("mellum_window_negative_count", 32, 128, 256, 0, -1, 1),
+                ("mellum_window_excess_count", 32, 128, 256, 0, 33, 1),
+                ("mellum_window_out_of_context", 32, 128, 256, 128, 17, 1),
+                ("mellum_window_clipped17", 32, 17, 64, 0, 32, 1),
+                ("mellum_window_clipped16", 32, 16, 64, 0, 32, 1),
+                ("mellum_window_maxheads", 17, 64, 128, 31, 17, 16),
+                ("mellum_window_dense_cache", 32, 512, 0, 256, 32, 1),
+                ("mellum_window_smaller_pool", 32, 2048, 1984, 1088, 32, 1),
+                ("mellum_window_group4", 32, 128, 256, 63, 32, 2),
+            ]
+            selected_window = 1024
+            groups["mellum_window_group4"] = 4
+        cases = []
+        for tag, R, C, P, base, count, kh in raw_cases:
+            mapping = [-77] * ((C + 63) // 64) if P else []
+            active = max(0, min(count, C - base)) if 0 < count <= R and base >= 0 else 0
+            first = (
+                max(0, base + 1 - selected_window) if selected_window and active else 0
+            )
+            for page in range(first // 64, (base + active + 63) // 64 if active else 0):
+                if P:
+                    mapping[page] = (5 * page + 7) % (P // 64)
+            cases.append((tag, R, C, base, count, kh, P, tuple(mapping), False))
+        windows = {case[0]: selected_window for case in cases}
     declarations = ""
     bodies = []
     for case in cases:
         declarations, body = emit_case(
             *case,
-            selected=selected,
+            selected=selected or mellum_selected or mellum_global,
             window=windows.get(case[0], 256 if window_first else 0),
+            group=groups.get(case[0], 8 if mellum else 4),
+            head_sigmoid=not mellum,
+            zero_grid=mellum_zero,
         )
         bodies.append(body)
     Path(path).write_text(declarations + "".join(bodies))
@@ -328,4 +463,8 @@ if __name__ == "__main__":
         "--selected" in sys.argv[1:-1],
         "--window-first" in sys.argv[1:-1],
         "--window-guards" in sys.argv[1:-1],
+        "--mellum-window-first" in sys.argv[1:-1],
+        "--mellum-window-zero" in sys.argv[1:-1],
+        "--mellum-window-selected" in sys.argv[1:-1],
+        "--mellum-global-selected" in sys.argv[1:-1],
     )
