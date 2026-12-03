@@ -201,6 +201,12 @@ flags. Invalid control writes positive zero without reading gate or prior output
 Multirow and unsupported cache/window domains keep each model's original scalar
 kernel through [architecture-owned defaults](../programs/attention/decode_gated_scalar.loom).
 Preparation, gate projection/activation and cache publication remain model-owned.
+Phi3 and MiniCPM3 custom-preparation H128 callers, and the shared LFM2/LFM2MoE
+H64 backbone, use the existing global singleton native-or-scalar family directly.
+Their partial rotary, MLA preparation/value padding and compaction, checked packets
+and attention-cache ordinals remain model-owned. Raw/default and multirow calls
+keep the original scalar kernel; these callers do not acquire unrelated GQA2
+short-prefix policies. LFM2's existing global evaluation remains global.
 Maintained [SOURCE/bytecode fixtures](../kernels/attention/testing/split_context/BUILD.bazel)
 cover independent anchors and old scalar parity, real caller geometries/windows,
 dirty reset, paged/dense storage, and a separate H64/H128 gate epilogue with shifted

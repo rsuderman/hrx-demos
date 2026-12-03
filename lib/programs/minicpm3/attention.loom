@@ -30,7 +30,7 @@ kernel.decl @llm.decoder.residual(%rows: index, %width$30: index) launch(%width$
 
 kernel.decl @llm.decoder.publish_kv_h128(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
 
-kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %heads: index, %key_heads$74: index) launch(%key_heads$75: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+template.decl @llm.attention.decode_native_or_scalar(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$68: index, %width$69: index) launch(%rows$70: index, %width$71: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
@@ -141,7 +141,8 @@ command.def @loomify.decoder.attention(%layer: index, %phase: index, %rows: inde
   kernel.launch @minicpm3.prepare_key[%rows](%capacity, %step, %control_origin, %epoch, %kb, %positional, %factors, %key) : [index](index, f32, offset, buffer, buffer, buffer, view<16xf32>, buffer)
   kernel.launch @minicpm3.pad_value[%rows](%count, %kb, %value) : [index](buffer, buffer, buffer)
   kernel.launch @llm.decoder.publish_kv_h128[%rows, %heads](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %value, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @llm.decoder.attention_rows_h128[%rows, %heads, %heads](%heads, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  %attention_head = index.constant 128 : index
+  template.apply<@llm.attention.decode_native_or_scalar>(%attention_head, %rows, %heads, %heads, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : (index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @minicpm3.compact_value[%rows](%count, %attended, %compact) : [index](buffer, buffer, buffer)
   template.apply<@llm.projection.matrix>(%rows, %compact_width, %hidden, %o_t, %o_b, %count, %compact, %o_w, %projected) : (index, index, index, index, index, buffer, buffer, view<[%o_b]xi8>, buffer)
   kernel.launch @minicpm3.scale[%rows](%hidden, %rows, %res_scale, %count, %projected, %projected) : [index](index, index, f32, buffer, buffer, buffer)

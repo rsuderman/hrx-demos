@@ -17,6 +17,7 @@ exports_files(_SOURCES + [
 filegroup(
     name = "backbone_sources",
     srcs = _SOURCES + [
+        "//lib/programs/attention:decode_scalar.loom",
         "//lib/programs/decoder:attention_workspace.loom",
         "//lib/programs/decoder:dense_ffn.loom",
         "//lib/kernels/convolution:shortconv3.loom",

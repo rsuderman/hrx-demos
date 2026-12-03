@@ -316,7 +316,7 @@ def main():
     parser.add_argument(
         "--singleton-late-history",
         action="store_true",
-        help="bounded T8/C4096 singleton feedback/reset for Llama/Qwen2 and GPT-OSS sinks",
+        help="bounded T8/C4096 singleton feedback/reset for Llama/Qwen2/Phi3 and GPT-OSS sinks",
     )
     parser.add_argument(
         "--llama-continuation",
@@ -406,7 +406,7 @@ def validate(args):
     assert family == "phi3" or pool_capacity == context
     assert not args.phi_late_history or (family == "phi3" and context >= 4097)
     if args.singleton_late_history:
-        assert family in ("llama", "qwen2", "gpt-oss") and not qwen
+        assert family in ("llama", "qwen2", "phi3", "gpt-oss") and not qwen
         assert windowed == gptoss
         assert context == 4096 and layout["tokens"] == 8
         assert args.decode_root and args.decode_root == layout["decode_root"]
@@ -1698,7 +1698,11 @@ def validate(args):
                 "numerical_oracle": (
                     "separate window/sink F64 and actual-sink scalar-reference checks; no checkpoint-accuracy oracle"
                     if windowed
-                    else "separate component F64 and native short F16-P checks"
+                    else (
+                        "separate component F64 and native F32 checks; no checkpoint-accuracy oracle"
+                        if family == "phi3"
+                        else "separate component F64 and native short F16-P checks"
+                    )
                 ),
             }
 

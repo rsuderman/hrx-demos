@@ -43,6 +43,8 @@ _COMPOSITION_COMMON = [
     "seam_roots.loom",
     "//lib/programs/minicpm3:adapters.loom",
     "//lib/programs/minicpm3:attention.loom",
+    "//lib/programs/attention:decode_scalar.loom",
+    "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
     "//lib/kernels/decoder:implementation_sources",
     "//lib/kernels/epoch:count.loom",
     "//lib/programs/projection:matrix_sources",

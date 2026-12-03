@@ -15,6 +15,7 @@ exports_files(_SOURCES)
 filegroup(
     name = "implementation_sources",
     srcs = _SOURCES + [
+        "//lib/programs/attention:decode_scalar.loom",
         "//lib/serving:model_config.loom",
         "//lib/programs/output:configured_norm.loom",
         "//lib/kernels/epoch:chunk.loom",
