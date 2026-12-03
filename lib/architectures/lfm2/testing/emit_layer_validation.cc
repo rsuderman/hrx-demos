@@ -86,6 +86,12 @@ int main(int argc, char **argv) {
                .string(),
            (std::filesystem::path(argv[1]) /
             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
+               .string(),
+           (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
+               .string(),
+           (std::filesystem::path(argv[1]) /
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
                .string()},
           roots, true, &module, &error)) {
     std::fprintf(stderr, "%s\n", error.c_str());

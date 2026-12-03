@@ -33,6 +33,9 @@ cc_test(
         "//lib/platforms/amdgpu/gfx11/projection:implementation_text",
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation_text",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
@@ -73,6 +76,9 @@ cc_binary(
     data = [
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation_text",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
     ],
     deps = [
         "//lib/loomify:configuration",

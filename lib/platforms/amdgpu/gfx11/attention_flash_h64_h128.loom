@@ -775,6 +775,28 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   kernel.return
 }
 
+// LFM2.5 2c7ea601 first flash2 shares four H64 heads across four waves.
+// Reuse the common precise body; caller packets and residual math stay shared.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %threads = index.constant 128 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %prefix_limit: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 32)] : index
+  %precise = scalar.constant true : i1
+  %group = index.constant 4 : index
+  %h = index.constant 64 : index
+  %gate_disabled = scalar.constant false : i1
+  %gate_origin = index.constant 0 : offset
+  %window_disabled = index.constant 0 : index
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query, %window_disabled) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, i1, offset, buffer, index)
+  kernel.return
+}
+
 // Qwen3-VL 71a2e1b flash2 shares four H128 heads across four waves.
 // Reuse the common precise correction policy and existing packet ABI.
 kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {

@@ -201,15 +201,27 @@ def emit(
     h64_gqa7_residual=False,
     h64_gqa7_region=False,
     gqa6_expanded_first=False,
+    h64_gqa4_first=False,
+    h64_gqa4_region=False,
 ):
-    h64 = h64_gqa7_first or h64_gqa7_residual or h64_gqa7_region
+    h64 = (
+        h64_gqa7_first
+        or h64_gqa7_residual
+        or h64_gqa7_region
+        or h64_gqa4_first
+        or h64_gqa4_region
+    )
     H = 64 if h64 else 128
     scale = f32(1 / math.sqrt(H))
     columns = COLUMNS if H == 128 else (0, 1, 15, 16, 31, 32, 47, 63)
     gqa6 = gqa6_first or gqa6_residual or gqa6_region or gqa6_expanded_first
     gqa2_flash = gqa2_first or gqa2_residual or gqa2_region
     gqa4 = gqa4_first or gqa4_residual or gqa4_region
-    gqa = 7 if h64 else 6 if gqa6 else 4 if gqa4 else 2
+    gqa = (
+        4
+        if h64_gqa4_first or h64_gqa4_region
+        else 7 if h64 else 6 if gqa6 else 4 if gqa4 else 2
+    )
     cases = [("op_g6_long", 128, 512, 512, 256, 128, 2, False)] if gqa6_first else CASES
     if gqa6_residual:
         cases = [("op_g6_residual", 128, 512, 512, 256, 128, 2, False)]
@@ -228,6 +240,8 @@ def emit(
                 h64_gqa7_first,
                 h64_gqa7_residual,
                 h64_gqa7_region,
+                h64_gqa4_first,
+                h64_gqa4_region,
             )
         )
         cases = [("g6_dense", 32, 4096, 4224, 256, 32, 2, False)]
@@ -345,7 +359,7 @@ def emit(
             ("g4_smaller_pool_fallback", 128, 512, 448, 128, 128, 4, False),
         ]
         arms = ("baseline", "selected")
-    if h64 and not h64_gqa7_region:
+    if h64 and not (h64_gqa7_region or h64_gqa4_region):
         cases = [
             (
                 "op_g7_residual" if h64_gqa7_residual else "g7_dense",
@@ -359,7 +373,7 @@ def emit(
             )
         ]
         arms = ("baseline", "flash")
-    if h64_gqa7_region:
+    if h64_gqa7_region or h64_gqa4_region:
         cases = [
             ("op_t128_g7_long", 128, 512, 512, 256, 128, 2, False),
             ("op_t128_g7_fresh", 128, 512, 512, 0, 128, 2, False),
@@ -377,9 +391,41 @@ def emit(
             ("g7_padded_pool", 128, 512, 576, 256, 128, 2, False),
         ]
         arms = ("baseline", "selected")
+    if h64_gqa4_region:
+        cases = [
+            (tag.replace("g7", "g4"), R, C, P, base, count, 8, state)
+            for tag, R, C, P, base, count, kh, state in cases
+        ]
+        cases += [
+            ("g4_h64_smaller_pool_native", 32, 512, 448, 63, 32, 8, False),
+            ("g4_h64_group3_native", 32, 512, 576, 63, 32, 8, False, 3),
+            ("g4_h64_group8_native", 32, 512, 576, 63, 32, 8, False, 8),
+        ]
+    if h64_gqa4_first:
+        assert not any(
+            (
+                gqa6_first,
+                gqa6_residual,
+                gqa6_region,
+                gqa6_expanded_first,
+                gqa2_first,
+                gqa2_residual,
+                gqa2_region,
+                gqa4_first,
+                gqa4_residual,
+                gqa4_region,
+                h64_gqa7_first,
+                h64_gqa7_residual,
+                h64_gqa7_region,
+                h64_gqa4_region,
+            )
+        )
+        cases = [("g4_dense", 32, 512, 576, 256, 32, 8, False)]
     # Finite structural admission witnesses, not a Cartesian shape sweep.
-    if gqa2_region or gqa6_region or h64_gqa7_region:
-        maximum_kh = 64 if gqa2_region else 21 if gqa6_region else 18
+    if gqa2_region or gqa6_region or h64_gqa7_region or h64_gqa4_region:
+        maximum_kh = (
+            64 if gqa2_region else 21 if gqa6_region else 32 if h64_gqa4_region else 18
+        )
         prefix = f"g{gqa}_structural"
         cases += [
             (prefix + "_n17", 32, 512, 576, 63, 17, 2, False),
@@ -411,11 +457,11 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
             "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
     if h64:
-        o = [o[0].replace("h128", "h64").replace("H128/GQA6", "H64/GQA7")]
+        o = [o[0].replace("h128", "h64").replace("H128/GQA6", f"H64/GQA{gqa}")]
         o.append(
-            "kernel.decl @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
+            f"kernel.decl @llm.platform.attention.flash_prefill_h64_gqa{gqa}_precise_bulk(%R:index,%launch_kh:index,%prefix:index) launch(%R:index,%KH:index,%prefix:index,%C:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
-    if h64_gqa7_region:
+    if h64_gqa7_region or h64_gqa4_region:
         o.append(
             "template.decl @llm.decoder.attend_h64(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
         )
@@ -591,7 +637,9 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer) {{
             # The new global case keeps EVERY visible key, while invalidating
             # only wholly unread map entries. Old fixtures remain byte exact.
             map_pages = (
-                (base + active + 63) // 64 if gqa6_expanded_first else (C + 63) // 64
+                (base + active + 63) // 64
+                if gqa6_expanded_first or h64_gqa4_first
+                else (C + 63) // 64
             )
             o.append(f"""  %pages = index.constant {map_pages} : index
   %sixtyfour = index.constant 64 : index
@@ -946,6 +994,8 @@ kernel.def @{name}.advance() {{
 if __name__ == "__main__":
     emit(
         sys.argv[-1],
+        h64_gqa4_first="--h64-gqa4-first" in sys.argv[1:-1],
+        h64_gqa4_region="--h64-gqa4-region" in sys.argv[1:-1],
         gqa6_first="--gqa6-first" in sys.argv[1:-1],
         gqa6_expanded_first="--gqa6-expanded-first" in sys.argv[1:-1],
         gqa6_residual="--gqa6-residual" in sys.argv[1:-1],

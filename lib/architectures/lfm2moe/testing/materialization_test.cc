@@ -45,8 +45,15 @@ void CheckPublicEpoch(loomc_context_t *context, loomc_workspace_t *workspace,
     std::string error;
     ASSERT_TRUE(LinkConfiguredProducts(
         context, workspace, source,
-        {product.string(), targets.string(), projection.string()}, {epoch_root},
-        true, &raw_module, &error))
+        {product.string(), targets.string(), projection.string(),
+         (runfiles / "lib/platforms/amdgpu/gfx11" /
+          (bytecode ? "attention_h128_implementation.loombc"
+                    : "attention_h128_implementation_text.loom"))
+             .string(),
+         (runfiles /
+          "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
+             .string()},
+        {epoch_root}, true, &raw_module, &error))
         << error;
     std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
         raw_module, loomc_module_release);
@@ -59,6 +66,11 @@ void CheckPublicEpoch(loomc_context_t *context, loomc_workspace_t *workspace,
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
     EXPECT_NE(text.find(std::string("@") + epoch_root), std::string::npos);
+    EXPECT_EQ(
+        text.find(
+            "kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[") !=
+            std::string::npos,
+        std::string(epoch_root) == "generated.lfm2moe_epoch");
     EXPECT_NE(text.find("kernel.launch @llm.routing.sigmoid_bias_top4_kernel["),
               std::string::npos);
     EXPECT_NE(text.find("kernel.launch @loomify_publish_epoch_id"),
@@ -116,7 +128,13 @@ TEST(Lfm2MoeMaterialization, AllActualLayerTuplesAndBoundaryHaveOneFfnHook) {
       ASSERT_TRUE(LinkConfiguredProducts(
           context, workspace, configuration.source,
           {(root / "lib/architectures/lfm2moe/layer_fixture.loombc").string(),
-           (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string()},
+           (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+           (root /
+            "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
+               .string(),
+           (root /
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
+               .string()},
           roots, true, &module, &error))
           << "hidden=" << hidden << ", rows=" << rows << ": " << error;
       ASSERT_NE(module, nullptr);
@@ -136,6 +154,11 @@ TEST(Lfm2MoeMaterialization, AllActualLayerTuplesAndBoundaryHaveOneFfnHook) {
         if (format == LOOMC_SOURCE_FORMAT_TEXT) {
           std::ifstream stream(path);
           const std::string ir((std::istreambuf_iterator<char>(stream)), {});
+          EXPECT_EQ(
+              ir.find(
+                  "kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[") !=
+                  std::string::npos,
+              rows > 16);
           EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
                         std::string::npos,
                     rows > 16);

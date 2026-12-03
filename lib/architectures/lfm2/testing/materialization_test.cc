@@ -61,6 +61,12 @@ TEST(Lfm2Materialization, ConvAndH64AttentionBlocksUseExactMixedFormats) {
           {(root / "lib/architectures/lfm2/layer_fixture.loombc").string(),
            (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
            (root /
+            "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
+               .string(),
+           (root /
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
+               .string(),
+           (root /
             "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
                .string()},
           {"validated.lfm2.layer0", "validated.lfm2.layer1",
@@ -85,6 +91,11 @@ TEST(Lfm2Materialization, ConvAndH64AttentionBlocksUseExactMixedFormats) {
         if (format == LOOMC_SOURCE_FORMAT_TEXT) {
           std::ifstream stream(path);
           const std::string ir((std::istreambuf_iterator<char>(stream)), {});
+          EXPECT_EQ(
+              ir.find(
+                  "kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[") !=
+                  std::string::npos,
+              rows > 16);
           EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
                         std::string::npos,
                     rows > 16);

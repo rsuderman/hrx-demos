@@ -21,21 +21,27 @@ func.decl pure @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh:
 
 func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %pool: index, %stride: offset) -> (offset)
 
-// Seven-head H64 groups reuse ordinary late-pool and active-count admission.
+// H64 four/seven-head groups reuse ordinary late-pool and active-count admission.
 template.decl @llm.decoder.attend_h64(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.attention_rows_h64(%rows: index, %qh: index, %kh$18: index) launch(%kh$19: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
-template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_gqa7_prefill(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [range(%rows, 17, 512), range(%qh, 1, 128), range(%kh, 1, 18)] {
+kernel.decl @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk(%C$42: index, %launch_kh: index, %prefix_limit$44: index) launch(%C$45: index, %KH: index, %prefix_limit$47: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_grouped_prefill(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [range(%rows, 17, 512), range(%qh, 1, 128), range(%kh, 1, 32)] {
   %zero = index.constant 0 : index
   %h = index.constant 64 : index
   %two = index.constant 2 : index
+  %four = index.constant 4 : index
   %seven = index.constant 7 : index
   %minimum_active = index.constant 17 : index
+  %four_kh = index.mul %kh, %four : index
+  %gqa4 = index.cmp eq, %qh, %four_kh : index
   %seven_kh = index.mul %kh, %seven : index
   %gqa7 = index.cmp eq, %qh, %seven_kh : index
+  %group_ok = scalar.ori %gqa4, %gqa7 : i1
   %half = index.constant 2 : offset
   %kv = index.mul %kh, %h : index
   %stride = index.scale %kv, %half : index, offset -> offset
@@ -45,7 +51,7 @@ template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_gqa7_
   %enough_pool = index.cmp uge, %pool, %capacity : index
   %pool_ok = scalar.ori %dense, %enough_pool : i1
   %enough_capacity = index.cmp uge, %capacity, %minimum_active : index
-  %shape0 = scalar.andi %geometry, %gqa7 : i1
+  %shape0 = scalar.andi %geometry, %group_ok : i1
   %shape = scalar.andi %shape0, %enough_capacity : i1
   %eligible = scalar.andi %shape, %pool_ok : i1
   scf.if %eligible {
@@ -59,7 +65,11 @@ template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_gqa7_
     // Ordinary row_f32 uses F32 online normalization/PV even at fresh positions.
     %prefix_limit = index.constant 0 : index
     kernel.launch @llm.decoder.attention_rows_h64[%native_rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    scf.if %gqa4 {
+      kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
     kernel.launch @llm.decoder.attention_rows_h64[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   }
@@ -128,5 +138,15 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
       kernel.launch @llm.decoder.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
     }
   }
+  template.return
+}
+
+// Hybrid H64 callers use native_or_scalar directly after their own preparation.
+// This exact static domain is wholly owned by the priority31 body above, whose
+// unsupported/invalid branches launch raw rows directly instead of recursing.
+template.decl @llm.attention.decode_native_or_scalar(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.decode_native_or_scalar> priority(21) @llm_attention_h64_prefill_forward(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%H, 64), range(%rows, 17, 512), range(%qh, 1, 128), range(%kh, 1, 32)] {
+  template.apply<@llm.decoder.attend_h64>(%rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

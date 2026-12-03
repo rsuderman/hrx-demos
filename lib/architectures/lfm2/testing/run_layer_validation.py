@@ -188,11 +188,26 @@ def main():
         help="Read actual reflected GGUF ranges; state/ABI execution, no fidelity oracle",
     )
     parser.add_argument(
+        "--moe-boundary-state",
+        action="store_true",
+        help="actual LFM2MoE rows17 layer2/boundary state ABI only; requires --actual-weights",
+    )
+    parser.add_argument(
         "--roots", default="layer0,layer2,layer8,layer14,conv_attention_conv,head"
     )
     args = parser.parse_args()
     selected = args.roots.split(",")
-    allowed = {"layer0", "layer2", "layer8", "layer14", "conv_attention_conv", "head"}
+    allowed = (
+        {"layer2", "boundary"}
+        if args.moe_boundary_state
+        else {"layer0", "layer2", "layer8", "layer14", "conv_attention_conv", "head"}
+    )
+    if args.moe_boundary_state and (
+        not args.actual_weights or selected != ["layer2", "boundary"]
+    ):
+        parser.error(
+            "--moe-boundary-state requires --actual-weights --roots=layer2,boundary"
+        )
     if (
         not selected
         or len(set(selected)) != len(selected)
@@ -212,18 +227,78 @@ def validate(args):
     geometry = json.loads((args.emitted / "layout.json").read_text())
     ROWS = geometry["rows"]
     assert ROWS in (1, 4, 17)
-    assert geometry == {
-        "rows": ROWS,
-        "layers": 16,
-        "pool": 256,
-        "hidden": 2048,
-        "kv": 512,
-        "cache_base": 165376,
-        "history_base": 1536,
-        "map_origin": 2048,
-        "cache_bytes": 3311104,
-        "map_bytes": 2064,
-    }
+    emitted_geometry = geometry
+    history_bytes = 163840
+    if args.moe_boundary_state:
+        expected = {
+            "family": "lfm2moe",
+            "module_stem": "configured_layer",
+            "rows": 17,
+            "layers": 40,
+            "pool": 256,
+            "hidden": 2048,
+            "history_taps": 2,
+            "kv": 512,
+            "cache_base": 493056,
+            "history_base": 1536,
+            "state_bytes": 5735936,
+        }
+        assert all(geometry[key] == value for key, value in expected.items())
+        configuration = (args.emitted / "configuration.loom").read_text()
+        facts = dict(re.findall(r"config.def @([\w.-]+) = (\d+) :", configuration))
+        for key, value in {
+            "model.head_size": 64,
+            "model.query_heads": 32,
+            "model.kv_heads": 8,
+            "model.layer_count": 40,
+            "model.attention_layer_count": 10,
+            "serving.recurrent_bytes": 491520,
+            "serving.recurrent_origin": 1536,
+            "attention.cache_base": 493056,
+            "attention.cache_capacity": 256,
+            "attention.pool_capacity": 256,
+            "attention.map_origin": 2048,
+        }.items():
+            assert int(facts["loomify." + key]) == value, key
+        info = re.search(
+            r"(?ms)^func\.def[^\n]*@loomify\.config\.layer_info\b.*?^\}",
+            configuration,
+        )
+        assert info
+        for layer, triple in {1: (1, 1, 0), 2: (0, 0, 0), 3: (1, 2, 0)}.items():
+            for column, value in enumerate(triple):
+                assert (
+                    f"%c{layer}_{column} = index.constant {value} : index"
+                    in info.group()
+                )
+        history_bytes = 491520
+        assert geometry["cache_base"] == geometry["history_base"] + history_bytes
+        assert geometry["state_bytes"] == geometry["cache_base"] + 20 * 256 * 512 * 2
+        geometry = {
+            "rows": ROWS,
+            "layers": 40,
+            "pool": 256,
+            "hidden": 2048,
+            "kv": 512,
+            "cache_base": expected["cache_base"],
+            "history_base": 1536,
+            "map_origin": 2048,
+            "map_bytes": 2064,
+            "cache_bytes": expected["state_bytes"],
+        }
+    else:
+        assert geometry == {
+            "rows": ROWS,
+            "layers": 16,
+            "pool": 256,
+            "hidden": 2048,
+            "kv": 512,
+            "cache_base": 165376,
+            "history_base": 1536,
+            "map_origin": 2048,
+            "cache_bytes": 3311104,
+            "map_bytes": 2064,
+        }
     env = dict(os.environ, PARAMETER_GGUF=str(args.gguf), PYTHONNOUSERSITE="1")
     record = {
         "geometry": geometry,
@@ -234,23 +309,35 @@ def validate(args):
         ),
         "runs": [],
     }
-    modules = [
-        args.emitted / "configured_layer.loom",
-        args.emitted / "configured_layer.loombc",
-    ]
-    parity = {}
-    for module in modules:
-        for suffix, layers in [
+    if args.moe_boundary_state:
+        record.update(
+            emitted_geometry=emitted_geometry,
+            validation_scope="Actual LFM2MoE first boundary state/ABI; no fidelity oracle or Serve claim",
+            checked_boundary={"1": [1, 1, 0], "2": [0, 0, 0], "3": [1, 2, 0]},
+        )
+    profiles = (
+        [("layer2", [2]), ("boundary", [1, 2, 3])]
+        if args.moe_boundary_state
+        else [
             ("layer0", [0]),
             ("layer2", [2]),
             ("layer8", [8]),
             ("layer14", [14]),
             ("conv_attention_conv", [1, 2, 3]),
             ("head", []),
-        ]:
+        ]
+    )
+    family = "lfm2moe" if args.moe_boundary_state else "lfm2"
+    modules = [
+        args.emitted / "configured_layer.loom",
+        args.emitted / "configured_layer.loombc",
+    ]
+    parity = {}
+    for module in modules:
+        for suffix, layers in profiles:
             if suffix not in args.roots.split(","):
                 continue
-            root = "validated.lfm2." + suffix
+            root = "validated." + family + "." + suffix
             prefix = args.output / (module.suffix[1:] + "-" + suffix)
             command = [str(args.reflector), root, str(module)]
             reflected = subprocess.run(
@@ -296,7 +383,7 @@ def validate(args):
             poisoned = bytearray([0x33]) * (geometry["cache_bytes"] + 64)
             poisoned[geometry["history_base"] : geometry["cache_base"]] = struct.pack(
                 "<I", 0x7FC00000
-            ) * (163840 // 4)
+            ) * (history_bytes // 4)
             initial_cache = bytes(poisoned)
             before_cache = initial_cache
             histories, attention_history = {}, {}
@@ -326,7 +413,7 @@ def validate(args):
                     ("inactive", 0, ROWS + 1),
                 ]
             )
-            if suffix in ("layer0", "layer2", "conv_attention_conv"):
+            if suffix in ("layer0", "layer2", "conv_attention_conv", "boundary"):
                 cases += [
                     ("out-of-context", 1, 256),
                     ("cross-context", min(3, ROWS), 257 - min(3, ROWS)),
@@ -555,6 +642,7 @@ def validate(args):
                         "command": command,
                         "exit": run.returncode,
                         "result_sha256": sha(output),
+                        "state_sha256": sha(before_cache) if suffix != "head" else None,
                         "independent_scalar_oracle": not args.actual_weights
                         and suffix != "head",
                         "actual_weight_payloads": payloads,

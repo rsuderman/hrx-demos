@@ -519,7 +519,7 @@ protected:
     return s.str();
   }
   std::string H64Root(int rows, int qh, int kh, int capacity = 512,
-                      int pool = 512) {
+                      int pool = 512, bool native_or_scalar = false) {
     auto text = H128Root(rows, qh, kh, capacity, pool);
     const std::string old = "attend_h128";
     for (size_t at = 0; (at = text.find(old, at)) != std::string::npos;)
@@ -528,6 +528,21 @@ protected:
     EXPECT_NE(scale, std::string::npos);
     if (scale != std::string::npos)
       text.replace(scale, std::string("0.088388346135616302").size(), "0.125");
+    if (native_or_scalar) {
+      const std::string old_symbol = "@llm.decoder.attend_h64";
+      const std::string new_symbol = "@llm.attention.decode_native_or_scalar";
+      for (size_t at = 0;
+           (at = text.find(old_symbol, at)) != std::string::npos;)
+        text.replace(at, old_symbol.size(), new_symbol);
+      const auto declaration = text.find("(%R:index");
+      text.insert(declaration + 1, "%H:index,");
+      const auto body = text.find("%R = index.constant");
+      text.insert(body, "%H = index.constant 64 : index\n");
+      const auto call = text.find(">(%R,");
+      text.insert(call + 2, "%H,");
+      const auto types = text.find("):(index");
+      text.insert(types + 3, "index,");
+    }
     return text;
   }
   std::vector<std::string> H128Products(bool selected) {
@@ -739,6 +754,8 @@ protected:
               ? "flash_prefill_h128_gqa4_sigmoid_bulk"
           : name.rfind("ordinary-prefill-gqa7-", 0) == 0
               ? "flash_prefill_h64_gqa7_precise_bulk"
+          : name.rfind("ordinary-prefill-gqa4-h64-", 0) == 0
+              ? "flash_prefill_h64_gqa4_precise_bulk"
           : name.rfind("ordinary-prefill-gqa2-", 0) == 0
               ? "flash_prefill_h128_gqa2_precise_bulk"
           : name.rfind("ordinary-prefill-gqa4-", 0) == 0
@@ -1306,6 +1323,56 @@ TEST_P(LinkedConfigTest,
       std::string::npos);
   EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h64["),
             std::string::npos);
+}
+TEST_P(LinkedConfigTest, H64HybridPrefillForwardingTerminatesAcrossItsDomain) {
+  struct Case {
+    int rows, qh, kh, capacity, pool, group;
+  };
+  for (const auto c : {
+           Case{32, 32, 8, 512, 576, 4},
+           {17, 128, 32, 64, 128, 4},
+           {512, 4, 1, 512, 0, 4},
+           {32, 14, 2, 512, 576, 7},
+           {17, 126, 18, 64, 128, 7},
+           {32, 24, 8, 512, 576, 0},
+           {32, 64, 8, 512, 576, 0},
+           {32, 32, 8, 16, 64, 0},
+           {32, 32, 8, 17, 64, 4},
+           {32, 32, 8, 512, 448, 0},
+           {32, 32, 8, 512, 575, 0},
+           {16, 32, 8, 512, 512, 0},
+           {1, 32, 8, 512, 512, 0},
+           {32, 128, 64, 512, 512, 0},
+       })
+    for (bool forward : {false, true})
+      for (bool selected : {false, true}) {
+        SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                     std::to_string(c.kh) + "/" + std::to_string(c.capacity) +
+                     "/" + std::to_string(c.pool) +
+                     (forward ? "/forward" : "/direct") +
+                     (selected ? "/selected" : "/raw"));
+        auto module =
+            Link(H64Root(c.rows, c.qh, c.kh, c.capacity, c.pool, forward),
+                 H128Products(selected));
+        ASSERT_NE(module, nullptr);
+        const auto text = Text(module.get());
+        for (int group : {4, 7})
+          EXPECT_EQ(
+              text.find(
+                  "kernel.launch @llm.platform.attention.flash_prefill_h64_gqa" +
+                  std::to_string(group) + "_precise_bulk[") !=
+                  std::string::npos,
+              selected && c.group == group);
+        if (selected && c.group)
+          Observe(module.get(),
+                  "ordinary-prefill-gqa" + std::to_string(c.group) + "-h64-r" +
+                      std::to_string(c.rows) + "-qh" + std::to_string(c.qh) +
+                      "-kh" + std::to_string(c.kh) + "-c" +
+                      std::to_string(c.capacity) + "-p" +
+                      std::to_string(c.pool) +
+                      (forward ? "-forward" : "-direct"),
+                  false);
+      }
 }
 TEST_P(LinkedConfigTest, OrdinaryGqa2PrefillRetainsPairedFallbackAndRawScope) {
   struct Case {

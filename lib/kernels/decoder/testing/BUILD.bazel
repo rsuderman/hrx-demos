@@ -821,3 +821,40 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
+
+# First complete H64/four-head precise prefill operation, before caller adoption.
+genrule(
+    name = "h64_gqa4_first_fixtures",
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h64_gqa4_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --h64-gqa4-first $@",
+)
+
+loom_checks(
+    name = "h64_gqa4_first",
+    checks = [":h64_gqa4_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
+
+genrule(
+    name = "h64_gqa4_region_fixtures",
+    srcs = [
+        "h128_wave32_fixtures.py",
+        "attention_reference.py",
+        "reference.py",
+    ],
+    outs = ["h64_gqa4_region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location h128_wave32_fixtures.py) --h64-gqa4-region $@",
+)
+
+loom_checks(
+    name = "h64_gqa4_region",
+    checks = [":h64_gqa4_region_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "h128_gqa6_provider",
+)
