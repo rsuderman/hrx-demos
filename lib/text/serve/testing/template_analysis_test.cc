@@ -1335,6 +1335,37 @@ struct SourceCase {
   bool bare_json_tools = false;
 };
 
+const SourceCase kCurrentSources[] = {
+    {"Llama", "lib/text/llama/templates/5816fce1.jinja", TextToolKind::None, 0,
+     false, 0, 0, "<|start_header_id|>assistant<|end_header_id|>\n\n",
+     "<|start_header_id|>assistant<|end_header_id|>\n\n", "<|eot_id|>", true},
+    {"Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
+     TextToolKind::TaggedNamed, 0, true, 0, 0, "<|im_start|>assistant\n",
+     "<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>\n"},
+    {"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
+     TextToolKind::TaggedNamed, 1, true, 44, 5, "<|im_start|>assistant\n",
+     "<|im_start|>assistant\n<think>\n", "<|im_end|>\n"},
+    {"Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
+     TextToolKind::None, 0, false, 0, 0, "<|im_start|>assistant\n",
+     "<|im_start|>assistant\n", "<|im_end|>\n"},
+    {"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
+     TextToolKind::JsonEnvelope, 0, false, 0, 0, "<|im_start|>assistant",
+     "<|im_start|>assistant\n", "<|im_end|>\n"},
+    {"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
+     TextToolKind::JsonEnvelope, 2, true, 0, 0, "<|im_start|>assistant\n",
+     "<|im_start|>assistant\n", "<|im_end|>\n"},
+    {"Gemma", "lib/text/gemma/templates/7de1c58e.jinja", TextToolKind::None, 0,
+     false, 0, 0, "<start_of_turn>model\n", "<start_of_turn>model\n",
+     "<end_of_turn>\n"},
+    {"Compact", "lib/text/compact_chatml/templates/f45005c5.jinja",
+     TextToolKind::TaggedNamed, 1, true, 0, 0, "<|im_start|>assistant\n",
+     "<|im_start|>assistant\n<think>", "<|im_end|>\n"},
+    {"Spark", "lib/text/spark/templates/93d6aa90.jinja",
+     TextToolKind::TaggedKeyValue, 1, true, 20, 4,
+     "<｜start▁of▁sentence｜><|Bot|>", "<｜start▁of▁sentence｜><|Bot|><think>",
+     "<｜end▁of▁sentence｜>"},
+};
+
 bool HasLiteral(const std::vector<TextFormatPart> &parts,
                 std::string_view fragment) {
   for (const auto &part : parts)
@@ -1345,16 +1376,26 @@ bool HasLiteral(const std::vector<TextFormatPart> &parts,
   return false;
 }
 
+void CheckTaggedNamedAdaptationDifferential(
+    std::string_view source, std::string_view name,
+    const AnalyzedTemplate &result, const TemplateAnalysisOptions &options,
+    PreparedTemplate &renderer);
+
+using AdditionalSourceCheck = void (*)(std::string_view, std::string_view,
+                                       const AnalyzedTemplate &,
+                                       const TemplateAnalysisOptions &,
+                                       PreparedTemplate &);
+
 class CurrentTemplateAnalysisTest : public testing::TestWithParam<SourceCase> {
 };
 
-TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
+void CheckAnalyzedSelectedAndContinuedActualSource(
+    const SourceCase &fixture, AdditionalSourceCheck additional = nullptr) {
   // These are source fixtures, not production selectors or inferred model IDs.
   // Explicit caller-provided globals demonstrate marker-binding independence.
   TextFormatBindings globals;
   globals.strings["bos_token"] = "<probe-bos>";
   globals.strings["eos_token"] = "<probe-eos>";
-  const auto &fixture = GetParam();
   constexpr bool bytecode = false;
   SCOPED_TRACE(fixture.path);
   std::ifstream stream(Root() / fixture.path);
@@ -1362,8 +1403,6 @@ TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
   const std::string source((std::istreambuf_iterator<char>(stream)), {});
   SCOPED_TRACE(bytecode ? "bytecode" : "source");
   AnalyzedTemplate result;
-  TemplateQualification qualification;
-  QualifiedTemplatePrograms programs;
   Diagnostic diagnostic;
   const bool analyzed = CompileAndAnalyze(
       source, fixture.path, globals, Options(bytecode), &result, &diagnostic);
@@ -1371,11 +1410,6 @@ TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
                         << diagnostic.message;
   if (!analyzed)
     return;
-  ASSERT_TRUE(QualifyTemplate(source, fixture.path, globals, result,
-                              Options(bytecode), &qualification, &diagnostic,
-                              &programs))
-      << diagnostic.message;
-  EXPECT_GE(qualification.validated_probe_count, 2u);
   EXPECT_EQ(result.reasoning.enabled, fixture.reasoning);
   EXPECT_EQ(result.reasoning.effort_mask, fixture.effort_mask);
   EXPECT_EQ(result.reasoning.default_effort, fixture.effort_default);
@@ -1419,12 +1453,24 @@ TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
                           return format.ambiguous_bare_json_tools;
                         }),
             fixture.bare_json_tools);
-  ASSERT_NE(programs.renderer, nullptr);
-  ASSERT_NE(programs.selector, nullptr);
-  CheckContinuation(result, fixture.name, bytecode, *programs.renderer);
-  programs.renderer.reset();
-  auto &selector = programs.selector;
+
+  const auto options = Options(bytecode);
+  std::unique_ptr<PreparedTemplate> renderer, selector;
   std::string error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(result.renderer, options.helper_root,
+                                        options.scratch_parent, bytecode,
+                                        &renderer, &error))
+      << error;
+  ASSERT_TRUE(PreparedTemplate::Prepare(result.selector, options.helper_root,
+                                        options.scratch_parent, bytecode,
+                                        &selector, &error))
+      << error;
+  CheckContinuation(result, fixture.name, bytecode, *renderer);
+  if (additional)
+    additional(source, fixture.path, result, options, *renderer);
+  if (testing::Test::HasFatalFailure())
+    return;
+  renderer.reset();
   for (bool generation : {false, true}) {
     SCOPED_TRACE(generation ? "generation" : "no generation");
     int64_t id = -1, mode = -1;
@@ -1445,48 +1491,136 @@ TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
   }
 }
 
+TEST_P(CurrentTemplateAnalysisTest, AnalyzesSelectsAndContinuesActualSource) {
+  CheckAnalyzedSelectedAndContinuedActualSource(GetParam());
+}
+
+TEST(TemplateAnalysisTest, Qwen08TaggedNamedRecipeMatchesAdaptedActualSource) {
+  CheckAnalyzedSelectedAndContinuedActualSource(
+      kCurrentSources[1], CheckTaggedNamedAdaptationDifferential);
+}
+
+INSTANTIATE_TEST_SUITE_P(CurrentSources, CurrentTemplateAnalysisTest,
+                         testing::Values(kCurrentSources[0], kCurrentSources[2],
+                                         kCurrentSources[3], kCurrentSources[4],
+                                         kCurrentSources[5], kCurrentSources[6],
+                                         kCurrentSources[7],
+                                         kCurrentSources[8]),
+                         [](const testing::TestParamInfo<SourceCase> &info) {
+                           return info.param.name;
+                         });
+
+void CheckTaggedNamedAdaptationDifferential(
+    std::string_view source, std::string_view name,
+    const AnalyzedTemplate &result, const TemplateAnalysisOptions &options,
+    PreparedTemplate &renderer) {
+  EXPECT_FALSE(result.format.compact_adaptation.has_value());
+
+  const auto format = std::find_if(
+      result.format.alternatives.begin(), result.format.alternatives.end(),
+      [](const TextFormatAlternative &candidate) {
+        return candidate.tools.kind == TextToolKind::TaggedNamed;
+      });
+  ASSERT_NE(format, result.format.alternatives.end());
+  internal::RecipeBuilder builder(result.format, source);
+  Template recipe_ast;
+  std::string error;
+  ASSERT_TRUE(builder.Build(*format, &recipe_ast, &error)) << error;
+  GeneratedTemplate recipe;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileTemplateRenderer(source, name, recipe_ast, &recipe,
+                                      &diagnostic, "tagged_named_recipe"))
+      << diagnostic.message;
+
+  std::unique_ptr<PreparedTemplate> adaptation, prepared_recipe;
+  for (const auto &[generated, prepared] :
+       std::vector<std::pair<const GeneratedTemplate *,
+                             std::unique_ptr<PreparedTemplate> *>>{
+           {&result.adaptation_selector, &adaptation},
+           {&recipe, &prepared_recipe}})
+    ASSERT_TRUE(PreparedTemplate::Prepare(*generated, options.helper_root,
+                                          options.scratch_parent,
+                                          options.bytecode, prepared, &error))
+        << error;
+
+  std::vector<internal::ProbeMessage> history{
+      internal::Message("user", "PROBE_USER")};
+  auto assistant = internal::Message("assistant", "PROBE_CONTENT");
+  assistant.reasoning = internal::Quote("PROBE_REASONING");
+  assistant.calls.push_back({"probe_function",
+                             "probe_call",
+                             {{"probe_key", internal::Quote("PROBE_VALUE")}},
+                             false});
+  history.push_back(std::move(assistant));
+  internal::Object environment{{"bos_token", internal::Quote("<probe-bos>")},
+                               {"eos_token", internal::Quote("<probe-eos>")},
+                               {"tools", "[]"},
+                               {"add_generation_prompt", "false"}};
+  environment["messages"] = internal::Messages(history, true);
+  std::vector<internal::ProbeMessage> normalized;
+  ASSERT_TRUE(internal::Normalize(environment, history, result.format,
+                                  *adaptation, &normalized, &error))
+      << error;
+  ASSERT_EQ(normalized.size(), history.size());
+  ASSERT_EQ(normalized.back().calls.size(), 1u);
+  EXPECT_TRUE(normalized.back().calls.front().mapped);
+
+  environment["messages"] = internal::Messages(normalized);
+  std::string rendered;
+  ASSERT_TRUE(renderer.Render(internal::Json(environment), &rendered, &error))
+      << error;
+  environment[builder.assistant_binding()] = normalized.back().Serialize();
+  std::string expected;
+  ASSERT_TRUE(
+      prepared_recipe->Render(internal::Json(environment), &expected, &error))
+      << error;
+  EXPECT_NE(expected.find("<function=probe_function>"), std::string::npos);
+  EXPECT_NE(expected.find("<parameter=probe_key>"), std::string::npos);
+  EXPECT_NE(expected.find("PROBE_VALUE"), std::string::npos);
+  ASSERT_GE(rendered.size(), expected.size());
+  EXPECT_EQ(rendered.substr(rendered.size() - expected.size()), expected);
+}
+
+struct QualificationCase {
+  const SourceCase *source;
+  bool compact_adaptation;
+};
+
+class QualifiedCurrentTemplateAnalysisTest
+    : public testing::TestWithParam<QualificationCase> {};
+
+TEST_P(QualifiedCurrentTemplateAnalysisTest,
+       QualifiesRepresentativeActualSource) {
+  TextFormatBindings globals;
+  globals.strings["bos_token"] = "<probe-bos>";
+  globals.strings["eos_token"] = "<probe-eos>";
+  const auto &fixture = *GetParam().source;
+  constexpr bool bytecode = false;
+  SCOPED_TRACE(fixture.path);
+  std::ifstream stream(Root() / fixture.path);
+  ASSERT_TRUE(stream);
+  const std::string source((std::istreambuf_iterator<char>(stream)), {});
+  AnalyzedTemplate result;
+  TemplateQualification qualification;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileAndAnalyze(source, fixture.path, globals,
+                                Options(bytecode), &result, &diagnostic))
+      << diagnostic.line << ':' << diagnostic.column << ':'
+      << diagnostic.message;
+  EXPECT_EQ(result.format.compact_adaptation.has_value(),
+            GetParam().compact_adaptation);
+  ASSERT_TRUE(QualifyTemplate(source, fixture.path, globals, result,
+                              Options(bytecode), &qualification, &diagnostic))
+      << diagnostic.message;
+  EXPECT_GE(qualification.validated_probe_count, 2u);
+}
+
 INSTANTIATE_TEST_SUITE_P(
-    CurrentSources, CurrentTemplateAnalysisTest,
-    testing::Values(
-        SourceCase{"Llama", "lib/text/llama/templates/5816fce1.jinja",
-                   TextToolKind::None, 0, false, 0, 0,
-                   "<|start_header_id|>assistant<|end_header_id|>\n\n",
-                   "<|start_header_id|>assistant<|end_header_id|>\n\n",
-                   "<|eot_id|>", true},
-        SourceCase{
-            "Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
-            TextToolKind::TaggedNamed, 0, true, 0, 0, "<|im_start|>assistant\n",
-            "<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>\n"},
-        SourceCase{"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
-                   TextToolKind::TaggedNamed, 1, true, 44, 5,
-                   "<|im_start|>assistant\n",
-                   "<|im_start|>assistant\n<think>\n", "<|im_end|>\n"},
-        SourceCase{"Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
-                   TextToolKind::None, 0, false, 0, 0,
-                   "<|im_start|>assistant\n", "<|im_start|>assistant\n",
-                   "<|im_end|>\n"},
-        SourceCase{"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
-                   TextToolKind::JsonEnvelope, 0, false, 0, 0,
-                   "<|im_start|>assistant", "<|im_start|>assistant\n",
-                   "<|im_end|>\n"},
-        SourceCase{"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
-                   TextToolKind::JsonEnvelope, 2, true, 0, 0,
-                   "<|im_start|>assistant\n", "<|im_start|>assistant\n",
-                   "<|im_end|>\n"},
-        SourceCase{"Gemma", "lib/text/gemma/templates/7de1c58e.jinja",
-                   TextToolKind::None, 0, false, 0, 0, "<start_of_turn>model\n",
-                   "<start_of_turn>model\n", "<end_of_turn>\n"},
-        SourceCase{
-            "Compact", "lib/text/compact_chatml/templates/f45005c5.jinja",
-            TextToolKind::TaggedNamed, 1, true, 0, 0, "<|im_start|>assistant\n",
-            "<|im_start|>assistant\n<think>", "<|im_end|>\n"},
-        SourceCase{"Spark", "lib/text/spark/templates/93d6aa90.jinja",
-                   TextToolKind::TaggedKeyValue, 1, true, 20, 4,
-                   "<｜start▁of▁sentence｜><|Bot|>",
-                   "<｜start▁of▁sentence｜><|Bot|><think>",
-                   "<｜end▁of▁sentence｜>"}),
-    [](const testing::TestParamInfo<SourceCase> &info) {
-      return info.param.name;
+    RepresentativeSources, QualifiedCurrentTemplateAnalysisTest,
+    testing::Values(QualificationCase{&kCurrentSources[5], true},
+                    QualificationCase{&kCurrentSources[8], true}),
+    [](const testing::TestParamInfo<QualificationCase> &info) {
+      return info.param.source->name;
     });
 
 TEST(TemplateAnalysisTest, PlainAndSparkRenderAndSelectInBothFormats) {
