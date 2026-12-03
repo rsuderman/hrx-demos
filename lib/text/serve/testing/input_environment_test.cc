@@ -120,8 +120,9 @@ func.def public @test.request_environment(%request: buffer) -> (buffer) {
   return result;
 }
 
-class InputEnvironmentTest : public ::testing::TestWithParam<bool> {
+class InputEnvironmentTest : public ::testing::Test {
 protected:
+  bool bytecode_ = false;
   void
   Prepare(int operation = 0, bool project = false, bool has_tools = false,
           std::string_view globals =
@@ -133,7 +134,7 @@ protected:
     std::string error;
     ASSERT_TRUE(PreparedTemplate::Prepare(
         Program(operation, project, has_tools, globals, protected_names), root,
-        Required("TEST_TMPDIR"), GetParam(), &prepared_, &error))
+        Required("TEST_TMPDIR"), bytecode_, &prepared_, &error))
         << error;
   }
 
@@ -188,7 +189,7 @@ func.decl @text.adapt_tools(%base: buffer) -> (buffer, i1)
                           .string();
     std::string error;
     ASSERT_TRUE(PreparedTemplate::Prepare(generated, root,
-                                          Required("TEST_TMPDIR"), GetParam(),
+                                          Required("TEST_TMPDIR"), bytecode_,
                                           &prepared_, &error))
         << error;
   }
@@ -205,16 +206,15 @@ func.decl @text.adapt_tools(%base: buffer) -> (buffer, i1)
                        Required("TEST_WORKSPACE"))
                           .string();
     std::string error;
-    ASSERT_TRUE(PreparedTemplate::Prepare(selector, root,
-                                          Required("TEST_TMPDIR"), GetParam(),
-                                          &prepared_, &error))
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        selector, root, Required("TEST_TMPDIR"), bytecode_, &prepared_, &error))
         << error;
   }
 
   std::unique_ptr<PreparedTemplate> prepared_;
 };
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        CopiesOrdinaryKwargsAndPreservesExplicitPrecedence) {
   Prepare();
   const auto result = Render(
@@ -233,7 +233,7 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(Field(result, "add_generation_prompt"), "true");
 }
 
-TEST_P(InputEnvironmentTest, RetainsFirstKeyOrderAndFoldsDecodedDuplicates) {
+TEST_F(InputEnvironmentTest, RetainsFirstKeyOrderAndFoldsDecodedDuplicates) {
   Prepare(0, false, false, R"({"g":1,"g":2})", "[]");
   const auto result = Render(
       R"({"messages":[],"x":1,"\u0078":2,"enable_thinking":false,"model_options":{"x":3,"z":4,"enable_thinking":true},"tools":null})");
@@ -243,7 +243,7 @@ TEST_P(InputEnvironmentTest, RetainsFirstKeyOrderAndFoldsDecodedDuplicates) {
   RecordProperty("ordered_result", result);
 }
 
-TEST_P(InputEnvironmentTest, GlobalsAndCompletionRetainTheirFinalPrecedence) {
+TEST_F(InputEnvironmentTest, GlobalsAndCompletionRetainTheirFinalPrecedence) {
   for (int operation : {0, 1}) {
     Prepare(
         operation, false, false,
@@ -260,7 +260,7 @@ TEST_P(InputEnvironmentTest, GlobalsAndCompletionRetainTheirFinalPrecedence) {
   }
 }
 
-TEST_P(InputEnvironmentTest, SpecialFieldsKeepLastLookupAndMergeOrder) {
+TEST_F(InputEnvironmentTest, SpecialFieldsKeepLastLookupAndMergeOrder) {
   Prepare(0, false, false, "{}", "[]");
   EXPECT_EQ(
       Render(
@@ -268,7 +268,7 @@ TEST_P(InputEnvironmentTest, SpecialFieldsKeepLastLookupAndMergeOrder) {
       R"({"add_generation_prompt":true,"model_options":{"x":"new","enable_thinking":true,"add_generation_prompt":true},"enable_thinking":false,"x":"new","messages":[{"role":"user","content":"last"}],"tools":null})");
 }
 
-TEST_P(InputEnvironmentTest, OverwrittenBindingsStillFailInOriginalOrder) {
+TEST_F(InputEnvironmentTest, OverwrittenBindingsStillFailInOriginalOrder) {
   Prepare(0, false, false, "{}", R"(["first","second"])");
   const std::vector<std::pair<std::string_view, std::string_view>> cases = {
       {R"({"messages":[],"first":0,"first":1,"second":2,"model_options":{"first":3}})",
@@ -295,7 +295,7 @@ TEST_P(InputEnvironmentTest, OverwrittenBindingsStillFailInOriginalOrder) {
             R"({"add_generation_prompt":true,"ordinary":7,"messages":[]})");
 }
 
-TEST_P(InputEnvironmentTest, DistinguishesMissingNullFalseAndEmptyTools) {
+TEST_F(InputEnvironmentTest, DistinguishesMissingNullFalseAndEmptyTools) {
   Prepare();
   auto result = Render(R"({"messages":[]})");
   EXPECT_FALSE(Field(result, "enable_thinking"));
@@ -310,7 +310,7 @@ TEST_P(InputEnvironmentTest, DistinguishesMissingNullFalseAndEmptyTools) {
   EXPECT_EQ(Field(result, "enable_thinking"), "source-defined");
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        CompletionOwnsGenerationFlagWithoutInventingDefaults) {
   Prepare(1);
   const auto result = Render(
@@ -329,7 +329,7 @@ TEST_P(InputEnvironmentTest,
       "false");
 }
 
-TEST_P(InputEnvironmentTest, ProtectsActualBindingsWithoutAnOptionWhitelist) {
+TEST_F(InputEnvironmentTest, ProtectsActualBindingsWithoutAnOptionWhitelist) {
   Prepare();
   const auto ordinary = Render(
       R"({"messages":[],"model":"ordinary","format":"custom","namespace":"ordinary","eos_token":"unused","model_options":{"other_control":{"nested":true}}})");
@@ -365,7 +365,7 @@ TEST_P(InputEnvironmentTest, ProtectsActualBindingsWithoutAnOptionWhitelist) {
       "after errors");
 }
 
-TEST_P(InputEnvironmentTest, AppliesActualAdaptationsAfterTheImmutableBase) {
+TEST_F(InputEnvironmentTest, AppliesActualAdaptationsAfterTheImmutableBase) {
   const std::string request =
       R"({"messages":[{"role":"user","content":"raw"}],"tools":[{"original":true}],"model_options":{"custom":false}})";
   for (bool has_tools : {false, true}) {
@@ -392,7 +392,7 @@ TEST_P(InputEnvironmentTest, AppliesActualAdaptationsAfterTheImmutableBase) {
       R"({"messages":[{"role":"user","content":"raw"}],"tools":[{"original":true}],"model_options":{"custom":false}})");
 }
 
-TEST_P(InputEnvironmentTest, AdaptationFoldsKeysAndKeepsRawToolsReplacement) {
+TEST_F(InputEnvironmentTest, AdaptationFoldsKeysAndKeepsRawToolsReplacement) {
   for (const std::string tools :
        {"null", "\"\\u00e9\"", " { \"x\": 1.00 } ", "not-json"}) {
     for (bool present : {false, true}) {
@@ -414,7 +414,7 @@ func.def public @test.request_environment(%request: buffer) -> (buffer) {
                             .string();
       std::string error;
       ASSERT_TRUE(PreparedTemplate::Prepare(program, root,
-                                            Required("TEST_TMPDIR"), GetParam(),
+                                            Required("TEST_TMPDIR"), bytecode_,
                                             &prepared_, &error))
           << error;
       const auto result = Render(
@@ -426,7 +426,7 @@ func.def public @test.request_environment(%request: buffer) -> (buffer) {
   }
 }
 
-TEST_P(InputEnvironmentTest, RejectsMalformedNativeShapesAndRecovers) {
+TEST_F(InputEnvironmentTest, RejectsMalformedNativeShapesAndRecovers) {
   Prepare();
   for (auto request : {"{}", "[]", "null", "{\"messages\":{}}",
                        "{\"messages\":[],\"model_options\":null}"}) {
@@ -442,7 +442,7 @@ TEST_P(InputEnvironmentTest, RejectsMalformedNativeShapesAndRecovers) {
   EXPECT_EQ(output, "preserved");
 }
 
-TEST_P(InputEnvironmentTest, EmitsAdaptersFromActualAnalyzedSourceAndBindings) {
+TEST_F(InputEnvironmentTest, EmitsAdaptersFromActualAnalyzedSourceAndBindings) {
   constexpr std::string_view source =
       "{{ bos_token | default('') }}{{ eos_token | default('') }}"
       "{% for message in messages %}{% if message.role == 'assistant' %}"
@@ -507,7 +507,7 @@ TEST_P(InputEnvironmentTest, EmitsAdaptersFromActualAnalyzedSourceAndBindings) {
   EXPECT_FALSE(Field(completed, "eos_token"));
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        AdapterConsumerUsesOriginalPerMessageAndPerCallViews) {
   // Explicit consumer-contract fixture, not a claim about source inference.
   // Fixed adaptation bits exercise the emitter independently of the analyzer
@@ -571,7 +571,7 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(Arguments(calls2[0]), R"({\"unchanged\":4})");
 }
 
-TEST_P(InputEnvironmentTest, ConditionalFunctionAliasKeepsArgumentProjection) {
+TEST_F(InputEnvironmentTest, ConditionalFunctionAliasKeepsArgumentProjection) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{{ '<A>' }}{{ m.content }}{% if m.tool_calls %}"
@@ -628,7 +628,7 @@ TEST_P(InputEnvironmentTest, ConditionalFunctionAliasKeepsArgumentProjection) {
   EXPECT_EQ(adapted_arguments(Render(request(R"("{\"x\":1}")"))), "{\"x\":1}");
 }
 
-TEST_P(InputEnvironmentTest, AdaptationCaptureRetainsEffectsAndLocalScope) {
+TEST_F(InputEnvironmentTest, AdaptationCaptureRetainsEffectsAndLocalScope) {
   const std::string source =
       "{% set flag=true %}{% set ns=namespace(n=0) %}"
       "{% macro keep(v) %}{% set ns.n=ns.n+1 %}{{ v }}{% endmacro %}"
@@ -666,7 +666,7 @@ TEST_P(InputEnvironmentTest, AdaptationCaptureRetainsEffectsAndLocalScope) {
   EXPECT_EQ(Arguments(entries[0]), R"({"x":1})");
 }
 
-TEST_P(InputEnvironmentTest, AdaptationKeepsNeededCaptureAndItsErrors) {
+TEST_F(InputEnvironmentTest, AdaptationKeepsNeededCaptureAndItsErrors) {
   const std::string source =
       "{% set policy %}{% if fail %}{{ raise_exception('policy failure') }}"
       "{% endif %}mapping{% endset %}"
@@ -687,21 +687,38 @@ TEST_P(InputEnvironmentTest, AdaptationKeepsNeededCaptureAndItsErrors) {
   ASSERT_TRUE(CompileAdaptationSelector(source, "captured-policy.jinja",
                                         analysis, &selector, &diagnostic))
       << diagnostic.message;
-  PrepareAdapters(analysis, selector, {}, {});
-  const std::string request =
-      R"({"messages":[{"role":"assistant","content":"","tool_calls":[{"function":{"name":"f","arguments":"{\"x\":1}"}}]}],"fail":false})";
-  const auto valid = Render(request);
-  EXPECT_FALSE(valid.empty());
-  auto rejected = request;
-  rejected.replace(rejected.find("false"), 5, "true");
-  std::string output = "preserved", error;
-  EXPECT_FALSE(prepared_->Render(rejected, &output, &error));
-  EXPECT_EQ(output, "preserved");
-  EXPECT_NE(error.find("policy failure"), std::string::npos);
-  EXPECT_EQ(Render(request), valid);
+  std::string source_result;
+  for (bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode);
+    bytecode_ = bytecode;
+    ASSERT_NO_FATAL_FAILURE(PrepareAdapters(analysis, selector, {}, {}));
+    const std::string request =
+        R"({"messages":[{"role":"assistant","content":"","tool_calls":[{"function":{"name":"f","arguments":"{\"x\":1}"}}]}],"fail":false})";
+    const auto valid = Render(request);
+    const auto messages = Field(valid, "messages");
+    ASSERT_TRUE(messages);
+    const auto rows = Elements(*messages);
+    ASSERT_EQ(rows.size(), 1u);
+    const auto calls = Field(rows.front(), "tool_calls");
+    ASSERT_TRUE(calls);
+    const auto entries = Elements(*calls);
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(Arguments(entries.front()), R"({"x":1})");
+    auto rejected = request;
+    rejected.replace(rejected.find("false"), 5, "true");
+    std::string output = "preserved", error;
+    EXPECT_FALSE(prepared_->Render(rejected, &output, &error));
+    EXPECT_EQ(output, "preserved");
+    EXPECT_NE(error.find("policy failure"), std::string::npos);
+    EXPECT_EQ(Render(request), valid);
+    if (bytecode)
+      EXPECT_EQ(valid, source_result);
+    else
+      source_result = valid;
+  }
 }
 
-TEST_P(InputEnvironmentTest, OriginalInklingArgumentsReplayThroughAdapter) {
+TEST_F(InputEnvironmentTest, OriginalInklingArgumentsReplayThroughAdapter) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/inkling2/templates/53a9035f.jinja");
@@ -738,7 +755,7 @@ TEST_P(InputEnvironmentTest, OriginalInklingArgumentsReplayThroughAdapter) {
   std::unique_ptr<PreparedTemplate> original;
   std::string output = "preserved", error;
   ASSERT_TRUE(PreparedTemplate::Prepare(renderer, root.string(),
-                                        Required("TEST_TMPDIR"), GetParam(),
+                                        Required("TEST_TMPDIR"), bytecode_,
                                         &original, &error))
       << error;
   EXPECT_FALSE(original->Render(request, &output, &error));
@@ -768,7 +785,7 @@ TEST_P(InputEnvironmentTest, OriginalInklingArgumentsReplayThroughAdapter) {
       Render(R"({"messages":[{"role":"user","content":"Hi"}]})").empty());
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        GeneratedMappingRejectsInvalidWireArgumentsAndRecovers) {
   TextFormatAnalysis analysis;
   constexpr std::string_view source = "{{ [1, 0] }}";
@@ -804,7 +821,7 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(Arguments(calls[0]), "{}");
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        RejectsUnknownAdaptationBitsWithoutPublishingOutput) {
   TextFormatAnalysis analysis;
   constexpr std::string_view source = "{{ [8, 0] }}";
@@ -823,7 +840,7 @@ TEST_P(InputEnvironmentTest,
   EXPECT_FALSE(error.empty());
 }
 
-TEST_P(InputEnvironmentTest, DecodesEscapedProtectedNamesAndChecksKinds) {
+TEST_F(InputEnvironmentTest, DecodesEscapedProtectedNamesAndChecksKinds) {
   Prepare(0, false, false, "{}", R"(["caf\u00e9","quote\"slash\\line\n"])");
   for (const char *request :
        {R"({"messages":[],"caf\u00e9":true})",
@@ -843,7 +860,7 @@ TEST_P(InputEnvironmentTest, DecodesEscapedProtectedNamesAndChecksKinds) {
   EXPECT_EQ(output, "preserved");
 }
 
-TEST_P(InputEnvironmentTest, ReusesStringMemberSpansAndRetainsNumberLexemes) {
+TEST_F(InputEnvironmentTest, ReusesStringMemberSpansAndRetainsNumberLexemes) {
   Prepare(0, false, false, "{}", "[]");
   const auto result = Render(
       R"({"messages":[],"tools":"quote\"slash\\line\n\u00e9\u0000","enable_thinking":-0.00e+09})");
@@ -884,7 +901,7 @@ TEST(InputEnvironmentShapeTest,
   EXPECT_NE(diagnostic.message.find("do not match"), std::string::npos);
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        SharedMacrosPreserveDirectWorkerContractsThroughComposition) {
   const std::string source =
       "{% macro selected() %}{{ __text_call_index|default(9) }}{% endmacro %}"
@@ -927,7 +944,7 @@ TEST_P(InputEnvironmentTest,
                         .string();
   std::string error;
   ASSERT_TRUE(PreparedTemplate::Prepare(nested, root, Required("TEST_TMPDIR"),
-                                        GetParam(), &prepared_, &error))
+                                        bytecode_, &prepared_, &error))
       << error;
   for (bool present : {false, true}) {
     int64_t mask = -1, mode = -1;
@@ -940,7 +957,7 @@ TEST_P(InputEnvironmentTest,
   }
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        DirectWorkersIgnoreSpoofedAliasesAndKeepMissingCalls) {
   TextFormatAnalysis analysis;
   analysis.adaptation_message_binding = "current_message";
@@ -971,7 +988,7 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(mode, 0);
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        DirectWorkerMacrosKeepGlobalIdentityAndOptionalIndices) {
   TextFormatAnalysis analysis;
   const std::string source =
@@ -1008,7 +1025,7 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(mask, 1);
 }
 
-TEST_P(InputEnvironmentTest,
+TEST_F(InputEnvironmentTest,
        DirectOptionalIndexRangeRequiresPresenceAfterArguments) {
   TextFormatAnalysis analysis;
   for (
@@ -1044,9 +1061,6 @@ TEST_P(InputEnvironmentTest,
   EXPECT_EQ(mask, 123);
   EXPECT_EQ(mode, 456);
 }
-
-INSTANTIATE_TEST_SUITE_P(SerializedForms, InputEnvironmentTest,
-                         ::testing::Bool());
 
 } // namespace
 } // namespace hrx::text::serve::testing

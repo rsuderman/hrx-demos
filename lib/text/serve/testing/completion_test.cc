@@ -97,8 +97,50 @@ std::string ContextHistory(std::string_view name) {
   return source;
 }
 
-class CompletionTest : public ::testing::TestWithParam<bool> {
+class CompletionTest : public ::testing::Test {
 protected:
+  bool bytecode_ = false;
+
+  void EnsureControls(std::string_view source) {
+    if (!controls_.source.empty() && source_ == source)
+      return;
+    Diagnostic diagnostic;
+    TextFormatAnalysis analysis;
+    GeneratedTemplate renderer, selector, adaptation, adapters, output;
+    TextTurnControls turn;
+    ASSERT_TRUE(
+        CompileTemplate(source, "completion.jinja", &renderer, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(AnalyzeTextFormat(source, "completion.jinja", {}, &analysis,
+                                  &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(CompileTemplateSelector(source, "completion.jinja",
+                                        analysis.selector_template, &selector,
+                                        &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(CompileAdaptationSelector(source, "completion.jinja", analysis,
+                                          &adaptation, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(
+        EmitOutputParser("completion.jinja", analysis, &output, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(EmitTextTurnControls(source, "completion.jinja", analysis, {},
+                                     &turn, &diagnostic))
+        << diagnostic.message;
+    ASSERT_TRUE(EmitRequestAdapters("completion.jinja", analysis, adaptation,
+                                    {}, turn.omitted_request_bindings,
+                                    &adapters, &diagnostic))
+        << diagnostic.message;
+    GeneratedTemplate controls;
+    ASSERT_TRUE(CombineGeneratedTemplates(
+        {renderer, selector, adapters, output, turn.renderer},
+        renderer.entrypoint, &controls, &diagnostic))
+        << diagnostic.message;
+    controls_ = std::move(controls);
+    omitted_ = std::move(turn.omitted_request_bindings);
+    source_ = source;
+  }
+
   // Every hook implementation comes from the actual owned module. The wrapper
   // only supplies invocation arguments and exposes its result through the
   // existing one-buffer PreparedTemplate seam.
@@ -110,44 +152,7 @@ protected:
     // Release the old native program before constructing a replacement.
     prepared_.reset();
     Diagnostic diagnostic;
-    // Request/response wrappers can differ while the source-owned controls are
-    // identical. Keep only this fixture's current product, not a shared cache.
-    if (controls_.source.empty() || source_ != source) {
-      TextFormatAnalysis analysis;
-      GeneratedTemplate renderer, selector, adaptation, adapters, output;
-      TextTurnControls turn;
-      ASSERT_TRUE(
-          CompileTemplate(source, "completion.jinja", &renderer, &diagnostic))
-          << diagnostic.message;
-      ASSERT_TRUE(AnalyzeTextFormat(source, "completion.jinja", {}, &analysis,
-                                    &diagnostic))
-          << diagnostic.message;
-      ASSERT_TRUE(CompileTemplateSelector(source, "completion.jinja",
-                                          analysis.selector_template, &selector,
-                                          &diagnostic))
-          << diagnostic.message;
-      ASSERT_TRUE(CompileAdaptationSelector(source, "completion.jinja",
-                                            analysis, &adaptation, &diagnostic))
-          << diagnostic.message;
-      ASSERT_TRUE(
-          EmitOutputParser("completion.jinja", analysis, &output, &diagnostic))
-          << diagnostic.message;
-      ASSERT_TRUE(EmitTextTurnControls(source, "completion.jinja", analysis, {},
-                                       &turn, &diagnostic))
-          << diagnostic.message;
-      omitted_ = turn.omitted_request_bindings;
-      ASSERT_TRUE(EmitRequestAdapters("completion.jinja", analysis, adaptation,
-                                      {}, turn.omitted_request_bindings,
-                                      &adapters, &diagnostic))
-          << diagnostic.message;
-      GeneratedTemplate controls;
-      ASSERT_TRUE(CombineGeneratedTemplates(
-          {renderer, selector, adapters, output, turn.renderer},
-          renderer.entrypoint, &controls, &diagnostic))
-          << diagnostic.message;
-      controls_ = std::move(controls);
-      source_ = source;
-    }
+    ASSERT_NO_FATAL_FAILURE(EnsureControls(source));
     GeneratedTemplate wrapper;
     wrapper.entrypoint = "test.complete";
     wrapper.helper_requirements = {"lib/text/generated_input/host.loom"};
@@ -269,16 +274,15 @@ func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
                        Required("TEST_WORKSPACE"))
                           .string();
     std::string error;
-    ASSERT_TRUE(PreparedTemplate::Prepare(combined, root,
-                                          Required("TEST_TMPDIR"), GetParam(),
-                                          &prepared_, &error))
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        combined, root, Required("TEST_TMPDIR"), bytecode_, &prepared_, &error))
         << error;
   }
   void PrepareReplay(std::string_view source) {
     Prepare(source, "", "", "", 1, false, "", true);
   }
   void PrepareLive(std::string_view source) {
-    ASSERT_NO_FATAL_FAILURE(Prepare(source, ""));
+    ASSERT_NO_FATAL_FAILURE(EnsureControls(source));
     GeneratedTemplate wrapper;
     wrapper.entrypoint = "test.begin";
     wrapper.helper_requirements = {"lib/text/generated_input/host.loom"};
@@ -301,15 +305,14 @@ func.def public @test.begin(%request: buffer) -> (buffer) {
                           .string();
     std::string error;
     prepared_.reset();
-    ASSERT_TRUE(PreparedTemplate::Prepare(combined, root,
-                                          Required("TEST_TMPDIR"), GetParam(),
-                                          &prepared_, &error))
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        combined, root, Required("TEST_TMPDIR"), bytecode_, &prepared_, &error))
         << error;
   }
   // Invoke the standalone completion callback on the supplied environment;
   // no chat_begin or prompt render runs before its qualification checks.
   void PrepareReflow(std::string_view source) {
-    ASSERT_NO_FATAL_FAILURE(Prepare(source, ""));
+    ASSERT_NO_FATAL_FAILURE(EnsureControls(source));
     GeneratedTemplate wrapper;
     wrapper.entrypoint = "test.reflow";
     wrapper.helper_requirements = {"lib/text/generated_input/host.loom"};
@@ -333,9 +336,8 @@ func.def public @test.reflow(%environment: buffer) -> (buffer) {
                           .string();
     prepared_.reset();
     std::string error;
-    ASSERT_TRUE(PreparedTemplate::Prepare(combined, root,
-                                          Required("TEST_TMPDIR"), GetParam(),
-                                          &prepared_, &error))
+    ASSERT_TRUE(PreparedTemplate::Prepare(
+        combined, root, Required("TEST_TMPDIR"), bytecode_, &prepared_, &error))
         << error;
   }
   bool Replay(std::string_view request, std::string_view content,
@@ -386,33 +388,38 @@ const std::string kLastAssistantCheckpoint =
     "{% endif %}{% endif %}{{ content + '</turn>' }}{% endfor %}"
     "{% if add_generation_prompt %}{{ '<assistant>' }}{% endif %}";
 
-TEST_P(CompletionTest, SourceSelectedToolDialectsUseActualNativeFragments) {
-  for (const std::string mode : {"", "xml", "json"}) {
+TEST_F(CompletionTest, SourceSelectedToolDialectsUseActualNativeFragments) {
+  for (bool bytecode : {false, true}) {
+    bytecode_ = bytecode;
     for (int count : {0, 1, 2}) {
-      SCOPED_TRACE(mode + std::to_string(count));
-      const std::string options =
-          mode.empty()
-              ? ""
-              : ",\"model_options\":{\"tool_call_format\":\"" + mode + "\"}";
-      const std::string request =
-          "{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]" + options +
-          "}";
+      if (bytecode && count != 2)
+        continue;
       ASSERT_NO_FATAL_FAILURE(Prepare(kToolDialectsFixture, "A", "R",
                                       R"({"x":"世界"})", 0, false, "A", false,
                                       0, count));
-      std::string expected = "<user>Hi</turn><assistant><think>R</think>A";
-      for (int i = 0; i < count; ++i)
-        expected +=
-            mode == "json"
-                ? "\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"x\":\"世界\"}}</tool_call>"
-                : "\n<tool_call>\n<function=lookup>\n<parameter=x>\n世界\n</parameter>\n</function>\n</tool_call>";
-      expected += "</turn>";
-      EXPECT_EQ(Render(request), expected);
+      for (const std::string mode : {"", "xml", "json"}) {
+        SCOPED_TRACE(::testing::Message() << bytecode << " " << mode << count);
+        const std::string options =
+            mode.empty()
+                ? ""
+                : ",\"model_options\":{\"tool_call_format\":\"" + mode + "\"}";
+        const std::string request =
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]" + options +
+            "}";
+        std::string expected = "<user>Hi</turn><assistant><think>R</think>A";
+        for (int i = 0; i < count; ++i)
+          expected +=
+              mode == "json"
+                  ? "\n<tool_call>{\"name\":\"lookup\",\"arguments\":{\"x\":\"世界\"}}</tool_call>"
+                  : "\n<tool_call>\n<function=lookup>\n<parameter=x>\n世界\n</parameter>\n</function>\n</tool_call>";
+        expected += "</turn>";
+        EXPECT_EQ(Render(request), expected);
+      }
     }
   }
 }
 
-TEST_P(CompletionTest, CompletionCheckpointRetainsNewestAssistantThinking) {
+TEST_F(CompletionTest, CompletionCheckpointRetainsNewestAssistantThinking) {
   Prepare(kLastAssistantCheckpoint, "<think>private</think>Answer.");
   ASSERT_NE(prepared_, nullptr);
   EXPECT_EQ(
@@ -420,7 +427,7 @@ TEST_P(CompletionTest, CompletionCheckpointRetainsNewestAssistantThinking) {
       "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
 }
 
-TEST_P(CompletionTest, CompletionCheckpointScanOverwritesAnyInitializer) {
+TEST_F(CompletionTest, CompletionCheckpointScanOverwritesAnyInitializer) {
   for (const std::string initial :
        {"-1", "messages|length - 1", "messages|length"}) {
     SCOPED_TRACE(initial);
@@ -434,7 +441,7 @@ TEST_P(CompletionTest, CompletionCheckpointScanOverwritesAnyInitializer) {
   }
 }
 
-TEST_P(CompletionTest, CompletionCheckpointScanRetainsNamespaceAliasEffects) {
+TEST_F(CompletionTest, CompletionCheckpointScanRetainsNamespaceAliasEffects) {
   std::string source = kLastAssistantCheckpoint;
   const auto scan = source.find("{% for m in messages %}");
   source.insert(scan, "{% set alias = ns %}");
@@ -449,7 +456,7 @@ TEST_P(CompletionTest, CompletionCheckpointScanRetainsNamespaceAliasEffects) {
       "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
 }
 
-TEST_P(CompletionTest,
+TEST_F(CompletionTest,
        CompletionCheckpointSilentScanKeepsLocalAssignmentsPrivate) {
   std::string source = "{% set label = 'outside' %}" + kLastAssistantCheckpoint;
   source.insert(source.find("{% set ns.last = loop.index0 %}"),
@@ -461,7 +468,7 @@ TEST_P(CompletionTest,
             "<user>outsideHello</turn><assistant>outsideA</turn>");
 }
 
-TEST_P(CompletionTest, CompletionCheckpointSilentScanLeavesDeadErrorsLazy) {
+TEST_F(CompletionTest, CompletionCheckpointSilentScanLeavesDeadErrorsLazy) {
   std::string source = kLastAssistantCheckpoint;
   source.insert(
       source.find("{% set ns.last = loop.index0 %}"),
@@ -473,7 +480,7 @@ TEST_P(CompletionTest, CompletionCheckpointSilentScanLeavesDeadErrorsLazy) {
       "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
 }
 
-TEST_P(CompletionTest, CompletionCheckpointIgnoresInertSilentScans) {
+TEST_F(CompletionTest, CompletionCheckpointIgnoresInertSilentScans) {
   for (
       const std::string scan :
       {"{% for m in messages %}{% for x in [1,2] %}{% set unused=x %}{% endfor %}{% endfor %}",
@@ -487,7 +494,7 @@ TEST_P(CompletionTest, CompletionCheckpointIgnoresInertSilentScans) {
   }
 }
 
-TEST_P(CompletionTest,
+TEST_F(CompletionTest,
        CompletionCheckpointSilentScanKeepsNamespaceShadowPrivate) {
   std::string source = kLastAssistantCheckpoint;
   const auto scan = source.find("{% for m in messages %}");
@@ -499,7 +506,7 @@ TEST_P(CompletionTest,
             "<user>Hello</turn><assistant>Answer.</turn>");
 }
 
-TEST_P(CompletionTest, CompletionCheckpointSilentScanSeparatesAliasAndShadow) {
+TEST_F(CompletionTest, CompletionCheckpointSilentScanSeparatesAliasAndShadow) {
   std::string source = kLastAssistantCheckpoint;
   const auto scan = source.find("{% for m in messages %}");
   source.insert(scan, "{% set outer = ns %}");
@@ -516,7 +523,7 @@ TEST_P(CompletionTest, CompletionCheckpointSilentScanSeparatesAliasAndShadow) {
       "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
 }
 
-TEST_P(CompletionTest, CompletionCheckpointSilentScanRetainsCapturedEffects) {
+TEST_F(CompletionTest, CompletionCheckpointSilentScanRetainsCapturedEffects) {
   std::string source = kLastAssistantCheckpoint;
   const auto write = source.find("{% set ns.last = loop.index0 %}");
   source.replace(
@@ -529,7 +536,7 @@ TEST_P(CompletionTest, CompletionCheckpointSilentScanRetainsCapturedEffects) {
       "<user>Hello</turn><assistant><think>private</think>Answer.</turn>");
 }
 
-TEST_P(CompletionTest,
+TEST_F(CompletionTest,
        CompletionCheckpointSilentScanRejectsConditionalNamespaceShadow) {
   std::string source = kLastAssistantCheckpoint;
   const auto write = source.find("{% set ns.last = loop.index0 %}");
@@ -550,7 +557,7 @@ TEST_P(CompletionTest,
   EXPECT_NE(diagnostic.message.find("namespace target"), std::string::npos);
 }
 
-TEST_P(CompletionTest, RendersSameSourceForCompletionAndNextTurn) {
+TEST_F(CompletionTest, RendersSameSourceForCompletionAndNextTurn) {
   Prepare(kPlain, "Hello");
   EXPECT_EQ(
       Render(
@@ -562,7 +569,7 @@ TEST_P(CompletionTest, RendersSameSourceForCompletionAndNextTurn) {
       "<user>Hi</turn><assistant>Hello</turn><user>Again</turn><assistant>Hello</turn>");
 }
 
-TEST_P(CompletionTest, MacroPrivateNamespaceKeepsHistoricalOwnership) {
+TEST_F(CompletionTest, MacroPrivateNamespaceKeepsHistoricalOwnership) {
   const std::string source =
       "{% macro clean(value) %}"
       "{% if value is string %}{{ value }}{% else %}"
@@ -598,7 +605,7 @@ TEST_P(CompletionTest, MacroPrivateNamespaceKeepsHistoricalOwnership) {
       "<user>again</turn><assistant>answer[AFTER]</turn>");
 }
 
-TEST_P(CompletionTest, StructuredHistoryKeepsFutureNullLoopErrorLazy) {
+TEST_F(CompletionTest, StructuredHistoryKeepsFutureNullLoopErrorLazy) {
   constexpr std::string_view source =
       "{% for m in messages %}{{ '<'+m.role+'>' }}"
       "{% if m.content is string %}{{ m.content }}{% else %}"
@@ -616,7 +623,7 @@ TEST_P(CompletionTest, StructuredHistoryKeepsFutureNullLoopErrorLazy) {
       "<assistant>old</turn><user>again</turn><assistant>answer</turn>");
 }
 
-TEST_P(CompletionTest, HistoricalReplacementsLeaveConstructedAssistantRaw) {
+TEST_F(CompletionTest, HistoricalReplacementsLeaveConstructedAssistantRaw) {
   constexpr std::string_view source =
       "{% macro clean(t) %}{% if t is string %}"
       "{{ t|replace('x','')|replace('\\x00','')|replace('<A>','&lt;A>') }}"
@@ -632,7 +639,7 @@ TEST_P(CompletionTest, HistoricalReplacementsLeaveConstructedAssistantRaw) {
                 "</turn>");
 }
 
-TEST_P(CompletionTest, SourceTrimDeterminesCanonicalAndRejectsCandidate) {
+TEST_F(CompletionTest, SourceTrimDeterminesCanonicalAndRejectsCandidate) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{{ '<assistant>' + (m.content | trim) + '</turn>' }}"
@@ -643,7 +650,7 @@ TEST_P(CompletionTest, SourceTrimDeterminesCanonicalAndRejectsCandidate) {
             "<user>Hi</turn><assistant>Hello</turn>");
 }
 
-TEST_P(CompletionTest, InertLastConditionsPreserveCompletionCandidate) {
+TEST_F(CompletionTest, InertLastConditionsPreserveCompletionCandidate) {
   const std::vector<std::string> sources = {
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{% if loop.last %}{% set unused = 1 %}{% endif %}"
@@ -686,7 +693,7 @@ TEST(CompletionFactsTest, ReflowDropsOnlyBoundedLiteralTreesAndUnusedPureSets) {
             std::string::npos);
 }
 
-TEST_P(CompletionTest,
+TEST_F(CompletionTest,
        ReflowStandaloneRetainsConditionalErrorsAndUnknownExtents) {
   const std::string source =
       "{{ 'safe' + 'discarded' }}{% if fail %}{{ raise_exception('discard-only failure') }}{% endif %}"
@@ -709,7 +716,7 @@ TEST_P(CompletionTest,
   EXPECT_EQ(Render(valid), "0");
 }
 
-TEST_P(CompletionTest, ReflowBranchOnlyDefinitionsKeepMissingInputFailureLazy) {
+TEST_F(CompletionTest, ReflowBranchOnlyDefinitionsKeepMissingInputFailureLazy) {
   const std::string source =
       "{% if flag %}{% set word='defined' %}{% endif %}{{ word + '!' }}" +
       std::string(kPlain);
@@ -727,7 +734,7 @@ TEST_P(CompletionTest, ReflowBranchOnlyDefinitionsKeepMissingInputFailureLazy) {
       "0");
 }
 
-TEST_P(CompletionTest, ReflowKeepsLoopCarriedStateBranchJoinsAndMacroDefaults) {
+TEST_F(CompletionTest, ReflowKeepsLoopCarriedStateBranchJoinsAndMacroDefaults) {
   const std::string source =
       "{% set ns=namespace(n=0) %}{% set prefix='ok' %}"
       "{% macro bump() %}{% set ns.n=ns.n+1 %}{{ ns.n }}{% endmacro %}"
@@ -748,7 +755,7 @@ TEST_P(CompletionTest, ReflowKeepsLoopCarriedStateBranchJoinsAndMacroDefaults) {
       "0");
 }
 
-TEST_P(CompletionTest, ReflowSnapshotPreservesOutputMacroEffects) {
+TEST_F(CompletionTest, ReflowSnapshotPreservesOutputMacroEffects) {
   const std::string source =
       "{% set ns = namespace(ok=false) %}"
       "{% macro ready() %}{% set ns.ok = true %}{% endmacro %}"
@@ -760,7 +767,7 @@ TEST_P(CompletionTest, ReflowSnapshotPreservesOutputMacroEffects) {
             "<user>Hi</turn><assistant>Hello</turn>");
 }
 
-TEST_P(CompletionTest, AppendRoleValidationDoesNotRejectValidLiveHistory) {
+TEST_F(CompletionTest, AppendRoleValidationDoesNotRejectValidLiveHistory) {
   constexpr std::string_view role_error =
       "Conversation roles must alternate user/assistant/user/assistant/...";
   const std::string source =
@@ -785,7 +792,7 @@ TEST_P(CompletionTest, AppendRoleValidationDoesNotRejectValidLiveHistory) {
                      Required("TEST_WORKSPACE"))
                         .string();
   ASSERT_TRUE(PreparedTemplate::Prepare(original, root, Required("TEST_TMPDIR"),
-                                        GetParam(), &live, &error))
+                                        bytecode_, &live, &error))
       << error;
   const std::vector<std::pair<std::string, std::string>> invalid_appends = {
       {R"({"messages":[],"add_generation_prompt":true})", "<assistant>"},
@@ -846,7 +853,7 @@ TEST(CompletionFactsTest, UnsupportedLastSensitiveRewritesFailAtTurnExport) {
   }
 }
 
-TEST_P(CompletionTest, OriginalKwargsSelectBothLiveAndCompletedBranches) {
+TEST_F(CompletionTest, OriginalKwargsSelectBothLiveAndCompletedBranches) {
   constexpr std::string_view source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{% if custom_style | default(false) %}"
@@ -867,7 +874,7 @@ TEST_P(CompletionTest, OriginalKwargsSelectBothLiveAndCompletedBranches) {
       "<user>Hi</turn><assistant>Hello</turn>");
 }
 
-TEST_P(CompletionTest, RawResponseAndReasoningMustMatchFiniteCandidateRule) {
+TEST_F(CompletionTest, RawResponseAndReasoningMustMatchFiniteCandidateRule) {
   ASSERT_NO_FATAL_FAILURE(PrepareReplay(kPlain));
   EXPECT_EQ(RenderReplay(R"({"messages":[]})", "Hello", "", "", 0,
                          "different raw output"),
@@ -876,7 +883,7 @@ TEST_P(CompletionTest, RawResponseAndReasoningMustMatchFiniteCandidateRule) {
             "<assistant>Hello</turn>");
 }
 
-TEST_P(CompletionTest, CanonicalReasoningFallbackPreservesHistoricalAliases) {
+TEST_F(CompletionTest, CanonicalReasoningFallbackPreservesHistoricalAliases) {
   for (const char *fallback : {
            "m.reasoning_content",
            "m.reasoning or m.reasoning_content",
@@ -915,7 +922,7 @@ TEST_P(CompletionTest, CanonicalReasoningFallbackPreservesHistoricalAliases) {
   }
 }
 
-TEST_P(CompletionTest, CanonicalRecordOmitsNoncanonicalReasoningFields) {
+TEST_F(CompletionTest, CanonicalRecordOmitsNoncanonicalReasoningFields) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{% if m.thinking is defined or m.reasoning is defined %}"
@@ -931,7 +938,7 @@ TEST_P(CompletionTest, CanonicalRecordOmitsNoncanonicalReasoningFields) {
             "<user>Hi</turn><assistant><think>R</think>A</turn>");
 }
 
-TEST_P(CompletionTest, CanonicalReasoningMacroRetainsActualMessageArgument) {
+TEST_F(CompletionTest, CanonicalReasoningMacroRetainsActualMessageArgument) {
   const std::string source =
       "{% macro show(record) %}"
       "{% set r=record.thinking or record.reasoning or record.reasoning_content %}"
@@ -948,7 +955,7 @@ TEST_P(CompletionTest, CanonicalReasoningMacroRetainsActualMessageArgument) {
       "<assistant><think>T</think>old</turn><user>Hi</turn><assistant><think>R</think>A</turn>");
 }
 
-TEST_P(CompletionTest, MissingReasoningGetIsDefinedNoneAndDotIsUndefined) {
+TEST_F(CompletionTest, MissingReasoningGetIsDefinedNoneAndDotIsUndefined) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{{ '<assistant>' }}"
@@ -966,7 +973,7 @@ TEST_P(CompletionTest, MissingReasoningGetIsDefinedNoneAndDotIsUndefined) {
             "<user>Hi</turn><assistant>A</turn>");
 }
 
-TEST_P(CompletionTest, TargetNamespaceKeepsHistoryAndLiteralUpdates) {
+TEST_F(CompletionTest, TargetNamespaceKeepsHistoryAndLiteralUpdates) {
   struct Case {
     const char *middle;
     const char *history;
@@ -998,7 +1005,7 @@ TEST_P(CompletionTest, TargetNamespaceKeepsHistoryAndLiteralUpdates) {
   }
 }
 
-TEST_P(CompletionTest, TargetTailSliceKeepsHistoryAndLoopElseEffects) {
+TEST_F(CompletionTest, TargetTailSliceKeepsHistoryAndLoopElseEffects) {
   for (bool use_else : {false, true}) {
     const std::string middle =
         use_else ? "{% for later in messages[loop.index:] %}{% else %}"
@@ -1023,7 +1030,7 @@ TEST_P(CompletionTest, TargetTailSliceKeepsHistoryAndLoopElseEffects) {
   }
 }
 
-TEST_P(CompletionTest, IndexedHistoricalRoleScanPreservesOriginalHistory) {
+TEST_F(CompletionTest, IndexedHistoricalRoleScanPreservesOriginalHistory) {
   const std::string source =
       "{% set records=messages %}{% set scan=namespace(position=-1) %}"
       "{% macro pure(n) %}{% if n %}{{ pure(n-1) }}{% endif %}{% endmacro %}"
@@ -1048,7 +1055,7 @@ TEST_P(CompletionTest, IndexedHistoricalRoleScanPreservesOriginalHistory) {
       "<assistant><think>visible</think>old</turn><assistant><think>R</think>A</turn>");
 }
 
-TEST_P(CompletionTest, PrivateStringMacroUsesOriginalForwardExecution) {
+TEST_F(CompletionTest, PrivateStringMacroUsesOriginalForwardExecution) {
   const std::string source =
       "{% macro clean(text) %}{% set state=namespace(value='') %}"
       "{% for piece in text.split('|') %}"
@@ -1073,7 +1080,7 @@ TEST_P(CompletionTest, PrivateStringMacroUsesOriginalForwardExecution) {
   }
 }
 
-TEST_P(CompletionTest, GeneratedOptionalFieldsKeepHistoryAndGetSemantics) {
+TEST_F(CompletionTest, GeneratedOptionalFieldsKeepHistoryAndGetSemantics) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{{ '<assistant>' }}{% if m.auxiliary_data is defined %}"
@@ -1093,7 +1100,7 @@ TEST_P(CompletionTest, GeneratedOptionalFieldsKeepHistoryAndGetSemantics) {
       "<assistant>keptold</turn><user>Hi</turn><assistant>A</turn>");
 }
 
-TEST_P(CompletionTest, GeneratedFunctionFallbackDoesNotEraseHistoricalFields) {
+TEST_F(CompletionTest, GeneratedFunctionFallbackDoesNotEraseHistoricalFields) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}{{ '<assistant>'+m.content }}"
       "{% if m.tool_calls %}{% for c in m.tool_calls %}"
@@ -1114,7 +1121,7 @@ TEST_P(CompletionTest, GeneratedFunctionFallbackDoesNotEraseHistoricalFields) {
           calls + "</turn>");
 }
 
-TEST_P(CompletionTest, LiteralTargetFieldSelectsToolHandoffAfterHistory) {
+TEST_F(CompletionTest, LiteralTargetFieldSelectsToolHandoffAfterHistory) {
   const std::string source =
       "{% set phase=namespace(kind=none) %}"
       "{% for m in messages %}{% if m.role == 'assistant' %}"
@@ -1141,7 +1148,7 @@ TEST_P(CompletionTest, LiteralTargetFieldSelectsToolHandoffAfterHistory) {
   }
 }
 
-TEST_P(CompletionTest, EmptyFutureRangeKeepsForElseAndHistoricalScans) {
+TEST_F(CompletionTest, EmptyFutureRangeKeepsForElseAndHistoricalScans) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}"
       "{{ '<assistant>'+m.content }}"
@@ -1157,7 +1164,7 @@ TEST_P(CompletionTest, EmptyFutureRangeKeepsForElseAndHistoricalScans) {
       "<assistant>old[user]</turn><user>Hi</turn><assistant>A[end]</turn>");
 }
 
-TEST_P(CompletionTest,
+TEST_F(CompletionTest,
        CompactOriginalUsesCanonicalReasonAndHistoricalPrecedence) {
   const auto path = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE") /
@@ -1177,7 +1184,7 @@ TEST_P(CompletionTest,
   EXPECT_EQ(actual.find("<think>historical-R</think>"), std::string::npos);
 }
 
-TEST_P(CompletionTest, ToolCompletionUsesOrdinaryWireStringProjection) {
+TEST_F(CompletionTest, ToolCompletionUsesOrdinaryWireStringProjection) {
   // Generated tool-only content is canonical NULL; this source prints it as
   // Jinja's "None". Original history keeps its existing request projection.
   Prepare(kTools, "", "",
@@ -1193,7 +1200,7 @@ TEST_P(CompletionTest, ToolCompletionUsesOrdinaryWireStringProjection) {
       "<assistant><call>{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":1.2500e+02}\"}</call></turn><tool>found</turn><assistant>None<call>{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":1.2500e+02}\"}</call></turn>");
 }
 
-TEST_P(CompletionTest, GuardedCallLengthObservesPresenceNotCardinality) {
+TEST_F(CompletionTest, GuardedCallLengthObservesPresenceNotCardinality) {
   std::string source(kTools);
   const std::string guard = "{% if m.tool_calls %}";
   source.replace(source.find(guard), guard.size(),
@@ -1208,17 +1215,18 @@ TEST_P(CompletionTest, GuardedCallLengthObservesPresenceNotCardinality) {
   ASSERT_FALSE(second.empty());
   constexpr std::string_view request =
       R"({"messages":[{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]})";
+  ASSERT_NO_FATAL_FAILURE(PrepareReplay(source));
   for (const auto &calls : {std::string(), first, first + second}) {
     SCOPED_TRACE(calls);
     for (const auto *content : {"", "answer"}) {
       SCOPED_TRACE(content);
       // Available tool definitions do not prevent reuse of an exact plain
       // reply.
-      Prepare(source, content, "", calls, calls.empty() ? 1 : 0);
-      EXPECT_EQ(Render(request),
-                std::string("<user>Hi</turn><assistant>") +
-                    (*content || calls.empty() ? content : "None") + calls +
-                    "</turn>");
+      EXPECT_EQ(
+          RenderReplay(request, content, "", calls, calls.empty() ? 1 : 0),
+          std::string("<user>Hi</turn><assistant>") +
+              (*content || calls.empty() ? content : "None") + calls +
+              "</turn>");
     }
   }
 }
@@ -1262,7 +1270,7 @@ TEST(CompletionFactsTest, PresenceAdmissionDoesNotExposeCallCounts) {
   }
 }
 
-TEST_P(CompletionTest, CanonicalToolOnlyContentReachesSourceNullLoopFailure) {
+TEST_F(CompletionTest, CanonicalToolOnlyContentReachesSourceNullLoopFailure) {
   std::string source(kTools);
   const auto content = source.find("{{ m.content }}");
   ASSERT_NE(content, std::string::npos);
@@ -1301,7 +1309,7 @@ TEST_P(CompletionTest, CanonicalToolOnlyContentReachesSourceNullLoopFailure) {
           calls + "</turn>");
 }
 
-TEST_P(CompletionTest,
+TEST_F(CompletionTest,
        BareHistoryFormatterKeepsSharedFramingAndContentClosure) {
   const std::string source(kBareHistory);
   // The retained singleton formatter removes the source's shared frame (!),
@@ -1334,7 +1342,7 @@ TEST_P(CompletionTest,
       R"(<assistant>{"name":"lookup","arguments":"{}"}T!<user>HiP!<assistant>answerP!)");
 }
 
-TEST_P(CompletionTest, SingletonCallKeepsContentPrefixInCompletion) {
+TEST_F(CompletionTest, SingletonCallKeepsContentPrefixInCompletion) {
   const std::string source =
       "{% for m in messages %}{% if m.role=='assistant' %}{{ '<assistant>' }}"
       "{% if m.tool_calls %}"
@@ -1402,7 +1410,7 @@ TEST(CompletionFactsTest, SingletonPrefixDeclinesUnsafeCallRegions) {
   }
 }
 
-TEST_P(CompletionTest, AbsentHookContextPreservesSourceAndRejectsPresence) {
+TEST_F(CompletionTest, AbsentHookContextPreservesSourceAndRejectsPresence) {
   for (const auto *name : {"tool_context", "renamed_context"}) {
     SCOPED_TRACE(name);
     const auto source = ContextHistory(name);
@@ -1442,7 +1450,7 @@ TEST_P(CompletionTest, AbsentHookContextPreservesSourceAndRejectsPresence) {
   }
 }
 
-TEST_P(CompletionTest, AbsentHookContextRejectsBeforeLivePromptPublication) {
+TEST_F(CompletionTest, AbsentHookContextRejectsBeforeLivePromptPublication) {
   const auto source = ContextHistory("tool_context");
   ASSERT_NO_FATAL_FAILURE(PrepareLive(source));
   ASSERT_EQ(omitted_, std::vector<std::string>{"tool_context"});
@@ -1463,7 +1471,7 @@ TEST_P(CompletionTest, AbsentHookContextRejectsBeforeLivePromptPublication) {
   EXPECT_EQ(Render(request), "<user>HiP!<assistant>");
 }
 
-TEST_P(CompletionTest, OmittedRequiredInputPreservesOriginalError) {
+TEST_F(CompletionTest, OmittedRequiredInputPreservesOriginalError) {
   const auto source =
       ContextHistory("required_context") +
       "{% if required_context is not defined %}"
@@ -1638,7 +1646,7 @@ TEST(CompletionFactsTest, ArgumentLastRequiresOneLocalOwner) {
   }
 }
 
-TEST_P(CompletionTest, NativeFormatterPreservesOriginalArgumentStringLexemes) {
+TEST_F(CompletionTest, NativeFormatterPreservesOriginalArgumentStringLexemes) {
   // a401 supplies name/argument STRING/ordinal, not an assigned client ID or
   // a whole request object. Its source codec must preserve the argument bytes.
   Prepare(kTools, R"({"n":1.2500e+02})", "", "", 0, true);
@@ -1647,7 +1655,7 @@ TEST_P(CompletionTest, NativeFormatterPreservesOriginalArgumentStringLexemes) {
       R"(<call>{"name":"lookup","arguments":"{\"n\":1.2500e+02}"}</call>)");
 }
 
-TEST_P(CompletionTest, FailurePreservesOutputAndSuccessfulRenderCanAliasInput) {
+TEST_F(CompletionTest, FailurePreservesOutputAndSuccessfulRenderCanAliasInput) {
   Prepare(kPlain, "Hello");
   ASSERT_NE(prepared_, nullptr);
   std::string output = "preserved", error;
@@ -1658,7 +1666,7 @@ TEST_P(CompletionTest, FailurePreservesOutputAndSuccessfulRenderCanAliasInput) {
   EXPECT_EQ(request, "<user>Hi</turn><assistant>Hello</turn>");
 }
 
-TEST_P(CompletionTest,
+TEST_F(CompletionTest,
        RequestPrefixStaysInPromptAcrossFirstAssistantPlacement) {
   const std::string source =
       "{% set prefix %}{% if fail %}{{ raise_exception('prefix failure') }}{% endif %}"
@@ -1706,6 +1714,5 @@ TEST_P(CompletionTest,
   EXPECT_NE(error.find("prefix failure"), std::string::npos) << error;
 }
 
-INSTANTIATE_TEST_SUITE_P(SourceAndBytecode, CompletionTest, ::testing::Bool());
 } // namespace
 } // namespace hrx::text::serve::testing

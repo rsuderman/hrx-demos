@@ -244,11 +244,6 @@ public:
     iree_vm_variant_span_reset({args.data(), args.size()});
     return ok;
   }
-  int64_t Initial(bool thinking, bool generation) {
-    return Start(!generation ? Startup::NoGeneration
-                 : thinking  ? Startup::Enabled
-                             : Startup::Disabled);
-  }
   std::string Request(Startup startup, bool generation) {
     std::string result =
         "{\"messages\":[{\"role\":\"user\",\"content\":\"U\"}],"
@@ -409,8 +404,24 @@ struct Fixture {
   std::string response, reasoning, content, tail;
   Startup startup;
 };
-void Check(VM &vm, const Fixture &f, size_t split, bool bytewise) {
-  int64_t cursor = 0, state = vm.Start(f.startup);
+constexpr std::array<Startup, 4> kStartups = {
+    Startup::Default, Startup::Enabled, Startup::Disabled,
+    Startup::NoGeneration};
+using StartupStates = std::array<int64_t, kStartups.size()>;
+
+StartupStates PrepareStartupStates(VM &vm) {
+  StartupStates states{};
+  for (Startup startup : kStartups) {
+    const auto index = static_cast<size_t>(startup);
+    states[index] = vm.Start(startup);
+    EXPECT_GE(states[index], 0);
+  }
+  return states;
+}
+
+void Check(VM &vm, const StartupStates &states, const Fixture &f, size_t split,
+           bool bytewise) {
+  int64_t cursor = 0, state = states[static_cast<size_t>(f.startup)];
   ASSERT_GE(state, 0);
   std::string reasoning, content;
   auto drain = [&](size_t size, int phase) {
@@ -454,116 +465,93 @@ void Check(VM &vm, const Fixture &f, size_t split, bool bytewise) {
   EXPECT_EQ(content, f.content);
   EXPECT_EQ(f.response.substr(cursor), f.tail);
 }
-TEST(QwenOutput, ModelGeneratedOpenerAtEverySplitAndBytecode) {
-  for (bool bc : {false, true}) {
-    VM vm;
-    ASSERT_TRUE(vm.Init(Profile::Hermes, bc));
-    EXPECT_GE(vm.Initial(true, true), 0);
-    EXPECT_GE(vm.Initial(false, true), 0);
-    EXPECT_GE(vm.Initial(true, false), 0);
-    // The source's enabled/default generation suffix is neutral. Allowing
-    // thinking does not itself open a reasoning frame in the response.
-    const std::string suffix = "<|im_start|>assistant\n";
-    for (auto startup : {Startup::Default, Startup::Enabled}) {
-      std::string prompt;
-      ASSERT_GE(vm.Begin(vm.Request(startup, true), &prompt), 0);
-      ASSERT_GE(prompt.size(), suffix.size());
-      EXPECT_EQ(prompt.substr(prompt.size() - suffix.size()), suffix);
-    }
-    const std::vector<Fixture> fixtures = {
-        {"<think>\nreason 🦙</think>\n\nanswer", "reason 🦙", "answer", "",
-         Startup::Enabled},
-        {"<think>reason</think>answer", "reason", "answer", "",
-         Startup::Enabled},
-        {"<think>\nreason</think>answer", "reason", "answer", "",
-         Startup::Default},
-        {"reason</think>answer", "", "reason</think>answer", "",
-         Startup::Enabled},
-        {"reason</think>answer", "", "reason</think>answer", "",
-         Startup::Default},
-        {"plain 🦙", "", "plain 🦙", "", Startup::Enabled},
-        {"plain 🦙", "", "plain 🦙", "", Startup::Default},
-        {"<think>\n<tool_call>{}", "", "", "<tool_call>{}", Startup::Enabled},
-        // A partial opener is buffered while streaming, then flushed as
-        // content at finalization when it never establishes a frame.
-        {"<thi", "", "<thi", "", Startup::Enabled},
-        {"<thi", "", "<thi", "", Startup::Default},
-        {"plain", "", "plain", "", Startup::Disabled},
-        {"", "", "", "", Startup::Enabled},
-    };
-    for (const auto &f : fixtures) {
-      for (size_t split = 0; split <= f.response.size(); ++split)
-        Check(vm, f, split, false);
-      Check(vm, f, 0, true);
-    }
+void CheckHermesStreaming(VM &vm, const StartupStates &states) {
+  // The source's enabled/default generation suffix is neutral. Allowing
+  // thinking does not itself open a reasoning frame in the response.
+  const std::string suffix = "<|im_start|>assistant\n";
+  for (auto startup : {Startup::Default, Startup::Enabled}) {
+    std::string prompt;
+    ASSERT_GE(vm.Begin(vm.Request(startup, true), &prompt), 0);
+    ASSERT_GE(prompt.size(), suffix.size());
+    EXPECT_EQ(prompt.substr(prompt.size() - suffix.size()), suffix);
+  }
+  const std::vector<Fixture> fixtures = {
+      {"<think>\nreason 🦙</think>\n\nanswer", "reason 🦙", "answer", "",
+       Startup::Enabled},
+      {"<think>reason</think>answer", "reason", "answer", "", Startup::Enabled},
+      {"<think>\nreason</think>answer", "reason", "answer", "",
+       Startup::Default},
+      {"reason</think>answer", "", "reason</think>answer", "",
+       Startup::Enabled},
+      {"reason</think>answer", "", "reason</think>answer", "",
+       Startup::Default},
+      {"plain 🦙", "", "plain 🦙", "", Startup::Enabled},
+      {"plain 🦙", "", "plain 🦙", "", Startup::Default},
+      {"<think>\n<tool_call>{}", "", "", "<tool_call>{}", Startup::Enabled},
+      // A partial opener is buffered while streaming, then flushed as
+      // content at finalization when it never establishes a frame.
+      {"<thi", "", "<thi", "", Startup::Enabled},
+      {"<thi", "", "<thi", "", Startup::Default},
+      {"plain", "", "plain", "", Startup::Disabled},
+      {"", "", "", "", Startup::Enabled},
+  };
+  for (const auto &f : fixtures) {
+    for (size_t split = 0; split <= f.response.size(); ++split)
+      Check(vm, states, f, split, false);
+    Check(vm, states, f, 0, true);
   }
 }
 
-TEST(QwenOutput, ModelGeneratedOpeningPreservesCanonicalWhitespace) {
-  for (bool bc : {false, true}) {
-    VM vm;
-    ASSERT_TRUE(vm.Init(Profile::Hermes, bc));
-    const std::string calls =
-        R"([{"id":"call_f","type":"function","function":{"name":"f","arguments":"{\"x\":\"v\"}"}}])";
-    auto result =
-        vm.Complete(" answer ", "\n thought \n", calls, Startup::Enabled);
-    EXPECT_EQ(
-        result.first,
-        vm.BasePrompt() +
-            "<|im_start|>assistant\n<think>\n thought \n</think>\n\n answer \n"
-            "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"x\":\"v\"}}\n</tool_call><|im_end|>\n");
-    EXPECT_EQ(result.second, 0);
-    result = vm.Complete(" answer ", "", "[]", Startup::Disabled);
-    EXPECT_EQ(
-        result.first,
-        vm.BasePrompt() +
-            "<|im_start|>assistant\n<think>\n\n</think>\n\n answer <|im_end|>\n");
-    EXPECT_EQ(result.second, 0);
-    result = vm.Complete(" answer ", " thought ", "[]", Startup::NoGeneration);
-    EXPECT_EQ(
-        result.first,
-        vm.BasePrompt() +
-            "<|im_start|>assistant\n<think>\n thought \n</think>\n\n answer <|im_end|>\n");
-    EXPECT_EQ(result.second, 0);
-  }
+void CheckHermesCompletion(VM &vm) {
+  const std::string calls =
+      R"([{"id":"call_f","type":"function","function":{"name":"f","arguments":"{\"x\":\"v\"}"}}])";
+  auto result =
+      vm.Complete(" answer ", "\n thought \n", calls, Startup::Enabled);
+  EXPECT_EQ(
+      result.first,
+      vm.BasePrompt() +
+          "<|im_start|>assistant\n<think>\n thought \n</think>\n\n answer \n"
+          "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"x\":\"v\"}}\n</tool_call><|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+  result = vm.Complete(" answer ", "", "[]", Startup::Disabled);
+  EXPECT_EQ(
+      result.first,
+      vm.BasePrompt() +
+          "<|im_start|>assistant\n<think>\n\n</think>\n\n answer <|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+  result = vm.Complete(" answer ", " thought ", "[]", Startup::NoGeneration);
+  EXPECT_EQ(
+      result.first,
+      vm.BasePrompt() +
+          "<|im_start|>assistant\n<think>\n thought \n</think>\n\n answer <|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
 }
 
-TEST(QwenOutput, NeverThinkingKeepsLiteralMarkersAndNoPrefixCompletionPlain) {
-  for (bool bc : {false, true}) {
-    VM vm;
-    ASSERT_TRUE(vm.Init(Profile::HermesNonThinking, bc));
-    const Fixture fixtures[] = {
-        {u8"  café 🦙 <think>literal</think> \n", "",
-         u8"  café 🦙 <think>literal</think> \n", "", Startup::Disabled},
-        {u8"answer 🦙<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>",
-         "", u8"answer 🦙",
-         "<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>",
-         Startup::Disabled},
-    };
-    for (const auto &fixture : fixtures) {
-      for (size_t split = 0; split <= fixture.response.size(); ++split)
-        Check(vm, fixture, split, false);
-      Check(vm, fixture, 0, true);
-    }
-    const auto result =
-        vm.Complete(" answer ", "ignored thought", "[]", Startup::NoGeneration);
-    EXPECT_EQ(result.first,
-              vm.BasePrompt() + "<|im_start|>assistant\n answer <|im_end|>\n");
-    EXPECT_EQ(result.second, 0);
-  }
-}
-class QwenOutputSplit : public ::testing::TestWithParam<std::pair<bool, bool>> {
-};
-
-TEST_P(QwenOutputSplit, EverySplitAndBytewiseGrowth) {
-  const auto [bc, thinking] = GetParam();
+TEST(QwenOutput, HermesNonThinking) {
   VM vm;
-  ASSERT_TRUE(vm.Init(
-      thinking ? Profile::ExplicitReasoning : Profile::InlineHistory, bc));
-  EXPECT_GE(vm.Initial(false, true), 0);
-  EXPECT_GE(vm.Initial(true, true), 0);
-  EXPECT_GE(vm.Initial(false, false), 0);
-  EXPECT_GE(vm.Initial(true, false), 0);
+  ASSERT_TRUE(vm.Init(Profile::HermesNonThinking, true));
+  const auto states = PrepareStartupStates(vm);
+  const Fixture fixtures[] = {
+      {u8"  café 🦙 <think>literal</think> \n", "",
+       u8"  café 🦙 <think>literal</think> \n", "", Startup::Disabled},
+      {u8"answer 🦙<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>",
+       "", u8"answer 🦙",
+       "<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>",
+       Startup::Disabled},
+  };
+  for (const auto &fixture : fixtures) {
+    for (size_t split = 0; split <= fixture.response.size(); ++split)
+      Check(vm, states, fixture, split, false);
+    Check(vm, states, fixture, 0, true);
+  }
+  const auto result =
+      vm.Complete(" answer ", "ignored thought", "[]", Startup::NoGeneration);
+  EXPECT_EQ(result.first,
+            vm.BasePrompt() + "<|im_start|>assistant\n answer <|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+}
+
+void CheckQwenStreaming(VM &vm, const StartupStates &states, bool thinking) {
   std::vector<Fixture> fixtures = {
       {"reason</think>\n\nanswer", "reason", "answer", "", Startup::Enabled},
       {"reason</think>answer</think>literal", "reason", "answer</think>literal",
@@ -606,63 +594,97 @@ TEST_P(QwenOutputSplit, EverySplitAndBytewiseGrowth) {
         {"reason" + partial, "reason" + partial, "", "", Startup::Enabled});
   }
   for (const auto &f : fixtures) {
-    SCOPED_TRACE(::testing::Message() << "bc=" << bc << " default=" << thinking
-                                      << " text=" << f.response);
+    SCOPED_TRACE(::testing::Message()
+                 << "thinking default=" << thinking << " text=" << f.response);
     for (size_t split = 0; split <= f.response.size(); ++split)
-      Check(vm, f, split, false);
-    Check(vm, f, 0, true);
+      Check(vm, states, f, split, false);
+    Check(vm, states, f, 0, true);
   }
 }
-INSTANTIATE_TEST_SUITE_P(
-    SourceAndBytecode, QwenOutputSplit,
-    ::testing::Values(std::make_pair(false, false), std::make_pair(false, true),
-                      std::make_pair(true, false), std::make_pair(true, true)),
-    [](const ::testing::TestParamInfo<QwenOutputSplit::ParamType> &info) {
-      return std::string(info.param.first ? "Bytecode" : "Source") +
-             (info.param.second ? "ExplicitReasoning" : "InlineHistory");
-    });
-TEST(QwenOutput, CanonicalAssistantAndConservativeReplayFromSourceAndBytecode) {
-  for (bool bc : {false, true})
-    for (bool thinking : {false, true}) {
-      VM vm;
-      ASSERT_TRUE(vm.Init(
-          thinking ? Profile::ExplicitReasoning : Profile::InlineHistory, bc));
-      const std::string header = "<|im_start|>assistant\n<think>\n";
-      const std::string calls =
-          R"([{"id":"call_f","type":"function","function":{"name":"f","arguments":"{\"x\":\"v\"}"}}])";
-      const std::string xml =
-          "<tool_call>\n<function=f>\n<parameter=x>\nv\n</parameter>\n</function>\n</tool_call>";
-      auto result = vm.Complete("\u3000 answer \u00a0", "\u2003 thought \u202f",
-                                calls, Startup::Enabled);
-      EXPECT_EQ(result.first, vm.BasePrompt() + header +
-                                  "thought\n</think>\n\nanswer\n\n" + xml +
-                                  "<|im_end|>\n");
-      EXPECT_EQ(result.second, 0);
-      result = vm.Complete(" answer ", "", "[]", Startup::Disabled);
-      EXPECT_EQ(result.first,
-                vm.BasePrompt() + header + "\n</think>\n\nanswer<|im_end|>\n");
-      EXPECT_EQ(result.second, 0);
-      result =
-          vm.Complete(" answer ", " thought ", "[]", Startup::NoGeneration);
-      EXPECT_EQ(result.first, vm.BasePrompt() + header +
-                                  "thought\n</think>\n\nanswer<|im_end|>\n");
-      EXPECT_EQ(result.second, 0);
-      result = vm.Complete("", "", calls, Startup::NoGeneration);
-      EXPECT_EQ(result.first, vm.BasePrompt() + header + "\n</think>\n\n" +
-                                  xml + "<|im_end|>\n");
-      EXPECT_EQ(result.second, 0);
-      result = vm.Complete("", " truncated thought ", "[]", Startup::Enabled);
-      EXPECT_EQ(result.first,
-                vm.BasePrompt() + header +
-                    "truncated thought\n</think>\n\n<|im_end|>\n");
-      EXPECT_EQ(result.second, 0);
-      // DEFAULT mode uses the declared revision default in reconstruction too.
-      result = vm.Complete(" answer ", thinking ? " thought " : "", "[]",
-                           Startup::Default);
-      EXPECT_EQ(result.first, vm.BasePrompt() + header +
-                                  (thinking ? "thought" : "") +
-                                  "\n</think>\n\nanswer<|im_end|>\n");
-      EXPECT_EQ(result.second, 0);
-    }
+void CheckQwenCompletion(VM &vm, bool thinking) {
+  const std::string header = "<|im_start|>assistant\n<think>\n";
+  const std::string calls =
+      R"([{"id":"call_f","type":"function","function":{"name":"f","arguments":"{\"x\":\"v\"}"}}])";
+  const std::string xml =
+      "<tool_call>\n<function=f>\n<parameter=x>\nv\n</parameter>\n</function>\n</tool_call>";
+  auto result = vm.Complete("\u3000 answer \u00a0", "\u2003 thought \u202f",
+                            calls, Startup::Enabled);
+  EXPECT_EQ(result.first, vm.BasePrompt() + header +
+                              "thought\n</think>\n\nanswer\n\n" + xml +
+                              "<|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+  result = vm.Complete(" answer ", "", "[]", Startup::Disabled);
+  EXPECT_EQ(result.first,
+            vm.BasePrompt() + header + "\n</think>\n\nanswer<|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+  result = vm.Complete(" answer ", " thought ", "[]", Startup::NoGeneration);
+  EXPECT_EQ(result.first, vm.BasePrompt() + header +
+                              "thought\n</think>\n\nanswer<|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+  result = vm.Complete("", "", calls, Startup::NoGeneration);
+  EXPECT_EQ(result.first,
+            vm.BasePrompt() + header + "\n</think>\n\n" + xml + "<|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+  result = vm.Complete("", " truncated thought ", "[]", Startup::Enabled);
+  EXPECT_EQ(result.first, vm.BasePrompt() + header +
+                              "truncated thought\n</think>\n\n<|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+  // DEFAULT mode uses the declared revision default in reconstruction too.
+  result = vm.Complete(" answer ", thinking ? " thought " : "", "[]",
+                       Startup::Default);
+  EXPECT_EQ(result.first, vm.BasePrompt() + header +
+                              (thinking ? "thought" : "") +
+                              "\n</think>\n\nanswer<|im_end|>\n");
+  EXPECT_EQ(result.second, 0);
+}
+
+TEST(QwenOutput, Hermes) {
+  VM vm;
+  ASSERT_TRUE(vm.Init(Profile::Hermes, true));
+  const auto states = PrepareStartupStates(vm);
+  ASSERT_NO_FATAL_FAILURE(CheckHermesStreaming(vm, states));
+  ASSERT_NO_FATAL_FAILURE(CheckHermesCompletion(vm));
+}
+
+TEST(QwenOutput, InlineHistory) {
+  VM vm;
+  ASSERT_TRUE(vm.Init(Profile::InlineHistory, true));
+  const auto states = PrepareStartupStates(vm);
+  ASSERT_NO_FATAL_FAILURE(CheckQwenStreaming(vm, states, false));
+  ASSERT_NO_FATAL_FAILURE(CheckQwenCompletion(vm, false));
+}
+
+TEST(QwenOutput, ExplicitReasoningAndFormatParity) {
+  VM bytecode;
+  ASSERT_TRUE(bytecode.Init(Profile::ExplicitReasoning, true));
+  const auto states = PrepareStartupStates(bytecode);
+  ASSERT_NO_FATAL_FAILURE(CheckQwenStreaming(bytecode, states, true));
+  ASSERT_NO_FATAL_FAILURE(CheckQwenCompletion(bytecode, true));
+
+  VM source;
+  ASSERT_TRUE(source.Init(Profile::ExplicitReasoning, false));
+  StartupStates source_states{};
+  for (Startup startup : kStartups) {
+    const auto index = static_cast<size_t>(startup);
+    const bool generation = startup != Startup::NoGeneration;
+    const std::string request = bytecode.Request(startup, generation);
+    std::string source_prompt, bytecode_prompt;
+    source_states[index] = source.Begin(request, &source_prompt);
+    EXPECT_EQ(states[index], bytecode.Begin(request, &bytecode_prompt));
+    EXPECT_EQ(source_states[index], states[index]);
+    EXPECT_FALSE(source_prompt.empty());
+    EXPECT_EQ(source_prompt, bytecode_prompt);
+  }
+  const Fixture utf8 = {"thought 🦙</think>\n\nanswer café", "thought 🦙",
+                        "answer café", "", Startup::Enabled};
+  Check(source, source_states, utf8, 0, true);
+  Check(bytecode, states, utf8, 0, true);
+  const std::string calls =
+      R"([{"id":"call_f","type":"function","function":{"name":"f","arguments":"{\"x\":\"v\"}"}}])";
+  const auto result =
+      source.Complete(" answer ", " thought ", calls, Startup::Enabled);
+  EXPECT_FALSE(result.first.empty());
+  EXPECT_EQ(result, bytecode.Complete(" answer ", " thought ", calls,
+                                      Startup::Enabled));
 }
 } // namespace

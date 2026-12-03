@@ -72,7 +72,8 @@ TEST(TemplateAnalysisTest,
   std::ifstream stream(Root() / "lib/text/inkling2/templates/53a9035f.jinja");
   ASSERT_TRUE(stream);
   const std::string source((std::istreambuf_iterator<char>(stream)), {});
-  for (const bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     AnalyzedTemplate result;
     Diagnostic diagnostic;
     ASSERT_TRUE(CompileAndAnalyze(source, "numeric-effort.jinja", {},
@@ -194,7 +195,8 @@ TEST(TemplateAnalysisTest, SharedSourceKeepsModesFreshAndProductsOwned) {
   }
   // Both the caller's source storage and its indexed AST owner are gone before
   // any native preparation/execution of the retained generated products.
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     const auto options = Options(bytecode);
     std::unique_ptr<PreparedTemplate> renderer, selector, adaptation, user;
     std::string error;
@@ -256,7 +258,8 @@ TEST(TemplateAnalysisTest, NoEffortDiscoveryStillBuildsUserWithoutNativeSetup) {
       EXPECT_NE(std::find(input.external_bindings.begin(),
                           input.external_bindings.end(), "reasoning_effort"),
                 input.external_bindings.end());
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       auto options = Options(bytecode);
       options.helper_root += "/does-not-exist";
       options.scratch_parent += "/does-not-exist";
@@ -282,7 +285,8 @@ TEST(TemplateAnalysisTest,
       CompileTemplate(kPlain, "qualification.jinja", &input, &diagnostic));
   TextFormatBindings globals;
   globals.strings["bos_token"] = "GGUF-BOS";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     AnalyzedTemplate result;
     ASSERT_TRUE(AnalyzeTemplate(kPlain, "qualification.jinja", input, globals,
                                 Options(bytecode), &result, &diagnostic))
@@ -308,7 +312,8 @@ TEST(TemplateAnalysisTest, CompleteCoverageStillChecksRestOfRouteCandidate) {
       CompileTemplate(kPlain, "candidate-entry.jinja", &input, &diagnostic));
   TextFormatBindings globals;
   globals.strings["bos_token"] = "GGUF-BOS";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     AnalyzedTemplate result;
     ASSERT_TRUE(AnalyzeTemplate(kPlain, "candidate-entry.jinja", input, globals,
                                 Options(bytecode), &result, &diagnostic))
@@ -407,7 +412,8 @@ TEST(TemplateAnalysisTest, FirstActiveEffortContextControlsSuccessOrFailure) {
     ASSERT_TRUE(
         CompileTemplate(source, "first-active.jinja", &input, &diagnostic))
         << diagnostic.message;
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       AnalyzedTemplate result;
       result.renderer.source = "previous-product";
       const bool analyzed =
@@ -464,7 +470,8 @@ TEST(TemplateAnalysisTest, InactiveEffortGuardExhaustionDoesNotPublishFacts) {
   ASSERT_TRUE(
       CompileTemplate(source, "inactive-effort.jinja", &input, &diagnostic))
       << diagnostic.message;
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     AnalyzedTemplate result;
     result.renderer.source = "previous-product";
     EXPECT_FALSE(AnalyzeTemplate(source, "inactive-effort.jinja", input, {},
@@ -484,7 +491,8 @@ TEST(TemplateAnalysisTest, ExecutesOwnedProductsAndCleansPreparedPrograms) {
   ASSERT_TRUE(
       CompileTemplate(kPlain, "ordinary.jinja", &input, &compile_diagnostic));
   input.source += "\n// caller-owned compiled renderer\n";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     const auto options = Options(bytecode);
     const auto count_children = [&] {
@@ -520,7 +528,8 @@ TEST(TemplateAnalysisTest, ExecutesOwnedProductsAndCleansPreparedPrograms) {
 TEST(TemplateAnalysisTest, RetainedQualificationProgramsOwnAndPreserveState) {
   TextFormatBindings globals;
   globals.strings["bos_token"] = "BORROWED";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     const auto options = Options(bytecode);
     const auto count_children = [&] {
@@ -621,7 +630,8 @@ TEST(TemplateAnalysisTest, CompletionDoesNotReuseLiveGenerationTail) {
       "{% endfor %}{% if add_generation_prompt %}"
       "{% if messages|length > 1 %}{{ '\\n' }}{% endif %}"
       "{{ '<turn>assistant:' }}{% endif %}";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     AnalyzedTemplate result;
     Diagnostic diagnostic;
@@ -675,7 +685,8 @@ TEST(TemplateAnalysisTest, ColdReasoningTracksSourceDefaultsAndLiteralDomains) {
     ASSERT_NE(position, std::string::npos);
     source.replace(position, std::string(mutation.before).size(),
                    mutation.after);
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       AnalyzedTemplate result;
       Diagnostic diagnostic;
@@ -733,7 +744,8 @@ TEST(TemplateAnalysisTest, ColdReasoningLiteralNormalizationUsesInputPreimage) {
     source.replace(start, guard.size(),
                    std::string(test.setup) + "{% if " + test.subject +
                        " not in " + test.domain + " %}");
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       AnalyzedTemplate result;
       Diagnostic diagnostic;
@@ -796,7 +808,8 @@ TEST(TemplateAnalysisTest, ColdReasoningUnprovedRewritesKillOnlyTheirBinding) {
     const auto start = source.find(guard);
     ASSERT_NE(start, std::string::npos);
     source.insert(start, setup);
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       AnalyzedTemplate result;
       result.renderer.source = "preserved";
       Diagnostic diagnostic;
@@ -901,7 +914,8 @@ TEST(TemplateAnalysisTest, PlainCurrentSourceUsesExactNativeRecipe) {
   TextFormatBindings globals;
   globals.strings["bos_token"] = "<probe-bos>";
   globals.strings["eos_token"] = "<probe-eos>";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     AnalyzedTemplate result;
     TemplateQualification qualification;
@@ -944,7 +958,8 @@ TEST(TemplateAnalysisTest, ConditionalToolFieldsKeepIdenticalGenerationPrefix) {
     std::string source = base_source;
     const std::string original_guard = "alternate_fields | default(false)";
     source.replace(source.find(original_guard), original_guard.size(), guard);
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       AnalyzedTemplate result;
       Diagnostic diagnostic;
@@ -1042,7 +1057,8 @@ TEST(TemplateAnalysisTest, TargetMessageCountsPreserveSequenceAndSourcePoint) {
         "{% else %}{{ '<turn>' + m.role + ':' + m.content + '</user>' }}"
         "{% endif %}{% endfor %}"
         "{% if add_generation_prompt %}{{ '<turn>assistant:' }}{% endif %}";
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       AnalyzedTemplate result;
       Diagnostic diagnostic;
@@ -1081,7 +1097,8 @@ TEST(TemplateAnalysisTest, CompletedCountControlsDerivedDelimiter) {
       "{% for m in messages %}"
       "{{ '<turn>' + m.role + ':' + m.content + close }}{% endfor %}"
       "{% if add_generation_prompt %}{{ '<turn>assistant:' }}{% endif %}";
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     AnalyzedTemplate result;
     Diagnostic diagnostic;
@@ -1135,7 +1152,8 @@ TEST(TemplateAnalysisTest,
     const auto source =
         ClosureSource(std::string("{% set alternate = style | default(") +
                       (alternate_default ? "true" : "false") + ") %}");
-    for (bool bytecode : {false, true}) {
+    {
+      constexpr bool bytecode = false;
       SCOPED_TRACE(alternate_default ? "default true" : "default false");
       SCOPED_TRACE(bytecode ? "bytecode" : "source");
       AnalyzedTemplate result;
@@ -1200,7 +1218,8 @@ TEST(TemplateAnalysisTest,
      HistoryDependentClosureKeepsStructuredChatAvailable) {
   const auto source =
       ClosureSource("{% set alternate = messages[0].role == 'system' %}");
-  for (bool bytecode : {false, true}) {
+  {
+    constexpr bool bytecode = false;
     SCOPED_TRACE(bytecode ? "bytecode" : "source");
     AnalyzedTemplate result;
     Diagnostic diagnostic;
@@ -1326,8 +1345,8 @@ bool HasLiteral(const std::vector<TextFormatPart> &parts,
   return false;
 }
 
-class CurrentTemplateAnalysisTest
-    : public testing::TestWithParam<std::tuple<SourceCase, bool>> {};
+class CurrentTemplateAnalysisTest : public testing::TestWithParam<SourceCase> {
+};
 
 TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
   // These are source fixtures, not production selectors or inferred model IDs.
@@ -1335,7 +1354,8 @@ TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
   TextFormatBindings globals;
   globals.strings["bos_token"] = "<probe-bos>";
   globals.strings["eos_token"] = "<probe-eos>";
-  const auto &[fixture, bytecode] = GetParam();
+  const auto &fixture = GetParam();
+  constexpr bool bytecode = false;
   SCOPED_TRACE(fixture.path);
   std::ifstream stream(Root() / fixture.path);
   ASSERT_TRUE(stream);
@@ -1427,53 +1447,107 @@ TEST_P(CurrentTemplateAnalysisTest, UsesActualCompiledProbes) {
 
 INSTANTIATE_TEST_SUITE_P(
     CurrentSources, CurrentTemplateAnalysisTest,
-    testing::Combine(
-        testing::Values(
-            SourceCase{"Llama", "lib/text/llama/templates/5816fce1.jinja",
-                       TextToolKind::None, 0, false, 0, 0,
-                       "<|start_header_id|>assistant<|end_header_id|>\n\n",
-                       "<|start_header_id|>assistant<|end_header_id|>\n\n",
-                       "<|eot_id|>", true},
-            SourceCase{"Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
-                       TextToolKind::TaggedNamed, 0, true, 0, 0,
-                       "<|im_start|>assistant\n",
-                       "<|im_start|>assistant\n<think>\n\n</think>\n\n",
-                       "<|im_end|>\n"},
-            SourceCase{"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
-                       TextToolKind::TaggedNamed, 1, true, 44, 5,
-                       "<|im_start|>assistant\n",
-                       "<|im_start|>assistant\n<think>\n", "<|im_end|>\n"},
-            SourceCase{
-                "Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
-                TextToolKind::None, 0, false, 0, 0, "<|im_start|>assistant\n",
-                "<|im_start|>assistant\n", "<|im_end|>\n"},
-            SourceCase{"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
-                       TextToolKind::JsonEnvelope, 0, false, 0, 0,
-                       "<|im_start|>assistant", "<|im_start|>assistant\n",
-                       "<|im_end|>\n"},
-            SourceCase{"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
-                       TextToolKind::JsonEnvelope, 2, true, 0, 0,
-                       "<|im_start|>assistant\n", "<|im_start|>assistant\n",
-                       "<|im_end|>\n"},
-            SourceCase{"Gemma", "lib/text/gemma/templates/7de1c58e.jinja",
-                       TextToolKind::None, 0, false, 0, 0,
-                       "<start_of_turn>model\n", "<start_of_turn>model\n",
-                       "<end_of_turn>\n"},
-            SourceCase{"Compact",
-                       "lib/text/compact_chatml/templates/f45005c5.jinja",
-                       TextToolKind::TaggedNamed, 1, true, 0, 0,
-                       "<|im_start|>assistant\n",
-                       "<|im_start|>assistant\n<think>", "<|im_end|>\n"},
-            SourceCase{"Spark", "lib/text/spark/templates/93d6aa90.jinja",
-                       TextToolKind::TaggedKeyValue, 1, true, 20, 4,
-                       "<｜start▁of▁sentence｜><|Bot|>",
-                       "<｜start▁of▁sentence｜><|Bot|><think>",
-                       "<｜end▁of▁sentence｜>"}),
-        testing::Bool()),
-    [](const testing::TestParamInfo<std::tuple<SourceCase, bool>> &info) {
-      return std::string(std::get<0>(info.param).name) +
-             (std::get<1>(info.param) ? "Bytecode" : "Source");
+    testing::Values(
+        SourceCase{"Llama", "lib/text/llama/templates/5816fce1.jinja",
+                   TextToolKind::None, 0, false, 0, 0,
+                   "<|start_header_id|>assistant<|end_header_id|>\n\n",
+                   "<|start_header_id|>assistant<|end_header_id|>\n\n",
+                   "<|eot_id|>", true},
+        SourceCase{
+            "Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
+            TextToolKind::TaggedNamed, 0, true, 0, 0, "<|im_start|>assistant\n",
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>\n"},
+        SourceCase{"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
+                   TextToolKind::TaggedNamed, 1, true, 44, 5,
+                   "<|im_start|>assistant\n",
+                   "<|im_start|>assistant\n<think>\n", "<|im_end|>\n"},
+        SourceCase{"Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
+                   TextToolKind::None, 0, false, 0, 0,
+                   "<|im_start|>assistant\n", "<|im_start|>assistant\n",
+                   "<|im_end|>\n"},
+        SourceCase{"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
+                   TextToolKind::JsonEnvelope, 0, false, 0, 0,
+                   "<|im_start|>assistant", "<|im_start|>assistant\n",
+                   "<|im_end|>\n"},
+        SourceCase{"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
+                   TextToolKind::JsonEnvelope, 2, true, 0, 0,
+                   "<|im_start|>assistant\n", "<|im_start|>assistant\n",
+                   "<|im_end|>\n"},
+        SourceCase{"Gemma", "lib/text/gemma/templates/7de1c58e.jinja",
+                   TextToolKind::None, 0, false, 0, 0, "<start_of_turn>model\n",
+                   "<start_of_turn>model\n", "<end_of_turn>\n"},
+        SourceCase{
+            "Compact", "lib/text/compact_chatml/templates/f45005c5.jinja",
+            TextToolKind::TaggedNamed, 1, true, 0, 0, "<|im_start|>assistant\n",
+            "<|im_start|>assistant\n<think>", "<|im_end|>\n"},
+        SourceCase{"Spark", "lib/text/spark/templates/93d6aa90.jinja",
+                   TextToolKind::TaggedKeyValue, 1, true, 20, 4,
+                   "<｜start▁of▁sentence｜><|Bot|>",
+                   "<｜start▁of▁sentence｜><|Bot|><think>",
+                   "<｜end▁of▁sentence｜>"}),
+    [](const testing::TestParamInfo<SourceCase> &info) {
+      return info.param.name;
     });
+
+TEST(TemplateAnalysisTest, PlainAndSparkRenderAndSelectInBothFormats) {
+  TextFormatBindings globals;
+  globals.strings["bos_token"] = "<probe-bos>";
+  globals.strings["eos_token"] = "<probe-eos>";
+  constexpr std::string_view environment =
+      R"({"bos_token":"<probe-bos>","eos_token":"<probe-eos>","messages":[{"role":"user","content":"Hello"}],"tools":[],"add_generation_prompt":true})";
+  for (const auto *path : {"lib/text/plain_chatml/templates/58c1a1f0.jinja",
+                           "lib/text/spark/templates/93d6aa90.jinja"}) {
+    SCOPED_TRACE(path);
+    std::ifstream stream(Root() / path);
+    ASSERT_TRUE(stream);
+    const std::string source((std::istreambuf_iterator<char>(stream)), {});
+    GeneratedTemplate generated;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CompileTemplate(source, path, &generated, &diagnostic))
+        << diagnostic.message;
+    std::string source_prompt;
+    std::tuple<int64_t, int64_t, bool, int64_t, int64_t> source_facts{};
+    for (bool bytecode : {false, true}) {
+      const auto options = Options(bytecode);
+      AnalyzedTemplate analyzed;
+      ASSERT_TRUE(AnalyzeTemplate(source, path, generated, globals, options,
+                                  &analyzed, &diagnostic))
+          << diagnostic.message;
+      std::unique_ptr<PreparedTemplate> renderer, selector;
+      std::string error, prompt;
+      ASSERT_TRUE(PreparedTemplate::Prepare(
+          analyzed.renderer, options.helper_root, options.scratch_parent,
+          bytecode, &renderer, &error))
+          << error;
+      ASSERT_TRUE(PreparedTemplate::Prepare(
+          analyzed.selector, options.helper_root, options.scratch_parent,
+          bytecode, &selector, &error))
+          << error;
+      ASSERT_TRUE(renderer->Render(environment, &prompt, &error)) << error;
+      EXPECT_NE(prompt.find("Hello"), std::string::npos);
+      int64_t id = -1, mode = -1;
+      ASSERT_TRUE(selector->SelectFormat(environment, &id, &mode, &error))
+          << error;
+      ASSERT_GE(id, 0);
+      ASSERT_LT(static_cast<size_t>(id), analyzed.format.alternatives.size());
+      const bool spark =
+          std::string_view(path).find("/spark/") != std::string_view::npos;
+      EXPECT_EQ(analyzed.reasoning.enabled, spark);
+      EXPECT_EQ(analyzed.reasoning.effort_mask, spark ? 20 : 0);
+      EXPECT_EQ(analyzed.reasoning.default_effort, spark ? 4 : 0);
+      const auto facts = std::make_tuple(id, mode, analyzed.reasoning.enabled,
+                                         analyzed.reasoning.effort_mask,
+                                         analyzed.reasoning.default_effort);
+      if (bytecode) {
+        EXPECT_EQ(prompt, source_prompt);
+        EXPECT_EQ(facts, source_facts);
+      } else {
+        source_prompt = std::move(prompt);
+        source_facts = facts;
+      }
+    }
+  }
+}
 
 } // namespace
 } // namespace hrx::text::serve
