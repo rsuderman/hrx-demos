@@ -32,7 +32,7 @@ template.def<@llm.decoder.prepare_qkv> @muse_glimmer_prepare_qkv(%layer: index, 
   template.return
 }
 
-command.def @loomify.muse-glimmer.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+command.def @loomify.decoder.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %qwidth = config.get @loomify.model.query_size : index
   %kv = config.get @loomify.model.kv_size : index
