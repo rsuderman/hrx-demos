@@ -43,19 +43,6 @@ exports_files([
     "bc",
 ]]
 
-[loom_checks(
-    name = "prepare_h" + str(head) + "_c" + str(capacity),
-    checks = [":prepare_h" + str(head) + "_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for head in [
-    256,
-    512,
-] for capacity in [
-    1,
-    17,
-]]
-
 [genrule(
     name = "attention_g" + str(profile) + "_c" + str(capacity) + "_fixtures",
     testonly = True,
@@ -65,26 +52,6 @@ exports_files([
     ],
     outs = ["attention_g" + str(profile) + "_c" + str(capacity) + "_checks.loom"],
     cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ attention " + str(profile) + " " + str(capacity),
-) for profile in [
-    0,
-    1,
-    2,
-    3,
-    4,
-    5,
-    6,
-    7,
-    8,
-] for capacity in [
-    1,
-    17,
-]]
-
-[loom_checks(
-    name = "attention_g" + str(profile) + "_c" + str(capacity),
-    checks = [":attention_g" + str(profile) + "_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
 ) for profile in [
     0,
     1,
@@ -120,22 +87,6 @@ exports_files([
     17,
 ]]
 
-[loom_checks(
-    name = "publication_g" + str(profile) + "_c" + str(capacity),
-    checks = [":publication_g" + str(profile) + "_c" + str(capacity) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
-) for profile in [
-    0,
-    1,
-    2,
-    3,
-    4,
-] for capacity in [
-    1,
-    17,
-]]
-
 # Prepared-query decode subjects retain the actual C128/C4096 geometry.
 [genrule(
     name = "decode_g2_k" + str(visible) + "_fixtures",
@@ -146,17 +97,6 @@ exports_files([
     ],
     outs = ["decode_g2_k" + str(visible) + "_checks.loom"],
     cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ decode_attention 2 " + str(visible),
-) for visible in [
-    512,
-    1024,
-    2048,
-]]
-
-[loom_checks(
-    name = "decode_g2_k" + str(visible),
-    checks = [":decode_g2_k" + str(visible) + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "provider",
 ) for visible in [
     512,
     1024,
@@ -189,11 +129,117 @@ SPLIT_SUBJECTS = [
 ) for subject in SPLIT_SUBJECTS]
 
 [loom_checks(
-    name = subject[0],
-    checks = [":" + subject[0] + "_fixtures"],
+    name = name,
+    checks = [":" + name + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "provider",
-) for subject in SPLIT_SUBJECTS]
+    tags = ["manual"],
+) for name in [
+    "split_g2_k512",
+    "split_g2_k1024",
+    "split_g2_k2048",
+]]
+
+# The split fixtures already include the matching prepared-query decode checks.
+_H512_BATCHES = [
+    (
+        "prepare",
+        ["prepare_h" + str(h) + "_c" + str(c) for h in [
+            256,
+            512,
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+    (
+        "attention_base",
+        ["attention_g" + str(g) + "_c" + str(c) for g in [
+            0,
+            1,
+            2,
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+    (
+        "attention_grouped",
+        ["attention_g" + str(g) + "_c" + str(c) for g in [
+            3,
+            4,
+            5,
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+    (
+        "attention_windowed",
+        ["attention_g" + str(g) + "_c" + str(c) for g in [
+            6,
+            7,
+            8,
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+    (
+        "publication_base",
+        ["publication_g" + str(g) + "_c" + str(c) for g in [
+            0,
+            1,
+            2,
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+    (
+        "publication_grouped",
+        ["publication_g" + str(g) + "_c" + str(c) for g in [
+            3,
+            4,
+        ] for c in [
+            1,
+            17,
+        ]],
+    ),
+    (
+        "split_thresholds",
+        [
+            "split_g2_k511",
+            "split_g2_k512",
+            "split_g2_k513",
+        ],
+    ),
+    (
+        "split_prefixes",
+        [
+            "split_g2_k1024",
+            "split_g2_k2048",
+            "split_g1_k2048",
+            "split_shifted_g2_k2048",
+        ],
+    ),
+    (
+        "split_state",
+        [
+            "split_edges_g2_k2048",
+            "split_merge",
+            "split_replay",
+        ],
+    ),
+]
+
+[loom_checks(
+    name = name,
+    size = "medium",
+    checks = [":" + fixture + "_fixtures" for fixture in fixtures],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+) for name, fixtures in _H512_BATCHES]
 
 # Actual selected-weight witnesses use the same public matrix/padded operations.
 [loom_merge(

@@ -312,11 +312,11 @@ def stage(h, raw, destination, kind, capacity, actual=None):
     if actual:
         weights, wires, biases, input_scale, receipt = actual_rows(*actual, kind)
     for operand, wire in enumerate(wires):
-        raw.blob_initializer(out, f"stage.weight{operand}", [(0, wire)])
+        raw.blob_initializer(out, f"stage.c{capacity}.weight{operand}", [(0, wire)])
     for operand, bias in enumerate(biases):
         raw.blob_initializer(
             out,
-            f"stage.bias{operand}",
+            f"stage.c{capacity}.bias{operand}",
             [(0, struct.pack("<" + "f" * len(bias), *bias))],
         )
     counts = (
@@ -404,9 +404,16 @@ def stage(h, raw, destination, kind, capacity, actual=None):
             (name + ".count", "count"),
             (name + ".ids", "ids"),
             (name + ".input", "input"),
-            ("stage.weight0", "weight"),
-            ("stage.bias0", "bias"),
-        ] + ([("stage.weight1", "up"), ("stage.bias1", "up_bias")] if gu else []):
+            (f"stage.c{capacity}.weight0", "weight"),
+            (f"stage.c{capacity}.bias0", "bias"),
+        ] + (
+            [
+                (f"stage.c{capacity}.weight1", "up"),
+                (f"stage.c{capacity}.bias1", "up_bias"),
+            ]
+            if gu
+            else []
+        ):
             out.add(f"  func.call @{symbol}(%{arg}):(buffer)")
         out.end()
         out.func(name + ".expected", args)

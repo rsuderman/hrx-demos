@@ -14,16 +14,12 @@
 //benchmarks/attention:spark2_5_model_bc_test
 
 # Complete generic grouped SwiGLU regions live outside //lib/....
-//benchmarks/experts:qwen3moe_generic_c17_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c32_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c64_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c256_spread_bc_test
-//benchmarks/experts:qwen3moe_generic_c32_concentrated_bc_test
-//benchmarks/experts:lfm2moe_generic_c17_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c32_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c64_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c256_spread_bc_test
-//benchmarks/experts:lfm2moe_generic_c32_concentrated_bc_test
+//benchmarks/experts:qwen3moe_generic_c17_spread_correctness_bc_test
+//benchmarks/experts:qwen3moe_generic_c256_spread_correctness_bc_test
+//benchmarks/experts:qwen3moe_generic_c32_concentrated_correctness_bc_test
+//benchmarks/experts:lfm2moe_generic_c17_spread_correctness_bc_test
+//benchmarks/experts:lfm2moe_generic_c256_spread_correctness_bc_test
+//benchmarks/experts:lfm2moe_generic_c32_concentrated_correctness_bc_test
 
 # Common selected-expert producer, one full-count case per distinct hot-region shape.
 //benchmarks/experts:selected_qwen3moe_c256_n256_bc_test

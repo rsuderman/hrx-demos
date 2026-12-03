@@ -521,14 +521,20 @@ def emit(
 
 
 def emit_routes(
-    helper, destination, full_chunk=False, ordinary_full=False, ordinary_pair=False
+    helper,
+    destination,
+    full_chunk=False,
+    ordinary_full=False,
+    ordinary_pair=False,
+    include_marker=True,
 ):
     """Capture actual GPU-selected complementary extents, outside any score."""
     ordinary_full = ordinary_full or ordinary_pair
     out = helper.Emit()
-    out.add(
-        "func.decl readonly @llm.attention.flash_prefill_counts(%C:index,%KH:index,%capacity:index,%minimum_active:index,%minimum_position:index,%co:offset,%control:buffer) -> (index,index)"
-    )
+    if include_marker:
+        out.add(
+            "func.decl readonly @llm.attention.flash_prefill_counts(%C:index,%KH:index,%capacity:index,%minimum_active:index,%minimum_position:index,%co:offset,%control:buffer) -> (index,index)"
+        )
     if full_chunk:
         out.add(
             "func.decl readonly @llm.attention.flash_prefill_full_chunk_counts(%C:index,%KH:index,%capacity:index,%required_base:index,%co:offset,%control:buffer) -> (index,index)"
@@ -564,7 +570,8 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             "kernel.launch.config workgroups(%one,%groups,%one)",
             "%delta=index.sub %divisor,%one:index\n  %rounded=index.add %groups,%delta:index\n  %physical_groups=index.div %rounded,%divisor:index\n  kernel.launch.config workgroups(%one,%physical_groups,%one)",
         )
-    out.add(marker)
+    if include_marker:
+        out.add(marker)
     args = ["control", "markers"]
     cases = [
         (32, 32, 256),
@@ -684,11 +691,20 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             [("control", control_words, "i32", 99), ("markers", 2, "i32", 99)],
             args,
         )
-    Path(destination).write_text("".join(out.lines))
+    text = "".join(out.lines)
+    if destination is None:
+        return text
+    Path(destination).write_text(text)
 
 
 if __name__ == "__main__":
     files = {Path(p).name: p for p in sys.argv[1:-1]}
+    if "--all-routes" in sys.argv:
+        helper = load(files["fixtures.py"], "helpers")
+        normal = emit_routes(helper, None)
+        full = emit_routes(helper, None, full_chunk=True, include_marker=False)
+        Path(sys.argv[-1]).write_text(normal + full)
+        raise SystemExit(0)
     C = int(
         next(
             (arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--rows=")),

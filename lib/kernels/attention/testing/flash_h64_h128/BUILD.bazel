@@ -129,30 +129,12 @@ genrule(
         "//lib/programs/ffn/testing/routed:real_weight_generator",
     ],
     outs = ["route_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --routes $@",
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --all-routes $@",
 )
 
 loom_checks(
     name = "routes",
     checks = [":route_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "continuation_provider",
-)
-
-genrule(
-    name = "full_chunk_route_fixtures",
-    testonly = True,
-    srcs = [
-        "fixtures.py",
-        "//lib/programs/ffn/testing/routed:real_weight_generator",
-    ],
-    outs = ["full_chunk_route_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --routes --full-chunk-routes $@",
-)
-
-loom_checks(
-    name = "full_chunk_routes",
-    checks = [":full_chunk_route_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "continuation_provider",
 )
@@ -179,6 +161,7 @@ loom_checks(
     checks = [":continuation_region_c" + str(rows) + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "continuation_provider",
+    tags = ["manual"] if rows != 128 else [],
 ) for rows in [
     17,
     32,

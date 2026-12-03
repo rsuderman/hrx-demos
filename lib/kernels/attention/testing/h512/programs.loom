@@ -65,7 +65,9 @@ func.def public @h512.fixture_cache(%H: index, %KH: index, %M: index, %P: index,
       %base_head = scalar.addf %base_token, %head_value : f32
       %head_start = index.mul %head, %H : index
       scf.for %lane = [%zero to %H step %one] {
-        %column = index.add %head_start, %lane : index
+        // Fixture callers provide H * KH <= M, including tight cache rows.
+        %column0 = index.add %head_start, %lane : index
+        %column = index.assume %column0 [lt(%column0, %M)] : index
         %key_lane = index.cmp eq, %lane, %last : index
         %key_component = scf.select %key_lane, %key, %zf : f32
         %key16 = scalar.fptrunc %key_component : f32 to f16

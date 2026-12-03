@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 
-def generate(paths, destination, family, capacity, distribution):
+def generate(paths, destination, family, capacity, distribution, correctness=False):
     sys.path.insert(0, str(Path(paths["grouped_generic_fixtures.py"]).parent))
     import grouped_generic_fixtures as generic
 
@@ -22,7 +22,8 @@ def generate(paths, destination, family, capacity, distribution):
     ]
     label = f"experts_generic_{family}_c{capacity}_{distribution}"
     chunks = []
-    for arm in ("raw", "same_raw", "grouped"):
+    arms = ("raw", "grouped") if correctness else ("raw", "same_raw", "grouped")
+    for arm in arms:
         chunks.append(
             generic.emit_case(
                 h,
@@ -53,10 +54,16 @@ def generate(paths, destination, family, capacity, distribution):
 
 
 if __name__ == "__main__":
+    inputs = sys.argv[1:]
+    correctness = inputs[-1] == "--correctness"
+    if correctness:
+        inputs.pop()
+    paths, (destination, family, capacity, distribution) = inputs[:-4], inputs[-4:]
     generate(
-        {Path(p).name: p for p in sys.argv[1:-4]},
-        sys.argv[-4],
-        sys.argv[-3],
-        int(sys.argv[-2]),
-        sys.argv[-1],
+        {Path(path).name: path for path in paths},
+        destination,
+        family,
+        int(capacity),
+        distribution,
+        correctness=correctness,
     )

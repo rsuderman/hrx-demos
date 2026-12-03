@@ -75,8 +75,11 @@ package(default_visibility = ["//visibility:public"])
 ]]
 
 [loom_checks(
-    name = "baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)) + "_c" + str(capacity),
-    checks = [":baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)) + "_c" + str(capacity) + "_fixtures"],
+    name = "baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)),
+    checks = [":baseline_" + family + ("" if family == "mxfp4" else "_q" + str(tag)) + "_c" + str(capacity) + "_fixtures" for capacity in [
+        1,
+        17,
+    ]],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "baseline_provider",
 ) for family, tag in [
@@ -84,9 +87,6 @@ package(default_visibility = ["//visibility:public"])
     ("mxfp4", 8),
     ("gemma4", 8),
     ("gemma4", 6),
-] for capacity in [
-    1,
-    17,
 ]]
 
 genrule(
@@ -300,16 +300,16 @@ loom_checks(
 ]]
 
 [loom_checks(
-    name = "mxfp4_" + stage + "_c" + str(capacity),
-    checks = [":mxfp4_" + stage + "_c" + str(capacity) + "_fixtures"],
+    name = "mxfp4_" + stage,
+    checks = [":mxfp4_" + stage + "_c" + str(capacity) + "_fixtures" for capacity in [
+        1,
+        17,
+    ]],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "mxfp4_experts_provider",
 ) for stage in [
     "gate_up",
     "down",
-] for capacity in [
-    1,
-    17,
 ]]
 
 genrule(
@@ -408,7 +408,10 @@ genrule(
 
 loom_checks(
     name = "direct_situ",
-    checks = [":direct_situ_fixtures"],
+    checks = [
+        ":direct_situ_fixtures",
+        ":compressed_decode_fixtures",
+    ],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "direct_situ_provider",
 )
@@ -423,13 +426,6 @@ genrule(
     ],
     outs = ["compressed_decode_checks.loom"],
     cmd = "$(LOOMIFY_PYTHON) $(location compressed_decode_fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $(location nvfp4_fixtures.py) $@",
-)
-
-loom_checks(
-    name = "compressed_decode",
-    checks = [":compressed_decode_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "direct_situ_provider",
 )
 
 genrule(

@@ -190,6 +190,7 @@ def attention(
         if sink_mode
         else PROFILES[profile]
     )
+    assert H * KH <= M, (H, KH, M)
     if visible_keys is not None:
         assert not sink_mode and H == 512 and C == 128
         assert visible_keys in (511, 512, 513, 1024, 2048)
@@ -764,6 +765,7 @@ def publication(h, raw, destination, profile, C):
 def split_replay(h, raw, destination):
     """Reuse actual provider scratch/output across changing eligibility and Q."""
     C, QH, KH, H, M, P = 128, 16, 2, 512, 2048, 4096
+    assert H * KH <= M, (H, KH, M)
     words, partial_words = C * QH * H, QH * 4 * (H + 2)
     zero_flags = 4 * C * QH
     flags_words = zero_flags + 2 * partial_words

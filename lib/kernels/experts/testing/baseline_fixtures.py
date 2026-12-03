@@ -167,6 +167,7 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
         else (2880, 2880, 32, 4) if mxfp4 else (2816, 704, 128, 8)
     )
     C, A = capacity, capacity * T
+    load_prefix = f"load.c{C}."
     out = h.Emit(hidden=F, experts=X, model_width=D, fanout=T)
     ids = [h.selected_ids(C, X, T)[r][s] for r in range(C) for s in range(T)]
     selected = sorted(set(ids))
@@ -188,7 +189,7 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
         name = ("gate", "up", "down")[operand]
         rows_initializer(
             out,
-            "load." + name,
+            load_prefix + name,
             rows,
             N,
             stride,
@@ -322,16 +323,18 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
                 metadata.extend(v for pair in m for v in pair)
             payload = bytes(codes) + floats(metadata)
             tensors.append((key, len(payload) // 4, "i32", 0))
-            raw.blob_initializer(out, "load." + key, [(0, payload)])
+            raw.blob_initializer(out, load_prefix + key, [(0, payload)])
     raw.blob_initializer(
-        out, "load.input", [(0, floats([v for row in inputs for v in row]))]
+        out, load_prefix + "input", [(0, floats([v for row in inputs for v in row]))]
     )
-    raw.blob_initializer(out, "load.ids", [(0, struct.pack("<" + "i" * A, *ids))])
-    raw.blob_initializer(out, "load.weights", [(0, floats(weights))])
+    raw.blob_initializer(
+        out, load_prefix + "ids", [(0, struct.pack("<" + "i" * A, *ids))]
+    )
+    raw.blob_initializer(out, load_prefix + "weights", [(0, floats(weights))])
     for name, values in zip(("gate_bias", "up_bias", "down_bias"), biases):
-        raw.blob_initializer(out, "load." + name, [(0, floats(values))])
+        raw.blob_initializer(out, load_prefix + name, [(0, floats(values))])
     if family == "gemma4":
-        raw.blob_initializer(out, "load.scales", [(0, floats(scales))])
+        raw.blob_initializer(out, load_prefix + "scales", [(0, floats(scales))])
     tensors.sort(key=lambda tensor: args.index(tensor[0]))
     assert [tensor[0] for tensor in tensors] == args
     format_suffix = "" if mxfp4 else f"_q{down_tag}"
@@ -386,7 +389,7 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
                 + (["packed_input", "packed_hidden"] if indexed else [])
             ):
                 target = "gate" if family == "gemma4" and key == "up" else key
-                out.add(f"  func.call @load.{key}(%{target}) : (buffer)")
+                out.add(f"  func.call @{load_prefix}{key}(%{target}) : (buffer)")
             # Prepared cut measures down contraction with immutable independently
             # prepared hidden rows; no activation cost is silently claimed.
             if cut.startswith("down_"):
@@ -477,7 +480,7 @@ def commands(h, family, C, D, F, X, T, sizes, tag):
     )
     decl = f"kernel.decl @{gu}(%N:index,%A:index) launch(%N0:index,%A0:index,%count:buffer,%ids:buffer,%input:buffer,%gate:buffer,%up:buffer,%out:buffer)\nkernel.decl @{dn}(%N:index,%A:index) launch(%N0:index,%A0:index,%count:buffer,%ids:buffer,%input:buffer,%down:buffer,%out:buffer)\nkernel.decl @gemma4_moe_wscale(%C:index) launch(%C0:index,%count:buffer,%ids:buffer,%weights:buffer,%scales:buffer)\n"
     decl += f"""target.decl @llm.platform.experts.wave32
-kernel.def target(@llm.platform.experts.wave32) @expert_subject.copy_weights() {{
+kernel.def target(@llm.platform.experts.wave32) @expert_subject.copy_weights_c{C}() {{
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one) : index
@@ -496,7 +499,7 @@ kernel.def target(@llm.platform.experts.wave32) @expert_subject.copy_weights() {
 }}
 """
     # Scale mutates weights: copy the immutable slot weights inside every replay.
-    scale = f"  %wb = index.constant {A * 4} : offset\n  %scaled = buffer.alloca<global> align(256) %wb : buffer\n  kernel.launch @expert_subject.copy_weights(%weights,%scaled):(buffer,buffer)\n  kernel.launch @gemma4_moe_wscale[%C](%C,%count,%ids,%scaled,%scales):[index](index,buffer,buffer,buffer,buffer)\n"
+    scale = f"  %wb = index.constant {A * 4} : offset\n  %scaled = buffer.alloca<global> align(256) %wb : buffer\n  kernel.launch @expert_subject.copy_weights_c{C}(%weights,%scaled):(buffer,buffer)\n  kernel.launch @gemma4_moe_wscale[%C](%C,%count,%ids,%scaled,%scales):[index](index,buffer,buffer,buffer,buffer)\n"
     gate = f"  kernel.launch @{gu}[%F,%A](%F,%A,%count,%ids,%input,%gate,%gate,%hidden):[index,index](index,index,buffer,buffer,buffer,buffer,buffer,buffer)\n"
     down = f"  kernel.launch @{dn}[%D,%A](%D,%A,%count,%ids,%hidden,%down,%products):[index,index](index,index,buffer,buffer,buffer,buffer,buffer)\n"
     mix = mix.replace("%weights", "%scaled")

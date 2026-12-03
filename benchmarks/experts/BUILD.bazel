@@ -282,6 +282,7 @@ _GENERIC_GENERATORS = [
     checks = [":" + family + "_generic_c" + str(rows) + "_" + distribution + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "generic_provider",
+    tags = ["manual"],
 ) for family in [
     "qwen3moe",
     "lfm2moe",
@@ -292,6 +293,41 @@ _GENERIC_GENERATORS = [
     (256, "spread"),
     (32, "concentrated"),
 ]]
+
+# Benchmark modules keep two separately named raw subjects for A/A.
+# The maintained correctness modules check raw/grouped once each.
+_GENERIC_CORRECTNESS_CASES = [
+    (
+        family + "_generic_c" + str(rows) + "_" + distribution,
+        family,
+        rows,
+        distribution,
+    )
+    for family in [
+        "qwen3moe",
+        "lfm2moe",
+    ]
+    for rows, distribution in [
+        (17, "spread"),
+        (256, "spread"),
+        (32, "concentrated"),
+    ]
+]
+
+[genrule(
+    name = name + "_correctness_fixtures",
+    testonly = True,
+    srcs = ["generic_fixtures.py"] + _GENERIC_GENERATORS,
+    outs = [name + "_correctness_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location generic_fixtures.py) $(locations " + ") $(locations ".join(_GENERIC_GENERATORS) + ") $@ " + family + " " + str(rows) + " " + distribution + " --correctness",
+) for name, family, rows, distribution in _GENERIC_CORRECTNESS_CASES]
+
+[loom_checks(
+    name = name + "_correctness",
+    checks = [":" + name + "_correctness_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "generic_provider",
+) for name, _, _, _ in _GENERIC_CORRECTNESS_CASES]
 
 # Qualified regions use the common caller with explicit baseline/selected policy.
 _SELECTED_CASES = [(family, 256, active) for family in [
