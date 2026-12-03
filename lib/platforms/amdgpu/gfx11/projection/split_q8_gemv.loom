@@ -1,0 +1,495 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+target.decl @llm.platform.projection.split_q8.wave32
+
+config.decl @ggml.quantize_q8_1_x4.group_capacity : index
+
+func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
+
+template.decl @llm.projection.packed_capacity(%groups: index, %capacity: index)
+
+func.decl @llm.quantization.split_q8.pack_group(%rows: index, %width: index, %row: index, %group: index, %active: i1, %x: buffer, %packed: buffer)
+
+func.decl @llm.active_row(%row: index, %begin: index, %fixed_count: i32, %origin: offset, %count: buffer) -> (i1)
+
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+func.def inline @llm.platform.projection.split_q8_active(%fixed_count: i32, %strict: i1, %count: buffer) -> (i1) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %active = scf.if %strict -> (i1) {
+    %ordinary = func.call @llm.decoder.active_row(%zero, %one, %count) : (index, index, buffer) -> (i1)
+    scf.yield %ordinary : i1
+  } else {
+    %compatible = func.call @llm.active_row(%zero, %zero, %fixed_count, %origin, %count) : (index, index, i32, offset, buffer) -> (i1)
+    scf.yield %compatible : i1
+  }
+  func.return %active : i1
+}
+
+kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.pack_split_q8_singleton(%width: index) {
+  %one = index.constant 1 : index
+  %lanes = index.constant 64 : index
+  %elements = index.constant 2048 : index
+  %padding = index.constant 2047 : index
+  %padded = index.add %width, %padding : index
+  %groups = index.div %padded, %elements : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%width_arg: index, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %packed: buffer) {
+  %width = index.assume %width_arg [range(%width_arg, 32, 32768), multiple_of(%width_arg, 32)] : index
+  %row = index.constant 0 : index
+  %rows = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %groups = index.div %width, %c32 : index
+  %block = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %base = index.mul %block, %c64 : index
+  %group_id = index.add %base, %lane : index
+  %valid = index.cmp ult, %group_id, %groups : index
+  scf.if %valid {
+    %group = index.assume %group_id [lt(%group_id, %groups)] : index
+    %active = func.call @llm.platform.projection.split_q8_active(%fixed_count, %strict, %count) : (i32, i1, buffer) -> (i1)
+    func.call @llm.quantization.split_q8.pack_group(%rows, %width, %row, %group, %active, %input, %packed) : (index, index, index, index, i1, buffer, buffer)
+  }
+  kernel.return
+}
+
+func.decl pure @ggml.qk.storage_geometry(%tag: index) -> (index, index)
+
+func.decl @llm.experts.block32_codes(%tag: index, %weight: buffer, %origin: offset) -> (vector<32xi8>, f32, f32)
+
+func.decl @llm.experts.dot_i8x32(%weight: vector<32xi8>, %activation: vector<32xi8>) -> (i32)
+
+func.decl @ggml.iq4_nl.codes32(%weight: buffer, %origin: offset) -> (vector<32xi8>, f32)
+
+func.decl @ggml.iq4_xs.codes32(%weight: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32)
+
+func.decl @llm.experts.mxfp4_codes(%weight: buffer, %origin: offset) -> (vector<32xi8>, f32)
+
+func.def pure inline @llm.platform.projection.split_q8_geometry(%tag: index) -> (index, index) {
+  %mxfp4 = index.constant 39 : index
+  %is_mxfp4 = index.cmp eq, %tag, %mxfp4 : index
+  %block, %bytes = scf.if %is_mxfp4 -> (index, index) {
+    %values = index.constant 32 : index
+    %size = index.constant 17 : index
+    scf.yield %values, %size : index, index
+  } else {
+    %values, %size = func.call pure @ggml.qk.storage_geometry(%tag) : (index) -> (index, index)
+    scf.yield %values, %size : index, index
+  }
+  func.return %block, %bytes : index, index
+}
+
+func.def public pure inline @llm.platform.projection.split_q8_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1) {
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  %supported = scf.lookup %tag {
+    2 = (%yes),
+    6 = (%yes),
+    8 = (%yes),
+    12 = (%yes),
+    13 = (%yes),
+    14 = (%yes),
+    20 = (%yes),
+    23 = (%yes),
+    39 = (%yes)
+  } default(%no) : i1
+  %eligible = scf.if %supported -> (i1) {
+    %block, %size = func.call pure @llm.platform.projection.split_q8_geometry(%tag) : (index) -> (index, index)
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    %minimum_k = index.constant 256 : index
+    %maximum_k = index.constant 32768 : index
+    %maximum_n = index.constant 262144 : index
+    %one_row = index.cmp eq, %rows, %one : index
+    %minimum = index.cmp uge, %k, %minimum_k : index
+    %maximum = index.cmp ule, %k, %maximum_k : index
+    %nonempty = index.cmp uge, %n, %one : index
+    %bounded = index.cmp ule, %n, %maximum_n : index
+    %remainder = index.rem %k, %block : index
+    %aligned = index.cmp eq, %remainder, %zero : index
+    %valid_k = scalar.andi %minimum, %maximum : i1
+    %valid_n = scalar.andi %nonempty, %bounded : i1
+    %valid_matrix = scalar.andi %valid_k, %valid_n : i1
+    %valid_storage = scalar.andi %valid_matrix, %aligned : i1
+    %valid = scalar.andi %one_row, %valid_storage : i1
+    scf.yield %valid : i1
+  } else {
+    scf.yield %no : i1
+  }
+  func.return %eligible : i1
+}
+
+func.def inline @llm.platform.projection.split_q8_scaled_dot(%w: vector<32xi8>, %x: vector<32xi8>, %weight_scale: f32, %input_scale: f32) -> (f32) {
+  %integer = func.call @llm.experts.dot_i8x32(%w, %x) : (vector<32xi8>, vector<32xi8>) -> (i32)
+  %dot = scalar.sitofp %integer : i32 to f32
+  %weighted = scalar.mulf %dot, %weight_scale : f32
+  %result = scalar.mulf %weighted, %input_scale : f32
+  func.return %result : f32
+}
+
+template.decl @llm.experts.group_dot32(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %activation_codes: vector<32xi8>, %activation_scale: f32, %raw_activation_sum: f32) -> (f32)
+
+template.def<@llm.experts.group_dot32> device @llm_platform_projection_split_q8_q4_0(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %x: vector<32xi8>, %d: f32, %raw_sum: f32) -> (f32) where [eq(%tag, 2)] {
+  %bytes = index.constant 18 : offset
+  %offset = index.scale %group32, %bytes : index, offset -> offset
+  %origin = index.add %row_origin, %offset : offset
+  %w, %scale, %unused = func.call @llm.experts.block32_codes(%tag, %weight, %origin) : (index, buffer, offset) -> (vector<32xi8>, f32, f32)
+  %result = func.call @llm.platform.projection.split_q8_scaled_dot(%w, %x, %scale, %d) : (vector<32xi8>, vector<32xi8>, f32, f32) -> (f32)
+  template.return %result : f32
+}
+
+template.def<@llm.experts.group_dot32> device @llm_platform_projection_split_q8_iq4_nl(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %x: vector<32xi8>, %d: f32, %raw_sum: f32) -> (f32) where [eq(%tag, 20)] {
+  %bytes = index.constant 18 : offset
+  %offset = index.scale %group32, %bytes : index, offset -> offset
+  %origin = index.add %row_origin, %offset : offset
+  %w, %scale = func.call @ggml.iq4_nl.codes32(%weight, %origin) : (buffer, offset) -> (vector<32xi8>, f32)
+  %result = func.call @llm.platform.projection.split_q8_scaled_dot(%w, %x, %scale, %d) : (vector<32xi8>, vector<32xi8>, f32, f32) -> (f32)
+  template.return %result : f32
+}
+
+template.def<@llm.experts.group_dot32> device @llm_platform_projection_split_q8_iq4_xs(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %x: vector<32xi8>, %d: f32, %raw_sum: f32) -> (f32) where [eq(%tag, 23)] {
+  %eight = index.constant 8 : index
+  %block = index.div %group32, %eight : index
+  %group = index.rem %group32, %eight : index
+  %bytes = index.constant 136 : offset
+  %offset = index.scale %block, %bytes : index, offset -> offset
+  %origin = index.add %row_origin, %offset : offset
+  %w, %scale = func.call @ggml.iq4_xs.codes32(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %result = func.call @llm.platform.projection.split_q8_scaled_dot(%w, %x, %scale, %d) : (vector<32xi8>, vector<32xi8>, f32, f32) -> (f32)
+  template.return %result : f32
+}
+
+template.def<@llm.experts.group_dot32> device @llm_platform_projection_split_q8_mxfp4(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %x: vector<32xi8>, %d: f32, %raw_sum: f32) -> (f32) where [eq(%tag, 39)] {
+  %bytes = index.constant 17 : offset
+  %offset = index.scale %group32, %bytes : index, offset -> offset
+  %origin = index.add %row_origin, %offset : offset
+  %w, %scale = func.call @llm.experts.mxfp4_codes(%weight, %origin) : (buffer, offset) -> (vector<32xi8>, f32)
+  %result = func.call @llm.platform.projection.split_q8_scaled_dot(%w, %x, %scale, %d) : (vector<32xi8>, vector<32xi8>, f32, f32) -> (f32)
+  template.return %result : f32
+}
+
+// Pass a literal codec to device templates. Launch parameters remain runtime values
+// when native linking selects the template bodies.
+func.def inline @llm.platform.projection.split_q8_group_dot(%tag: index, %weight: buffer, %origin: offset, %group: index, %x: vector<32xi8>, %d: f32, %sum: f32) -> (f32) {
+  %t12 = index.constant 12 : index
+  %is12 = index.cmp eq, %tag, %t12 : index
+  %t14 = index.constant 14 : index
+  %is14 = index.cmp eq, %tag, %t14 : index
+  %t13 = index.constant 13 : index
+  %is13 = index.cmp eq, %tag, %t13 : index
+  %t8 = index.constant 8 : index
+  %is8 = index.cmp eq, %tag, %t8 : index
+  %t2 = index.constant 2 : index
+  %is2 = index.cmp eq, %tag, %t2 : index
+  %t6 = index.constant 6 : index
+  %is6 = index.cmp eq, %tag, %t6 : index
+  %t20 = index.constant 20 : index
+  %is20 = index.cmp eq, %tag, %t20 : index
+  %t23 = index.constant 23 : index
+  %is23 = index.cmp eq, %tag, %t23 : index
+  %t39 = index.constant 39 : index
+  %is39 = index.cmp eq, %tag, %t39 : index
+  %v12 = scf.if %is12 -> (f32) {
+    %dot12 = template.apply<@llm.experts.group_dot32>(%t12, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+    scf.yield %dot12 : f32
+  } else {
+    %v14 = scf.if %is14 -> (f32) {
+      %dot14 = template.apply<@llm.experts.group_dot32>(%t14, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+      scf.yield %dot14 : f32
+    } else {
+      %v13 = scf.if %is13 -> (f32) {
+        %dot13 = template.apply<@llm.experts.group_dot32>(%t13, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+        scf.yield %dot13 : f32
+      } else {
+        %v8 = scf.if %is8 -> (f32) {
+          %dot8 = template.apply<@llm.experts.group_dot32>(%t8, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+          scf.yield %dot8 : f32
+        } else {
+          %v2 = scf.if %is2 -> (f32) {
+            %dot2 = template.apply<@llm.experts.group_dot32>(%t2, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+            scf.yield %dot2 : f32
+          } else {
+            %v6 = scf.if %is6 -> (f32) {
+              %dot6 = template.apply<@llm.experts.group_dot32>(%t6, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+              scf.yield %dot6 : f32
+            } else {
+              %v20 = scf.if %is20 -> (f32) {
+                %dot20 = template.apply<@llm.experts.group_dot32>(%t20, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+                scf.yield %dot20 : f32
+              } else {
+                %v23 = scf.if %is23 -> (f32) {
+                  %dot23 = template.apply<@llm.experts.group_dot32>(%t23, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+                  scf.yield %dot23 : f32
+                } else {
+                  %v39 = scf.if %is39 -> (f32) {
+                    %dot39 = template.apply<@llm.experts.group_dot32>(%t39, %weight, %origin, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+                    scf.yield %dot39 : f32
+                  } else {
+                    %zero = scalar.constant 0.0 : f32
+                    scf.yield %zero : f32
+                  }
+                  scf.yield %v39 : f32
+                }
+                scf.yield %v23 : f32
+              }
+              scf.yield %v20 : f32
+            }
+            scf.yield %v6 : f32
+          }
+          scf.yield %v2 : f32
+        }
+        scf.yield %v8 : f32
+      }
+      scf.yield %v13 : f32
+    }
+    scf.yield %v14 : f32
+  }
+  func.return %v12 : f32
+}
+
+template.decl @llm.platform.projection.split_q8_gemv_body(%tag: index, %K: index, %N: index, %threads: index, %R: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer)
+
+template.def<@llm.platform.projection.split_q8_gemv_body> device @llm_platform_projection_split_q8_gemv_body(%tag: index, %K: index, %N: index, %threads: index, %R: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %width = index.assume %K [range(%K, 256, 32768), multiple_of(%K, 32)] : index
+  %columns = index.assume %N [range(%N, 1, 262144), multiple_of(%N, %R)] : index
+  %workers = index.assume %threads [range(%threads, 64, 512), multiple_of(%threads, 32)] : index
+  %zero = index.constant 0 : offset
+  %i0 = index.constant 0 : index
+  %i1 = index.constant 1 : index
+  %i32 = index.constant 32 : index
+  %f0 = scalar.constant 0.0 : f32
+  %acc_zero = vector.splatf 0.0 : vector<[%R]xf32>
+  %zero32 = scalar.constant 0 : i32
+  %count_read, %activation, %weights, %result = buffer.assume.noalias %count, %packed, %weight, %output : buffer, buffer, buffer, buffer
+  %admitted = func.call @llm.platform.projection.split_q8_active(%fixed_count, %strict, %count_read) : (i32, i1, buffer) -> (i1)
+  scf.if %admitted {
+    %groups = index.div %width, %i32 : index
+    %waves = index.div %workers, %i32 : index
+    %thread_id = kernel.workitem.id<x> : index
+    %thread = index.assume %thread_id [lt(%thread_id, %workers)] : index
+    %wave_id = kernel.subgroup.id : index
+    %wave = index.assume %wave_id [lt(%wave_id, %waves)] : index
+    %lane = kernel.subgroup.lane.id : index
+    %tiles = index.div %columns, %R : index
+    %tile_id = kernel.workgroup.id<x> : index
+    %tile = index.assume %tile_id [lt(%tile_id, %tiles)] : index
+    %col_base = index.mul %tile, %R : index
+    %block, %size = func.call pure @llm.platform.projection.split_q8_geometry(%tag) : (index) -> (index, index)
+    %blocks = index.div %width, %block : index
+    %bytes = index.cast %size : index to offset
+    %stride = index.scale %blocks, %bytes : index, offset -> offset
+    %meta_origin = index.cast %width : index to offset
+    %codes = buffer.view %activation[%zero] : buffer -> view<[%groups]x8xi32>
+    %meta = buffer.view %activation[%meta_origin] : buffer -> view<[%groups]x2xf32>
+    %acc = scf.for %g_id = [%thread to %groups step %workers](%v = %acc_zero : vector<[%R]xf32>) -> (vector<[%R]xf32>) {
+      %g = index.assume %g_id [lt(%g_id, %groups)] : index
+      %words = vector.load %codes[%g, %i0] : view<[%groups]x8xi32> -> vector<8xi32>
+      %q8 = vector.bitcast %words : vector<8xi32> to vector<32xi8>
+      %d = view.load %meta[%g, %i0] : view<[%groups]x2xf32> -> f32
+      %qs = view.load %meta[%g, %i1] : view<[%groups]x2xf32> -> f32
+      %others = scf.for %ri = [%i0 to %R step %i1](%accs = %v : vector<[%R]xf32>) -> (vector<[%R]xf32>) unroll {
+        %r = index.assume %ri [lt(%ri, %R)] : index
+        %raw_col = index.add %col_base, %r : index
+        %col = index.assume %raw_col [lt(%raw_col, %columns)] : index
+        %row_origin = index.scale %col, %stride : index, offset -> offset
+        %partial = func.call @llm.platform.projection.split_q8_group_dot(%tag, %weights, %row_origin, %g, %q8, %d, %qs) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+        %old = vector.extract %accs[%r] : vector<[%R]xf32> -> f32
+        %next = scalar.addf %old, %partial : f32
+        %result = vector.insert %next into %accs[%r] : f32, vector<[%R]xf32>
+        scf.yield %result : vector<[%R]xf32>
+      }
+      scf.yield %others : vector<[%R]xf32>
+    }
+    %float_bytes = index.constant 4 : offset
+    %partial_count = index.mul %waves, %R : index
+    %lds_bytes = index.scale %partial_count, %float_bytes : index, offset -> offset
+    %lds = buffer.alloca<workgroup> align(16) %lds_bytes : buffer
+    %partial_view = buffer.view %lds[%zero] : buffer -> view<[%waves]x[%R]xf32>
+    %lane_zero = index.cmp eq, %lane, %i0 : index
+    scf.for %ri = [%i0 to %R step %i1] unroll {
+      %r = index.assume %ri [lt(%ri, %R)] : index
+      %value = vector.extract %acc[%r] : vector<[%R]xf32> -> f32
+      %wave_sum = kernel.subgroup.reduce<addf> %value : f32
+      scf.if %lane_zero {
+        view.store %wave_sum, %partial_view[%wave, %r] : f32, view<[%waves]x[%R]xf32>
+      }
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %is_writer = index.cmp ult, %thread, %R : index
+    scf.if %is_writer {
+      %r = index.assume %thread [lt(%thread, %R)] : index
+      %raw_col = index.add %col_base, %r : index
+      %col = index.assume %raw_col [lt(%raw_col, %columns)] : index
+      %sum = scf.for %wid = [%i0 to %waves step %i1](%total = %f0 : f32) -> (f32) {
+        %w = index.assume %wid [lt(%wid, %waves)] : index
+        %wv = view.load %partial_view[%w, %r] : view<[%waves]x[%R]xf32> -> f32
+        %next = scalar.addf %total, %wv : f32
+        scf.yield %next : f32
+      }
+      %out = buffer.view %result[%zero] : buffer -> view<[%columns]xf32>
+      %add = scalar.cmpi ne, %accumulate, %zero32 : i32
+      %value = scf.if %add -> (f32) {
+        %old = view.load %out[%col] : view<[%columns]xf32> -> f32
+        %added = scalar.addf<nnan|ninf|nsz> %old, %sum : f32
+        scf.yield %added : f32
+      } else {
+        scf.yield %sum : f32
+      }
+      view.store %value, %out[%col] : f32, view<[%columns]xf32>
+    }
+  }
+  template.return
+}
+
+kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_64(%tag: index, %K: index, %N: index, %tile: index) {
+  %threads = index.constant 64 : index
+  %one = index.constant 1 : index
+  %tiles = index.div %N, %tile : index
+  kernel.launch.config workgroups(%tiles, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tag: index, %K: index, %N: index, %tile: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %threads = index.constant 64 : index
+  template.apply<@llm.platform.projection.split_q8_gemv_body>(%tag, %K, %N, %threads, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : (index, index, index, index, index, i32, i32, i1, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_128(%tag: index, %K: index, %N: index, %tile: index) {
+  %threads = index.constant 128 : index
+  %one = index.constant 1 : index
+  %tiles = index.div %N, %tile : index
+  kernel.launch.config workgroups(%tiles, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tag: index, %K: index, %N: index, %tile: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %threads = index.constant 128 : index
+  template.apply<@llm.platform.projection.split_q8_gemv_body>(%tag, %K, %N, %threads, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : (index, index, index, index, index, i32, i32, i1, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_256(%tag: index, %K: index, %N: index, %tile: index) {
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  %tiles = index.div %N, %tile : index
+  kernel.launch.config workgroups(%tiles, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tag: index, %K: index, %N: index, %tile: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %threads = index.constant 256 : index
+  template.apply<@llm.platform.projection.split_q8_gemv_body>(%tag, %K, %N, %threads, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : (index, index, index, index, index, i32, i32, i1, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_512(%tag: index, %K: index, %N: index, %tile: index) {
+  %threads = index.constant 512 : index
+  %one = index.constant 1 : index
+  %tiles = index.div %N, %tile : index
+  kernel.launch.config workgroups(%tiles, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tag: index, %K: index, %N: index, %tile: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer) {
+  %threads = index.constant 512 : index
+  template.apply<@llm.platform.projection.split_q8_gemv_body>(%tag, %K, %N, %threads, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : (index, index, index, index, index, i32, i32, i1, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+template.decl @llm.platform.projection.split_q8_contract(%valid: index, %bytes: index, %expected: index)
+
+template.def<@llm.platform.projection.split_q8_contract> @llm_platform_projection_split_q8_contract(%valid: index, %bytes: index, %expected: index) where [eq(%valid, 1), eq(%bytes, %expected)] {
+  template.return
+}
+
+template.decl @llm.platform.projection.split_q8_launch(%tag: index, %K: index, %N: index, %workers: index, %requested_tile: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight_bytes: index, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.def<@llm.platform.projection.split_q8_launch> @llm_platform_projection_split_q8_launch(%tag: index, %K: index, %N: index, %workers: index, %requested_tile: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight_bytes: index, %weight: view<[%weight_bytes]xi8>, %output: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  %shape = func.call pure @llm.platform.projection.split_q8_eligible(%one, %K, %N, %tag) : (index, index, index, index) -> (i1)
+  %known_workers = scf.lookup %workers {
+    64 = (%yes),
+    128 = (%yes),
+    256 = (%yes),
+    512 = (%yes)
+  } default(%no) : i1
+  %known_tile = scf.lookup %requested_tile {
+    1 = (%yes),
+    2 = (%yes),
+    4 = (%yes),
+    8 = (%yes)
+  } default(%no) : i1
+  %schedule = scalar.andi %known_workers, %known_tile : i1
+  %valid = scalar.andi %shape, %schedule : i1
+  %admitted = scf.select %valid, %one, %zero : index
+  %expected = scf.if %shape -> (index) {
+    %block, %size = func.call pure @llm.platform.projection.split_q8_geometry(%tag) : (index) -> (index, index)
+    %blocks = index.div %K, %block : index
+    %row_bytes = index.mul %blocks, %size : index
+    %bytes = index.mul %row_bytes, %N : index
+    scf.yield %bytes : index
+  } else {
+    scf.yield %zero : index
+  }
+  template.apply<@llm.platform.projection.split_q8_contract>(%admitted, %weight_bytes, %expected) : (index, index, index)
+  %remainder = index.rem %N, %requested_tile : index
+  %aligned = index.cmp eq, %remainder, %zero : index
+  %tile = scf.select %aligned, %requested_tile, %one : index
+  %c64 = index.constant 64 : index
+  %is64 = index.cmp eq, %workers, %c64 : index
+  %c128 = index.constant 128 : index
+  %is128 = index.cmp eq, %workers, %c128 : index
+  %c256 = index.constant 256 : index
+  %is256 = index.cmp eq, %workers, %c256 : index
+  scf.if %is64 {
+    kernel.launch @llm.platform.projection.split_q8_gemv_64[%tag, %K, %N, %tile](%tag, %K, %N, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, i32, i32, i1, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    scf.if %is128 {
+      kernel.launch @llm.platform.projection.split_q8_gemv_128[%tag, %K, %N, %tile](%tag, %K, %N, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, i32, i32, i1, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    } else {
+      scf.if %is256 {
+        kernel.launch @llm.platform.projection.split_q8_gemv_256[%tag, %K, %N, %tile](%tag, %K, %N, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, i32, i32, i1, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      } else {
+        kernel.launch @llm.platform.projection.split_q8_gemv_512[%tag, %K, %N, %tile](%tag, %K, %N, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : [index, index, index, index](index, index, index, index, i32, i32, i1, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      }
+    }
+  }
+  template.return
+}
+
+template.decl @llm.platform.projection.split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.def<@llm.platform.projection.split_q8_project> @llm_platform_projection_split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%k, 256, 32768), multiple_of(%k, 32), range(%n, 1, 262144)] {
+  %one = index.constant 1 : index
+  %legacy_groups = func.call pure @ggml.q8_1_x4.groups_per_row(%k) : (index) -> (index)
+  %legacy_capacity = config.get @ggml.quantize_q8_1_x4.group_capacity : index
+  template.apply<@llm.projection.packed_capacity>(%legacy_groups, %legacy_capacity) : (index, index)
+  %group = index.constant 32 : index
+  %packet = index.constant 40 : offset
+  %groups = index.div %k, %group : index
+  %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+
+  // The donor Q4_K and Q6_K down shapes use R1 and R4, respectively.
+  // Wider inputs use additional K lanes and amortize loading them over R8.
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c64 = index.constant 64 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %c512 = index.constant 512 : index
+  %k4096 = index.constant 4096 : index
+  %k8192 = index.constant 8192 : index
+  %k16384 = index.constant 16384 : index
+  %short = index.cmp ult, %k, %k4096 : index
+  %medium = index.cmp ult, %k, %k8192 : index
+  %long = index.cmp uge, %k, %k16384 : index
+  %wide_workers = scf.select %long, %c512, %c256 : index
+  %middle_workers = scf.select %medium, %c128, %wide_workers : index
+  %workers = scf.select %short, %c64, %middle_workers : index
+  %q4 = index.constant 12 : index
+  %is_q4 = index.cmp eq, %tag, %q4 : index
+  %short_tile = scf.select %is_q4, %one, %c2 : index
+  %wide_tile = scf.select %long, %c8, %c4 : index
+  %tile = scf.select %short, %short_tile, %wide_tile : index
+  kernel.launch @llm.platform.projection.pack_split_q8_singleton[%k](%k, %fixed_count, %strict, %count, %input, %packed) : [index](index, i32, i1, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.split_q8_launch>(%tag, %k, %n, %workers, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight_bytes, %weight, %output) : (index, index, index, index, index, i32, i32, i1, buffer, buffer, index, view<[%weight_bytes]xi8>, buffer)
+  template.return
+}

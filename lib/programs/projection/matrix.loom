@@ -214,6 +214,10 @@ kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg
 
 template.decl @llm.platform.logical_residual(%tag: index, %capacity: index, %rows: index, %k: index, %n: index, %bytes: index, %count: buffer, %x: buffer, %scales: buffer, %w: view<[%bytes]xi8>, %residual: buffer)
 
+func.decl pure @llm.platform.projection.split_q8_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1)
+
+template.decl @llm.platform.projection.split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
 template.decl @llm.projection.matrix_add_residual(%capacity: index, %k: index, %n: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %residual: buffer)
 
 template.def<@llm.projection.matrix_add_residual> @llm_projection_matrix_add_residual(%capacity: index, %k: index, %n: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %residual: buffer) where [range(%capacity, 1, 512), range(%n, 4, 32768), multiple_of(%n, 4)] {
@@ -242,15 +246,23 @@ template.def<@llm.projection.matrix_add_residual> @llm_projection_matrix_add_res
     %row_bytes = index.mul %blocks, %block_bytes : index
     %expected = index.mul %n, %row_bytes : index
     template.apply<@llm.projection.contract>(%weight_bytes, %expected, %capacity, %rows_limit, %n, %columns_limit) : (index, index, index, index, index, index)
-    %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%k) : (index) -> (index)
-    %packet = index.constant 144 : offset
-    %bytes = index.scale %per_row, %packet : index, offset -> offset
-    %packed = buffer.alloca<global> align(256) %bytes : buffer
-    template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %k, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
-    scf.if %is_q4 {
-      kernel.launch @llm.projection.q4k_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %packed, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    %split_q8 = func.call pure @llm.platform.projection.split_q8_eligible(%capacity, %k, %n, %tag) : (index, index, index, index) -> (i1)
+    scf.if %split_q8 {
+      %accumulate = scalar.constant 1 : i32
+      %dynamic = scalar.constant -1 : i32
+      %strict = scalar.constant true : i1
+      template.apply<@llm.platform.projection.split_q8_project>(%tag, %k, %n, %weight_bytes, %accumulate, %dynamic, %strict, %count, %input, %weight, %residual) : (index, index, index, index, i32, i32, i1, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
     } else {
-      kernel.launch @llm.projection.q6k_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %packed, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%k) : (index) -> (index)
+      %packet = index.constant 144 : offset
+      %bytes = index.scale %per_row, %packet : index, offset -> offset
+      %packed = buffer.alloca<global> align(256) %bytes : buffer
+      template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %k, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
+      scf.if %is_q4 {
+        kernel.launch @llm.projection.q4k_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %packed, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      } else {
+        kernel.launch @llm.projection.q6k_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %packed, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      }
     }
   } else {
     %zero = index.constant 0 : index

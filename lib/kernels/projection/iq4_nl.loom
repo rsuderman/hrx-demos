@@ -5,12 +5,12 @@
 // SHA256 ca080db0074f75be5e5ea5bff6eec841c8ba20e4ade589d9060660c5122249ed.
 // The owned canonical Q8 packet traversal replaces the donor's raw-F32 fixed-K
 // schedule. The shared IQ4 codebook retains low-half then high-half ordering.
-func.decl @ggml_iq4_values32(%payload: vector<16xi8>) -> (vector<32xf32>)
+func.decl @ggml.iq4.codes32(%payload: vector<16xi8>) -> (vector<32xi8>)
 
 func.decl @ggml_iq4_q8_values32(%input: buffer, %row: offset, %block: index) -> (vector<32xf32>)
 
 // One 18-byte block is a signed F16 scale and 16 packed nibble pairs.
-func.def inline @ggml_iq4_nl_values(%weight: buffer, %origin: offset) -> (vector<32xf32>) {
+func.def public inline @ggml.iq4_nl.codes32(%weight: buffer, %origin: offset) -> (vector<32xi8>, f32) {
   %two = index.constant 2 : offset
   %scale_view = buffer.view %weight[%origin] : buffer -> view<1xf16>
   %code_origin = index.add %origin, %two : offset
@@ -18,7 +18,13 @@ func.def inline @ggml_iq4_nl_values(%weight: buffer, %origin: offset) -> (vector
   %d_half = view.load %scale_view[0] : view<1xf16> -> f16
   %d = scalar.extf %d_half : f16 to f32
   %payload = vector.load %code_view[0] : view<16xi8> -> vector<16xi8>
-  %codes = func.call @ggml_iq4_values32(%payload) : (vector<16xi8>) -> (vector<32xf32>)
+  %codes = func.call @ggml.iq4.codes32(%payload) : (vector<16xi8>) -> (vector<32xi8>)
+  func.return %codes, %d : vector<32xi8>, f32
+}
+
+func.def inline @ggml_iq4_nl_values(%weight: buffer, %origin: offset) -> (vector<32xf32>) {
+  %raw, %d = func.call @ggml.iq4_nl.codes32(%weight, %origin) : (buffer, offset) -> (vector<32xi8>, f32)
+  %codes = vector.sitofp %raw : vector<32xi8> to vector<32xf32>
   %ds = vector.splat %d : vector<32xf32>
   %values = vector.mulf %codes, %ds : vector<32xf32>
   func.return %values : vector<32xf32>

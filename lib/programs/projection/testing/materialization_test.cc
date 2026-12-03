@@ -1165,16 +1165,29 @@ TEST_P(ProjectionMaterializationTest,
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
     const bool fused = input.rows == 1 && (input.tag == 12 || input.tag == 14);
+    const bool split_q8 = fused && input.width >= 256 && input.width <= 32768 &&
+                          input.width % 256 == 0 && input.columns >= 1 &&
+                          input.columns <= 262144;
+    EXPECT_EQ(text.find("kernel.launch "
+                        "@llm.platform.projection.pack_split_q8_singleton[") !=
+                  std::string::npos,
+              split_q8)
+        << text;
+    EXPECT_EQ(
+        text.find("kernel.launch @llm.platform.projection.split_q8_gemv_") !=
+            std::string::npos,
+        split_q8)
+        << text;
     const bool scaled_fused =
         input.rows > 16 && (input.tag == 12 || input.tag == 14);
     const bool aligned_fused = scaled_fused && input.rows % 64 == 0;
     EXPECT_EQ(text.find("kernel.launch @llm.projection.q4k_add_residual[") !=
                   std::string::npos,
-              fused && input.tag == 12)
+              fused && !split_q8 && input.tag == 12)
         << text;
     EXPECT_EQ(text.find("kernel.launch @llm.projection.q6k_add_residual[") !=
                   std::string::npos,
-              fused && input.tag == 14)
+              fused && !split_q8 && input.tag == 14)
         << text;
     EXPECT_EQ(text.find("kernel.launch @llm.decoder.residual[") !=
                   std::string::npos,

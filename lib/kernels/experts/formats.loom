@@ -8,7 +8,9 @@ func.decl @llm.experts.q4_codes(%w: buffer, %origin: offset, %group: index) -> (
 
 func.decl @llm.experts.q6_codes(%w: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32, f32)
 
-template.decl @ggml.q5k.chunk(%weight: buffer, %row_byte_base: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
+template.decl @ggml.q5k.chunk_codes(%weight: buffer, %block_byte_base: offset, %group: index, %half: index) -> (vector<16xi8>)
+
+template.decl @ggml.q5k.scale_min(%weight: buffer, %base: offset, %group: index) -> (f32, f32)
 
 template.decl @ggml.block32.word(%tag: index, %weight: buffer, %row_origin: offset, %block: index, %word: index) -> (vector<4xi8>, f32, f32)
 
@@ -58,15 +60,16 @@ func.def public inline @llm.experts.q5_codes(%weight: buffer, %origin: offset, %
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %bounded = index.assume %group [range(%group, 0, 7)] : index
-  %lo, %scale, %minimum = template.apply<@ggml.q5k.chunk>(%weight, %origin, %zero, %bounded, %zero) : (buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
-  %hi, %scale_hi, %minimum_hi = template.apply<@ggml.q5k.chunk>(%weight, %origin, %zero, %bounded, %one) : (buffer, offset, index, index, index) -> (vector<16xi8>, f32, f32)
+  %lo = template.apply<@ggml.q5k.chunk_codes>(%weight, %origin, %bounded, %zero) : (buffer, offset, index, index) -> (vector<16xi8>)
+  %hi = template.apply<@ggml.q5k.chunk_codes>(%weight, %origin, %bounded, %one) : (buffer, offset, index, index) -> (vector<16xi8>)
+  %scale, %minimum = template.apply<@ggml.q5k.scale_min>(%weight, %origin, %bounded) : (buffer, offset, index) -> (f32, f32)
   %codes = vector.concat<0> %lo, %hi : vector<16xi8>, vector<16xi8> -> vector<32xi8>
   func.return %codes, %scale, %minimum : vector<32xi8>, f32, f32
 }
 
 // Both block32 formats have one F16 scale per group. The owned word decoder
 // handles Q5_0's high bits and signed centering; no new physical decoder here.
-func.def inline @llm.experts.dot_i8x32(%weight: vector<32xi8>, %activation: vector<32xi8>) -> (i32) {
+func.def public inline @llm.experts.dot_i8x32(%weight: vector<32xi8>, %activation: vector<32xi8>) -> (i32) {
   %zero = vector.splati 0 : vector<1xi32>
   %w0 = vector.slice %weight[0] : vector<32xi8> -> vector<4xi8>
   %x0 = vector.slice %activation[0] : vector<32xi8> -> vector<4xi8>

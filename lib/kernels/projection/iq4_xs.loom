@@ -8,7 +8,7 @@
 template.decl @ggml.q8_1_x4.word(%input: buffer, %row: offset, %block: index, %word: index) -> (vector<4xi8>, f32)
 
 // Imported nonlinear codebook, shared by both halves of each 32-value group.
-func.def inline @ggml_iq4_lookup16(%indices: vector<16xi8>) -> (vector<16xf32>) {
+func.def inline @ggml_iq4_lookup16(%indices: vector<16xi8>) -> (vector<16xi8>) {
   %k0 = scalar.constant -127 : i8
   %k1 = scalar.constant -104 : i8
   %k2 = scalar.constant -83 : i8
@@ -27,19 +27,24 @@ func.def inline @ggml_iq4_lookup16(%indices: vector<16xi8>) -> (vector<16xf32>) 
   %k15 = scalar.constant 113 : i8
   %codebook = vector.from_elements %k0, %k1, %k2, %k3, %k4, %k5, %k6, %k7, %k8, %k9, %k10, %k11, %k12, %k13, %k14, %k15 : vector<16xi8>
   %codes = vector.table.lookup %codebook[%indices] : vector<16xi8>, vector<16xi8> -> vector<16xi8>
-  %values = vector.sitofp %codes : vector<16xi8> to vector<16xf32>
-  func.return %values : vector<16xf32>
+  func.return %codes : vector<16xi8>
 }
 
-func.def inline @ggml_iq4_values32(%payload: vector<16xi8>) -> (vector<32xf32>) {
+func.def public inline @ggml.iq4.codes32(%payload: vector<16xi8>) -> (vector<32xi8>) {
   %mask = vector.splati 15 : vector<16xi8>
   %four = vector.splati 4 : vector<16xi8>
   %lower = vector.andi %payload, %mask : vector<16xi8>
   %shifted = vector.shrui %payload, %four : vector<16xi8>
   %upper = vector.andi %shifted, %mask : vector<16xi8>
-  %lo = func.call @ggml_iq4_lookup16(%lower) : (vector<16xi8>) -> (vector<16xf32>)
-  %hi = func.call @ggml_iq4_lookup16(%upper) : (vector<16xi8>) -> (vector<16xf32>)
-  %values = vector.concat<0> %lo, %hi : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  %lo = func.call @ggml_iq4_lookup16(%lower) : (vector<16xi8>) -> (vector<16xi8>)
+  %hi = func.call @ggml_iq4_lookup16(%upper) : (vector<16xi8>) -> (vector<16xi8>)
+  %values = vector.concat<0> %lo, %hi : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  func.return %values : vector<32xi8>
+}
+
+func.def inline @ggml_iq4_values32(%payload: vector<16xi8>) -> (vector<32xf32>) {
+  %codes = func.call @ggml.iq4.codes32(%payload) : (vector<16xi8>) -> (vector<32xi8>)
+  %values = vector.sitofp %codes : vector<32xi8> to vector<32xf32>
   func.return %values : vector<32xf32>
 }
 
@@ -76,7 +81,7 @@ func.def inline @ggml_iq4_xs_scale(%weight: buffer, %origin: offset, %group0: in
   func.return %dl : f32
 }
 
-func.def inline @ggml_iq4_xs_values(%weight: buffer, %origin: offset, %group0: index) -> (vector<32xf32>) {
+func.def public inline @ggml.iq4_xs.codes32(%weight: buffer, %origin: offset, %group0: index) -> (vector<32xi8>, f32) {
   %group = index.assume %group0 [range(%group0, 0, 7)] : index
   %dl = func.call @ggml_iq4_xs_scale(%weight, %origin, %group) : (buffer, offset, index) -> (f32)
   %qs_base = index.constant 8 : offset
@@ -86,7 +91,13 @@ func.def inline @ggml_iq4_xs_values(%weight: buffer, %origin: offset, %group0: i
   %qs_origin = index.add %qs0, %qs_add : offset
   %code_view = buffer.view %weight[%qs_origin] : buffer -> view<16xi8>
   %payload = vector.load %code_view[0] : view<16xi8> -> vector<16xi8>
-  %codes = func.call @ggml_iq4_values32(%payload) : (vector<16xi8>) -> (vector<32xf32>)
+  %codes = func.call @ggml.iq4.codes32(%payload) : (vector<16xi8>) -> (vector<32xi8>)
+  func.return %codes, %dl : vector<32xi8>, f32
+}
+
+func.def inline @ggml_iq4_xs_values(%weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>) {
+  %raw, %dl = func.call @ggml.iq4_xs.codes32(%weight, %origin, %group) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %codes = vector.sitofp %raw : vector<32xi8> to vector<32xf32>
   %ds = vector.splat %dl : vector<32xf32>
   %values = vector.mulf %codes, %ds : vector<32xf32>
   func.return %values : vector<32xf32>

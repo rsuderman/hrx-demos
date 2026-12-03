@@ -374,8 +374,18 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
     EXPECT_EQ(count("kernel.launch @llm.decoder.residual["),
               residual_fused ? 0u : 1u)
         << text;
+    const bool split_q8 = singleton_fused && v.ffn >= 256 && v.ffn <= 32768 &&
+                          v.ffn % 256 == 0 && v.hidden >= 1 &&
+                          v.hidden <= 262144;
+    EXPECT_EQ(count("kernel.launch "
+                    "@llm.platform.projection.pack_split_q8_singleton["),
+              split_q8 ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.platform.projection.split_q8_gemv_"),
+              split_q8 ? 1u : 0u)
+        << text;
     EXPECT_EQ(count("kernel.launch @llm.projection.q4k_add_residual["),
-              singleton_fused ? 1u : 0u)
+              singleton_fused && !split_q8 ? 1u : 0u)
         << text;
     EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_add_residual["),
               aligned_fused ? 1u : 0u)
