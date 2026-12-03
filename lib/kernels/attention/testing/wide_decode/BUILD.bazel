@@ -343,3 +343,49 @@ _SHARED_PROFILES = [
     "text",
     "bc",
 ]]
+
+# Structural launch-envelope edges and actual dense4B geometry.
+_QWEN_GEOMETRY_CASES = [
+    ("q16_k4_paged", 16, 4, "paged"),
+    ("q16_k4_long", 16, 4, "long"),
+    ("q16_k4_dense", 16, 4, "dense"),
+    ("q1_k1_paged", 1, 1, "paged"),
+    ("q32_k4_paged", 32, 4, "paged"),
+]
+
+[genrule(
+    name = "qwen_" + name + "_fixtures",
+    testonly = True,
+    srcs = [
+        "qwen_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+    ],
+    outs = ["qwen_" + name + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location qwen_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $@ " + str(qh) + " " + mode + " evaluator " + str(kh),
+) for name, qh, kh, mode in _QWEN_GEOMETRY_CASES]
+
+[loom_merge(
+    name = "qwen_" + name + "_module_" + form,
+    testonly = True,
+    srcs = [
+        ":qwen_" + name + "_fixtures",
+        ":qwen_sources",
+    ],
+    output_format = form,
+) for name, _qh, _kh, _mode in _QWEN_GEOMETRY_CASES for form in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "qwen_" + name + "_" + form + "_test",
+    size = "medium",
+    srcs = [":qwen_" + name + "_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for name, _qh, _kh, _mode in _QWEN_GEOMETRY_CASES for form in [
+    "text",
+    "bc",
+]]

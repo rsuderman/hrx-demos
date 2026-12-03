@@ -131,6 +131,7 @@ int main(int argc, char **argv) {
   std::ofstream layout(std::string(argv[3]) + "/layout.json");
   layout << "{\"attention_only\":" << (attention_only ? "true" : "false")
          << ",\"hidden\":" << descriptor.embedding_width
+         << ",\"inner_width\":" << descriptor.ssm->inner_width
          << ",\"query_width\":" << attention_width
          << ",\"head_size\":" << descriptor.key_head_width
          << ",\"query_heads\":" << descriptor.layers.at(3).query_heads

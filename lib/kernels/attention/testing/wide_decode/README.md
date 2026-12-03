@@ -5,9 +5,8 @@ The shared gfx11 wide backend ports the per-head U16 traversal from
 `9df25ce99b1ea7c9ad5c4a1ead3a2e6d57459f5a`. It uses one Wave32 per query head,
 block butterfly sums, block-max rescaling, ordered F32 value FMA and a separately
 named global-max two-pass combine. Existing sequential merge policies remain
-unchanged. Qwen singleton H256 callers with (QH, KH) equal to (8, 2), (16, 2), or
-(24, 4) select this evaluator;
-other geometries retain their native paths.
+unchanged. Qwen singleton H256 callers satisfying the structural admission contract below
+select this evaluator; other geometries retain their native paths.
 
 The Qwen adapter preserves its span/row records and 64-position cache pages.
 Masked keys and values are not loaded. Every consumed partial is overwritten,
@@ -65,3 +64,21 @@ production attention command with an exclusive neutral final FFN provider.
 It reflects only the seven actual attention tensors and validates page feedback
 and replay for the admitted dense/MoE geometry tuples. This tests attention
 composition and state ownership; it does not certify FFN or whole-model serving.
+
+## Structural Qwen admission
+
+The singleton H256 span adapter admits positive `QH <= 32`, `KH <= 4`,
+exact `QH % KH == 0` and `QH / KH <= 8`. This preserves the existing backend
+head bounds and its qualified 32–256 thread launch envelope. It also requires
+packed F16 KV stride, coherent query width and cache capacity in 1–262144.
+All span/header/map/origin validation and the native bulk fallback remain.
+The earlier 8/2, 16/2 and 24/4 names record concrete qualification; they are
+not backend mathematical restrictions. The 24/2 control still uses native WMMA
+because its ratio exceeds eight.
+
+Maintained fixtures cover actual 4B 16/4 paged, long and dense cases plus
+structural 1/1 and 32/4 paged edges in SOURCE and bytecode with access checking.
+Actual attention-only validation uses descriptor/layout coherence and a total
+512 MiB parameter/buffer/scratch admission budget; it does not load whole FFN
+banks or claim full-model or Serve correctness. Untimed newly admitted shapes
+carry no inherited performance score.

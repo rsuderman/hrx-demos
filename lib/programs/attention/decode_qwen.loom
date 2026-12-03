@@ -27,8 +27,7 @@ template.def<@llm.attention.decode_qwen> @llm_attention_decode_qwen(%C: index, %
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %eight = index.constant 8 : index
-  %sixteen = index.constant 16 : index
-  %twentyfour = index.constant 24 : index
+  %thirtytwo = index.constant 32 : index
   %four = index.constant 4 : index
   %H256 = index.constant 256 : index
   %zero = index.constant 0 : index
@@ -47,20 +46,33 @@ template.def<@llm.attention.decode_qwen> @llm_attention_decode_qwen(%C: index, %
   %a = scalar.andi %singleton, %wide : i1
   %b = scalar.andi %a, %packed : i1
   %c = scalar.andi %b, %coherent : i1
-  %heads8 = index.cmp eq, %QH, %eight : index
-  %heads16 = index.cmp eq, %QH, %sixteen : index
-  %query_heads = scalar.ori %heads8, %heads16 : i1
-  %kv_heads = index.cmp eq, %KH, %two : index
-  %geometry2 = scalar.andi %query_heads, %kv_heads : i1
-  %heads24 = index.cmp eq, %QH, %twentyfour : index
-  %kv4 = index.cmp eq, %KH, %four : index
-  %geometry4 = scalar.andi %heads24, %kv4 : i1
-  %geometry = scalar.ori %geometry2, %geometry4 : i1
+  // Bound the existing per-head mapping and its already qualified256-thread
+  // launch envelope. Tuple names are not mathematical backend restrictions.
+  %qh_positive = index.cmp uge, %QH, %one : index
+  %qh_bound = index.cmp ule, %QH, %thirtytwo : index
+  %kh_positive = index.cmp uge, %KH, %one : index
+  %kh_bound = index.cmp ule, %KH, %four : index
+  %divisor = index.max %KH, %one : index
+  %remainder = index.rem %QH, %divisor : index
+  %divisible = index.cmp eq, %remainder, %zero : index
+  %ratio = index.div %QH, %divisor : index
+  %ratio_positive = index.cmp uge, %ratio, %one : index
+  %ratio_bound = index.cmp ule, %ratio, %eight : index
+  %q_bounds = scalar.andi %qh_positive, %qh_bound : i1
+  %k_bounds = scalar.andi %kh_positive, %kh_bound : i1
+  %head_bounds = scalar.andi %q_bounds, %k_bounds : i1
+  %ratio_bounds = scalar.andi %ratio_positive, %ratio_bound : i1
+  %mapping = scalar.andi %ratio_bounds, %divisible : i1
+  %heads = scalar.andi %head_bounds, %mapping : i1
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %maximum_capacity = index.constant 262144 : index
+  %capacity_positive = index.cmp uge, %capacity, %one : index
+  %capacity_bound = index.cmp ule, %capacity, %maximum_capacity : index
+  %capacity_ok = scalar.andi %capacity_positive, %capacity_bound : i1
+  %geometry = scalar.andi %heads, %capacity_ok : i1
   %eligible = scalar.andi %c, %geometry : i1
   scf.if %eligible {
-    %capacity = config.get @loomify.attention.cache_capacity : index
     %thirtyone = index.constant 31 : index
-    %thirtytwo = index.constant 32 : index
     %sixtyfour = index.constant 64 : index
     %rounded = index.add %capacity, %thirtyone : index
     %possible = index.div %rounded, %thirtytwo : index

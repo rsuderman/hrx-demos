@@ -31,7 +31,8 @@ def generate(helper, destination, heads, mode, scope="component", kv_heads=2):
     performance = scope in ("baseline", "candidate")
     guard = 64 if performance else 1
     QH, KH, H, C = int(heads), int(kv_heads), 256, 1
-    assert (QH, KH) in ((8, 2), (16, 2), (24, 2), (24, 4)) and mode in (
+    assert 1 <= QH <= 32 and 1 <= KH <= 4 and QH % KH == 0
+    assert mode in (
         "paged",
         "adversarial",
         "dense",

@@ -62,19 +62,65 @@ def floats(data):
     return result
 
 
+def attention_memory_bytes(geometry, parameter_bytes=0):
+    """Validate emitted attention layout before allocating its complete fixture."""
+    assert geometry["attention_only"] is True
+    assert geometry["pool"] == 128 and geometry["head_size"] == 256
+    fields = (
+        "pool",
+        "hidden",
+        "inner_width",
+        "query_width",
+        "query_heads",
+        "kv_heads",
+        "head_size",
+        "residual_bytes",
+        "capture_bytes",
+        "plane_token_bytes",
+        "state_origin",
+        "map_origin",
+        "gdn_history_bytes",
+        "gdn_recurrent_bytes",
+        "gdn_state_bytes",
+    )
+    assert all(type(geometry[k]) is int and geometry[k] >= 0 for k in fields)
+    qh, kh = geometry["query_heads"], geometry["kv_heads"]
+    assert 1 <= qh <= 32 and 1 <= kh <= 4 and qh % kh == 0
+    assert 1 <= qh // kh <= 8
+    assert geometry["hidden"] > 0 and geometry["inner_width"] > 0
+    assert geometry["query_width"] == qh * 256
+    assert geometry["plane_token_bytes"] == kh * 256 * 2
+    assert geometry["residual_bytes"] == 512 * geometry["hidden"] * 4
+    assert (
+        geometry["capture_bytes"]
+        == 512 * max(geometry["query_width"], geometry["inner_width"]) * 4
+    )
+    assert geometry["gdn_state_bytes"] == (
+        geometry["gdn_history_bytes"] + geometry["gdn_recurrent_bytes"]
+    )
+    assert geometry["state_origin"] == 256 and geometry["map_origin"] == 2048
+    assert type(parameter_bytes) is int and parameter_bytes >= 0
+    cache_bytes = 256 + 5 * 2 * 128 * geometry["plane_token_bytes"] + 256
+    scratch_bytes = geometry["query_heads"] * 4 * (256 + 2) * 4
+    admitted_bytes = (
+        parameter_bytes
+        + geometry["residual_bytes"]
+        + 256
+        + geometry["capture_bytes"]
+        + cache_bytes
+        + 4192
+        + 2056
+        + scratch_bytes
+    )
+    assert admitted_bytes <= 512 * 1024**2
+    return admitted_bytes
+
+
 def raw_four_billion(args, geometry):
     """Bounded real-weight state/ABI checks; arithmetic oracles are per-op tests."""
     attention_only = args.attention_only
     if attention_only:
-        assert geometry["attention_only"] is True
-        assert geometry["pool"] == 128 and geometry["head_size"] == 256
-        assert (geometry["hidden"], geometry["query_heads"], geometry["kv_heads"]) in (
-            (2048, 16, 2),
-            (5120, 24, 4),
-        )
-        assert (
-            geometry["query_width"] == geometry["query_heads"] * geometry["head_size"]
-        )
+        attention_memory_bytes(geometry)
     else:
         assert geometry["hidden"] == 2560 and geometry["pool"] == 64
     env = dict(os.environ, PYTHONNOUSERSITE="1", PARAMETER_GGUF=str(args.gguf))
@@ -147,7 +193,15 @@ def raw_four_billion(args, geometry):
                     for line in Path("/proc/meminfo").read_text().splitlines()
                 )
                 available = int(memory["MemAvailable"].split()[0]) * 1024
-                assert available >= max(4 * 1024**3, 8 * length)
+                # Bound all reflected parameters, explicit buffers and donor
+                # scratch before staging weights or allocating host/device data.
+                admitted_bytes = attention_memory_bytes(geometry, length)
+                assert available >= max(4 * 1024**3, 8 * admitted_bytes)
+                record.setdefault("memory_admission", {})[form] = {
+                    "parameter_bytes": length,
+                    "total_bytes": admitted_bytes,
+                    "available_bytes": available,
+                }
             fd = os.memfd_create("qwen4-raw-weights", os.MFD_CLOEXEC)
             state_lock, lease_record = None, None
             try:
