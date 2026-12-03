@@ -888,13 +888,20 @@ Q4_K/Q5_K/Q6_K/Q8_0 gate/up and Q5_0/Q8_0 down encodings. Dense FFN metadata
 is not the routed width. Per-head Q/K RMS precedes plain local rotary or the
 resolved global YaRN profile. Per-layer window facts select local1024 or full
 causal traversal over the full paged F16 KV pool; the thin
-[ungated window adapter](../programs/mellum/window.loom) calls shared row-window
-attention. The [native tests](../loomify/testing/mellum_configuration_test.cc)
+[ungated window adapter](../programs/mellum/window.loom) retains scalar fallback.
+The [caller](../programs/mellum/matrix_attention.loom) uses the common singleton
+window evaluator after unchanged preparation/publication; multirow and raw routes
+retain the original scalar policy. The nongated wrapper omits the gate epilogue. The [native tests](../loomify/testing/mellum_configuration_test.cc)
 cover original records and transactional malformed-fact rejection; actual-weight
 [component roots](../architectures/mellum/testing/layer_roots.loom) and the shared
 [layer](../architectures/qwen3/testing/emit_layer_validation.cc) and
 [state](../loomify/testing/run_epoch_validation.py) helpers expose bounded
-arithmetic, page ownership and local/global retention checks. Original-template
+arithmetic, page ownership and local/global retention checks. The explicit
+`--mellum-singleton-window` state mode compares output slots through the same
+singleton root, with exact post-state and window checks, while retaining the
+multirow input-offset comparison. It does not assert bitwise equivalence between
+the singleton partitioned evaluator and the multirow scalar evaluator.
+Original-template
 controls and ordinary SOURCE/bytecode Serve are qualified separately from
 numerical components; unsupported custom tool-result content parts remain a
 native host admission boundary. These checks do not establish broad model

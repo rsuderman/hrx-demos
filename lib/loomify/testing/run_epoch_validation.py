@@ -319,6 +319,11 @@ def main():
         help="bounded T8/C4096 singleton feedback/reset for Llama/Qwen2/Phi3 and GPT-OSS sinks",
     )
     parser.add_argument(
+        "--mellum-singleton-window",
+        action="store_true",
+        help="Mellum window/state equality across slots in the same singleton root; not cross-root bitwise parity",
+    )
+    parser.add_argument(
         "--llama-continuation",
         action="store_true",
         help="actual Llama P128/C512 three-chunk continuation and predicted feedback",
@@ -413,6 +418,13 @@ def validate(args):
         assert not args.ordinary_shapes and not args.specialized_qwen
         assert not args.ordinary_offsets_only and not args.phi_late_history
         assert not args.benchmark_tool
+
+    if args.mellum_singleton_window:
+        assert family == "mellum" and context == 1152 and layout["tokens"] == 8
+        assert args.decode_root and args.decode_root == layout["decode_root"]
+        assert not args.ordinary_shapes and not args.specialized_qwen
+        assert not args.phi_late_history and not args.singleton_late_history
+        assert not args.llama_continuation and not args.benchmark_tool
 
     tokens_capacity = layout["tokens"]
     if args.llama_continuation:
@@ -2159,12 +2171,18 @@ def validate(args):
                 "window_offset", 2, 7, window_position, [100, 200, 300], history
             )
             assert window == window_offset, (form, "window crossing B/S equivalence")
-            window_decode, _ = run(
+            window_decode, window_decode_state = run(
                 "window_decode", 0, 0, decode_position, [400], window_state
             )
-            window_decode_offset, _ = run(
-                "window_offset_decode",
-                2,
+            # The opt-in contract compares one selected algorithm/root. The
+            # default retains its stronger cross-root bitwise assertion.
+            window_decode_offset, window_decode_offset_state = run(
+                (
+                    "window_same_route_slot_decode"
+                    if args.mellum_singleton_window
+                    else "window_offset_decode"
+                ),
+                0 if args.mellum_singleton_window else 2,
                 7,
                 decode_position,
                 [400],
@@ -2174,6 +2192,33 @@ def validate(args):
                 form,
                 "window dependent decode",
             )
+            if args.mellum_singleton_window:
+                pair = record["comparisons"][-2:]
+                assert all(
+                    item["root"] == args.decode_root
+                    and item["execution_rows"] == 1
+                    and item["begin"] == 0
+                    for item in pair
+                )
+                assert [item["slot"] for item in pair] == [0, 7]
+                assert state_digest(window_decode_state) == state_digest(
+                    window_decode_offset_state
+                ), (form, "same-root singleton full state")
+                record["window_validation"].setdefault(
+                    "same_route_singleton_slots", []
+                ).append(
+                    {
+                        "form": form,
+                        "root": args.decode_root,
+                        "execution_rows": 1,
+                        "input_begin": 0,
+                        "output_slots": [0, 7],
+                        "active_selected_written_kv_exact": True,
+                        "full_state_exact": True,
+                        "cross_root_bitwise_equivalence": "not asserted by this opt-in mode; default cross-root check unchanged",
+                    }
+                )
+            del window_decode_state, window_decode_offset_state
             excluded = bytearray(window_state)
             for layer, window_size in enumerate(layout["layer_windows"]):
                 if not window_size:

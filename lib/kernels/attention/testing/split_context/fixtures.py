@@ -648,6 +648,7 @@ template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:i
             "lfm3": (0, 4, 4, 256),
             "laguna": (1, 8, 6, 512),
             "muse-glimmer": (2, 2, 16, 2048),
+            "mellum": (3, 4, 8, 1024),
         }[gate_callers]
         cases = [
             (f"gate_{tag}", C, pool, base, count, kh, dirty, ratio, 128, window, 0)
@@ -667,6 +668,23 @@ template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:i
                 ("dirty", 128, 256, 63, 1, True, local_window),
             ]
         ]
+        if gate_callers == "mellum":
+            cases += [
+                (
+                    f"window_edge{base}",
+                    4096,
+                    8192,
+                    base,
+                    1,
+                    kh,
+                    False,
+                    ratio,
+                    128,
+                    local_window,
+                    0,
+                )
+                for base in (1022, 1023, 1024)
+            ]
         if gate_callers == "laguna":
             cases = [
                 tuple(list(c[:7]) + [8 if c[9] else 6] + list(c[8:])) for c in cases
@@ -686,7 +704,7 @@ template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:i
 }}
 """
             )
-        elif gate_callers == "muse-glimmer":
+        elif gate_callers in ("muse-glimmer", "mellum"):
             lines.append(
                 f"""func.def public pure inline @loomify.config.layer_window(%layer:index) -> (index,index) {{
   %zero = index.constant 0 : index
@@ -698,6 +716,10 @@ template.decl @llm.attention.decode_native(%H:index,%QH:index,%KH:index,%layer:i
 """
             )
         signature = "(%kind:index,%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%capacity:index,%window:index,%pool:index,%scale:f32,%cache_base:offset,%co:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%gate:buffer,%cache:buffer,%out:buffer)"
+        if gate_callers == "mellum":
+            lines.append(
+                "template.decl @llm.attention.decode_window_rows(%H:index,%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%capacity:index,%window:index,%pool:index,%scale:f32,%cache_base:offset,%co:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%out:buffer)\n"
+            )
         for family in ("decode_gated_rows", "decode_gated_scalar_rows"):
             lines.append(f"template.decl @llm.attention.{family}{signature}\n")
     if model_adapters:
@@ -819,7 +841,7 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
                 and 0 < length <= 256
             ):
                 out = half_probability_anchors(length, kh, gqa, head_size)
-            if gate_callers and length:
+            if gate_callers and kind < 3 and length:
 
                 def factor(i):
                     v = gate_values[i if kind == 2 else i // head_size]
@@ -1130,12 +1152,19 @@ kernel.def @{n}.snapshot() {{
                         if arm == "baseline"
                         else "decode_gated_rows"
                     )
-                    lines.append(
-                        f"  %kind{stage} = index.constant {kind} : index\n"
-                        f"  %H{stage} = index.constant {head_size} : index\n"
-                        f"  %window{stage} = index.constant {window} : index\n"
-                        f"  template.apply<@llm.attention.{family}>(%kind{stage},%H{stage},%R,%QH,%KH,%layer,%layers,%C,%window{stage},%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%sinks,%cache,%out) : (index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
-                    )
+                    if gate_callers == "mellum" and arm != "baseline":
+                        lines.append(
+                            f"  %H{stage} = index.constant {head_size} : index\n"
+                            f"  %window{stage} = index.constant {window} : index\n"
+                            f"  template.apply<@llm.attention.decode_window_rows>(%H{stage},%R,%QH,%KH,%layer,%layers,%C,%window{stage},%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out) : (index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
+                    else:
+                        lines.append(
+                            f"  %kind{stage} = index.constant {kind} : index\n"
+                            f"  %H{stage} = index.constant {head_size} : index\n"
+                            f"  %window{stage} = index.constant {window} : index\n"
+                            f"  template.apply<@llm.attention.{family}>(%kind{stage},%H{stage},%R,%QH,%KH,%layer,%layers,%C,%window{stage},%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%sinks,%cache,%out) : (index,index,index,index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+                        )
                 elif native_windows:
                     lines.append(
                         f"  %H{stage} = index.constant {head_size} : index\n"

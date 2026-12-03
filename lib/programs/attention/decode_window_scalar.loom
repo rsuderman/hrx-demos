@@ -1,0 +1,12 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Nongated window callers share geometry and normalization with optional epilogues.
+template.decl @llm.attention.decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
+
+template.decl @llm.attention.decode_window_rows(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %out: buffer)
+
+template.def<@llm.attention.decode_window_rows> @llm_attention_decode_window_rows(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %out: buffer) {
+  %none = index.constant 3 : index
+  template.apply<@llm.attention.decode_gated_rows>(%none, %H, %rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %co, %mo, %control, %map, %query, %query, %cache, %out) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}

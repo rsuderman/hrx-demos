@@ -7,6 +7,7 @@ _SOURCES = [
     "attention.loom",
     "matrix_attention.loom",
     "window.loom",
+    "decode.loom",
     "ffn.loom",
 ]
 
@@ -15,6 +16,8 @@ exports_files(_SOURCES)
 filegroup(
     name = "implementation_sources",
     srcs = _SOURCES + [
+        "//lib/programs/attention:decode_gated_scalar.loom",
+        "//lib/programs/attention:decode_window_scalar.loom",
         "//lib/kernels/embedding:ordinary_f32_sources",
         "//lib/programs/output:last_greedy.loom",
         "//lib/programs/output:configured_norm.loom",
