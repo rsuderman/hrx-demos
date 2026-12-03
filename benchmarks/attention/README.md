@@ -386,3 +386,17 @@ padding/cache space and are not streaming evidence. Require the native effective
 ring/count and minimum67108864 touched bytes, freeze its policy and calibrate A/A
 before interleaved A/B while retaining the canonical lease through owned shutdown.
 No speedup, optimal tile/count threshold or performance qualification is claimed.
+
+
+## Learned-sink G8 prefill
+
+`h{64,128}_gqa8_sink_c32_{text,bc}` reuses the focused numerical cases and
+`bench_sink_h{64,128}_{native,native_control,candidate,selected}`. Selected includes
+count preparation and complementary native/tiled grids, the per-head F32 sink
+in the softmax denominator, and the existing window argument. Q/K preparation,
+publication, output projection and oracle/readback are outside the evaluator.
+Both use rows/count32, QH/KH=8, nonidentity pages and nonzero storage origins;
+H128 is QH32/KH4/base63/C128/P256 and H64 is QH64/KH8/base0/C128/P256.
+No timing or gain is claimed. A future authorized streaming comparison must
+actually touch at least64MiB (not merely bind the padded KV allocation), retain
+hot diagnostics and the native calibrated A/A/interleaved A/B policy and lease.

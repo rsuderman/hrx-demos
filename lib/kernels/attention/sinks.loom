@@ -38,7 +38,7 @@ func.def inline @llm.attention.attend_sink_body(%H: index, %C: index, %heads: in
 }
 
 kernel.def @llm.attention.attend_sink_h64(%C: index, %heads: index) {
-  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %rows = index.assume %C [range(%C, 0, 512)] : index
   %groups = index.assume %heads [range(%heads, 1, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 64 : index
@@ -50,7 +50,7 @@ kernel.def @llm.attention.attend_sink_h64(%C: index, %heads: index) {
 }
 
 kernel.def @llm.attention.attend_sink_h128(%C: index, %heads: index) {
-  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %rows = index.assume %C [range(%C, 0, 512)] : index
   %groups = index.assume %heads [range(%heads, 1, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 128 : index

@@ -93,10 +93,16 @@ TEST(GptOssMaterialization, FullRootConsumesBiasedAttentionAndExperts) {
           (bytecode ? "implementation.loombc" : "implementation_text.loom");
       const auto targets = root / "lib/platforms/amdgpu/gfx11" /
                            (bytecode ? "targets.loombc" : "targets.loom");
+      const auto attention =
+          root / "lib/platforms/amdgpu/gfx11" /
+          (bytecode ? "attention_h128_implementation.loombc"
+                    : "attention_h128_implementation_text.loom");
+      const auto descriptor = root / "lib/kernels/attention/descriptor.loom";
       loomc_module_t *raw_module = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(
           context.get(), workspace.get(), configuration,
-          {product.string(), targets.string(), projection.string()},
+          {product.string(), targets.string(), projection.string(),
+           attention.string(), descriptor.string()},
           {"generated.gpt-oss_epoch"}, true, &raw_module, &error))
           << error;
       std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(

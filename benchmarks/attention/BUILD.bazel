@@ -325,3 +325,16 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Complete learned-sink evaluator and its unchanged scalar control.
+[alias(
+    name = "h" + str(width) + "_gqa8_sink_c32_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:sink_prefill_h" + str(width) + "_region_module_" + form,
+) for width in [
+    64,
+    128,
+] for form in [
+    "text",
+    "bc",
+]]

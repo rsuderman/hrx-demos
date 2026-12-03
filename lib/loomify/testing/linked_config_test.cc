@@ -3377,6 +3377,54 @@ TEST_P(LinkedConfigTest,
             std::string::npos);
 }
 
+TEST_P(LinkedConfigTest, LearnedSinkPrefillKeepsTypedBindingAndFallback) {
+  struct Case {
+    int h, rows, qh, kh, window, pool;
+    bool bulk;
+  };
+  for (const auto c : {Case{128, 32, 32, 4, 513, 576, true},
+                       {64, 32, 64, 8, 128, 576, true},
+                       {128, 16, 32, 4, 0, 576, false},
+                       {64, 1, 64, 8, 128, 576, false},
+                       {128, 32, 16, 4, 513, 576, false},
+                       {64, 32, 64, 8, 128, 448, false}}) {
+    SCOPED_TRACE(std::to_string(c.h) + "/" + std::to_string(c.rows) + "/" +
+                 std::to_string(c.pool));
+    std::ostringstream source;
+    source
+        << "template.decl @llm.attention.decode_sink_rows(%H:index,%R:index,%QH:index,%KH:index,%C:index,%W:index,%P:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%sinks:view<[%QH]xf32>,%out:buffer)\n"
+        << "command.def public @proof.root() launch(%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%sinks:buffer,%out:buffer){\n"
+        << "%H=index.constant " << c.h << ":index\n%R=index.constant " << c.rows
+        << ":index\n%QH=index.constant " << c.qh
+        << ":index\n%KH=index.constant " << c.kh
+        << ":index\n%C=index.constant 512:index\n%W=index.constant " << c.window
+        << ":index\n%P=index.constant " << c.pool
+        << ":index\n%stride=index.constant " << c.kh * c.h * 2
+        << ":offset\n%origin=index.constant 0:offset\n%vo=index.constant "
+        << c.pool * c.kh * c.h * 2
+        << ":offset\n%scale=scalar.constant 0.125:f32\n%sink_view=buffer.view %sinks[%origin]:buffer -> view<[%QH]xf32>\n"
+        << "template.apply<@llm.attention.decode_sink_rows>(%H,%R,%QH,%KH,%C,%W,%P,%scale,%stride,%origin,%vo,%origin,%origin,%origin,%origin,%control,%map,%query,%cache,%sink_view,%out):(index,index,index,index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,view<[%QH]xf32>,buffer)\ncommand.return\n}\n";
+    auto module = Link(
+        source.str(),
+        {Fragment("lib/architectures/flint", "implementation"),
+         Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
+         Product(
+             "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"),
+         Fragment("lib/platforms/amdgpu/gfx11",
+                  "attention_h128_implementation")});
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    const auto leaf = "kernel.launch @llm.platform.attention.flash_prefill_h" +
+                      std::to_string(c.h) + "_gqa8_sink_window_bulk[";
+    EXPECT_EQ(text.find(leaf) != std::string::npos, c.bulk);
+    Observe(module.get(),
+            "sink-prefill-" + std::to_string(c.h) + "-" +
+                std::to_string(c.rows) + "-" + std::to_string(c.qh) + "-" +
+                std::to_string(c.pool),
+            false);
+  }
+}
+
 TEST_P(LinkedConfigTest, MusePreparedElementPrefillKeepsFallbackAndZeroGrid) {
   struct Case {
     int rows, qh, kh, capacity, pool, window;

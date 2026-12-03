@@ -1448,3 +1448,91 @@ genrule(
     "text",
     "bc",
 ]]
+
+# Dense denominator-only learned-sink prefill, maintained F64 reference/emitter.
+genrule(
+    name = "h128_sink_prefill_first_fixtures",
+    testonly = True,
+    srcs = [
+        "sink_prefill_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["h128_sink_prefill_first_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location sink_prefill_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@",
+)
+
+[loom_merge(
+    name = "sink_prefill_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":h128_gqa6_provider_" + form,
+        "//lib/programs/attention:prefill_sink.loom",
+        "//lib/kernels/attention:sinks.loom",
+        "//lib/programs/attention:decode_sink_scalar.loom",
+        "//lib/kernels/attention:padded_rows.loom",
+        "//lib/kernels/attention:proportional_rotary.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+loom_checks(
+    name = "h128_sink_prefill_first",
+    checks = [":h128_sink_prefill_first_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sink_prefill_provider",
+)
+
+# Focused new H64 geometry and the two actual local-window partial-row paths.
+[genrule(
+    name = "sink_prefill_" + case + "_fixtures",
+    testonly = True,
+    srcs = [
+        "sink_prefill_fixtures.py",
+        "//lib/kernels/attention/testing/split_context:fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["sink_prefill_" + case + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location sink_prefill_fixtures.py) $(location //lib/kernels/attention/testing/split_context:fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) $@ " + case,
+) for case in [
+    "h64",
+    "h128_window_partial",
+    "h64_window_partial",
+    "zero",
+    "short",
+    "zero_grid",
+]]
+
+[loom_checks(
+    name = "sink_prefill_" + case,
+    checks = [":sink_prefill_" + case + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "sink_prefill_provider",
+) for case in [
+    "h64",
+    "h128_window_partial",
+    "h64_window_partial",
+    "zero",
+    "short",
+    "zero_grid",
+]]
+
+# Reuse the exact complete-region cases, without a separate runner or timing.
+[loom_merge(
+    name = "sink_prefill_" + case + "_region_module_" + form,
+    testonly = True,
+    srcs = [
+        fixture,
+        ":sink_prefill_provider_" + form,
+    ],
+    output_format = form,
+) for case, fixture in [
+    ("h128", ":h128_sink_prefill_first_fixtures"),
+    ("h64", ":sink_prefill_h64_fixtures"),
+] for form in [
+    "text",
+    "bc",
+]]

@@ -146,7 +146,11 @@ cc_binary(
     ] + ([] if profile in [
         "qwen3moe",
         "mellum",
-    ] else (["//lib/kernels/attention:padded_rows.loom"] if profile == "gptoss" else [
+    ] else ([
+        "//lib/kernels/attention:padded_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_implementation_text" if form == "text" else "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+        "//lib/kernels/attention:descriptor.loom",
+    ] if profile == "gptoss" else [
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/kernels/attention:decode_state.loom",
     ])),

@@ -181,13 +181,21 @@ It reuses the visible-interval partition policy, keeps raw state KV-only, and
 defers sink-bearing one-part output to the existing sink-aware combiner. Windows
 above logical capacity retain the existing visible-prefix clamp. These component
 entries serve structurally admitted GPT-OSS H64 and Flint H128 singleton sink
-callers; multirow and nonadmitted cases keep the shared scalar fallback. Their
-model-owned preparation, rotary/normalization/bias and publication remain intact.
-Borrowed typed sink views retain their origins through the shared evaluator and
-materialize at kernel launch. SOURCE/bytecode tests cover shifted views, actual
-per-layer sink parameters/windows, dirty publication and reset; generated model
-roots separately preserve scalar multirow paths. This does not establish full
-checkpoint quality or complete the remaining gated-family/GQA-sharing work.
+callers. G8/H64 and G8/H128 multirow calls also select the shared donor-derived
+prefill evaluator for static rows17..512 and at least17 valid active rows, with
+explicit cache/page/stride/origin/window geometry and typed per-head sinks. The
+sink seeds maximum=sink, denominator=1 and numerator=0 once; it contributes no
+value and is not repeated per key tile. Count-derived permission controls only
+complementary launch grids; the native body retains its static row extent and
+owns short/invalid/nonadmitted zero publication. Other ratios keep their prior
+scalar path. Model-owned preparation, rotary/normalization/bias and publication
+remain intact. Borrowed typed sink views retain their origins through the shared
+evaluator and materialize at kernel launch. Focused SOURCE/bytecode checks cover
+F64 sink normalization, non-half dense queries, local513/128 boundaries, partial
+inactive zeros, shifted views, no-work grids and selected/fallback routes. Existing
+per-layer state/reset/ABI evidence is reused rather than replayed. This component
+does not establish checkpoint quality; GPT-OSS original-chat support retains its
+separate missing-clock frontend limitation.
 The common descriptor separates pure cache/shape facts from its unchanged
 global/nongated/nonsink admission.
 
