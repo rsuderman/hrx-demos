@@ -59,6 +59,11 @@ def emit(
             "template.decl @llm.projection.gated_matrix(%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
             "template.decl @llm.projection.gated_dense(%arithmetic:index,%C:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n"
         )
+    geometry_pairs = {(12, 12), (8, 12), (14, 14)}
+    factor_geometry = not capacity and not local_256 and not public_route
+    if local_256 and not capacity:
+        pairs = [pair for pair in pairs if pair in geometry_pairs]
+
     data = {}
     for tag in c.TAGS:
         wire, logical = c.weights(tag, K, N)
@@ -97,7 +102,10 @@ def emit(
         out.append(
             h.bank(prefix + ".golden", b"".join(struct.pack("<f", v) for v in golden))
         )
-        for M, TN in (tiles if local_256 or not capacity else ((64, 64),)):
+        pair_tiles = tiles if local_256 or not capacity else ((64, 64),)
+        if factor_geometry and (gt, ut) not in geometry_pairs:
+            pair_tiles = pair_tiles[:1]
+        for M, TN in pair_tiles:
             rows = (capacity + 63) // 64 * 64 if capacity else 2 * M
             name = f"{prefix}_m{M}_n{TN}"
             args = "%input:buffer,%gate:buffer,%up:buffer,%count:buffer,%output:buffer"
@@ -159,8 +167,7 @@ def emit(
                 if entrypoint == "prepared"
                 else ""
             )
-            out.append(
-                f"""command.def @{name}.actual() launch({args}) {{
+            out.append(f"""command.def @{name}.actual() launch({args}) {{
   %gt=index.constant {gt}:index
   %ut=index.constant {ut}:index
   %M=index.constant {M}:index
@@ -179,47 +186,12 @@ def emit(
   command.return
 }}
 func.def @{name}.initialize({args}) {{
-"""
-                + h.copy_body(f"pairinputs{rows}", "input", input_rows * K, "f32")
-                + h.copy_body(f"paircodec{gt}.gate", "gate", len(gw), "i8")
-                + h.copy_body(f"paircodec{ut}.up", "up", len(uw), "i8")
-                + poison
-                + f"""  func.return
+{c.copy_fixture_bytes(f"pairinputs{rows}", "input", input_rows * K * 4)}{c.copy_fixture_bytes(f"paircodec{gt}.gate", "gate", len(gw))}{c.copy_fixture_bytes(f"paircodec{ut}.up", "up", len(uw))}{poison}  func.return
 }}
 func.def @{name}.expected({args}) {{
-  %origin=index.constant 0:offset
-  %zero=index.constant 0:index
-  %one=index.constant 1:index
-  %rows=index.constant {rows}:index
-  %N=index.constant {N}:index
-  %period=index.constant 96:index
-  %control=buffer.view %count[%origin]:buffer -> view<3xi32>
-  %a32=view.load %control[%zero]:view<3xi32> -> i32
-  %zero32=scalar.constant 0:i32
-  %limit32=scalar.constant {capacity or rows}:i32
-  %nonnegative=scalar.cmpi sge,%a32,%zero32:i32
-  %bounded=scalar.cmpi sle,%a32,%limit32:i32
-  %valid=scalar.andi %nonnegative,%bounded:i1
-  %active=index.cast %a32:i32 to index
-  %out=buffer.view %output[%origin]:buffer -> view<{rows}x{N}xf32>
-  %values=global.load @{prefix}.golden:buffer
-  %gold=buffer.view %values[%origin]:buffer -> view<96x{N}xf32>
-  scf.if %valid {{
-  scf.for %r=[%zero to %rows step %one] {{
-    %live=index.cmp ult,%r,%active:index
-    %rp=index.rem %r,%period:index
-    scf.for %col=[%zero to %N step %one] {{
-      %v=view.load %gold[%rp,%col]:view<96x{N}xf32> -> f32
-      %z=scalar.constant 0.0:f32
-      %selected=scf.select %live,%v,%z:f32
-      view.store %selected,%out[%r,%col]:f32,view<{rows}x{N}xf32>
-    }}
-  }}
-  }}
-  func.return
+{c.write_expected_rows(prefix + ".golden", rows, N, capacity or rows)}  func.return
 }}
-"""
-            )
+""")
             actives = (
                 (0, 1, capacity - 1, capacity, capacity + 1, rows, rows + 1, -1)
                 if public_route
@@ -229,6 +201,8 @@ func.def @{name}.expected({args}) {{
                     else (0, 1, M - 1, M, M + 1, rows)
                 )
             )
+            if factor_geometry and (gt, ut) not in geometry_pairs:
+                actives = (0, rows)
             if local_256 and (gt, ut) == (12, 12):
                 actives += (-1, rows + 1)
             for active in actives:

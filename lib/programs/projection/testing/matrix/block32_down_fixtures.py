@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Sparse logical anchors exercise full K2112 traversal and physical row strides."""
 
+from functools import cache
 import math
 from pathlib import Path
 import struct
@@ -15,6 +16,7 @@ K, N = 2112, 2816
 POSITIONS = (0, 31, 32, 63, 64, 1023, 2047, 2111)
 
 
+@cache
 def weights(tag):
     wire, logical = bytearray(), []
     for channel in range(3):
@@ -46,28 +48,24 @@ def weights(tag):
     return bytes(wire), logical
 
 
-def weight_initializer(name, tag, wire):
+def weight_initializer(tag):
     stride = K // 32 * (22 if tag == 6 else 34)
-    text = bank(name + ".weight_seed", wire)
-    body = f"""  %wz = index.constant 0 : index
-  %wo = index.constant 0 : offset
-  %w1 = index.constant 1 : index
-  %w3 = index.constant 3 : index
-  %w4 = index.constant 4 : index
-  %wn = index.constant {N} : index
-  %wb = index.constant {stride} : index
-  %bank = global.load @{name}.weight_seed : buffer
-  %seed = buffer.view %bank[%wo] : buffer -> view<3x{stride}xi8>
-  %destination = buffer.view %weight[%wo] : buffer -> view<{N}x{stride}xi8>
-  scf.for %channel = [%wz to %wn step %w1] {{
-    %pattern = index.rem %channel,%w3 : index
-    scf.for %byte = [%wz to %wb step %w4] {{
-      %v = vector.load %seed[%pattern,%byte] : view<3x{stride}xi8> -> vector<4xi8>
-      vector.store %v,%destination[%channel,%byte] : vector<4xi8>,view<{N}x{stride}xi8>
-    }}
+    rows_per_chunk = 96  # A multiple of the three distinct seed rows.
+    chunks, tail = divmod(N, rows_per_chunk)
+    return f"""  %woffset = index.constant 0 : offset
+  %wzero = index.constant 0 : index
+  %wstep = index.constant 1 : index
+  %wchunks = index.constant {chunks} : index
+  %wchunk_bytes = index.constant {rows_per_chunk * stride} : offset
+  %wtail_offset = index.constant {chunks * rows_per_chunk * stride} : offset
+  %wtail_bytes = index.constant {tail * stride} : offset
+  %wbank = global.load @block32_down_q{tag}.weight_seed : buffer
+  scf.for %chunk = [%wzero to %wchunks step %wstep] {{
+    %destination = index.scale %chunk, %wchunk_bytes : index, offset -> offset
+    buffer.copy %wbank[%woffset], %weight[%destination], %wchunk_bytes
   }}
+  buffer.copy %wbank[%woffset], %weight[%wtail_offset], %wtail_bytes
 """
-    return text, body
 
 
 def fixture(
@@ -94,7 +92,7 @@ def fixture(
     name = f"block32_down_q{tag}_{cut}_c{capacity}_a{active}".replace("-", "m")
     if requested != capacity:
         name += f"_requested{requested}"
-    wire, logical = weights(tag)
+    _, logical = weights(tag)
     weight_size = K // 32 * (22 if tag == 6 else 34) * N
     x, halves, factors, gold = [], [], [], []
     witness = False
@@ -186,7 +184,7 @@ def fixture(
             {"prepared": bytes_of(halves, "e"), "scales": bytes_of(factors, "f")}
         )
         command += f"  %wv = buffer.view %weight[%origin] : buffer -> view<{weight_size}xi8>\n  template.apply<@llm.platform.block32_scaled_f16_store>(%tag,%C,%tiles,%bytes,%count,%prepared,%scales,%wv,%product) : (index,index,index,index,buffer,buffer,buffer,view<{weight_size}xi8>,buffer)\n"
-    seed, initialize = weight_initializer(name, tag, wire)
+    initialize = weight_initializer(tag)
     text = scenario(
         name,
         buffers,
@@ -203,7 +201,7 @@ def fixture(
         + ") {\n"
     )
     assert signature in text
-    text = seed + text.replace(signature, signature + initialize, 1)
+    text = text.replace(signature, signature + initialize, 1)
     if routed and not matrix and not baseline:
         # VM oracles cannot execute command roots. Run both GPU subjects and
         # compare their bit patterns with the same flag pattern as gated FFN.
@@ -239,10 +237,7 @@ def fixture(
             + ",".join(f"%{role}:buffer" for role, _, _, _ in parity_buffers)
             + ") {\n"
         )
-        parity_seed, parity_initialize = weight_initializer(parity_name, tag, wire)
-        parity = parity_seed + parity.replace(
-            parity_signature, parity_signature + parity_initialize, 1
-        )
+        parity = parity.replace(parity_signature, parity_signature + initialize, 1)
         text += parity
 
     return text
@@ -286,6 +281,8 @@ template.decl @llm.ffn.block32_down_matrix(%tag:index,%capacity:index,%bytes:ind
 """,
     ]
     for tag in (6, 8):
+        wire, _ = weights(tag)
+        text.append(bank(f"block32_down_q{tag}.weight_seed", wire * 32))
         for capacity, active in (
             (64, 0),
             (64, 1),
@@ -312,7 +309,17 @@ template.decl @llm.ffn.block32_down_matrix(%tag:index,%capacity:index,%bytes:ind
             (128, 128),
             (128, 129),
         ):
-            text.append(fixture(tag, capacity, active, complete=True, routed=True))
+            # The common entrypoint covers the full sweep. Retain both routes
+            # for the native ABI cases and the scalar/GPU raw parity witnesses.
+            if (capacity, active) in {
+                (1, 1),
+                (16, 16),
+                (64, 1),
+                (64, 64),
+                (65, 65),
+                (128, 65),
+            }:
+                text.append(fixture(tag, capacity, active, complete=True, routed=True))
             text.append(
                 fixture(tag, capacity, active, complete=True, routed=True, common=True)
             )

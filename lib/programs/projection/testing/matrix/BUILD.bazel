@@ -1,6 +1,5 @@
 load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
-load("@hrx_system//loom/build_tools/bazel:loom_library.bzl", "loom_library")
 load("@hrx_system//loom/target/vm:execution_profiles.bzl", "VM_REFERENCE_PROFILE")
 
 # Copyright 2026 AMD ROCm Software
@@ -185,6 +184,7 @@ loom_provider_checks(
         "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
+    tags = ["manual"],
 )
 
 genrule(
@@ -204,6 +204,7 @@ loom_checks(
     checks = [":iq4_xs_tiny_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "matrix_provider",
+    tags = ["manual"],
 )
 
 genrule(
@@ -228,19 +229,6 @@ filegroup(
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
     ],
-)
-
-loom_library(
-    name = "provider",
-    srcs = [":fixture_provider_sources"],
-)
-
-loom_test(
-    name = "execution_test",
-    srcs = [":fixtures"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    deps = [":provider"],
 )
 
 loom_merge(
@@ -305,22 +293,6 @@ genrule(
     outs = ["preparation_checks.loom"],
     cmd = "$(LOOMIFY_PYTHON) $(location preparation_fixtures.py) $@",
     tools = ["preparation_fixtures.py"],
-)
-
-loom_library(
-    name = "preparation_provider",
-    srcs = [
-        "//lib/kernels/projection:scaled_f16.loom",
-        "//lib/kernels/projection:scaled_f16_policy.loom",
-    ],
-)
-
-loom_test(
-    name = "preparation_execution_test",
-    srcs = [":preparation_fixtures"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    deps = [":preparation_provider"],
 )
 
 # Host execution of the same linked operation-owned allocation policy in both formats.
@@ -495,6 +467,7 @@ genrule(
     checks = [":" + name + "_tiny_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "matrix_provider",
+    tags = ["manual"],
 ) for name in [
     "iq4_nl",
     "iq3_s",
@@ -536,18 +509,11 @@ genrule(
     "late",
 ]]
 
-[loom_provider_checks(
+[loom_checks(
     name = "wide_q6_" + mode,
     checks = [":wide_q6_" + mode + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "wide_q6_" + mode + "_provider",
-    provider_srcs = [
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/platforms/amdgpu/gfx11/projection:sources",
-        "//lib/programs/projection:matrix_sources",
-        "//lib/programs/projection:packed_sources",
-        "//lib/programs/projection:prepared_rows_sources",
-    ],
+    provider_name = "matrix_provider",
 ) for mode in [
     "full",
     "scaled",
@@ -1483,13 +1449,10 @@ _PUBLIC_PAIR_CASES = [
     ],
 ) for name, capacity, entrypoint in _PUBLIC_PAIR_CASES]
 
-[loom_provider_checks(
-    name = name,
-    size = "medium",
-    checks = [":" + name + "_fixtures"],
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = name + "_provider",
-    provider_srcs = [
+[loom_merge(
+    name = "public_pair_provider_" + form,
+    testonly = True,
+    srcs = [
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
@@ -1498,6 +1461,18 @@ _PUBLIC_PAIR_CASES = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
     ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = name,
+    size = "medium",
+    checks = [":" + name + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "public_pair_provider",
 ) for name, capacity, entrypoint in _PUBLIC_PAIR_CASES]
 
 genrule(

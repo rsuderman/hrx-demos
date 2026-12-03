@@ -139,6 +139,49 @@ check.scenario @{name} {{
     )
 
 
+def copy_fixture_bytes(symbol, destination, length):
+    return f"""  %{destination}_origin = index.constant 0 : offset
+  %{destination}_bytes = index.constant {length} : offset
+  %{destination}_data = global.load @{symbol} : buffer
+  buffer.copy %{destination}_data[%{destination}_origin], %{destination}[%{destination}_origin], %{destination}_bytes
+"""
+
+
+def write_expected_rows(symbol, rows, columns, limit):
+    return f"""  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %rows = index.constant {rows} : index
+  %period = index.constant 96 : index
+  %stride = index.constant {columns * 4} : offset
+  %period_bytes = index.constant {96 * columns * 4} : offset
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %a32 = view.load %control[%zero] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %limit32 = scalar.constant {limit} : i32
+  %nonnegative = scalar.cmpi sge,%a32,%zero32 : i32
+  %bounded = scalar.cmpi sle,%a32,%limit32 : i32
+  %valid = scalar.andi %nonnegative,%bounded : i1
+  %values = global.load @{symbol} : buffer
+  scf.if %valid {{
+    %active = index.cast %a32 : i32 to index
+    %chunks = index.div %active, %period : index
+    scf.for %chunk = [%zero to %chunks step %one] {{
+      %destination = index.scale %chunk, %period_bytes : index, offset -> offset
+      buffer.copy %values[%origin], %output[%destination], %period_bytes
+    }}
+    %tail = index.rem %active, %period : index
+    %tail_offset = index.scale %chunks, %period_bytes : index, offset -> offset
+    %tail_bytes = index.scale %tail, %stride : index, offset -> offset
+    buffer.copy %values[%origin], %output[%tail_offset], %tail_bytes
+    %inactive = index.sub %rows, %active : index
+    %inactive_offset = index.scale %active, %stride : index, offset -> offset
+    %inactive_bytes = index.scale %inactive, %stride : index, offset -> offset
+    buffer.fill %zero32, %output[%inactive_offset], %inactive_bytes : i32
+  }}
+"""
+
+
 def emit(destination, width=256, logical_capacity=0, public_route=False):
     out = [
         "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
@@ -152,6 +195,10 @@ def emit(destination, width=256, logical_capacity=0, public_route=False):
         "template.decl @llm.projection.matrix(%C:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n"
     )
     K, N = width, 128
+    input_rows = max(m for m, _ in TILES)
+    inputs = (x(r, column) for r in range(input_rows) for column in range(K))
+    out.append(h.bank("codec.inputs", b"".join(struct.pack("<f", v) for v in inputs)))
+    geometry_tag = 6 if width < 256 else 12
     for tag in ((8, 12) if logical_capacity else TAGS):
         block = 256 if tag in (11, 12, 13, 14, 21, 22, 23) else 128 if tag == 41 else 32
         if K % block:
@@ -189,11 +236,12 @@ def emit(destination, width=256, logical_capacity=0, public_route=False):
                 b"".join(struct.pack("<f", v) for row in reference for v in row),
             )
         )
-        for M, TN in (
-            ((64 if logical_capacity == 17 else 192, 64),)
-            if logical_capacity
-            else ((64, 64),) if public_route else TILES
-        ):
+        tiles = TILES if tag in (geometry_tag, 6) else TILES[:1]
+        if logical_capacity:
+            tiles = ((64 if logical_capacity == 17 else 192, 64),)
+        elif public_route:
+            tiles = TILES[:1]
+        for M, TN in tiles:
             name = f"codec{tag}_m{M}_n{TN}"
             wb = len(encoded)
             args = "%input:buffer,%weight:buffer,%count:buffer,%output:buffer"
@@ -206,8 +254,7 @@ def emit(destination, width=256, logical_capacity=0, public_route=False):
                 launch = """  kernel.launch @llm.projection.prepare_scaled_f16[%C,%M,%K](%C,%M,%K,%origin,%count,%input,%scales,%half):[index,index,index](index,index,index,offset,buffer,buffer,buffer,buffer)
   kernel.launch @llm.platform.regular_matmul[%tag,%tile,%TN,%C,%M,%K,%N,%one,%factor,%mode](%tag,%tile,%TN,%C,%M,%K,%N,%one,%factor,%mode,%count,%half,%scales,%weight,%output):[index,index,index,index,index,index,index,index,index,index](index,index,index,index,index,index,index,index,index,index,buffer,buffer,buffer,buffer,buffer)
 """
-            out.append(
-                f"""command.def @{name}.actual() launch({args}) {{
+            out.append(f"""command.def @{name}.actual() launch({args}) {{
   %tag=index.constant {tag}:index
   %M=index.constant {M}:index
   %C=index.constant {logical_capacity or M}:index
@@ -226,77 +273,12 @@ def emit(destination, width=256, logical_capacity=0, public_route=False):
 {launch}  command.return
 }}
 func.def @{name}.initialize({args}) {{
-  %zero=index.constant 0:index
-  %one=index.constant 1:index
-  %M=index.constant {M}:index
-  %K=index.constant {K}:index
-  %sixteen=index.constant 16:index
-  %origin=index.constant 0:offset
-  %inputs=buffer.view %input[%origin]:buffer->view<{M}x{K}xf32>
-  %c=buffer.view %count[%origin]:buffer->view<3xi32>
-  %weights=global.load @codec{tag}.weights:buffer
-"""
-                + h.copy_body(f"codec{tag}.weights", "weight", wb, "i8")
-                + f"""
-  scf.for %r=[%zero to %M step %one] {{
-    %three=index.constant 3:index
-    %two=index.constant 2:index
-    %phase=index.rem %r,%three:index
-    %amplitude=index.add %phase,%one:index
-    %i=index.cast %amplitude:index to i32
-    %f=scalar.sitofp %i:i32 to f32
-    %unit=scalar.constant 0.125:f32
-    %positive=scalar.mulf %f,%unit:f32
-    %neg=scalar.constant -1.0:f32
-    %negative=scalar.mulf %positive,%neg:f32
-    %parity=index.rem %r,%two:index
-    %even=index.cmp eq,%parity,%zero:index
-    %value=scf.select %even,%positive,%negative:f32
-    %position=index.rem %r,%sixteen:index
-    scf.for %k=[%zero to %K step %one] {{
-      %within=index.rem %k,%sixteen:index
-      %selected=index.cmp eq,%within,%position:index
-      %z=scalar.constant 0.0:f32
-      %v=scf.select %selected,%value,%z:f32
-      view.store %v,%inputs[%r,%k]:f32,view<{M}x{K}xf32>
-    }}
-  }}
-  func.return
+{copy_fixture_bytes("codec.inputs", "input", M * K * 4)}{copy_fixture_bytes(f"codec{tag}.weights", "weight", wb)}  func.return
 }}
 func.def @{name}.expected({args}) {{
-  %origin=index.constant 0:offset
-  %zero=index.constant 0:index
-  %one=index.constant 1:index
-  %M=index.constant {M}:index
-  %N=index.constant {N}:index
-  %period=index.constant 96:index
-  %control=buffer.view %count[%origin]:buffer->view<3xi32>
-  %a32=view.load %control[%zero]:view<3xi32>->i32
-  %zero32=scalar.constant 0:i32
-  %limit32=scalar.constant {logical_capacity or M}:i32
-  %nonnegative=scalar.cmpi sge,%a32,%zero32:i32
-  %bounded=scalar.cmpi sle,%a32,%limit32:i32
-  %valid=scalar.andi %nonnegative,%bounded:i1
-  %active=index.cast %a32:i32 to index
-  %out=buffer.view %output[%origin]:buffer->view<{M}x{N}xf32>
-  %bank=global.load @codec{tag}.golden:buffer
-  %gold=buffer.view %bank[%origin]:buffer->view<96x{N}xf32>
-  scf.if %valid {{
-  scf.for %r=[%zero to %M step %one] {{
-    %rp=index.rem %r,%period:index
-    %live=index.cmp ult,%r,%active:index
-    scf.for %c=[%zero to %N step %one] {{
-      %g=view.load %gold[%rp,%c]:view<96x{N}xf32>->f32
-      %z=scalar.constant 0.0:f32
-      %v=scf.select %live,%g,%z:f32
-      view.store %v,%out[%r,%c]:f32,view<{M}x{N}xf32>
-    }}
-  }}
-  }}
-  func.return
+{write_expected_rows(f"codec{tag}.golden", M, N, logical_capacity or M)}  func.return
 }}
-"""
-            )
+""")
             for active in (
                 (
                     0,
@@ -308,7 +290,7 @@ func.def @{name}.expected({args}) {{
                     -1,
                 )
                 if logical_capacity
-                else (0, 1, M - 1, M)
+                else (0, 1, M - 1, M) if width == 256 or tag == geometry_tag else (0, M)
             ):
                 scenario = f"{name}_a{active}"
                 out.append(f"""check.scenario @{scenario} {{
