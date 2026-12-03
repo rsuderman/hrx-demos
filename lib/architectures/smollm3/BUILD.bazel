@@ -31,6 +31,7 @@ cc_binary(
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     deps = [

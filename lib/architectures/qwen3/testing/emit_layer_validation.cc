@@ -185,6 +185,9 @@ int main(int argc, char **argv) {
           context, workspace, config.source,
           {product,
            (library /
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
+               .string(),
+           (library /
             "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
                .string(),
            (library / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),

@@ -763,8 +763,6 @@ check.scenario @independent_layer {{
    check.expect.bitwise actual(%p) expected(%p) : tensor<{length}xi8>
    check.expect.bitwise actual(%c) expected(%c) : tensor<{len(epoch)}xi8>
    check.expect.bitwise actual(%m) expected(%m) : tensor<{len(map_data)}xi8>
-   check.file.write.npy value(%r) path("product0_call0_after_arg1.npy") mode(always) : tensor<{len(residual)}xi8>
-   check.file.write.npy value(%k) path("product0_call0_after_arg4.npy") mode(always) : tensor<{len(before)}xi8>
   }}
  }}
  check.return
@@ -779,7 +777,9 @@ check.scenario @independent_layer {{
                 "--library=" + str(path),
                 "--case=@independent_layer",
                 "--device=amdgpu",
-                "--file-output-root=" + str(capture.resolve()),
+                "--capture-output-root=" + str(capture.resolve()),
+                "--capture-argument=1",
+                "--capture-argument=4",
             ]
             start = time.monotonic()
             with (
@@ -806,12 +806,9 @@ check.scenario @independent_layer {{
             )
             publish()
             assert result.returncode == 0, (case, kind, work / "execution.log")
-            # check.file.write namespaces compare observations by subject.
-            # This scenario has exactly one configuration and trial; consume
-            # only the target's actual state, never the noop expected snapshot.
-            observed = (
-                capture / "scenario-independent_layer/configuration-0/trial-0-0/actual"
-            )
+            # The observer publishes the target's complete argument bytes only
+            # after the original comparison passes; the noop is never captured.
+            observed = capture
             actual = load(observed / "product0_call0_after_arg1.npy")
             actual_cache = load(observed / "product0_call0_after_arg4.npy")
             assert actual[n * e * 4 :] == residual[n * e * 4 :], (
