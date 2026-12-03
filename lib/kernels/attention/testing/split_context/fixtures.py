@@ -246,6 +246,70 @@ def bank(name, values):
     )
 
 
+def cache_tiles(lines, emitted, heads, lanes):
+    """Store only the 17 key phases and 13 value phases for each KV geometry."""
+    name = f"fixture.kv_h{lanes}_kh{heads}"
+    if name not in emitted:
+        for plane, period, value in (
+            ("keys", 17, key),
+            ("values", 13, lambda t, h, d: common_value(t, h) + (d % 7) / 32),
+        ):
+            data = b"".join(
+                struct.pack("<e", value(t, h, d))
+                for t in range(period)
+                for h in range(heads)
+                for d in range(lanes)
+            )
+            lines.append(f'global.rodata.def @{name}.{plane} = bytes("{data.hex()}")\n')
+        emitted.add(name)
+    return name
+
+
+def seed_cache(name, tile, heads, lanes, stride, physical, key_origin, value_origin):
+    """Seed cache rows on the host, keeping the original tensor's gaps poisoned."""
+    return f"""func.def @{name}.seed_token(%logical:index,%cache:buffer) {{
+  %p = func.call @{name}.physical(%logical) : (index) -> (index)
+  %row_stride = index.constant {stride * 2} : offset
+  %row_bytes = index.constant {heads * lanes * 2} : offset
+  %ko = index.constant {key_origin} : offset
+  %vo = index.constant {value_origin} : offset
+  %row = index.scale %p,%row_stride : index, offset -> offset
+  %key_at = index.add %ko,%row : offset
+  %value_at = index.add %vo,%row : offset
+  %key_period = index.constant 17 : index
+  %value_period = index.constant 13 : index
+  %key_phase = index.rem %logical,%key_period : index
+  %value_phase = index.rem %logical,%value_period : index
+  %key_src = index.scale %key_phase,%row_bytes : index, offset -> offset
+  %value_src = index.scale %value_phase,%row_bytes : index, offset -> offset
+  %kb = global.load @{tile}.keys : buffer
+  %vb = global.load @{tile}.values : buffer
+  buffer.copy %kb[%key_src],%cache[%key_at],%row_bytes
+  buffer.copy %vb[%value_src],%cache[%value_at],%row_bytes
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %heads = index.constant {heads} : index
+  %lanes = index.constant {lanes} : index
+  %segment_width = index.constant 32 : index
+  %segment = index.div %logical,%segment_width : index
+  %segment_i = index.cast %segment : index to i32
+  %segment_f = scalar.uitofp %segment_i : i32 to f32
+  %s64 = scalar.constant 0.015625 : f32
+  %bias = scalar.mulf %segment_f,%s64 : f32
+  %keys = buffer.view %cache[%ko] : buffer -> view<{physical}x{stride}xf16>
+  scf.for %h = [%zero to %heads step %one] {{
+    %col = index.mul %h,%lanes : index
+    %packed = view.load %keys[%p,%col] : view<{physical}x{stride}xf16> -> f16
+    %base = scalar.extf %packed : f16 to f32
+    %key = scalar.addf %base,%bias : f32
+    %value = scalar.fptrunc %key : f32 to f16
+    view.store %value,%keys[%p,%col] : f16,view<{physical}x{stride}xf16>
+  }}
+  func.return
+}}
+"""
+
+
 def half_probability_anchors(length, kh, gqa, head_size):
     """Independent native-short contract: normalized half P and half products."""
 
@@ -314,6 +378,7 @@ def fixtures(
     region = region or adapters
     generalized = generalized or region or projection
     decode_state = decode_state or generalized
+    emitted_cache_tiles = set()
     lines = [
         "// Generated independent F64 anchors.\n",
         f"""config.def @loomify.model.query_heads = 24 : index
@@ -881,6 +946,24 @@ template.decl @llm.decoder.attend_h128(%rows:index,%qh:index,%kh:index,%layer:in
                 ),
             ]
         )
+        init_token = "fill_token"
+        if not decode_state and initial_length:
+            tile = cache_tiles(lines, emitted_cache_tiles, kh, head_size)
+            key_origin = cb + 4 * cache_layer * physical * row_halves
+            value_origin = key_origin + 2 * physical * row_halves
+            lines.append(
+                seed_cache(
+                    n,
+                    tile,
+                    kh,
+                    head_size,
+                    row_halves,
+                    physical,
+                    key_origin,
+                    value_origin,
+                )
+            )
+            init_token = "seed_token"
         lines.append(f"""
 func.def @{n}.physical(%logical:index) -> (index) {{
   %P = index.constant {P} : index
@@ -1002,7 +1085,7 @@ func.def @{n}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
   }}
   %length = index.constant {initial_length} : index
   scf.for %token = [%zero to %length step %one] {{
-    func.call @{n}.fill_token(%token,%cache) : (index,buffer)
+    func.call @{n}.{init_token}(%token,%cache) : (index,buffer)
   }}
   %qs = index.constant {width if count==1 and 0<=position<C else 0} : index
   %bank = global.load @{n}.query : buffer
