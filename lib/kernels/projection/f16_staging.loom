@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Independent GGML half-FMA staging policy for scaled-F16 matrix products.
 // Metadata is rounded to half before one fused code*scale+bias half rounding.
-template.decl @ggml.qk.scale_min(%weight: buffer, %block_origin: offset, %group: index) -> (f32, f32)
+template.decl @ggml.qk.packed_scale_min(%header: vector<4xi32>, %group: index) -> (f32, f32)
 
 template.decl @ggml.q4k.f16_fma16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
 
@@ -24,7 +24,9 @@ template.def<@ggml.q4k.f16_fma16> device @ggml_q4k_f16_fma16(%weight: buffer, %r
   %deq0_half = index.div %deq0_in_group, %c16 : index
   %deq0_block_add = index.scale %deq0_super, %block_bytes : index, offset -> offset
   %deq0_block_origin = index.add %row_origin, %deq0_block_add : offset
-  %deq0_scale, %deq0_minimum = template.apply<@ggml.qk.scale_min>(%weight, %deq0_block_origin, %deq0_group) : (buffer, offset, index) -> (f32, f32)
+  %header_view = buffer.view %weight[%deq0_block_origin] : buffer -> view<4xi32>
+  %header = vector.load %header_view[0] : view<4xi32> -> vector<4xi32>
+  %deq0_scale, %deq0_minimum = template.apply<@ggml.qk.packed_scale_min>(%header, %deq0_group) : (vector<4xi32>, index) -> (f32, f32)
   %deq0_page = index.div %deq0_group, %c2 : index
   %deq0_nibble = index.rem %deq0_group, %c2 : index
   %deq0_word_page = index.mul %deq0_page, %c8 : index

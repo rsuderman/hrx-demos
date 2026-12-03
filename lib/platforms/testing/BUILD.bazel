@@ -14,6 +14,7 @@ _SOURCES = [
     "//lib/kernels/projection:q4k_compat.loom",
     "//lib/kernels/projection:q5k.loom",
     "//lib/kernels/projection:q5k_codec.loom",
+    "//lib/kernels/projection:qk_common.loom",
     "//lib/kernels/projection:q6k_compat.loom",
     "//lib/kernels/projection:q5_0.loom",
     "//lib/kernels/projection:classic_q4.loom",

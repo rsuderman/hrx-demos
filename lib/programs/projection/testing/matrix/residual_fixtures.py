@@ -79,6 +79,7 @@ kernel.def @epilogue.equal() {
         for tag in (12, 14)
         for rows, counts in (
             (64, (-1, 63, 64, 65)),
+            (65, (-1, 0, 64, 65, 66)),
             (128, (-1, 0, 1, 17, 33, 49, 63, 64, 65, 81, 97, 113, 127, 128, 129)),
         )
         for active in counts

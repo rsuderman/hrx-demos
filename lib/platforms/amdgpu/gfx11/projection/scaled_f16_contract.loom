@@ -96,8 +96,6 @@ template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bo
   %out_origin = index.mul %out_group, %N : index
   %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
   %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
-  // Natural global coordinates preserve the canonical late-expansion fix.
-  %y_view = buffer.view %y[%origin] : buffer -> view<[%rows]x[%n]xf32>
   %control = buffer.view %count[%origin] : buffer -> view<3xi32>
   %active32 = view.load %control[%c0] : view<3xi32> -> i32
   %zero32 = scalar.constant 0 : i32
@@ -114,6 +112,8 @@ template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bo
   %active = index.cast %selected_active : i32 to index
   %live = index.cmp ult, %row_origin, %active : index
   %publish = scalar.ori %legacy_publication, %valid : i1
+  %plain_store = index.cmp eq, %epilogue, %c0 : index
+  %output_rows = scf.select %plain_store, %rows, %logical_capacity : index
   scf.if %live {
     %x_bytes = index.scale %M, %lds_row_bytes : index, offset -> offset
     %w_bytes = index.scale %N, %lds_row_bytes : index, offset -> offset
@@ -171,13 +171,13 @@ template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bo
         %global_row = index.add %row_origin, %local_row : index
         %global_col0 = index.add %out_origin, %local_col : index
         %global_col1 = index.add %out_origin, %col1 : index
-        template.apply<@llm.platform.projection.scaled_f16.store_result>(%epilogue, %rows, %n, %active, %row_origin, %out_origin, %local_row, %local_col, %stored0, %stored1, %x_stage, %y) : (index, index, index, index, index, index, index, index, vector<8xf32>, vector<8xf32>, buffer, buffer)
+        template.apply<@llm.platform.projection.scaled_f16.store_result>(%epilogue, %output_rows, %n, %active, %row_origin, %out_origin, %local_row, %local_col, %stored0, %stored1, %x_stage, %y) : (index, index, index, index, index, index, index, index, vector<8xf32>, vector<8xf32>, buffer, buffer)
       }
     }
   } else {
-    %plain_store = index.cmp eq, %epilogue, %c0 : index
     %publish_zero = scalar.andi %plain_store, %publish : i1
     scf.if %publish_zero {
+      %y_view = buffer.view %y[%origin] : buffer -> view<[%rows]x[%n]xf32>
       %elements = index.mul %M, %N : index
       %zero = scalar.constant 0.0 : f32
       scf.for %i = [%workitem to %elements step %c256] {
@@ -216,7 +216,7 @@ template.def<@llm.platform.projection.scaled_f16.store_result> device @llm_scale
 }
 
 template.def<@llm.platform.projection.scaled_f16.store_result> device @llm_scaled_f16_store_residual(%epilogue: index, %rows0: index, %columns0: index, %active: index, %row_origin: index, %column_origin: index, %wave_row: index, %wave_column: index, %value0: vector<8xf32>, %value1: vector<8xf32>, %scratch: buffer, %output: buffer) where [eq(%epilogue, 1)] {
-  %rows = index.assume %rows0 [range(%rows0, 64, 8192), multiple_of(%rows0, 64)] : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 8192)] : index
   %columns = index.assume %columns0 [range(%columns0, 64, 262144), multiple_of(%columns0, 64)] : index
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
@@ -227,7 +227,9 @@ template.def<@llm.platform.projection.scaled_f16.store_result> device @llm_scale
   %sixty_four = index.constant 64 : index
   %view = buffer.view %output[%origin] : buffer -> view<[%rows]x[%columns]xf32>
   %tile_end = index.add %row_origin, %sixty_four : index
-  %full = index.cmp ule, %tile_end, %active : index
+  %full_active = index.cmp ule, %tile_end, %active : index
+  %full_extent = index.cmp ule, %tile_end, %rows : index
+  %full = scalar.andi %full_active, %full_extent : i1
   scf.if %full {
     %row = index.add %row_origin, %wave_row : index
     %column0 = index.add %column_origin, %wave_column : index
@@ -264,7 +266,9 @@ template.def<@llm.platform.projection.scaled_f16.store_result> device @llm_scale
         %local_row = index.div %element, %thirty_two : index
         %local_column = index.rem %element, %thirty_two : index
         %global_row0 = index.add %row_origin, %local_row : index
-        %live = index.cmp ult, %global_row0, %active : index
+        %active_row = index.cmp ult, %global_row0, %active : index
+        %in_extent = index.cmp ult, %global_row0, %rows : index
+        %live = scalar.andi %active_row, %in_extent : i1
         scf.if %live {
           %global_row = index.assume %global_row0 [lt(%global_row0, %rows)] : index
           %group = index.div %local_column, %sixteen : index

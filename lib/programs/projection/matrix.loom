@@ -212,6 +212,8 @@ kernel.decl @llm.platform.q6k_scaled_f16_add_residual(%rows: index, %k: index, %
 
 kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
 
+template.decl @llm.platform.logical_residual(%tag: index, %capacity: index, %rows: index, %k: index, %n: index, %bytes: index, %count: buffer, %x: buffer, %scales: buffer, %w: view<[%bytes]xi8>, %residual: buffer)
+
 template.decl @llm.projection.matrix_add_residual(%capacity: index, %k: index, %n: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %residual: buffer)
 
 template.def<@llm.projection.matrix_add_residual> @llm_projection_matrix_add_residual(%capacity: index, %k: index, %n: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %residual: buffer) where [range(%capacity, 1, 512), range(%n, 4, 32768), multiple_of(%n, 4)] {
@@ -258,11 +260,10 @@ template.def<@llm.projection.matrix_add_residual> @llm_projection_matrix_add_res
     %column_remainder = index.rem %n, %tile : index
     %rows_aligned = index.cmp eq, %row_remainder, %zero : index
     %columns_aligned = index.cmp eq, %column_remainder, %zero : index
-    %aligned = scalar.andi %rows_aligned, %columns_aligned : i1
     %method = func.call pure @llm.projection.method(%one, %one, %tag, %capacity) : (index, index, index, index) -> (index)
     %base64 = index.cmp eq, %method, %two : index
     %same_method = scalar.andi %base64, %format : i1
-    %scaled_residual = scalar.andi %same_method, %aligned : i1
+    %scaled_residual = scalar.andi %same_method, %columns_aligned : i1
     scf.if %scaled_residual {
       %block_bytes = scf.if %is_q4 -> (index) {
         %bytes = index.constant 144 : index
@@ -275,20 +276,25 @@ template.def<@llm.projection.matrix_add_residual> @llm_projection_matrix_add_res
       %blocks = index.div %k, %block : index
       %row_bytes = index.mul %blocks, %block_bytes : index
       %expected = index.mul %n, %row_bytes : index
-      template.apply<@llm.projection.scaled_contract>(%capacity, %k, %n, %weight_bytes, %expected) : (index, index, index, index, index)
+      %padded = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+      template.apply<@llm.projection.scaled_contract>(%padded, %k, %n, %weight_bytes, %expected) : (index, index, index, index, index)
       %half = index.constant 2 : offset
       %scale_pair = index.constant 8 : offset
       %origin = index.constant 0 : offset
-      %elements = index.mul %capacity, %k : index
+      %elements = index.mul %padded, %k : index
       %half_bytes = index.scale %elements, %half : index, offset -> offset
-      %scale_bytes = index.scale %capacity, %scale_pair : index, offset -> offset
+      %scale_bytes = index.scale %padded, %scale_pair : index, offset -> offset
       %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
       %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
-      kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %capacity, %k](%capacity, %capacity, %k, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
-      scf.if %is_q4 {
-        kernel.launch @llm.platform.q4k_scaled_f16_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %prepared, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %padded, %k](%capacity, %padded, %k, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+      scf.if %rows_aligned {
+        scf.if %is_q4 {
+          kernel.launch @llm.platform.q4k_scaled_f16_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %prepared, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+        } else {
+          kernel.launch @llm.platform.q6k_scaled_f16_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %prepared, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+        }
       } else {
-        kernel.launch @llm.platform.q6k_scaled_f16_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %prepared, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+        template.apply<@llm.platform.logical_residual>(%tag, %capacity, %padded, %k, %n, %weight_bytes, %count, %prepared, %scales, %weight, %residual) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
       }
     } else {
       %rows = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)

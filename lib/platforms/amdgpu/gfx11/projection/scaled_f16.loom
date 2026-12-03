@@ -79,15 +79,15 @@ template.def<@llm.platform.projection.scaled_f16.strided_body> device @llm_platf
 // Residual output policy is restricted to the canonical64x64 single product.
 template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store(%reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
 
-template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
-template.def<@llm.platform.projection.scaled_f16.epilogue_body> device @llm_platform_projection_scaled_f16_epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) where [range(%epilogue, 0, 1), range(%depth, 1, 4), range(%factor, 1, 4)] {
+template.def<@llm.platform.projection.scaled_f16.epilogue_body> device @llm_platform_projection_scaled_f16_epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) where [range(%epilogue, 0, 1), range(%depth, 1, 4), range(%factor, 1, 4)] {
   %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
   %row_bytes = template.apply<@ggml.qk.row_bytes>(%tag, %k) : (index, index) -> (offset)
   %single = index.constant 1 : index
   %tile = index.constant 64 : index
   %accumulation = index.constant 0 : index
   %reject_invalid_count = index.constant 0 : index
-  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store>(%reject_invalid_count, %epilogue, %single, %tag, %tag, %depth, %factor, %accumulation, %tile, %tile, %rows_arg, %rows_arg, %k, %n_arg, %row_bytes, %row_bytes, %count, %x, %scales, %w, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store>(%reject_invalid_count, %epilogue, %single, %tag, %tag, %depth, %factor, %accumulation, %tile, %tile, %logical_capacity, %rows_arg, %k, %n_arg, %row_bytes, %row_bytes, %count, %x, %scales, %w, %w, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

@@ -94,7 +94,7 @@ std::vector<Input> Inputs() {
     result.push_back(v);
   }
   // Actual shared full-FFN root: paired launch, exact producer admission,
-  // unchanged down projection and residual, SOURCE and BC products.
+  // down projection and residual publication, SOURCE and BC products.
   for (const auto &[gt, ut] :
        {std::pair{12, 14}, std::pair{14, 12}, std::pair{14, 14},
         std::pair{13, 13}, std::pair{8, 8}}) {
@@ -365,18 +365,24 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
     EXPECT_EQ(count("kernel.launch @llm.decoder.rmsnorm_active["),
               norm_packet ? 0u : 1u)
         << text;
-    // The unchanged down operation already fuses Q4 residual publication for
-    // singleton and aligned bulk capacities; ragged/raw routes add separately.
-    const bool residual_fused =
-        v.down_tag == 12 && (v.rows == 1 || v.rows % 64 == 0);
+    // The Q4 down projection fuses residual publication for singleton and
+    // scaled-F16 rows. Unaligned bulk rows use a logical-extent store.
+    const bool singleton_fused = v.down_tag == 12 && v.rows == 1;
+    const bool scaled_fused = v.down_tag == 12 && paired;
+    const bool aligned_fused = scaled_fused && v.rows % 64 == 0;
+    const bool residual_fused = singleton_fused || scaled_fused;
     EXPECT_EQ(count("kernel.launch @llm.decoder.residual["),
               residual_fused ? 0u : 1u)
         << text;
     EXPECT_EQ(count("kernel.launch @llm.projection.q4k_add_residual["),
-              v.rows == 1 && residual_fused ? 1u : 0u)
+              singleton_fused ? 1u : 0u)
         << text;
     EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_add_residual["),
-              v.rows > 1 && residual_fused ? 1u : 0u)
+              aligned_fused ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch "
+                    "@llm.platform.q4k_scaled_f16_add_logical_residual["),
+              scaled_fused && !aligned_fused ? 1u : 0u)
         << text;
     if (paired) {
       EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),

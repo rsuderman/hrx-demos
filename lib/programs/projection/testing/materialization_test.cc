@@ -546,7 +546,7 @@ std::vector<Input> Inputs() {
     cases.push_back(v);
   }
   for (int tag : {12, 14, 13, 8}) {
-    for (int rows : {1, 2, 4, 8, 16, 17, 64, 128}) {
+    for (int rows : {1, 2, 4, 8, 16, 17, 64, 65, 128}) {
       Input v;
       v.name = "matrix_residual_q" + std::to_string(tag) + "_r" +
                std::to_string(rows);
@@ -559,7 +559,7 @@ std::vector<Input> Inputs() {
           tag == 8 ? 64 * (768 / 32) * 34 : 64 * (768 / 256) * block_bytes;
       v.matrix_route = v.residual_route = true;
       cases.push_back(v);
-      if ((rows == 1 || rows % 64 == 0) && (tag == 12 || tag == 14)) {
+      if ((rows == 1 || rows > 16) && (tag == 12 || tag == 14)) {
         --v.bytes;
         v.name += "_short_weight";
         v.expected = false;
@@ -1166,7 +1166,8 @@ TEST_P(ProjectionMaterializationTest,
                            bytes.data_length);
     const bool fused = input.rows == 1 && (input.tag == 12 || input.tag == 14);
     const bool scaled_fused =
-        input.rows % 64 == 0 && (input.tag == 12 || input.tag == 14);
+        input.rows > 16 && (input.tag == 12 || input.tag == 14);
+    const bool aligned_fused = scaled_fused && input.rows % 64 == 0;
     EXPECT_EQ(text.find("kernel.launch @llm.projection.q4k_add_residual[") !=
                   std::string::npos,
               fused && input.tag == 12)
@@ -1182,13 +1183,20 @@ TEST_P(ProjectionMaterializationTest,
     EXPECT_EQ(
         text.find("kernel.launch @llm.platform.q4k_scaled_f16_add_residual[") !=
             std::string::npos,
-        scaled_fused && input.tag == 12)
+        aligned_fused && input.tag == 12)
         << text;
     EXPECT_EQ(
         text.find("kernel.launch @llm.platform.q6k_scaled_f16_add_residual[") !=
             std::string::npos,
-        scaled_fused && input.tag == 14)
+        aligned_fused && input.tag == 14)
         << text;
+    for (const auto &codec : {std::pair{12, "q4k"}, std::pair{14, "q6k"}}) {
+      EXPECT_EQ(text.find(std::string("kernel.launch @llm.platform.") +
+                          codec.second + "_scaled_f16_add_logical_residual[") !=
+                    std::string::npos,
+                scaled_fused && !aligned_fused && input.tag == codec.first)
+          << text;
+    }
     if (!fused && (input.tag == 12 || input.tag == 14)) {
       const auto format =
           input.tag == 12 ? std::string("q4k") : std::string("q6k");

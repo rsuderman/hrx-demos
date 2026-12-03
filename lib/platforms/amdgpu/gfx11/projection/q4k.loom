@@ -72,7 +72,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
 }
 
 // Same base64 schedule and dot body; only the completed-result store differs.
-template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
 kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_add_residual") @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %input_width: index, %n: index) {
   %one = index.constant 1 : index
@@ -86,6 +86,6 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   %tag = index.constant 12 : index
   %depth = index.constant 1 : index
   %factor = index.constant 4 : index
-  template.apply<@llm.platform.projection.scaled_f16.epilogue_body>(%epilogue, %tag, %depth, %factor, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %residual) : (index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.scaled_f16.epilogue_body>(%epilogue, %tag, %depth, %factor, %rows_arg, %rows_arg, %k_arg, %n_arg, %count, %x, %scales, %w, %residual) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

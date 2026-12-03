@@ -228,6 +228,9 @@ protected:
     };
     std::vector<std::vector<int64_t>> prepared, selected;
     size_t fused_preparations = 0;
+    size_t logical_residual_stores = 0;
+    size_t separate_residual_adds = 0;
+    loom_value_id_t residual = {};
     bool found = false;
     std::function<void(const loom_region_t *)> walk = [&](const loom_region_t
                                                               *region) {
@@ -258,6 +261,30 @@ protected:
               EXPECT_EQ(allocation(args.values[8]), rows * columns * 4);
               selected.push_back({rows, width, columns});
             }
+            if (name == "llm.platform.q4k_scaled_f16_add_logical_residual" ||
+                name == "llm.platform.q6k_scaled_f16_add_logical_residual") {
+              EXPECT_EQ(
+                  name,
+                  ffn ? "llm.platform.q6k_scaled_f16_add_logical_residual"
+                      : "llm.platform.q4k_scaled_f16_add_logical_residual");
+              const auto workloads = loom_kernel_launch_workloads(op);
+              const auto args = loom_kernel_launch_arguments(op);
+              ASSERT_EQ(workloads.count, 4u) << name;
+              ASSERT_EQ(args.count, 9u) << name;
+              for (size_t i = 0; i < workloads.count; ++i)
+                EXPECT_EQ(constant(workloads.values[i]),
+                          constant(args.values[i]));
+              EXPECT_EQ(constant(args.values[0]), 17);
+              const int64_t rows = constant(args.values[1]);
+              const int64_t width = constant(args.values[2]);
+              const int64_t columns = constant(args.values[3]);
+              EXPECT_EQ(allocation(args.values[5]), rows * width * 2);
+              EXPECT_EQ(allocation(args.values[6]), rows * 8);
+              EXPECT_EQ(args.values[8], residual);
+              selected.push_back({rows, width, columns});
+              ++logical_residual_stores;
+            }
+            separate_residual_adds += name == "llm.decoder.residual";
             const bool prep = name == "llm.projection.prepare_scaled_f16";
             if (name == "llm.platform.paired_projection") {
               const auto workloads = loom_kernel_launch_workloads(op);
@@ -317,11 +344,17 @@ protected:
       if (std::string(name.data, name.size) == root) {
         ASSERT_TRUE(loom_command_def_isa(symbol.defining_op));
         found = true;
-        walk(loom_command_def_body(symbol.defining_op));
+        const auto *body = loom_command_def_body(symbol.defining_op);
+        const auto *entry = loom_region_const_entry_block(body);
+        ASSERT_EQ(entry->arg_count, 5u);
+        residual = loom_block_arg_id(entry, 1);
+        walk(body);
       }
     }
     ASSERT_TRUE(found) << root;
     EXPECT_EQ(fused_preparations, ffn ? 1u : 0u);
+    EXPECT_EQ(logical_residual_stores, 1u);
+    EXPECT_EQ(separate_residual_adds, 0u);
     // Shapes come from the existing Qwen3ModelFacts fixture, while every
     // allocation/launch above is in the actual maintained architecture caller.
     EXPECT_EQ(prepared, (std::vector<std::vector<int64_t>>{
