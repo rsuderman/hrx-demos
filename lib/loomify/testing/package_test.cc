@@ -3,6 +3,7 @@
 #include "loomc/source.h"
 #include "lib/loomify/gguf_model_builder.h"
 #include "lib/loomify/linking.h"
+#include "lib/loomify/platforms.h"
 #include "loomc/module_config.h"
 #include "gtest/gtest.h"
 #include "lib/loomify/testing/package_buffer_vm.h"
@@ -206,6 +207,17 @@ protected:
           "loomify.tokens.terminal_marker", bytecode, &value, &error))
           << error;
       EXPECT_EQ(value, terminal);
+    }
+  }
+  void CopyPlatformProducts(const fs::path &destination) {
+    const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+    ASSERT_NE(platform, nullptr);
+    std::vector<fs::path> products{platform->targets};
+    products.insert(products.end(), platform->products.begin(),
+                    platform->products.end());
+    for (const auto &product : products) {
+      fs::create_directories((destination / product).parent_path());
+      fs::copy_file(root_ / product, destination / product);
     }
   }
   std::vector<fs::path> CopyRuntimeProducts(const fs::path &destination) {
@@ -863,10 +875,7 @@ TEST_F(GgufPackageTest, NumericalCliExportsBothFormatsUsingInspectedSource) {
                     "--output=" + missing_output.string()}),
             0);
   EXPECT_FALSE(fs::exists(missing_output));
-  const auto target_path =
-      fs::path("lib/platforms/amdgpu/gfx11/targets.loombc");
-  fs::create_directories((runfiles / "_main" / target_path).parent_path());
-  fs::copy_file(root_ / target_path, runfiles / "_main" / target_path);
+  ASSERT_NO_FATAL_FAILURE(CopyPlatformProducts(runfiles / "_main"));
   EXPECT_FALSE(fs::exists(runfiles / "_main/lib/text"));
   EXPECT_FALSE(fs::exists(runfiles / "_main/lib/architectures/qwen35"));
   for (const char *format : {"loom", "bc"}) {
@@ -1102,24 +1111,42 @@ TEST_F(GgufPackageTest, MissingCompanionsAndBadInputsPublishNothing) {
     ASSERT_FALSE(copied.empty());
     std::vector<fs::path> files = {
         fs::path("lib/platforms/amdgpu/gfx11/targets.loombc"),
+        fs::path(
+            "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"),
         fs::path("lib/architectures") / profile / "implementation.loombc",
         fs::path("lib/architectures") / profile / "prepare_library.loombc",
         fs::path("lib/architectures") / profile / "execution.loombc",
         fs::path("lib/serving/greedy.loombc"),
         fs::path("lib/serving/control_interface.loom"),
         fs::path("lib/serving/weights.loom")};
-    for (const auto &helper : RawTextProducts())
-      if (qwen || helper != fs::path("lib/text/output/tagged_calls.loom"))
-        files.push_back(helper);
+    // The selected templates always generate request and stream products.
+    // Optional source-level helpers depend on the selected Jinja operations.
+    files.insert(files.end(), {
+                                  "lib/text/common/identity.loom",
+                                  "lib/text/common/strings.loom",
+                                  "lib/text/common/json.loom",
+                                  "lib/text/common/jinja.loom",
+                                  "lib/text/generated_input/environment.loom",
+                                  "lib/text/generated_input/request.loom",
+                                  "lib/text/generated_input/host.loom",
+                                  "lib/text/generated_input/prepare.loom",
+                                  "lib/text/output/stream.loom",
+                              });
+    if (qwen) {
+      files.push_back("lib/text/output/json_calls.loom");
+      files.push_back("lib/text/output/schema.loom");
+      files.push_back("lib/text/output/tagged_calls.loom");
+    }
     build.library_root = library.string();
     GgufPackageOptions package{(scratch_ / (profile + "-output")).string(),
                                Tokenizer(qwen)};
     for (const auto &file : files) {
       const auto saved = fs::path((library / file).string() + ".saved");
       fs::rename(library / file, saved);
-      EXPECT_FALSE(Publish(*builder, build, package, &error)) << file;
-      EXPECT_FALSE(fs::exists(package.output_directory));
+      const bool published = Publish(*builder, build, package, &error);
       fs::rename(saved, library / file);
+      ASSERT_FALSE(published) << file;
+      ASSERT_FALSE(fs::exists(package.output_directory)) << file;
     }
     package.template_name = "unlisted-template";
     EXPECT_FALSE(Publish(*builder, build, package, &error));
@@ -1358,8 +1385,8 @@ TEST_F(GgufPackageTest,
   fs::copy_file(root_ / "tools/loomify-gguf/loomify-gguf", executable);
   const auto runfiles = fs::path(executable.string() + ".runfiles");
   const auto library = runfiles / "_main";
+  ASSERT_NO_FATAL_FAILURE(CopyPlatformProducts(library));
   std::vector<fs::path> products = {
-      "lib/platforms/amdgpu/gfx11/targets.loombc",
       "lib/architectures/gemma3/implementation.loombc",
       "lib/architectures/gemma3/prepare_library.loombc",
       "lib/architectures/gemma3/execution.loombc",

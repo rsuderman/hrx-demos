@@ -69,6 +69,7 @@ cc_test(
         "//lib/text/qwen35:templates/c3cf9e34.jinja",
     ],
     linkstatic = True,
+    shard_count = 4,
     deps = [
         "//lib/loomify:gguf_model_builder",
         "//lib/loomify:chat_policy",

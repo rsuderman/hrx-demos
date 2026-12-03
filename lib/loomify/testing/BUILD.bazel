@@ -494,6 +494,7 @@ cc_test(
         "//lib/programs/projection:prepared_rows_text",
     ],
     linkstatic = True,
+    shard_count = 8,
     deps = [
         ":gemma3_fixture",
         "//tools/model/testing:inkling2_fixture",

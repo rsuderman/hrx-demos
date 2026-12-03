@@ -33,6 +33,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <map>
 #include <regex>
 #include <sstream>
@@ -78,6 +79,9 @@ protected:
       nullptr, loomc_workspace_release};
   fs::path root;
   std::string parse_error;
+  std::optional<bool> format_override;
+  bool Bytecode() const { return format_override.value_or(GetParam()); }
+
   void SetUp() override {
     ASSERT_NE(std::getenv("TEST_SRCDIR"), nullptr);
     ASSERT_NE(std::getenv("TEST_WORKSPACE"), nullptr);
@@ -108,11 +112,11 @@ protected:
   }
   std::string Fragment(const char *directory, const char *name) {
     return Product(std::string(directory) + "/" + name +
-                   (GetParam() ? ".loombc" : "_text.loom"));
+                   (Bytecode() ? ".loombc" : "_text.loom"));
   }
   std::string SaveVariant(const std::string &text, const std::string &name) {
     const auto path = fs::path(std::getenv("TEST_TMPDIR")) /
-                      (name + (GetParam() ? ".loombc" : ".loom"));
+                      (name + (Bytecode() ? ".loombc" : ".loom"));
     loomc_source_options_t options{};
     options.format = LOOMC_SOURCE_FORMAT_TEXT;
     options.storage = LOOMC_SOURCE_STORAGE_COPY;
@@ -137,7 +141,7 @@ protected:
     }
     loomc_module_serialize_options_t serialize{};
     serialize.format =
-        GetParam() ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT;
+        Bytecode() ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT;
     EXPECT_TRUE(Ok(loomc_module_serialize_to_path(
         m, &serialize, loomc_make_cstring_view(path.c_str()),
         loomc_allocator_system())));
@@ -535,11 +539,13 @@ protected:
   }
   void Observe(loomc_module_t *module, const std::string &name, bool compile,
                const std::vector<uint32_t> &expected_grid = {},
-               const std::string &root_name = "proof.root") {
-    const char *directory = std::getenv("LOOMIFY_LINKED_CONFIG_PROOF_DIR");
+               const std::string &root_name = "proof.root",
+               bool export_proof = true) {
+    const char *directory =
+        export_proof ? std::getenv("LOOMIFY_LINKED_CONFIG_PROOF_DIR") : nullptr;
     const auto output =
         directory
-            ? fs::path(directory) / (name + (GetParam() ? "-bc" : "-source"))
+            ? fs::path(directory) / (name + (Bytecode() ? "-bc" : "-source"))
             : fs::path();
     if (directory) {
       fs::create_directories(output);
@@ -558,7 +564,7 @@ protected:
     // Compile the reloaded final product, not merely its in-memory precursor.
     loomc_module_serialize_options_t roundtrip_options{};
     roundtrip_options.format =
-        GetParam() ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT;
+        Bytecode() ? LOOMC_SOURCE_FORMAT_BYTECODE : LOOMC_SOURCE_FORMAT_TEXT;
     loomc_source_t *roundtrip_source = nullptr;
     ASSERT_TRUE(Ok(loomc_module_serialize_to_source(module, &roundtrip_options,
                                                     loomc_allocator_system(),
@@ -2205,8 +2211,37 @@ TEST_P(LinkedConfigTest, CanonicalSharedRootNeedsNoMatrixOrAttentionFacts) {
   ASSERT_NE(module, nullptr);
   Observe(module.get(), "sparse-canonical", false);
 }
+TEST_P(LinkedConfigTest, ProviderAndModuleSerializationParity) {
+  for (const bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode);
+    format_override = bytecode;
+    auto module = Link(MatrixRoot(17), MatrixProducts());
+    ASSERT_NE(module, nullptr);
+    EXPECT_EQ(FirstAllocation(module.get()), 64 * 256 * 4);
+    Observe(module.get(), "format-parity", true, {4u, 1u, 1u}, "proof.root",
+            false);
+
+    auto products = H128Products(false);
+    auto adapter =
+        SaveVariant(Read(root / "lib/programs/decoder/attention_gqa2.loom"),
+                    "format-parity-incomplete-provider");
+    ASSERT_FALSE(adapter.empty());
+    products.push_back(adapter);
+    Link(H128Root(128, 16, 8), products, false,
+         "llm.platform.attention.h128_gqa2_rows");
+  }
+}
+
+std::vector<bool> LinkedConfigFormats() {
+  // Both full arms produce the existing external SOURCE/BC proof layout.
+  if (std::getenv("LOOMIFY_LINKED_CONFIG_PROOF_DIR") ||
+      std::getenv("LOOMIFY_LINKED_CONFIG_BASELINE"))
+    return {false, true};
+  return {true};
+}
+
 INSTANTIATE_TEST_SUITE_P(SourceAndBytecode, LinkedConfigTest,
-                         ::testing::Bool());
+                         ::testing::ValuesIn(LinkedConfigFormats()));
 TEST(ArchitectureRegistry, GatedDeltaRetainsCustomHostManagedStateBoundary) {
   for (const char *family : {"qwen35", "qwen35moe"}) {
     const auto *entry = SelectArchitecture(family);

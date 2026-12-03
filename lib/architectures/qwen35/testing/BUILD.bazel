@@ -26,6 +26,7 @@ cc_test(
         "//lib/platforms/amdgpu/gfx11:attention_h256_config.loom",
     ],
     linkstatic = True,
+    shard_count = 4,
     deps = [
         "//lib/loomify:configuration",
         "//lib/loomify:native_linking",

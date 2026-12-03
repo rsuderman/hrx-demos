@@ -492,8 +492,10 @@ cc_test(
         "//tools/loomify-gguf",
     ],
     linkstatic = True,
+    shard_count = 4,
     tags = ["manual"],
     deps = [
+        ":architecture_types",
         "//lib/loomify/testing:qwen3_fixture",
         "//lib/loomify/testing:prepare_vm",
         "@hrx_system//loom/src/loom/runtime/parameter:sources",
@@ -761,6 +763,7 @@ cc_test(
         "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
     ],
     linkstatic = True,
+    shard_count = 8,
     deps = [
         "//lib/loomify/testing:platform_fixture",
         ":configuration_fixture",
