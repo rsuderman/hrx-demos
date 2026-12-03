@@ -1,0 +1,18 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Actual Llama G4 head geometry; one evaluator layer and bounded cache.
+config.def @loomify.model.layer_count = 1 : index
+
+config.def @loomify.model.query_heads = 32 : index
+
+config.def @loomify.model.kv_heads = 8 : index
+
+config.def @loomify.model.head_size = 64 : index
+
+config.def @loomify.model.kv_size = 512 : index
+
+config.def @loomify.attention.cache_capacity = 512 : index
+
+config.def @loomify.attention.pool_capacity = 512 : index
+
+config.def @loomify.model.attention_scale = 0.125 : f32

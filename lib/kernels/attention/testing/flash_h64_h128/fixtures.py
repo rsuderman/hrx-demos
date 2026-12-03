@@ -32,6 +32,7 @@ def half(x):
 
 SCALE = f32(1 / math.sqrt(128))
 C, QH, KH, H, CAPACITY = 32, 24, 8, 128, 512
+GQA = 3
 
 
 def key(token, head):
@@ -50,10 +51,12 @@ def dimensions(profile):
     if profile == "dense":
         return list(range(H))
     return (
-        [16 * f + f % 3 for f in range(8)]
+        [16 * f + f % 3 for f in range(H // 16)]
         if profile == "channels"
         else (
-            [0] if profile in ("underflow", "query_residual", "normalized") else [0, 64]
+            [0]
+            if profile in ("underflow", "query_residual", "normalized")
+            else [0, H // 2]
         )
     )
 
@@ -67,7 +70,7 @@ def query_values(row, head, profile):
     if profile == "channels":
         return [
             (row % 7 - 3 + head % 3 + f % 5) / 32 + (2**-14 if f == 0 else 0)
-            for f in range(8)
+            for f in range(H // 16)
         ]
     if profile == "query_residual":
         return [f32(1 + 2**-11 + 2**-23)]
@@ -83,7 +86,8 @@ def key_values(token, head, profile):
         return [(((token + 1) * (d + 1) + head * 11) % 29 - 14) / 32 for d in range(H)]
     if profile == "channels":
         return [
-            ((token * (f + 1) + head * (f + 2) + f) % 13 - 6) / 128 for f in range(8)
+            ((token * (f + 1) + head * (f + 2) + f) % 13 - 6) / 128
+            for f in range(H // 16)
         ]
     if profile == "query_residual":
         return [16.0 if token == 0 else -16.0]
@@ -124,7 +128,9 @@ def reference(row, head, base, count, staged, precise=False, profile="base"):
         q = tuple(map(half, q))
     scores = [
         f32(
-            f32(math.fsum(x * y for x, y in zip(q, key_values(t, head // 3, profile))))
+            f32(
+                math.fsum(x * y for x, y in zip(q, key_values(t, head // GQA, profile)))
+            )
             * SCALE
         )
         for t in range(p + 1)
@@ -139,7 +145,7 @@ def reference(row, head, base, count, staged, precise=False, profile="base"):
         ]
         for t in range(p + 1):
             acc = 0.0
-            kvals = key_values(t, head // 3, profile)
+            kvals = key_values(t, head // GQA, profile)
             # Match the source contraction groups:16 highQ products, then
             # 16 residualQ products per fragment. Exact host sums are an
             # independent contraction anchor, not an ISA-rounding emulator.
@@ -150,7 +156,7 @@ def reference(row, head, base, count, staged, precise=False, profile="base"):
             scores.append(f32(acc * SCALE))
     columns = column_count(profile)
     values = [
-        [logical_value(t, head // 3, d, profile) for d in range(columns)]
+        [logical_value(t, head // GQA, d, profile) for d in range(columns)]
         for t in range(p + 1)
     ]
     if not staged:
@@ -241,6 +247,7 @@ def emit(
     precise=False,
     continuation=False,
     native_packet=False,
+    gqa4_role=False,
     precision_group=0,
     precision_groups=1,
 ):
@@ -279,6 +286,8 @@ def emit(
     )
     if continuation and C == 32:
         profiles.append("dense")
+    if gqa4_role:
+        profiles = ["channels", "query_residual"]
     for profile in profiles:
         cache = bytearray(b"\xcd" * cache_bytes)
         dims = dimensions(profile)
@@ -290,9 +299,9 @@ def emit(
                 for d, x in zip(dims, key_values(t, head, profile)):
                     ks[d] = x
                 offset = (physical * KH + head) * H * 2
-                struct.pack_into("<128e", cache, ko + offset, *ks)
+                struct.pack_into(f"<{H}e", cache, ko + offset, *ks)
                 struct.pack_into(
-                    "<128e",
+                    f"<{H}e",
                     cache,
                     vo + offset,
                     *[logical_value(t, head, d % columns, profile) for d in range(H)],
@@ -361,6 +370,8 @@ def emit(
             ]
     if continuation and C == 32:
         cases.append((32, 256, "dense"))
+    if gqa4_role:
+        cases = [(17, 240, "channels"), (17, 256, "query_residual")]
     for case_index, (count, base, profile) in enumerate(cases):
         if case_index % precision_groups != precision_group:
             continue
@@ -383,7 +394,11 @@ def emit(
             expected = [0.0] * len(q)
             legacy = [0.0] * len(q)
             staged = route == "candidate" and (
-                (C == 128 and active == 128 and base == 256)
+                (
+                    active >= 17
+                    if gqa4_role
+                    else (C == 128 and active == 128 and base == 256)
+                )
                 if continuation
                 else (active > 16 and (precise or base >= 256))
             )
@@ -853,6 +868,18 @@ if __name__ == "__main__":
             ordinary_partial="--ordinary-partial-prefill-routes" in sys.argv,
         )
         raise SystemExit(0)
+    gqa4_role = "--gqa4-role" in sys.argv[1:-1]
+    if gqa4_role:
+        H = int(
+            next(
+                arg.split("=", 1)[1]
+                for arg in sys.argv
+                if arg.startswith("--head-size=")
+            )
+        )
+        assert H in (64, 128) and C == 32
+        GQA, QH = 4, KH * 4
+        SCALE = f32(1 / math.sqrt(H))
     emit(
         load(files["fixtures.py"], "helpers"),
         load(files["real_weight_fixtures.py"], "raw"),
@@ -860,6 +887,7 @@ if __name__ == "__main__":
         precise="--precision" in sys.argv[1:-1] or "--continuation" in sys.argv[1:-1],
         continuation="--continuation" in sys.argv[1:-1],
         native_packet="--native-packet" in sys.argv[1:-1],
+        gqa4_role=gqa4_role,
         precision_group=int(
             next(
                 (

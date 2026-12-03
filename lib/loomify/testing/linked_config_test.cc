@@ -2320,6 +2320,7 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
   struct Case {
     int rows, phase, capacity, heads;
     bool bulk;
+    int width = 128;
   };
   for (const auto c : {Case{17, 0, 1024, 24, true},
                        {32, 0, 512, 24, true},
@@ -2327,11 +2328,45 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
                        {16, 0, 512, 24, false},
                        {32, 1, 512, 24, false},
                        {1, 0, 4096, 24, false},
-                       {32, 0, 512, 32, false}}) {
+                       {32, 0, 512, 32, true},
+                       {32, 0, 512, 16, false},
+                       {17, 0, 512, 32, true, 64},
+                       {16, 0, 512, 32, false, 64},
+                       {32, 1, 512, 32, false, 64}}) {
     SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.phase) + "/" +
-                 std::to_string(c.capacity) + "/" + std::to_string(c.heads));
+                 std::to_string(c.capacity) + "/" + std::to_string(c.heads) +
+                 "/h" + std::to_string(c.width));
     auto descriptor = hrx::loomify_gguf::testing::LlamaModelFacts(
-        c.heads * 128, 128256, 8192, 1, c.heads);
+        c.heads * c.width, 128256, 8192, 1, c.heads);
+    if (c.width == 64) {
+      descriptor.key_head_width = descriptor.value_head_width = c.width;
+      descriptor.rope.width = c.width;
+      uint64_t offset = 4096;
+      std::map<std::string, hrx::model::TensorRecord> tensors;
+      auto resize = [&](hrx::model::TensorBinding &binding) {
+        auto &tensor = binding.tensor;
+        if (auto found = tensors.find(tensor.name); found != tensors.end()) {
+          tensor = found->second;
+          return;
+        }
+        if (binding.role == "rope_frequencies")
+          tensor.normalized_extents[0] = c.width / 2;
+        if (binding.role == "key" || binding.role == "value")
+          tensor.normalized_extents[1] = 8 * c.width;
+        ASSERT_TRUE(hrx::model::EncodedTensorByteSize(
+            tensor.storage_type, tensor.normalized_extents[0],
+            tensor.rank == 2 ? tensor.normalized_extents[1] : 1,
+            &tensor.byte_size));
+        tensor.absolute_offset = offset;
+        offset += (tensor.byte_size + 255) / 256 * 256;
+        tensors.emplace(tensor.name, tensor);
+      };
+      for (auto &binding : descriptor.globals)
+        resize(binding);
+      for (auto &layer : descriptor.layers)
+        for (auto &binding : layer.tensors)
+          resize(binding);
+    }
     ConfigurationFacts facts;
     std::string error;
     ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture",
@@ -2357,8 +2392,11 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
     auto module = Link(source.str(), products);
     ASSERT_NE(module, nullptr);
     const auto text = Text(module.get());
+    const auto leaf = "flash_prefill_h" + std::to_string(c.width) +
+                      (c.heads == 24 ? "_gqa3" : "_gqa4") + "_precise_bulk";
     const std::regex call(
-        R"(kernel\.launch @llm\.platform\.attention\.flash_prefill_h128_gqa3_precise_bulk\[[^\n]*?\]\([^,]+, [^,]+, (%[^, ]+),)");
+        std::string(R"(kernel\.launch @llm\.platform\.attention\.)") + leaf +
+        R"(\[[^\n]*?\]\([^,]+, [^,]+, (%[^, ]+),)");
     std::smatch match;
     EXPECT_EQ(std::regex_search(text, match, call), c.bulk);
     if (c.bulk) {
@@ -2369,7 +2407,8 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
     Observe(module.get(),
             "llama-general-r" + std::to_string(c.rows) + "-phase" +
                 std::to_string(c.phase) + "-c" + std::to_string(c.capacity) +
-                "-qh" + std::to_string(c.heads),
+                "-qh" + std::to_string(c.heads) + "-h" +
+                std::to_string(c.width),
             false);
   }
 }

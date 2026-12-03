@@ -48,6 +48,10 @@ func.decl readonly @llm.attention.flash_prefill_counts(%C: index, %KH: index, %c
 
 kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%C$115: index, %launch_kh: index, %prefix_limit$117: index) launch(%C$118: index, %KH: index, %prefix_limit$120: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
+kernel.decl @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk(%C$115: index, %launch_kh: index, %prefix_limit$117: index) launch(%C$118: index, %KH: index, %prefix_limit$120: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%C$115: index, %launch_kh: index, %prefix_limit$117: index) launch(%C$118: index, %KH: index, %prefix_limit$120: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
 template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_prefill(%layer: index, %phase: index, %rows: index, %control_origin: offset, %cache_base: offset, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %attended: buffer) where [eq(%phase, 0), range(%rows, 17, 512)] {
   %qh = config.get @loomify.model.query_heads : index
   %kh = config.get @loomify.model.kv_heads : index
@@ -55,18 +59,26 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
   %kv = config.get @loomify.model.kv_size : index
   %zero = index.constant 0 : index
   %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %h64 = index.constant 64 : index
   %h128 = index.constant 128 : index
   %kh_max = index.constant 42 : index
   %capacity = config.get @loomify.attention.cache_capacity : index
   %pool = config.get @loomify.attention.pool_capacity : index
-  %expected_qh = index.mul %kh, %three : index
-  %expected_kv = index.mul %kh, %h128 : index
-  %query_ok = index.cmp eq, %qh, %expected_qh : index
-  %width_ok = index.cmp eq, %h, %h128 : index
+  %three_qh = index.mul %kh, %three : index
+  %four_qh = index.mul %kh, %four : index
+  %expected_kv = index.mul %kh, %h : index
+  %gqa3 = index.cmp eq, %qh, %three_qh : index
+  %gqa4 = index.cmp eq, %qh, %four_qh : index
+  %small = index.cmp eq, %h, %h64 : index
+  %large = index.cmp eq, %h, %h128 : index
+  %width_ok = scalar.ori %small, %large : i1
+  %three_ok = scalar.andi %gqa3, %large : i1
+  %four_ok = scalar.andi %gqa4, %width_ok : i1
   %kv_ok = index.cmp eq, %kv, %expected_kv : index
   %positive = index.cmp ugt, %kh, %zero : index
   %bounded = index.cmp ule, %kh, %kh_max : index
-  %heads = scalar.andi %query_ok, %width_ok : i1
+  %heads = scalar.ori %three_ok, %four_ok : i1
   %keys = scalar.andi %positive, %bounded : i1
   %layout = scalar.andi %heads, %kv_ok : i1
   %available = scalar.andi %layout, %keys : i1
@@ -100,7 +112,15 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
     // This is native's arithmetic boundary, not a performance cutoff.
     %prefix_limit = index.constant 256 : index
     kernel.launch @llama32_attention_rows[%scalar_rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    scf.if %small {
+      kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      scf.if %gqa3 {
+        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      } else {
+        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      }
+    }
   } else {
     kernel.launch @llama32_attention_rows[%rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %query, %cache, %attended) : [index](index, offset, index, offset, index, offset, buffer, buffer, buffer, buffer, buffer)
   }

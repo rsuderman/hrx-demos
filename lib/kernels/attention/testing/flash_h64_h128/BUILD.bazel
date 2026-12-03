@@ -285,3 +285,55 @@ loom_checks(
     parity = True,
     provider_name = "provider",
 )
+
+# Fixed G4 role cases use original references and real native packet semantics.
+[genrule(
+    name = "gqa4_h" + str(width) + "_role_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["gqa4_h" + str(width) + "_role_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --continuation --native-packet --gqa4-role --head-size=" + str(width) + " $@",
+) for width in [
+    64,
+    128,
+]]
+
+[loom_merge(
+    name = "gqa4_h" + str(width) + "_provider_" + form,
+    testonly = True,
+    srcs = [
+        "programs_gqa4_h" + str(width) + ".loom",
+        "//lib/kernels/llama:configured_provider_sources",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/programs/attention:decode_global.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for width in [
+    64,
+    128,
+] for form in [
+    "text",
+    "bc",
+]]
+
+[loom_checks(
+    name = "gqa4_h" + str(width) + "_role",
+    checks = [":gqa4_h" + str(width) + "_role_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "gqa4_h" + str(width) + "_provider",
+) for width in [
+    64,
+    128,
+]]
