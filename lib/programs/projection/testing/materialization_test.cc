@@ -610,7 +610,7 @@ std::vector<Input> Inputs() {
   // The generic operation can fall back on a non-matrix-aligned N; legacy
   // half-only APIs must retain their original admission even on short rows.
   for (int tag : {8, 13}) {
-    for (int rows : {8, 128}) {
+    for (int rows : {1, 8, 16, 17, 128, 512}) {
       for (int columns : {64, 65}) {
         for (int arithmetic : {0, 1, 2}) {
           Input v;
