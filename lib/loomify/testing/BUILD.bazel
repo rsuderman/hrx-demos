@@ -376,6 +376,7 @@ cc_binary(
         "//lib/architectures/qwen3:implementation",
         "//lib/architectures/phi3:implementation",
         "//lib/architectures/smollm3:implementation",
+        "//lib/architectures/mistral3:implementation",
         "//lib/architectures/minicpm3:implementation",
         "//lib/architectures/mellum:implementation",
         "//lib/architectures/muse-glimmer:implementation",
@@ -498,6 +499,7 @@ cc_test(
     deps = [
         ":gemma3_fixture",
         "//tools/model/testing:inkling2_fixture",
+        "//tools/model/testing:smollm3_fixture",
         "//tools/model:model_descriptor",
         "//lib/loomify:configuration",
         "//lib/loomify:gguf_model_builder",

@@ -137,7 +137,10 @@ iree_cc_library(
     testonly = True,
     hdrs = ["smollm3_fixture.h"],
     cxxopts = _CXXOPTS,
-    visibility = ["//lib/loomify:__pkg__"],
+    visibility = [
+        "//lib/loomify:__pkg__",
+        "//lib/loomify/testing:__pkg__",
+    ],
     deps = ["//tools/model:gguf_catalog"],
 )
 

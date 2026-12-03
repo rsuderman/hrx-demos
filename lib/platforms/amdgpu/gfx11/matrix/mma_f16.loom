@@ -258,33 +258,9 @@ template.def<@llm.platform.gfx11.mma_f16_16x32x64> device @llm_gfx11_mma_f16_16x
 
 // Finite policy for cancellation-sensitive consumers. All WMMA products have
 // nonnegative operands; signed recombination and running sums use F32 ALU ops.
-func.def inline @llm_gfx11_nonnegative_f16_parts(%v: vector<16xf16>) -> (vector<16xf16>, vector<16xf16>) {
-  %z = vector.splatf 0.0 : vector<16xf16>
-  %m = vector.absf %v : vector<16xf16>
-  %negative = vector.cmpf olt, %v, %z : vector<16xf16> -> vector<16xi1>
-  %p = vector.select %negative, %z, %m : vector<16xf16>
-  %n = vector.select %negative, %m, %z : vector<16xf16>
-  func.return %p, %n : vector<16xf16>, vector<16xf16>
-}
+func.decl @llm_gfx11_nonnegative_f16_parts(%v: vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
 
-func.def inline @llm_gfx11_nonnegative_mma_partial(%ap: vector<16xf16>, %an: vector<16xf16>, %bp: vector<16xf16>, %bn: vector<16xf16>, %initial: vector<8xf32>) -> (vector<8xf32>) {
-  %c16 = index.constant 16 : index
-  %z = vector.splatf 0.0 : vector<8xf32>
-  %zero = vector.fragment<init> %z shape [%c16, %c16] : vector<8xf32>
-  %afp = vector.fragment<lhs> %ap shape [%c16, %c16] : vector<16xf16>
-  %afn = vector.fragment<lhs> %an shape [%c16, %c16] : vector<16xf16>
-  %bfp = vector.fragment<rhs> %bp shape [%c16, %c16] : vector<16xf16>
-  %bfn = vector.fragment<rhs> %bn shape [%c16, %c16] : vector<16xf16>
-  %pp = vector.mma %afp, %bfp, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %pn = vector.mma %afp, %bfn, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %np = vector.mma %afn, %bfp, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %nn = vector.mma %afn, %bfn, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %positive = vector.addf %pp, %nn : vector<8xf32>
-  %negative = vector.addf %pn, %np : vector<8xf32>
-  %contribution = vector.subf %positive, %negative : vector<8xf32>
-  %next = vector.addf %initial, %contribution : vector<8xf32>
-  func.return %next : vector<8xf32>
-}
+func.decl @llm_gfx11_nonnegative_mma_partial(%ap: vector<16xf16>, %an: vector<16xf16>, %bp: vector<16xf16>, %bn: vector<16xf16>, %initial: vector<8xf32>) -> (vector<8xf32>)
 
 template.decl @llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts(%lhs_stride: index, %rhs_stride: index, %depth: index, %factor: index, %lhs: view<16x[%lhs_stride]xf16>, %rhs: view<32x[%rhs_stride]xf16>, %a: vector<8xf32>, %b: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
 

@@ -52,6 +52,7 @@ loom_merge(
     srcs = [
         "attention_h128_rows.loom",
         "attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
         "//lib/programs/decoder:attention_prefill.loom",

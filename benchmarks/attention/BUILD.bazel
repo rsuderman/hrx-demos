@@ -277,3 +277,13 @@ test_suite(
     "text",
     "bc",
 ]]
+
+# Same prepared G4 operation used by structural model validation.
+[alias(
+    name = "h128_gqa4_ordinary_" + form,
+    testonly = True,
+    actual = "//lib/kernels/decoder/testing:h128_gqa4_region_module_" + form,
+) for form in [
+    "text",
+    "bc",
+]]

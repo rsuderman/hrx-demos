@@ -262,6 +262,7 @@ _PLAIN_PROOFS = {
         "minicpm_geometry_programs.loom",
         "//lib/kernels/attention:descriptor.loom",
         "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
         "//lib/programs/llama:attention.loom",
         "//lib/programs/llama:attention_rows.loom",
     ],

@@ -25,6 +25,7 @@ genrule(
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
         "//lib/kernels/attention:descriptor.loom",
     ],
     declarations = "//lib/serving:model_config.loom",
@@ -215,5 +216,44 @@ loom_checks(
     name = "ordinary_paired_full_chunk_routes",
     checks = [":ordinary_paired_full_chunk_route_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "provider",
+)
+
+# Existing helper + GPU grid marker proves count extents, not backend HAL events.
+genrule(
+    name = "ordinary_partial_route_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["ordinary_partial_route_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --routes --ordinary-partial-prefill-routes $@",
+)
+
+loom_checks(
+    name = "ordinary_partial_routes",
+    checks = [":ordinary_partial_route_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "continuation_provider",
+)
+
+# Defined finite-admission predicate coverage; no nonfinite softmax oracle.
+genrule(
+    name = "qk_finite_policy_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["qk_finite_policy_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --qk-finite-policy $@",
+)
+
+loom_checks(
+    name = "qk_finite_policy",
+    checks = [":qk_finite_policy_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    parity = True,
     provider_name = "provider",
 )

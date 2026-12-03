@@ -309,3 +309,20 @@ output touch at least136MiB (long),120MiB (fresh) or104.5MiB (N65). Allocated
 bindings additionally include untouched cache planes and padding. Keep hot
 ring1 diagnostics separate, and freeze A/A, interleaved A/B and the canonical
 lease policy before any timing campaign.
+
+The ordinary H128 G4 evaluator is available through
+`h128_gqa4_ordinary_{text,bc}`. Its maintained stems are
+`bench_op_t128_g4_{long,fresh,n65}_{baseline,baseline_control,selected}`.
+The boundary includes the existing active-row count preparation, complementary
+native fallback, zero grids, WMMA and inactive output zeros; query preparation,
+cache publication and projection remain outside this prepared-attention region.
+Correctness additionally covers structural row/head/page/stride limits and
+unchanged paired/scalar fallback. No performance result is implied by these aliases.
+
+A future streaming run must verify independent rotated bindings and actually
+accessed data, including output zero writes, rather than counting unused KV
+planes. For these three stems each invocation writes 1 MiB of output and reads
+at least 65 rows of 2,048 F32 query values; 128 independently bound query/output
+sets alone exceed 192 MiB touched, before KV and control/map accesses. Retain
+hot diagnostics separately and freeze native timing/cache policy before scoring.
+No G4 timing campaign is part of this delivery.

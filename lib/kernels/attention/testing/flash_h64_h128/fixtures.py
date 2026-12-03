@@ -527,9 +527,10 @@ def emit_routes(
     ordinary_full=False,
     ordinary_pair=False,
     include_marker=True,
+    ordinary_partial=False,
 ):
     """Capture actual GPU-selected complementary extents, outside any score."""
-    ordinary_full = ordinary_full or ordinary_pair
+    ordinary_full = ordinary_full or ordinary_pair or ordinary_partial
     out = helper.Emit()
     if include_marker:
         out.add(
@@ -621,10 +622,25 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             (128, 128, 500),
             (128, 1, 511),
         ]
+    if ordinary_partial:
+        cases = [
+            (128, 16, 0),
+            (128, 17, 0),
+            (128, 65, 256),
+            (128, 128, 495),
+            (128, 128, 500),
+            (128, 129, 0),
+            (128, 128, -1),
+            (32, 17, 256),
+        ]
     cases = [
         (rows, count, base, origin)
         for rows, count, base in cases
-        for origin in ([0, 12, 16] if ordinary_full else [0, 16] if full_chunk else [0])
+        for origin in (
+            [0, 12]
+            if ordinary_partial
+            else [0, 12, 16] if ordinary_full else [0, 16] if full_chunk else [0]
+        )
     ]
     for rows, count, base, origin in cases:
         name = f"route_c{rows}_n{count}_b{base}".replace("-", "m")
@@ -641,7 +657,11 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             else active >= 17 and base >= 256
         )
         if ordinary_full:
-            selected = count == rows and 0 <= base and base + rows <= CAPACITY
+            selected = (
+                active >= 17
+                if ordinary_partial
+                else count == rows and 0 <= base and base + rows <= CAPACITY
+            )
         control_words = 3 if origin == 0 else 9
         out.func(name + ".init", args)
         out.view("control", control_words, "i32")
@@ -656,7 +676,11 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
         expected_extents = (
             [
                 0 if selected else ((rows + 1) // 2 if ordinary_pair else rows),
-                (8 if ordinary_pair else 2) if selected else 0,
+                (
+                    (8 if ordinary_pair else 4 if ordinary_partial else 2)
+                    if selected
+                    else 0
+                ),
             ]
             if ordinary_full
             else [int(not selected), int(selected)]
@@ -668,9 +692,21 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             f" %{k}=index.constant {v}:{typ}"
             for k, v, typ in [
                 ("C", rows, "index"),
-                ("KH", 8 if ordinary_pair else 2 if ordinary_full else 8, "index"),
+                (
+                    "KH",
+                    (
+                        8
+                        if ordinary_pair
+                        else 4 if ordinary_partial else 2 if ordinary_full else 8
+                    ),
+                    "index",
+                ),
                 ("capacity", CAPACITY, "index"),
-                ("minimum_active", rows if ordinary_full else 17, "index"),
+                (
+                    "minimum_active",
+                    rows if ordinary_full and not ordinary_partial else 17,
+                    "index",
+                ),
                 ("minimum_position", 0 if ordinary_full else 256, "index"),
                 ("co", origin, "offset"),
                 ("zero", 0, "index"),
@@ -697,8 +733,104 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
     Path(destination).write_text(text)
 
 
+def emit_qk_finite_policy(helper, destination):
+    """Actual wave-wide admission, not undefined nonfinite softmax arithmetic."""
+    out = helper.Emit()
+    args = ["k", "q", "low", "out"]
+    out.add(
+        "func.decl @llm.attention.flash_finite_fragment(%k:vector<16xf16>,%q:vector<16xf16>,%low:vector<16xf16>) -> (i1)"
+    )
+    out.add("""
+target.decl @llm.platform.attention.flash_prefill.wave32
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @flash.fixture.qk_finite() {
+  %one=index.constant 1:index
+  %threads=index.constant 128:index
+  kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one):index
+} launch(%k:buffer,%q:buffer,%low:buffer,%out:buffer) {
+  %origin=index.constant 0:offset
+  %lane=kernel.subgroup.lane.id:index
+  %wi=kernel.workitem.id<x>:index
+  %sixteen=index.constant 16:index
+  %at=index.mul %lane,%sixteen:index
+  %kv=buffer.view %k[%origin]:buffer -> view<512xf16>
+  %qv=buffer.view %q[%origin]:buffer -> view<512xf16>
+  %lv=buffer.view %low[%origin]:buffer -> view<512xf16>
+  %ov=buffer.view %out[%origin]:buffer -> view<128xi32>
+  %kf=vector.load %kv[%at]:view<512xf16> -> vector<16xf16>
+  %qf=vector.load %qv[%at]:view<512xf16> -> vector<16xf16>
+  %lf=vector.load %lv[%at]:view<512xf16> -> vector<16xf16>
+  %finite=func.call @llm.attention.flash_finite_fragment(%kf,%qf,%lf):(vector<16xf16>,vector<16xf16>,vector<16xf16>) -> (i1)
+  %yes=scalar.constant 1:i32
+  %no=scalar.constant 0:i32
+  %flag=scf.select %finite,%yes,%no:i32
+  view.store %flag,%ov[%wi]:i32,view<128xi32>
+  kernel.return
+}
+""")
+    cases = [
+        ("positive_zero", None, 0, 0.0, True),
+        ("negative_zero", None, 0, -0.0, True),
+        ("finite_max", None, 0, 65504.0, True),
+        ("finite_subnormal", None, 0, 2**-24, True),
+        ("nan_k_lane0", "k", 0, math.nan, False),
+        ("nan_q_lane31", "q", 31 * 16 + 15, math.nan, False),
+        ("nan_low_lane16", "low", 16 * 16 + 7, math.nan, False),
+        ("inf_k_lane31", "k", 31 * 16, math.inf, False),
+        ("ninf_q_lane0", "q", 15, -math.inf, False),
+        ("inf_low_lane15", "low", 15 * 16 + 7, math.inf, False),
+        ("ninf_k_lane16", "k", 16 * 16 + 15, -math.inf, False),
+        ("finite_mixed", None, 0, 1.0, True),
+    ]
+    for tag, role, at, value, expected in cases:
+        name = "qk_finite_" + tag
+        for operand in args[:3]:
+            values = [1.0] * 512
+            if role is not None:
+                if operand == role:
+                    values[at] = value
+            elif tag == "finite_mixed":
+                values = [(-2.0, 3.0, 0.0)[i % 3] for i in range(512)]
+            elif tag in ("finite_max", "finite_subnormal"):
+                values = [value if i % 2 else -value for i in range(512)]
+            else:
+                values = [value] * 512
+            payload = b"".join(struct.pack("<e", v) for v in values).hex()
+            out.add(f'global.rodata.def @{name}.{operand}_bytes = bytes("{payload}")')
+        out.func(name + ".init", args)
+        out.add("  %size=index.constant 1024:offset")
+        for operand in args[:3]:
+            out.add(
+                f"  %{operand}_source=global.load @{name}.{operand}_bytes:buffer\n  buffer.copy %{operand}_source[%origin],%{operand}[%origin],%size"
+            )
+        out.end()
+        out.func(name + ".expected", args)
+        out.add(f"""  %z=index.constant 0:index
+  %one=index.constant 1:index
+  %size=index.constant 128:index
+  %flag=scalar.constant {int(expected)}:i32
+  %ov=buffer.view %out[%origin]:buffer -> view<128xi32>
+  scf.for %i=[%z to %size step %one] {{
+    view.store %flag,%ov[%i]:i32,view<128xi32>
+  }}""")
+        out.end()
+        out.command(
+            name + ".actual",
+            args,
+            "  kernel.launch @flash.fixture.qk_finite[](%k,%q,%low,%out):[](buffer,buffer,buffer,buffer)",
+        )
+        out.scenario(
+            name,
+            [(a, 512, "f16", 0.0) for a in args[:3]] + [("out", 128, "i32", -99)],
+            ["out"],
+        )
+    Path(destination).write_text("".join(out.lines))
+
+
 if __name__ == "__main__":
     files = {Path(p).name: p for p in sys.argv[1:-1]}
+    if "--qk-finite-policy" in sys.argv:
+        emit_qk_finite_policy(load(files["fixtures.py"], "helpers"), sys.argv[-1])
+        raise SystemExit(0)
     if "--all-routes" in sys.argv:
         helper = load(files["fixtures.py"], "helpers")
         normal = emit_routes(helper, None)
@@ -718,6 +850,7 @@ if __name__ == "__main__":
             full_chunk="--full-chunk-routes" in sys.argv,
             ordinary_full="--ordinary-full-chunk-routes" in sys.argv,
             ordinary_pair="--ordinary-paired-full-chunk-routes" in sys.argv,
+            ordinary_partial="--ordinary-partial-prefill-routes" in sys.argv,
         )
         raise SystemExit(0)
     emit(

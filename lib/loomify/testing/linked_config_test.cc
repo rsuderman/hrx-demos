@@ -4,6 +4,7 @@
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/platforms.h"
 #include "tools/model/testing/inkling2_fixture.h"
+#include "tools/model/testing/smollm3_fixture.h"
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/configuration_fixture.h"
 #include "lib/loomify/testing/qwen3_fixture.h"
@@ -726,6 +727,8 @@ protected:
               ? "flash_prefill_h64_gqa7_precise_bulk"
           : name.rfind("ordinary-prefill-gqa2-", 0) == 0
               ? "flash_prefill_h128_gqa2_precise_bulk"
+          : name.rfind("ordinary-prefill-gqa4-", 0) == 0
+              ? "flash_prefill_h128_gqa4_precise_bulk"
               : "flash_prefill_h128_gqa6_precise_bulk";
       std::set<std::string> selected;
       for (size_t i = 0; i < executable.entry_requirement_count; ++i) {
@@ -1010,6 +1013,14 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         ASSERT_NE(module, nullptr);
         const auto text = Text(module.get());
         const bool gqa2 = selected && heads.first == 2 * heads.second;
+        const bool gqa4_prefill = selected && rows >= 17 &&
+                                  heads.first == 4 * heads.second &&
+                                  heads.first <= 128 && heads.second <= 32;
+        EXPECT_EQ(
+            text.find(
+                "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[") !=
+                std::string::npos,
+            gqa4_prefill);
         // The canonical decode product owns non-GQA2 singleton fallback.
         const bool native_singleton = selected && rows == 1 && !gqa2;
         const std::string native =
@@ -1050,7 +1061,9 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
              (pos = text.find("kernel.launch @", pos)) != std::string::npos;
              ++pos)
           ++count;
-        EXPECT_EQ(count, context_split ? 3u : (native_singleton ? 2u : 1u));
+        EXPECT_EQ(count, context_split
+                             ? 3u
+                             : (native_singleton || gqa4_prefill ? 2u : 1u));
       }
 }
 TEST_P(LinkedConfigTest,
@@ -1198,6 +1211,71 @@ TEST_P(LinkedConfigTest, OrdinaryGqa2PrefillRetainsPairedFallbackAndRawScope) {
   EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h128["),
             std::string::npos);
 }
+TEST_P(LinkedConfigTest,
+       OrdinaryGqa4PrefillUsesStructuralBoundsAndOldFallbacks) {
+  struct Case {
+    int rows, qh, kh, capacity, pool, group;
+    bool paired;
+  };
+  for (const auto c : {
+           Case{17, 4, 1, 65, 128, 4, false},
+           {32, 32, 8, 63, 64, 4, false},
+           {128, 4, 1, 65, 128, 4, false},
+           {64, 16, 4, 512, 512, 4, false},
+           {64, 20, 5, 1024, 1088, 4, false},
+           {128, 16, 4, 512, 0, 4, false},
+           {128, 16, 4, 512, 576, 4, false},
+           {512, 4, 1, 512, 512, 4, false},
+           {17, 128, 32, 128, 192, 4, false},
+           {17, 4, 1, 4096, 4224, 4, false},
+           {17, 4, 1, 262144, 0, 4, false},
+           {128, 28, 7, 2048, 4194304, 4, false},
+           {17, 4, 1, 1, 0, 0, false},
+           {16, 16, 4, 512, 512, 0, false},
+           {1, 16, 4, 512, 512, 0, false},
+           {128, 16, 4, 512, 448, 0, false},
+           {128, 16, 4, 512, 575, 0, false},
+           {128, 32, 4, 512, 512, 0, false},
+           {17, 18, 9, 128, 192, 0, true},
+           {128, 16, 8, 512, 512, 2, true},
+           {128, 16, 8, 512, 448, 0, true},
+           {128, 12, 2, 512, 512, 6, false},
+       }) {
+    SCOPED_TRACE(std::to_string(c.rows) + "/" + std::to_string(c.qh) + "/" +
+                 std::to_string(c.kh) + "/" + std::to_string(c.capacity) + "/" +
+                 std::to_string(c.pool));
+    auto module = Link(H128Root(c.rows, c.qh, c.kh, c.capacity, c.pool),
+                       H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    for (const int group : {2, 4, 6})
+      EXPECT_EQ(
+          text.find(
+              "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa" +
+              std::to_string(group) + "_precise_bulk[") != std::string::npos,
+          c.group == group);
+    if (c.paired)
+      EXPECT_NE(
+          text.find(
+              "kernel.launch @llm.platform.attention.h128_gqa2_rows_pair["),
+          std::string::npos);
+    if (c.group == 4)
+      Observe(module.get(),
+              "ordinary-prefill-gqa4-r" + std::to_string(c.rows) + "-kh" +
+                  std::to_string(c.kh) + "-c" + std::to_string(c.capacity) +
+                  "-p" + std::to_string(c.pool),
+              false);
+  }
+  auto raw = Link(H128Root(128, 16, 4, 512, 512), H128Products(false));
+  ASSERT_NE(raw, nullptr);
+  EXPECT_EQ(
+      Text(raw.get()).find(
+          "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk["),
+      std::string::npos);
+  EXPECT_NE(
+      Text(raw.get()).find("kernel.launch @llm.decoder.attention_rows_h128["),
+      std::string::npos);
+}
 TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
   const auto qwen2 =
       hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
@@ -1205,9 +1283,13 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
   hrx::model::ModelDescriptor qwen64;
   std::string fixture_error;
   ASSERT_TRUE(Qwen2H64Facts(&qwen64, &fixture_error)) << fixture_error;
+  hrx::model::ModelDescriptor smollm3;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::model::testing::SmolLm3Catalog(1), &smollm3, &fixture_error))
+      << fixture_error;
   for (const auto &route :
        {std::make_pair(qwen2, "6"), std::make_pair(qwen3, "2"),
-        std::make_pair(qwen64, "7")}) {
+        std::make_pair(qwen64, "7"), std::make_pair(smollm3, "4")}) {
     const auto &descriptor = route.first;
     ConfigurationFacts facts;
     ConfigurationSettings settings{128, 512};

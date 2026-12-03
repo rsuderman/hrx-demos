@@ -395,6 +395,7 @@ def validate(args):
         "qwen2vl",
         "qwen3vl",
         "smollm3",
+        "mistral3",
         "spark2_5",
     )
     qwen = family in ("qwen35", "qwen35moe")
@@ -439,7 +440,9 @@ def validate(args):
         assert (
             qwen
             if args.specialized_qwen
-            else qwen or family in ("qwen2", "qwen3", "llama", "gemma3")
+            else qwen
+            or family
+            in ("qwen2", "qwen3", "llama", "gemma3", "smollm3", "qwen3vl", "mistral3")
         )
         assert tokens_capacity == 128
         assert context == (local_window + 64 if gemma else 512)
@@ -1110,6 +1113,8 @@ def validate(args):
                     "spark2_5",
                     "qwen2vl",
                     "qwen3vl",
+                    "smollm3",
+                    "mistral3",
                 )
                 and not rejected
             ):

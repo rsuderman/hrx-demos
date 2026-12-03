@@ -2,11 +2,22 @@
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["mma_f16.loom"])
+exports_files([
+    "mma_f16.loom",
+    "nonnegative_f16.loom",
+])
+
+filegroup(
+    name = "nonnegative_sources",
+    srcs = ["nonnegative_f16.loom"],
+)
 
 filegroup(
     name = "sources",
-    srcs = ["mma_f16.loom"],
+    srcs = [
+        "mma_f16.loom",
+        ":nonnegative_sources",
+    ],
 )
 
 filegroup(
