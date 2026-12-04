@@ -28,10 +28,45 @@ package(default_visibility = ["//visibility:public"])
     "bc",
 ]]
 
+[genrule(
+    name = "gather_q" + str(tag) + "_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        "gather_gpu_setup.py",
+        "gather_q" + str(tag) + "_checks.loom",
+        "//lib/programs/projection/testing/matrix:private_setup.py",
+    ],
+    outs = ["gather_q" + str(tag) + "_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location gather_gpu_setup.py) $(location //lib/programs/projection/testing/matrix:private_setup.py) $(location gather_q" + str(tag) + "_checks.loom) " + str(tag) + " $@" + (" --bridge" if mode == "bridge" else ""),
+) for tag in [
+    14,
+    8,
+] for mode in [
+    "private",
+    "bridge",
+]]
+
 [loom_test(
     name = "gather_q" + str(tag) + "_" + format + "_test",
     srcs = [
-        "gather_q" + str(tag) + "_checks.loom",
+        ":gather_q" + str(tag) + "_private_fixtures",
+        ":gather_q" + str(tag) + "_provider_" + format,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
+) for tag in [
+    14,
+    8,
+] for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "gather_q" + str(tag) + "_setup_bridge_" + format + "_test",
+    srcs = [
+        ":gather_q" + str(tag) + "_bridge_fixtures",
         ":gather_q" + str(tag) + "_provider_" + format,
     ],
     benchmark_smoke = False,
