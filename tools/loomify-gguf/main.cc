@@ -23,7 +23,8 @@
 
 IREE_FLAG(
     string, platform, "amdgpu:gfx11-generic",
-    "Maintained generation platform recipe (not a live device selector).");
+    "Generation recipe: amdgpu:gfx11-generic (default) or amdgpu:gfx1151. "
+    "Serve uses its live device, which must support the generated kernels.");
 IREE_FLAG(string, gguf, nullptr,
           "Input GGUF checkpoint (weights remain external).");
 IREE_FLAG_LIST_NAMED(
@@ -260,7 +261,9 @@ bool SameDestination(const char *a, const char *b, std::string *error) {
 int Run(int argc, char **argv) {
   iree_flags_set_usage(
       "loomify-gguf",
-      "Generate a supported complete model from GGUF using maintained Loom products.\n      Platform recipe: --platform=amdgpu:gfx11-generic (default); Serve chooses the live device.\n"
+      "Generate a supported complete model from GGUF using maintained Loom products.\n"
+      "Platform recipe: --platform=amdgpu:gfx11-generic (default), or "
+      "--platform=amdgpu:gfx1151 for deployments with that live target.\n"
       "  --gguf=MODEL --output=NEW_FILE [--format=bc|loom]\n"
       "  --gguf=MODEL --tokenizer=JSON --output-dir=NEW_DIRECTORY\n"
       "  --gguf=MODEL --configuration-output=NEW_DIRECTORY [--tokenizer=JSON]\n"

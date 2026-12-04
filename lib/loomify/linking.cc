@@ -8,6 +8,7 @@
 #include <filesystem>
 #include "lib/loomify/materialize_source.h"
 #include "loomc/context.h"
+#include "loomc/module_config.h"
 #include "loomc/pass.h"
 #include "loomc/source.h"
 #include "loomc/workspace.h"
@@ -236,7 +237,9 @@ bool LinkNumericalProducts(
       if (bucket.rows >= prefill_capacity)
         aliases.push_back(bucket);
   }
-  if (aliases.empty())
+  const bool exact_gfx1151 =
+      std::string_view(platform.selector) == "amdgpu:gfx1151";
+  if (aliases.empty() && !exact_gfx1151)
     return LinkConfiguredProducts(context, workspace, configuration, paths,
                                   roots, true, out, error,
                                   resources_unavailable, internal_error, late);
@@ -247,7 +250,27 @@ bool LinkNumericalProducts(
                                   internal_error))
     return false;
   Module provider(raw_provider, loomc_module_release);
-  if (!HasGeneratedPrefillRoots(provider.get(), roots.front(), aliases))
+  if (exact_gfx1151) {
+    // This binding only applies to a provider that declares this schedule.
+    // Apply it before native LINK and materialization can consume the default.
+    const loomc_config_binding_t binding{
+        loomc_make_cstring_view(
+            "llm.platform.normalization.flat_scaled_f16_prefill"),
+        loomc_make_cstring_view("1")};
+    loomc_module_config_options_t options{};
+    options.config.bindings = &binding;
+    options.config.binding_count = 1;
+    loomc_result_t *raw_result = nullptr;
+    const auto status =
+        loomc_module_apply_config(provider.get(), workspace, &options,
+                                  loomc_allocator_system(), &raw_result);
+    Owner<loomc_result_t, loomc_result_release> result(raw_result,
+                                                       loomc_result_release);
+    if (!Status(status, error, internal_error) || !Result(result.get(), error))
+      return false;
+  }
+  if (aliases.empty() ||
+      !HasGeneratedPrefillRoots(provider.get(), roots.front(), aliases))
     return LinkConfiguredProducts(
         context, workspace, configuration, paths, roots, true, out, error,
         resources_unavailable, internal_error, late, provider.get());

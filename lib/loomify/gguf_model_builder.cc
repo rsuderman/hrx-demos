@@ -190,7 +190,8 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   const auto *platform = SelectPlatform(options.platform);
   if (!platform)
     return Fail(error, "unsupported generation platform: " + options.platform +
-                           "; maintained platform: amdgpu:gfx11-generic");
+                           "; maintained platforms: amdgpu:gfx11-generic, "
+                           "amdgpu:gfx1151");
   const auto &m = descriptor();
   const auto *architecture = SelectArchitecture(m.family);
   if (!architecture)

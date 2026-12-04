@@ -60,6 +60,7 @@ filegroup(
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/programs/qwen35:dense_continuation.loom",
+        "//lib/platforms/amdgpu/gfx11:flat_post_add_scaled_f16.loom",
     ],
 )
 

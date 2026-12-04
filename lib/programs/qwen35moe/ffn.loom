@@ -64,3 +64,13 @@ command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %laye
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %routed, %residual) : [index, index](index, buffer, buffer, buffer)
   command.return
 }
+
+kernel.decl @qwen38_residual_add_f32_prefill(%rows: index) launch(%capacity: index, %lhs: buffer, %rhs: buffer, %output: buffer)
+
+// Retain the flat mixer add before the routed/isolated continuation.
+command.def @loomify.qwen.ffn_add_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %addend: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
+  %capacity = index.constant 512 : index
+  kernel.launch @qwen38_residual_add_f32_prefill[%rows](%capacity, %residual, %addend, %residual) : [index](index, buffer, buffer, buffer)
+  command.launch @loomify.qwen.ffn_continuation[%rows, %schedule, %layer, %verification, %spans](%parameters, %residual, %count) : [index, index, index, index, index](buffer, buffer, buffer)
+  command.return
+}

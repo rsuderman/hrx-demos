@@ -1,0 +1,76 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.decl @qwen.model.hidden_divisor : f32
+
+amdgpu.target<gfx1151> @llm.platform.normalization.flat_post_add.wave32 {subgroup_size = 32}
+
+func.decl @llm.projection.prepare_scaled_f16_row(%capacity: index, %padded: index, %width: index, %source_rows: index, %source_row: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+// Publish contiguous vectors, then redistribute once to preserve RMS lane order.
+// Flat, fully defined rows with independent backing buffers.
+kernel.def target(@llm.platform.normalization.flat_post_add.wave32) @llm.platform.normalization.flat_post_add_scaled_f16_1024() {
+  %rows = index.constant 128 : index
+  %one = index.constant 1 : index
+  %lanes = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%epsilon: f32, %count: buffer, %delta: buffer, %residual: buffer, %gamma: buffer, %scales: buffer, %packet: buffer) {
+  %extent = index.constant 512 : index
+  %divisor = config.get @qwen.model.hidden_divisor : f32
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [range(%row0, 0, 127), lt(%row0, %extent)] : index
+  %origin = index.constant 0 : offset
+  %initial = scalar.constant 0.0 : f32
+  %step = index.constant 256 : index
+  %two_steps = index.constant 512 : index
+  %three_steps = index.constant 768 : index
+  %c1 = index.add %lane, %step : index
+  %c2 = index.add %lane, %two_steps : index
+  %c3 = index.add %lane, %three_steps : index
+  %zero = index.constant 0 : index
+  %words = index.constant 4096 : offset
+  %delta_view = buffer.view %delta[%origin] : buffer -> view<[%extent]x256x4xf32>
+  %residual_view = buffer.view %residual[%origin] : buffer -> view<[%extent]x256x4xf32>
+  %gamma_view = buffer.view %gamma[%origin] : buffer -> view<256x4xf32>
+  %shared_row = buffer.alloca<workgroup> align(16) %words : buffer
+  %shared_vector = buffer.view %shared_row[%origin] : buffer -> view<256x4xf32>
+  %shared_scalar = buffer.view %shared_row[%origin] : buffer -> view<1024xf32>
+  %input = vector.load %delta_view[%row, %lane, %zero] : view<[%extent]x256x4xf32> -> vector<4xf32>
+  %old = vector.load %residual_view[%row, %lane, %zero] : view<[%extent]x256x4xf32> -> vector<4xf32>
+  %updated = vector.addf<nnan|ninf|nsz> %old, %input : vector<4xf32>
+  vector.store %updated, %residual_view[%row, %lane, %zero] : vector<4xf32>, view<[%extent]x256x4xf32>
+  vector.store %updated, %shared_vector[%lane, %zero] : vector<4xf32>, view<256x4xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %updated0 = view.load %shared_scalar[%lane] : view<1024xf32> -> f32
+  %updated1 = view.load %shared_scalar[%c1] : view<1024xf32> -> f32
+  %updated2 = view.load %shared_scalar[%c2] : view<1024xf32> -> f32
+  %updated3 = view.load %shared_scalar[%c3] : view<1024xf32> -> f32
+  %square0 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %updated0, %updated0 : f32
+  %sum0 = scalar.addf<reassoc|nnan|ninf|nsz> %initial, %square0 : f32
+  %square1 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %updated1, %updated1 : f32
+  %sum1 = scalar.addf<reassoc|nnan|ninf|nsz> %sum0, %square1 : f32
+  %square2 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %updated2, %updated2 : f32
+  %sum2 = scalar.addf<reassoc|nnan|ninf|nsz> %sum1, %square2 : f32
+  %square3 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %updated3, %updated3 : f32
+  %sum3 = scalar.addf<reassoc|nnan|ninf|nsz> %sum2, %square3 : f32
+  %sum = kernel.workgroup.reduce<addf> %sum3 : f32
+  %mean = scalar.divf<nnan|ninf|nsz|arcp> %sum, %divisor : f32
+  %biased_mean = scalar.addf<nnan|ninf|nsz> %mean, %epsilon : f32
+  %inverse = scalar.rsqrtf<nnan|ninf|nsz|afn> %biased_mean : f32
+  %weight = vector.load %gamma_view[%lane, %zero] : view<256x4xf32> -> vector<4xf32>
+  %scale = vector.splat %inverse : vector<4xf32>
+  %unit = vector.mulf<nnan|ninf|nsz> %updated, %scale : vector<4xf32>
+  %weighted = vector.mulf<nnan|ninf|nsz> %unit, %weight : vector<4xf32>
+  // Keep the normalized row disjoint from the strided RMS input reads.
+  %normal = buffer.alloca<workgroup> align(16) %words : buffer
+  %normal_view = buffer.view %normal[%origin] : buffer -> view<256x4xf32>
+  vector.store %weighted, %normal_view[%lane, %zero] : vector<4xf32>, view<256x4xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %capacity = index.constant 128 : index
+  %width = index.constant 1024 : index
+  %one = index.constant 1 : index
+  func.call @llm.projection.prepare_scaled_f16_row(%capacity, %capacity, %width, %one, %zero, %origin, %count, %normal, %scales, %packet) : (index, index, index, index, index, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}

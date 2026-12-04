@@ -14,7 +14,8 @@ struct GgufBuildOptions {
   std::string library_root;
   uint64_t prefill_capacity = 128;
   uint64_t context_capacity = 512;
-  // Maintained generation recipe; Serve independently selects its live device.
+  // Maintained generation recipe. The default is portable among supported
+  // gfx11 devices. Exact gfx1151 kernels require a compatible live device.
   std::string platform = "amdgpu:gfx11-generic";
 };
 struct GgufPackageOptions {

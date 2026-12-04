@@ -34,3 +34,72 @@ command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %laye
   command.launch @loomify.qwen.ffn_down_prefill[%rows, %schedule, %layer, %verification, %spans, %flat_extent](%parameters, %count, %swiglu, %residual) : [index, index, index, index, index, i1](buffer, buffer, buffer, buffer)
   command.return
 }
+
+// Raw and generic configurations keep the original provider. Exact
+// numerical export overrides this default before any command is specialized.
+config.def @llm.platform.normalization.flat_scaled_f16_prefill = 0 : %platform: index where [range(%platform, 0, 1)]
+
+config.decl @qwen.model.projection_implementation : index
+
+func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+func.decl pure @loomify.qwen.ffn_matrix_input(%depth: index, %spans: index, %flat_extent: i1) -> (i1)
+
+func.decl pure @llm.projection.regular_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+template.decl @llm.projection.regular_pair_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+kernel.decl @qwen38_residual_add_f32_prefill(%rows: index) launch(%capacity: index, %lhs: buffer, %rhs: buffer, %output: buffer)
+
+kernel.decl @llm.platform.normalization.flat_post_add_scaled_f16_1024() launch(%epsilon: f32, %count: buffer, %addend: buffer, %residual: buffer, %gamma: buffer, %scales: buffer, %half: buffer)
+
+// Dense complete-layer callers own a fully defined flat residual and addend
+// bank. The prepared pair reads the epoch count independently.
+command.def @loomify.qwen.ffn_add_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %addend: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
+  %capacity = index.constant 512 : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %target = config.get @llm.platform.normalization.flat_scaled_f16_prefill : index
+  %generic = config.get @qwen.model.projection_implementation : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %p128 = index.constant 128 : index
+  %k1024 = index.constant 1024 : index
+  %target_ok = index.cmp eq, %target, %one : index
+  %generic_ok = index.cmp ne, %generic, %zero : index
+  %rows_ok = index.cmp eq, %rows, %p128 : index
+  %width_ok = index.cmp eq, %hidden, %k1024 : index
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %direct = index.cmp eq, %physical, %rows : index
+  %flat = scalar.constant true : i1
+  %matrix = func.call pure @loomify.qwen.ffn_matrix_input(%verification, %spans, %flat) : (index, index, i1) -> (i1)
+  %N, %gt, %ut, %dt, %GB, %UB, %DB = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+  %paired = func.call pure @llm.projection.regular_pair_eligible(%rows, %hidden, %N, %gt, %ut) : (index, index, index, index, index) -> (i1)
+  %geometry = scalar.andi %rows_ok, %width_ok : i1
+  %bounded = scalar.andi %geometry, %direct : i1
+  %provider = scalar.andi %target_ok, %generic_ok : i1
+  %consumer = scalar.andi %matrix, %paired : i1
+  %applicable = scalar.andi %bounded, %provider : i1
+  %fused = scalar.andi %applicable, %consumer : i1
+  scf.if %fused {
+    %epsilon = config.get @loomify.model.rms_epsilon : f32
+    %ffn_capacity = config.get @qwen.model.ffn_capacity_bytes : index
+    %ffn_bytes = index.cast %ffn_capacity : index to offset
+    %gamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
+    %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%GB]xi8>
+    %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%UB]xi8>
+    %packet_bytes = index.constant 262144 : offset
+    %scale_bytes = index.constant 1024 : offset
+    %half = buffer.alloca<global> align(256) %packet_bytes : buffer
+    %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+    %swiglu = buffer.alloca<global> align(256) %ffn_bytes : buffer
+    kernel.launch @llm.platform.normalization.flat_post_add_scaled_f16_1024(%epsilon, %count, %addend, %residual, %gamma, %scales, %half) : (f32, buffer, buffer, buffer, view<[%hidden]xf32>, buffer, buffer)
+    template.apply<@llm.projection.regular_pair_store>(%rows, %physical, %hidden, %N, %gt, %ut, %GB, %UB, %count, %half, %scales, %gate, %up, %swiglu) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+    command.launch @loomify.qwen.ffn_down_prefill[%rows, %schedule, %layer, %verification, %spans, %flat](%parameters, %count, %swiglu, %residual) : [index, index, index, index, index, i1](buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @qwen38_residual_add_f32_prefill[%rows](%capacity, %residual, %addend, %residual) : [index](index, buffer, buffer, buffer)
+    command.launch @loomify.qwen.ffn_continuation[%rows, %schedule, %layer, %verification, %spans](%parameters, %residual, %count) : [index, index, index, index, index](buffer, buffer, buffer)
+  }
+  command.return
+}

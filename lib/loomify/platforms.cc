@@ -12,6 +12,10 @@ const PlatformFiles *SelectPlatform(std::string_view selector) {
                                     resources::kGfx11AttentionH256Schedule,
                                     resources::kGfx11AttentionH512Schedule,
                                     resources::kGfx11AttentionH128Gqa2}};
-  return selector == gfx11.selector ? &gfx11 : nullptr;
+  static const PlatformFiles gfx1151{"amdgpu:gfx1151", gfx11.backend,
+                                     gfx11.targets, gfx11.products};
+  if (selector == gfx11.selector)
+    return &gfx11;
+  return selector == gfx1151.selector ? &gfx1151 : nullptr;
 }
 } // namespace hrx::loomify_gguf

@@ -126,7 +126,8 @@ protected:
     loomc_context_release(context_);
     loomc_target_environment_release(environment_);
   }
-  void Reload(const fs::path &path, bool qwen_buckets = false) {
+  void Reload(const fs::path &path, bool qwen_buckets = false,
+              bool gfx1151_prefill = false) {
     loomc_module_t *module = nullptr;
     loomc_result_t *result = nullptr;
     ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(
@@ -187,7 +188,30 @@ protected:
           std::string::npos)
           << path;
       loomc_source_release(source);
+      const auto exact_target = text.find(
+          "amdgpu.target<gfx1151> @llm.platform.normalization.flat_post_add.wave32");
+      EXPECT_EQ(exact_target != std::string::npos, gfx1151_prefill) << path;
       if (qwen_buckets) {
+        constexpr std::string_view fused =
+            "kernel.launch @llm.platform.normalization.flat_post_add_scaled_f16_1024(";
+        for (const char *symbol :
+             {"@generated.qwen_epoch()", "@generated.qwen_decode_epoch()"}) {
+          const auto start = text.find(symbol);
+          ASSERT_NE(start, std::string::npos) << symbol;
+          const auto end = text.find("\n}", start);
+          ASSERT_NE(end, std::string::npos) << symbol;
+          const auto body = std::string_view(text).substr(start, end - start);
+          size_t count = 0;
+          for (size_t offset = body.find(fused);
+               offset != std::string_view::npos;
+               offset = body.find(fused, offset + fused.size()))
+            ++count;
+          EXPECT_EQ(count, gfx1151_prefill && std::string_view(symbol) ==
+                                                  "@generated.qwen_epoch()"
+                               ? 24u
+                               : 0u)
+              << symbol;
+        }
         for (const char *symbol :
              {"@generated.qwen_t64_epoch()", "@generated.qwen_t128_epoch()",
               "@generated.qwen_t256_epoch()"}) {
@@ -998,6 +1022,26 @@ TEST_F(GgufPackageTest, GgufAliasPreservesFormatSuffixAndRejectsRebinding) {
   EXPECT_FALSE(configured->WritePackage(context_, workspace_, &error));
   EXPECT_EQ(error, "GGUF input alias no longer resolves to the opened source");
   EXPECT_FALSE(fs::exists(package.output_directory));
+}
+TEST_F(GgufPackageTest, Gfx1151QwenPackageRetainsExactPrefillTarget) {
+  ASSERT_NE(Asset(true), nullptr);
+  ASSERT_NE(Tokenizer(true), nullptr);
+  std::unique_ptr<GgufModelBuilder> builder;
+  std::string error;
+  ASSERT_TRUE(GgufModelBuilder::Open(Asset(true), &builder, &error)) << error;
+  auto build = BuildOptions();
+  build.platform = "amdgpu:gfx1151";
+  for (const auto format :
+       {LOOMC_SOURCE_FORMAT_TEXT, LOOMC_SOURCE_FORMAT_BYTECODE}) {
+    const auto directory = scratch_ / std::to_string(format);
+    const GgufPackageOptions package{directory.string(), Tokenizer(true),
+                                     format};
+    ASSERT_TRUE(Publish(*builder, build, package, &error)) << error;
+    ASSERT_TRUE(fs::is_regular_file(directory / "model.json"));
+    Reload(directory / (format == LOOMC_SOURCE_FORMAT_TEXT ? "model.loom"
+                                                           : "model.loombc"),
+           true, true);
+  }
 }
 TEST_F(GgufPackageTest, RealModelsPublishRelocatableSourceAndBytecode) {
   for (bool qwen : {false, true}) {
