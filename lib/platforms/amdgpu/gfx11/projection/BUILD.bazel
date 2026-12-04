@@ -30,8 +30,8 @@ exports_files([
     "paired_scaled_f16.loom",
 ])
 
-# Wire geometry is defined once by the operation selection closure. These
-# reusable physical products import it rather than serializing another copy.
+# Projection storage geometry is supplied by the operation selection closure.
+# The grouped expert provider owns its separate packed geometry table.
 filegroup(
     name = "sources",
     srcs = [

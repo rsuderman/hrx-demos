@@ -43,51 +43,23 @@ template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t8(%T:
   template.return
 }
 
+func.decl public pure @llm.experts.grouped_generic.wire_geometry(%tag: index) -> (index, offset)
+
+template.decl @llm.ffn.grouped_generic.row_domain(%block: index, %width: index)
+
+template.def<@llm.ffn.grouped_generic.row_domain> @llm_grouped_generic_block32(%block: index, %width: index) where [eq(%block, 32), range(%width, 512, 3072), multiple_of(%width, 32)] {
+  template.return
+}
+
+template.def<@llm.ffn.grouped_generic.row_domain> @llm_grouped_generic_block256(%block: index, %width: index) where [eq(%block, 256), range(%width, 512, 3072), multiple_of(%width, 256)] {
+  template.return
+}
+
 template.decl @llm.ffn.grouped_generic.row_bytes(%tag: index, %width: index) -> (offset)
 
-template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_12(%tag: index, %width: index) -> (offset) where [eq(%tag, 12), range(%width, 512, 3072), multiple_of(%width, 256)] {
-  %block = index.constant 256 : index
-  %size = index.constant 144 : offset
-  %blocks = index.div %width, %block : index
-  %bytes = index.scale %blocks, %size : index, offset -> offset
-  template.return %bytes : offset
-}
-
-template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_13(%tag: index, %width: index) -> (offset) where [eq(%tag, 13), range(%width, 512, 3072), multiple_of(%width, 256)] {
-  %block = index.constant 256 : index
-  %size = index.constant 176 : offset
-  %blocks = index.div %width, %block : index
-  %bytes = index.scale %blocks, %size : index, offset -> offset
-  template.return %bytes : offset
-}
-
-template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_14(%tag: index, %width: index) -> (offset) where [eq(%tag, 14), range(%width, 512, 3072), multiple_of(%width, 256)] {
-  %block = index.constant 256 : index
-  %size = index.constant 210 : offset
-  %blocks = index.div %width, %block : index
-  %bytes = index.scale %blocks, %size : index, offset -> offset
-  template.return %bytes : offset
-}
-
-template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_8(%tag: index, %width: index) -> (offset) where [eq(%tag, 8), range(%width, 512, 3072), multiple_of(%width, 32)] {
-  %block = index.constant 32 : index
-  %size = index.constant 34 : offset
-  %blocks = index.div %width, %block : index
-  %bytes = index.scale %blocks, %size : index, offset -> offset
-  template.return %bytes : offset
-}
-
-template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_6(%tag: index, %width: index) -> (offset) where [eq(%tag, 6), range(%width, 512, 3072), multiple_of(%width, 32)] {
-  %block = index.constant 32 : index
-  %size = index.constant 22 : offset
-  %blocks = index.div %width, %block : index
-  %bytes = index.scale %blocks, %size : index, offset -> offset
-  template.return %bytes : offset
-}
-
-template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_39(%tag: index, %width: index) -> (offset) where [eq(%tag, 39), range(%width, 512, 3072), multiple_of(%width, 32)] {
-  %block = index.constant 32 : index
-  %size = index.constant 17 : offset
+template.def<@llm.ffn.grouped_generic.row_bytes> @llm_grouped_generic_row_bytes(%tag: index, %width: index) -> (offset) {
+  %block, %size = func.call pure @llm.experts.grouped_generic.wire_geometry(%tag) : (index) -> (index, offset)
+  template.apply<@llm.ffn.grouped_generic.row_domain>(%block, %width) : (index, index)
   %blocks = index.div %width, %block : index
   %bytes = index.scale %blocks, %size : index, offset -> offset
   template.return %bytes : offset
