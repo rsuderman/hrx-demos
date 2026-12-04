@@ -2929,7 +2929,9 @@ TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
   for (const auto &[path, eligible] : std::vector<std::pair<std::string, bool>>{
            {"lib/text/qwen3/templates/5da44855.jinja", true},
            {"lib/text/compact_chatml/templates/f45005c5.jinja", true},
-           {"lib/text/qwen35/templates/c3cf9e34.jinja", false}}) {
+           {"lib/text/qwen35/templates/7f0e5290.jinja", true},
+           {"lib/text/qwen35/templates/c3cf9e34.jinja", true}}) {
+    SCOPED_TRACE(path);
     std::ifstream file(SourceRoot() / path);
     ASSERT_TRUE(file);
     const std::string source((std::istreambuf_iterator<char>(file)), {});
@@ -2938,11 +2940,35 @@ TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
     ASSERT_TRUE(AnalyzeTextFormat(source, path, {}, &analysis, &diagnostic))
         << diagnostic.message;
     EXPECT_EQ(analysis.compact_adaptation.has_value(), eligible);
-    if (eligible) {
+    if (analysis.compact_adaptation) {
       EXPECT_EQ(analysis.compact_adaptation->selections,
                 (std::array<int64_t, 8>{0, 1, 2, 2, 4, 5, 6, 6}));
+      if (path.find("/qwen35/") != std::string::npos) {
+        bool calls_render_content = false;
+        std::set<std::string> active_snapshots;
+        const auto inspect = [&](auto &&self, const Expr &expression) -> void {
+          jinja::VisitSyntax(expression, [&](const Expr &item) {
+            calls_render_content |= item.kind == Expr::Kind::Call &&
+                                    !item.args.empty() &&
+                                    item.args[0].kind == Expr::Kind::Name &&
+                                    item.args[0].text == "render_content";
+            if (item.kind != Expr::Kind::Name ||
+                !active_snapshots.insert(item.text).second)
+              return;
+            const auto snapshot =
+                analysis.selector_binding_expressions.find(item.text);
+            if (snapshot != analysis.selector_binding_expressions.end())
+              self(self, snapshot->second);
+            active_snapshots.erase(item.text);
+          });
+        };
+        for (const auto &predicate : analysis.compact_adaptation->predicates)
+          inspect(inspect, predicate);
+        EXPECT_FALSE(calls_render_content);
+      }
       if (path.find("compact_chatml") == std::string::npos) {
-        EXPECT_TRUE(analysis.compact_adaptation->prelude.body.empty());
+        if (path.find("/qwen35/") == std::string::npos)
+          EXPECT_TRUE(analysis.compact_adaptation->prelude.body.empty());
       } else {
         EXPECT_FALSE(analysis.compact_adaptation->prelude.body.empty());
         const auto count = [&](auto &&self, const Expr &expr) -> size_t {
@@ -2972,6 +2998,49 @@ TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
            "{% set choose_mapping=flag | default(false) %}",
            true},
           {"{% set state=namespace(mapping=false) %}"
+           "{% macro writer() %}{% set state.mapping=true %}x{% endmacro %}"
+           "{% set ignored=writer() %}"
+           "{% set choose_mapping=state.mapping %}",
+           true},
+          {"{% set first=namespace(mapping=false) %}"
+           "{% set second=namespace(mapping=false) %}"
+           "{% macro decision() %}{{ flag }}{% endmacro %}"
+           "{% set second.mapping=decision() %}"
+           "{% set first.mapping=second.mapping %}"
+           "{% set choose_mapping=first.mapping %}",
+           true},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% macro condition() %}{{ flag }}{% endmacro %}"
+           "{% if condition() %}{% set state.mapping=true %}{% endif %}"
+           "{% set choose_mapping=state.mapping %}",
+           true},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% macro condition() %}{{ flag }}{% endmacro %}"
+           "{% if condition() %}{% set state.mapping=true %}{% endif %}"
+           "{% set state.mapping=missing %}"
+           "{% set choose_mapping=state.mapping %}",
+           false},
+          {"{% set state=namespace(mapping=missing) %}"
+           "{% macro condition() %}{{ flag }}{% endmacro %}"
+           "{% if condition() %}{% set state.mapping=true %}{% endif %}"
+           "{% set choose_mapping=state.mapping %}",
+           false},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% macro condition() %}{{ flag }}{% endmacro %}"
+           "{% macro overwrite() %}{% set state.mapping=missing %}x{% endmacro %}"
+           "{% if condition() %}{% set state.mapping=true %}{% endif %}"
+           "{% set ignored=overwrite() %}"
+           "{% set choose_mapping=state.mapping %}",
+           false},
+          {"{% set first=namespace(mapping=false) %}"
+           "{% set second=namespace() %}"
+           "{% set state=first %}"
+           "{% macro condition() %}{{ flag }}{% endmacro %}"
+           "{% if condition() %}{% set state.mapping=true %}{% endif %}"
+           "{% set state=second %}"
+           "{% set choose_mapping=state.mapping %}",
+           false},
+          {"{% set state=namespace(mapping=false) %}"
            "{% set choose_mapping=state %}",
            false},
           {"{% set state=namespace(mapping=false) %}"
@@ -2984,6 +3053,22 @@ TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
            false},
           {"{% macro decision() %}{{ flag }}{% endmacro %}"
            "{% set choose_mapping=decision() %}",
+           false},
+          {"{% macro decision() %}{{ missing.attribute }}{% endmacro %}"
+           "{% set choose_mapping=decision() %}",
+           false},
+          {"{% macro decision() %}{{ flag }}{% endmacro %}"
+           "{% if decision() %}{% set choose_mapping=true %}"
+           "{% else %}{% set choose_mapping=false %}{% endif %}",
+           false},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% set alias=state %}"
+           "{% macro decision() %}{{ flag }}{% endmacro %}"
+           "{% set alias.mapping=decision() %}"
+           "{% set choose_mapping=state.mapping %}",
+           false},
+          {"{% macro namespace() %}{{ flag }}{% endmacro %}"
+           "{% set choose_mapping=namespace() %}",
            false},
           {"{% set state=namespace(n=0) %}"
            "{% macro side() %}{% set state.n=state.n+1 %}x{% endmacro %}"

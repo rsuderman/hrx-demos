@@ -1514,7 +1514,7 @@ void CheckTaggedNamedAdaptationDifferential(
     std::string_view source, std::string_view name,
     const AnalyzedTemplate &result, const TemplateAnalysisOptions &options,
     PreparedTemplate &renderer) {
-  EXPECT_FALSE(result.format.compact_adaptation.has_value());
+  ASSERT_TRUE(result.format.compact_adaptation.has_value());
 
   const auto format = std::find_if(
       result.format.alternatives.begin(), result.format.alternatives.end(),

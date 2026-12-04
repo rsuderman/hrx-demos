@@ -1722,8 +1722,10 @@ public:
     // Factoring is a compact-program optimization only. Prove both the
     // original expression and its ordered-prefix form so factoring cannot
     // hide an effect which would have kept the conservative tree.
-    if (CompactDecisionsEligible(projection_predicates, ast.body) &&
-        CompactDecisionsEligible(compact_predicates, ast.body)) {
+    if (CompactDecisionsEligible(projection_predicates,
+                                 result.adaptation_selector_template.body) &&
+        CompactDecisionsEligible(compact_predicates,
+                                 result.adaptation_selector_template.body)) {
       TextDecisionProgram compact;
       compact.prelude = result.adaptation_selector_template;
       std::copy(compact_predicates.begin(), compact_predicates.end(),
@@ -3008,6 +3010,8 @@ private:
         definitions_[field].insert(shared_field);
         literal_definitions_[shared_field].insert(field);
         literal_definitions_[field].insert(shared_field);
+        namespace_field_aliases_[shared_field].insert(field);
+        namespace_field_aliases_[field].insert(shared_field);
       }
     }
   }
@@ -3198,10 +3202,11 @@ private:
     case Expr::Kind::Call:
       // JSON get is deterministic and has no source callbacks. The path proof
       // below separately guarantees flattening cannot expose its type error.
-      if (e.args.empty() || !((e.args[0].kind == Expr::Kind::GetAttr &&
-                               e.args[0].text == "get") ||
-                              (e.args[0].kind == Expr::Kind::Name &&
-                               e.args[0].text == "namespace")))
+      if (e.args.empty() ||
+          !((e.args[0].kind == Expr::Kind::GetAttr &&
+             e.args[0].text == "get") ||
+            (e.args[0].kind == Expr::Kind::Name &&
+             e.args[0].text == "namespace" && !macros_.count("namespace"))))
         return false;
       break;
     case Expr::Kind::Filter:
@@ -3223,8 +3228,38 @@ private:
       return CompactExpression(child);
     });
   }
+  bool CompactDecisionExpression(const Expr &expression,
+                                 std::set<std::string> *active,
+                                 std::set<std::string> *complete) const {
+    if (!CompactExpression(expression))
+      return false;
+    bool valid = true;
+    jinja::VisitSyntax(expression, [&](const Expr &item) {
+      if (!valid || item.kind != Expr::Kind::Name)
+        return;
+      const auto snapshot = selector_binding_expressions_.find(item.text);
+      if (snapshot == selector_binding_expressions_.end())
+        return;
+      if (complete->count(item.text))
+        return;
+      if (!active->insert(item.text).second) {
+        valid = false;
+        return;
+      }
+      valid = CompactDecisionExpression(snapshot->second, active, complete);
+      active->erase(item.text);
+      if (valid)
+        complete->insert(item.text);
+    });
+    return valid;
+  }
+  bool CompactDecisionExpression(const Expr &expression,
+                                 std::set<std::string> *complete) const {
+    std::set<std::string> active;
+    return CompactDecisionExpression(expression, &active, complete);
+  }
   bool CompactDecisionsEligible(const std::vector<Expr> &predicates,
-                                const std::vector<Node> &source_nodes) const {
+                                const std::vector<Node> &retained_nodes) const {
     // The old tree can simplify its second decision to a new path-specific
     // root, which then becomes a fact for the third decision. A flat program
     // must not invent a global fact for that conditional root.
@@ -3270,10 +3305,29 @@ private:
       }
     }
     std::set<std::string> needed;
+    std::set<std::string> complete_snapshots;
+    const auto compact_expression = [&](const Expr &expression) {
+      return CompactDecisionExpression(expression, &complete_snapshots);
+    };
     for (const auto &predicate : predicates) {
-      if (!CompactExpression(predicate))
+      if (!compact_expression(predicate))
         return false;
       References(predicate, &needed);
+    }
+    // Full dependency closure includes values already materialized by the
+    // shared prelude. Stability below concerns only values evaluated by the
+    // ordered decisions, plus alternate spellings of the same namespace field.
+    std::set<std::string> decision_needed = needed;
+    std::set<std::string> pending_aliases = decision_needed;
+    while (!pending_aliases.empty()) {
+      const auto name = *pending_aliases.begin();
+      pending_aliases.erase(pending_aliases.begin());
+      const auto aliases = namespace_field_aliases_.find(name);
+      if (aliases == namespace_field_aliases_.end())
+        continue;
+      for (const auto &alias : aliases->second)
+        if (decision_needed.insert(alias).second)
+          pending_aliases.insert(alias);
     }
     // definitions_ also contains a synthetic root edge for each namespace
     // field so slicing retains its constructor. Distinguish that ownership
@@ -3313,14 +3367,63 @@ private:
       return false;
     needed = NeededClosure(std::move(needed));
     for (const auto &name : needed) {
-      const auto root = name.substr(0, name.find('.'));
-      if (macros_.count(root))
-        return false;
       if (const auto snapshot = selector_binding_expressions_.find(name);
           snapshot != selector_binding_expressions_.end() &&
-          !CompactExpression(snapshot->second))
+          !compact_expression(snapshot->second))
         return false;
     }
+    // An unsupported source guard is harmless for a final namespace boolean
+    // when every successful prelude path still leaves that field boolean. Keep
+    // this deliberately narrower than general value/effect inference.
+    const auto definitely_boolean_field = [&](const std::string &field) {
+      const auto dot = field.find('.');
+      if (dot == std::string::npos)
+        return false;
+      const auto root = field.substr(0, dot);
+      if (!namespace_roots_.count(root) || NamespaceEscapes(ast_.body, root))
+        return false;
+      const auto member = field.substr(dot + 1);
+      size_t root_assignments = 0;
+      bool initialized = false, valid = true;
+      const auto scan = [&](auto &&self, const std::vector<Node> &nodes,
+                            bool top_level) -> void {
+        for (const auto &node : nodes) {
+          if (node.kind == Node::Kind::Set && node.text == root) {
+            ++root_assignments;
+            const bool constructor =
+                top_level && node.expression.kind == Expr::Kind::Call &&
+                !node.expression.args.empty() &&
+                node.expression.args[0].kind == Expr::Kind::Name &&
+                node.expression.args[0].text == "namespace" &&
+                !macros_.count("namespace");
+            if (!constructor) {
+              valid = false;
+            } else {
+              for (size_t i = 1; i < node.expression.args.size(); ++i)
+                if (i < node.expression.keywords.size() &&
+                    node.expression.keywords[i] == member) {
+                  initialized =
+                      node.expression.args[i].kind == Expr::Kind::Boolean;
+                  break;
+                }
+            }
+          } else if (node.kind == Node::Kind::Set && node.text == field &&
+                     node.expression.kind != Expr::Kind::Boolean) {
+            valid = false;
+          }
+          self(self, node.body, false);
+          self(self, node.otherwise, false);
+        }
+      };
+      scan(scan, ast_.body, true);
+      bool retained_constructor = false;
+      for (const auto &node : retained_nodes)
+        retained_constructor |= node.kind == Node::Kind::Set &&
+                                node.text == root &&
+                                node.expression.kind == Expr::Kind::Call;
+      return valid && initialized && retained_constructor &&
+             root_assignments == 1;
+    };
     const auto stable_definitions = [&](auto &&self,
                                         const std::vector<Node> &nodes,
                                         bool stable_control) -> bool {
@@ -3328,22 +3431,25 @@ private:
         // A captured rendered value can conceal invocation/default effects.
         if ((node.kind == Node::Kind::Set ||
              node.kind == Node::Kind::Capture) &&
-            Relevant(node.text, needed) &&
-            (!stable_control || node.kind == Node::Kind::Capture ||
-             !CompactExpression(node.expression)))
+            Relevant(node.text, decision_needed) &&
+            (node.kind == Node::Kind::Capture ||
+             !compact_expression(node.expression) ||
+             (!stable_control &&
+              !(node.expression.kind == Expr::Kind::Boolean &&
+                definitely_boolean_field(node.text)))))
           return false;
         if (node.kind == Node::Kind::Macro)
           continue;
         const bool nested_stable =
-            stable_control && CompactExpression(node.expression) &&
-            (!node.predicate || CompactExpression(*node.predicate));
+            stable_control && compact_expression(node.expression) &&
+            (!node.predicate || compact_expression(*node.predicate));
         if (!self(self, node.body, nested_stable) ||
             !self(self, node.otherwise, nested_stable))
           return false;
       }
       return true;
     };
-    return stable_definitions(stable_definitions, source_nodes, true);
+    return stable_definitions(stable_definitions, retained_nodes, true);
   }
   Expr GuardedBoolean(const Expr &expression,
                       const std::vector<Expr> &guards) const {
@@ -9833,6 +9939,7 @@ private:
   std::map<std::string, std::set<std::string>> definitions_;
   std::map<std::string, std::set<std::string>> source_definitions_;
   std::map<std::string, std::set<std::string>> literal_definitions_;
+  std::map<std::string, std::set<std::string>> namespace_field_aliases_;
   std::set<std::string> analysis_roots_;
   std::set<std::string> analysis_needed_;
   std::set<std::string> literal_roots_;
