@@ -281,3 +281,14 @@ template.def<@llm.projection.regular_pair> @llm_projection_regular_pair(%C: inde
   template.apply<@llm.projection.regular_pair_store>(%C, %P, %K, %N, %gt, %ut, %GB, %UB, %count, %prepared, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
   template.return
 }
+
+config.def @llm.platform.projection.donor_swiglu_m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+template.decl @llm.platform.projection.donor_swiglu_enabled() -> (i1)
+
+template.def<@llm.platform.projection.donor_swiglu_enabled> priority(10) @llm_platform_projection_donor_swiglu_configured() -> (i1) {
+  %setting = config.get @llm.platform.projection.donor_swiglu_m256 : index
+  %zero = index.constant 0 : index
+  %enabled = index.cmp ne, %setting, %zero : index
+  template.return %enabled : i1
+}

@@ -270,12 +270,16 @@ bool LinkNumericalProducts(
     if (qwen3_projection_schedule)
       bindings.push_back({loomc_make_cstring_view(projection_binding),
                           loomc_make_cstring_view("1")});
-    if (prefill_capacity == 512 && (family == "llama" || family == "qwen2"))
+    if (prefill_capacity == 512 && (family == "llama" || family == "qwen2")) {
       bindings.push_back(
           {loomc_make_cstring_view(
                family == "llama" ? "llm.platform.attention.llama_full_flash2"
                                  : "llm.platform.attention.qwen2_full_flash2"),
            loomc_make_cstring_view("1")});
+      bindings.push_back(
+          {loomc_make_cstring_view("llm.platform.projection.donor_swiglu_m256"),
+           loomc_make_cstring_view("1")});
+    }
     loomc_module_config_options_t options{};
     options.config.bindings = bindings.data();
     options.config.binding_count = bindings.size();
