@@ -3,31 +3,14 @@
 // Gemma packet adaptation; arithmetic remains in shared row operations.
 func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
 
-func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
-
 template.decl @llm.attention.head_rms_value(%raw: f32, %head_divisor: f32, %epsilon: f32, %lane: index, %head_size: index, %norm_weight: buffer) -> (f32)
 
 template.decl @llm.attention.rope_neox_factor_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane: index, %factor: f32, %head_data: buffer) -> (f32)
 
-// Numerical rows are compact; B belongs to input IDs and P remains absolute.
-func.def inline @gemma3_position(%row: index, %capacity: index, %control_origin: offset, %epoch: buffer) -> (i1, index) {
-  %zero = index.constant 0 : index
-  %zero32 = scalar.constant 0 : i32
-  %descriptor = buffer.view %epoch[%control_origin] : buffer -> view<5xi32>
-  %n32 = view.load %descriptor[0] : view<5xi32> -> i32
-  %base32 = view.load %descriptor[1] : view<5xi32> -> i32
-  %positive = scalar.cmpi sgt, %n32, %zero32 : i32
-  %nonnegative = scalar.cmpi sge, %base32, %zero32 : i32
-  %n = index.cast %n32 : i32 to index
-  %base = index.cast %base32 : i32 to index
-  %inside = index.cmp ult, %row, %n : index
-  %position = index.add %base, %row : index
-  %fits = index.cmp ult, %position, %capacity : index
-  %a = scalar.andi %positive, %nonnegative : i1
-  %b = scalar.andi %inside, %fits : i1
-  %valid = scalar.andi %a, %b : i1
-  func.return %valid, %position : i1, index
-}
+// Compact numerical rows use absolute descriptor positions, independent of input B.
+func.decl @llm.decoder.position_policy(%strict_count: i1, %row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+template.decl @llm.decoder.publish_kv_rows(%h: index, %rows0: index, %strict_count: i1, %heads0: index, %row0: index, %head0: index, %lane0: index, %layer0: index, %layers: index, %logical_capacity: index, %pool_capacity: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
 
 kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
@@ -44,7 +27,8 @@ kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
   %rows = kernel.workgroup.count<y> : index
   %lane = kernel.workitem.id<x> : index
   %capacity = config.get @loomify.attention.cache_capacity : index
-  %valid, %position = func.call @gemma3_position(%row, %capacity, %control_origin, %epoch) : (index, index, offset, buffer) -> (i1, index)
+  %strict_count = scalar.constant false : i1
+  %valid, %position = func.call @llm.decoder.position_policy(%strict_count, %row, %rows, %capacity, %control_origin, %epoch) : (i1, index, index, index, offset, buffer) -> (i1, index)
   scf.if %valid {
     %h = index.constant 256 : index
     %half = index.constant 128 : index
@@ -79,6 +63,7 @@ kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
   kernel.return
 }
 
+// Bind model geometry before JIT lowering; row writing remains in the shared body.
 kernel.def @gemma3_publish_kv(%rows0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %heads = config.get @loomify.model.kv_heads : index
@@ -86,43 +71,16 @@ kernel.def @gemma3_publish_kv(%rows0: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%layer0: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
-  %layer_count = config.get @loomify.model.layer_count : index
-  %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layer_count)] : index
-  %head = kernel.workgroup.id<x> : index
-  %row = kernel.workgroup.id<y> : index
-  %rows = kernel.workgroup.count<y> : index
-  %lane = kernel.workitem.id<x> : index
+  %h = index.constant 256 : index
+  %heads = config.get @loomify.model.kv_heads : index
+  %layers = config.get @loomify.model.layer_count : index
   %capacity = config.get @loomify.attention.cache_capacity : index
-  %valid, %position = func.call @gemma3_position(%row, %capacity, %control_origin, %epoch) : (index, index, offset, buffer) -> (i1, index)
-  scf.if %valid {
-    %pool = config.get @loomify.attention.pool_capacity : index
-    %kv = config.get @loomify.model.kv_size : index
-    %two = index.constant 2 : index
-    %one = index.constant 1 : index
-    %half_bytes = index.constant 2 : offset
-    %row_bytes_half = index.scale %kv, %half_bytes : index, offset -> offset
-    %stride = index.scale %pool, %row_bytes_half : index, offset -> offset
-    %key_plane = index.mul %layer, %two : index
-    %value_plane = index.add %key_plane, %one : index
-    %key_add = index.scale %key_plane, %stride : index, offset -> offset
-    %value_add = index.scale %value_plane, %stride : index, offset -> offset
-    %key_origin = index.add %cache_base, %key_add : offset
-    %value_origin = index.add %cache_base, %value_add : offset
-    %origin = index.constant 0 : offset
-    %h = index.constant 256 : index
-    %head_base = index.mul %head, %h : index
-    %element = index.add %head_base, %lane : index
-    %physical = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %position, %pool) : (index, buffer, offset, index, index) -> (index)
-    %k = buffer.view %key[%origin] : buffer -> view<[%rows]x[%kv]xf32>
-    %v = buffer.view %value[%origin] : buffer -> view<[%rows]x[%kv]xf32>
-    %kc = buffer.view %cache[%key_origin] : buffer -> view<[%pool]x[%kv]xf16>
-    %vc = buffer.view %cache[%value_origin] : buffer -> view<[%pool]x[%kv]xf16>
-    %key32 = view.load %k[%row, %element] : view<[%rows]x[%kv]xf32> -> f32
-    %value32 = view.load %v[%row, %element] : view<[%rows]x[%kv]xf32> -> f32
-    %key16 = scalar.fptrunc %key32 : f32 to f16
-    %value16 = scalar.fptrunc %value32 : f32 to f16
-    view.store %key16, %kc[%physical, %element] : f16, view<[%pool]x[%kv]xf16>
-    view.store %value16, %vc[%physical, %element] : f16, view<[%pool]x[%kv]xf16>
-  }
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %rows = kernel.workgroup.count<y> : index
+  %row = kernel.workgroup.id<y> : index
+  %head = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %strict_count = scalar.constant false : i1
+  template.apply<@llm.decoder.publish_kv_rows>(%h, %rows, %strict_count, %heads, %row, %head, %lane, %layer0, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %value, %cache) : (index, index, i1, index, index, index, index, index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

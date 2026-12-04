@@ -51,10 +51,7 @@ package(default_visibility = ["//visibility:public"])
     srcs = [
         "geometry_programs.loom",
         "//lib/kernels/gemma3:attention.loom",
-        "//lib/kernels/attention:core.loom",
-        "//lib/kernels/attention:kv_position.loom",
-        "//lib/kernels/attention:normalization.loom",
-        "//lib/kernels/attention:rotary.loom",
+        "//lib/kernels/decoder:implementation_sources",
     ],
     declarations = "//lib/serving:model_config.loom",
     output_format = format,

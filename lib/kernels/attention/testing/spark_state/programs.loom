@@ -328,3 +328,33 @@ config.def @loomify.publication.stop_61 = 0 : i32
 config.def @loomify.publication.stop_62 = 0 : i32
 
 config.def @loomify.publication.stop_63 = 0 : i32
+
+// Bind fixture geometry and nonstrict policy to the actual shared writing body.
+template.decl @llm.decoder.publish_kv_rows(%h: index, %rows0: index, %strict_count: i1, %heads0: index, %row0: index, %head0: index, %lane0: index, %layer0: index, %layers: index, %logical_capacity: index, %pool_capacity: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
+
+kernel.def @gemma.state.kv_binding() {
+  %rows = index.constant 4 : index
+  %heads = index.constant 4 : index
+  %one = index.constant 1 : index
+  %h = index.constant 256 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
+  %h = index.constant 256 : index
+  %rows = index.constant 4 : index
+  %heads = index.constant 4 : index
+  %layer = index.constant 0 : index
+  %layers = index.constant 1 : index
+  %capacity = index.constant 1024 : index
+  %base = index.constant 16 : offset
+  %row = kernel.workgroup.id<y> : index
+  %head = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %strict_count = scalar.constant false : i1
+  template.apply<@llm.decoder.publish_kv_rows>(%h, %rows, %strict_count, %heads, %row, %head, %lane, %layer, %layers, %capacity, %capacity, %base, %base, %base, %epoch, %map, %key, %value, %cache) : (index, index, i1, index, index, index, index, index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+command.def @gemma.state.publish_kv() launch(%epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
+  kernel.launch @gemma.state.kv_binding(%epoch, %map, %key, %value, %cache) : (buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

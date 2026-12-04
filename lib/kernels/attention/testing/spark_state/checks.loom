@@ -748,3 +748,132 @@ check.scenario @spark.state.publication_effective_31_1 {
   }
   check.return
 }
+
+// Independent physical-cache oracle for strict and nonstrict count admission.
+// Four physical rows remain four rows even when admitted n is INT_MAX.
+command.decl @gemma.state.publish_kv() launch(%epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
+
+func.def @kv.boundary.expected(%strict: i1, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %width = index.constant 1024 : index
+  %capacity = index.constant 1024 : index
+  %page = index.constant 64 : index
+  %origin = index.constant 0 : offset
+  %base = index.constant 16 : offset
+  %vbase = index.constant 2097168 : offset
+  %packet = buffer.view %epoch[%base] : buffer -> view<5xi32>
+  %n32 = view.load %packet[0] : view<5xi32> -> i32
+  %p32 = view.load %packet[1] : view<5xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %positive = scalar.cmpi sgt, %n32, %zero32 : i32
+  %nonnegative = scalar.cmpi sge, %p32, %zero32 : i32
+  %n = index.cast %n32 : i32 to index
+  %position_base = index.cast %p32 : i32 to index
+  %bounded = index.cmp ule, %n, %four : index
+  %yes = scalar.constant true : i1
+  %fits_count = scf.select %strict, %bounded, %yes : i1
+  %signed_valid = scalar.andi %positive, %nonnegative : i1
+  %valid = scalar.andi %signed_valid, %fits_count : i1
+  %keys = buffer.view %key[%origin] : buffer -> view<4x1024xf32>
+  %values = buffer.view %value[%origin] : buffer -> view<4x1024xf32>
+  %pages = buffer.view %map[%base] : buffer -> view<16xi32>
+  %kc = buffer.view %cache[%base] : buffer -> view<1024x1024xf16>
+  %vc = buffer.view %cache[%vbase] : buffer -> view<1024x1024xf16>
+  scf.for %row = [%zero to %four step %one] {
+    %inside = index.cmp ult, %row, %n : index
+    %logical = index.add %position_base, %row : index
+    %context = index.cmp ult, %logical, %capacity : index
+    %row_valid = scalar.andi %inside, %context : i1
+    %write = scalar.andi %valid, %row_valid : i1
+    scf.if %write {
+      %logical_page = index.div %logical, %page : index
+      %physical32 = view.load %pages[%logical_page] : view<16xi32> -> i32
+      %physical_page0 = index.cast %physical32 : i32 to index
+      %physical_page = index.assume %physical_page0 [range(%physical_page0, 0, 15)] : index
+      %within = index.rem %logical, %page : index
+      %begin = index.mul %physical_page, %page : index
+      %physical = index.add %begin, %within : index
+      scf.for %column = [%zero to %width step %one] {
+        %k = view.load %keys[%row, %column] : view<4x1024xf32> -> f32
+        %v = view.load %values[%row, %column] : view<4x1024xf32> -> f32
+        %kh = scalar.fptrunc %k : f32 to f16
+        %vh = scalar.fptrunc %v : f32 to f16
+        view.store %kh, %kc[%physical, %column] : f16, view<1024x1024xf16>
+        view.store %vh, %vc[%physical, %column] : f16, view<1024x1024xf16>
+      }
+    }
+  }
+  func.return
+}
+
+func.def @kv.boundary.strict(%epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
+  %strict = scalar.constant true : i1
+  func.call @kv.boundary.expected(%strict, %epoch, %map, %key, %value, %cache) : (i1, buffer, buffer, buffer, buffer, buffer)
+  func.return
+}
+
+func.def @kv.boundary.nonstrict(%epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
+  %strict = scalar.constant false : i1
+  func.call @kv.boundary.expected(%strict, %epoch, %map, %key, %value, %cache) : (i1, buffer, buffer, buffer, buffer, buffer)
+  func.return
+}
+
+// Paired N/P domain: negative, zero, partial, full, count>C, INT_MAX,
+// context tail and negative position. Both admission policies use every pair.
+// (N,P): (-1,511),(0,511),(2,511),(4,511),(5,511),
+// (INT_MAX,511),(2,1023),(2,-1).
+global.rodata.def @kv.boundary.packets = bytes("ffffffffff01000000000000ff01000002000000ff01000004000000ff01000005000000ff010000ffffff7fff01000002000000ff03000002000000ffffffff")
+
+func.def @kv.boundary.initialize(%trial: index, %epoch: buffer) {
+  %case = index.assume %trial [range(%trial, 0, 7)] : index
+  %origin = index.constant 0 : offset
+  %base = index.constant 16 : offset
+  %bank = global.load @kv.boundary.packets : buffer
+  %pairs = buffer.view %bank[%origin] : buffer -> view<8x2xi32>
+  %packet = buffer.view %epoch[%base] : buffer -> view<5xi32>
+  %n = view.load %pairs[%case, 0] : view<8x2xi32> -> i32
+  %p = view.load %pairs[%case, 1] : view<8x2xi32> -> i32
+  view.store %n, %packet[0] : i32, view<5xi32>
+  view.store %p, %packet[1] : i32, view<5xi32>
+  func.return
+}
+
+check.scenario @kv.boundary.strict_cases {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-109) : tensor<9xi32>
+    check.generate<@kv.boundary.initialize>(%trial, %epoch) : (index, tensor<9xi32>) -> ()
+    %map = check.generate.iota offset(19) step(-1) : tensor<20xi32>
+    %key = check.generate.iota offset(0.0123) step(0.0001) : tensor<4x1024xf32>
+    %value = check.generate.iota offset(-0.5) step(0.00011) : tensor<4x1024xf32>
+    %cache = check.generate.fill value(23.0) : tensor<2097168xf16>
+    check.compare<@spark.state.publish_kv, @kv.boundary.strict>(%epoch, %map, %key, %value, %cache) : (tensor<9xi32>, tensor<20xi32>, tensor<4x1024xf32>, tensor<4x1024xf32>, tensor<2097168xf16>) -> () {
+      check.expect.bitwise actual(%cache) expected(%cache) : tensor<2097168xf16>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%map) expected(%map) : tensor<20xi32>
+      check.expect.bitwise actual(%key) expected(%key) : tensor<4x1024xf32>
+      check.expect.bitwise actual(%value) expected(%value) : tensor<4x1024xf32>
+    }
+  }
+  check.return
+}
+
+check.scenario @kv.boundary.nonstrict_cases {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(-109) : tensor<9xi32>
+    check.generate<@kv.boundary.initialize>(%trial, %epoch) : (index, tensor<9xi32>) -> ()
+    %map = check.generate.iota offset(19) step(-1) : tensor<20xi32>
+    %key = check.generate.iota offset(0.0123) step(0.0001) : tensor<4x1024xf32>
+    %value = check.generate.iota offset(-0.5) step(0.00011) : tensor<4x1024xf32>
+    %cache = check.generate.fill value(23.0) : tensor<2097168xf16>
+    check.compare<@gemma.state.publish_kv, @kv.boundary.nonstrict>(%epoch, %map, %key, %value, %cache) : (tensor<9xi32>, tensor<20xi32>, tensor<4x1024xf32>, tensor<4x1024xf32>, tensor<2097168xf16>) -> () {
+      check.expect.bitwise actual(%cache) expected(%cache) : tensor<2097168xf16>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<9xi32>
+      check.expect.bitwise actual(%map) expected(%map) : tensor<20xi32>
+      check.expect.bitwise actual(%key) expected(%key) : tensor<4x1024xf32>
+      check.expect.bitwise actual(%value) expected(%value) : tensor<4x1024xf32>
+    }
+  }
+  check.return
+}
