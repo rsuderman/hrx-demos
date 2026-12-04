@@ -46,7 +46,7 @@ def _label(value):
         if part in ["", ".", ".."]:
             fail("invalid assembly source/product path: " + value)
 
-def ordinary_assembly(family, resource_stem, publication, context_limit, unsupported, runtime_pool_keys, architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, execution_backbone = None, backbone_excluded_srcs = [], model_command_family = None):
+def ordinary_assembly(family, resource_stem, unsupported, publication = None, context_limit = None, runtime_pool_keys = ["loomify.attention.pool_capacity"], architecture_srcs = [], implementation_srcs = [], publisher_symbol = None, source_facts_symbol = None, specialized_decode = True, execution_backbone = None, backbone_excluded_srcs = []):
     """Declare an existing ordinary seven-buffer boundary and its source closure."""
     return struct(
         family = family,
@@ -55,7 +55,6 @@ def ordinary_assembly(family, resource_stem, publication, context_limit, unsuppo
         architecture_srcs = architecture_srcs,
         implementation_srcs = implementation_srcs,
         execution_backbone = execution_backbone,
-        model_command_family = model_command_family,
         backbone_excluded_srcs = backbone_excluded_srcs,
         publication = publication,
         context_limit = context_limit,
@@ -83,24 +82,21 @@ def custom_assembly(family, resource_stem, publication, context_limit, roots, pr
         ordinary = False,
     )
 
-def _model_command_family(entry):
-    return getattr(entry, "model_command_family", None) or getattr(entry, "execution_backbone", None) or entry.family
+def _execution_backbone(entry):
+    return getattr(entry, "execution_backbone", None) or entry.family
 
 def _validate_reuse(entry, families):
-    if entry.execution_backbone != None and entry.model_command_family != None:
-        fail("choose either execution_backbone or model_command_family: " + entry.family)
-    target = families.get(_model_command_family(entry))
-    if not target or not target.ordinary or target.family == entry.family or target.execution_backbone or target.model_command_family:
-        fail("reuse requires a distinct ordinary family with its own model commands: " + entry.family)
+    target = families.get(entry.execution_backbone)
+    if not target or not target.ordinary or target.family == entry.family or target.execution_backbone:
+        fail("execution backbone requires a distinct ordinary family with its own sources: " + entry.family)
     if entry.decode_root and not target.decode_root:
-        fail("incompatible roots for reused model commands: " + entry.family)
+        fail("incompatible roots for reused execution sources: " + entry.family)
     if entry.runtime_pool_keys != target.runtime_pool_keys:
-        fail("incompatible runtime pool keys for reused model commands: " + entry.family)
-    if entry.execution_backbone:
-        if entry.architecture_srcs or entry.implementation_srcs or entry.backbone_excluded_srcs:
-            fail("reused execution sources must come from the backbone: " + entry.family)
-        if entry.publication != target.publication:
-            fail("incompatible publication policy for execution backbone: " + entry.family)
+        fail("incompatible runtime pool keys for reused execution sources: " + entry.family)
+    if entry.architecture_srcs or entry.implementation_srcs or entry.backbone_excluded_srcs:
+        fail("reused execution sources must come from the backbone: " + entry.family)
+    if entry.publication != target.publication:
+        fail("incompatible publication policy for execution backbone: " + entry.family)
 
 def validate_assemblies(entries):
     """Reject ambiguous finite membership before producing any generated source."""
@@ -142,7 +138,7 @@ def validate_assemblies(entries):
                 if src not in entry.architecture_srcs and src not in entry.implementation_srcs:
                     fail("backbone exclusion is absent from the owning sources: " + src)
     for entry in entries:
-        if entry.ordinary and (entry.execution_backbone != None or entry.model_command_family != None):
+        if entry.ordinary and entry.execution_backbone != None:
             _validate_reuse(entry, families)
 
 def _spec_policy(entry):
@@ -174,22 +170,18 @@ def native_registry(name, entries):
     header = _BANNER + '#pragma once\n#include "lib/loomify/configuration.h"\nnamespace hrx::loomify_gguf::internal {\n'
     header += "\n".join(["bool " + e.source_facts_symbol + "(FILE *, uint64_t, model::ModelDescriptor *, std::string *);" for e in entries if getattr(e, "source_facts_symbol", None)]) + "\n"
     header += "\n".join([
-        "inline constexpr char k" + e.resource_stem + "ExecutionBackbone[] = " + json.encode(_model_command_family(e)) + ";"
+        "inline constexpr char k" + e.resource_stem + "ExecutionBackbone[] = " + json.encode(_execution_backbone(e)) + ";"
         for e in entries
         if getattr(e, "execution_backbone", None)
     ]) + "\n"
-    header += "\n".join([
-        "inline constexpr char k" + e.resource_stem + "ModelCommandFamily[] = " + json.encode(_model_command_family(e)) + ";"
-        for e in entries
-        if getattr(e, "model_command_family", None)
-    ]) + "\n}\n"
+    header += "}\n"
     source = _BANNER + '#include "tools/model/architecture_spec.h"\n#include "lib/loomify/publication_internal.h"\n#include "lib/loomify/architectures.h"\n#include "lib/loomify/assembly_registry.h"\n#include "lib/serving/library_resources.h"\nnamespace hrx::loomify_gguf {\n'
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
         resources = ["resources::k" + e.resource_stem + suffix for suffix in ["Implementation", "Preparation", "Execution"]]
         shape_family = getattr(e, "clamped_prefill_family", None)
         buckets = ["{" + str(rows) + ", " + json.encode(_shape_root(shape_family, rows)) + "}" for rows in _SHAPE_ROWS] if shape_family else []
-        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", ("internal::SpecPublicationLayout(" + json.encode(e.family) + ")") if _spec_policy(e) else "PublicationLayout::" + _PUBLICATIONS[e.publication], ("model::FindArchitectureSpec(" + json.encode(e.family) + ")->context_limit") if _spec_policy(e) else str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}", json.encode(_model_command_family(e)), "{" + ", ".join(buckets) + "}"]) + "},\n"
+        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", ("internal::SpecPublicationLayout(" + json.encode(e.family) + ")") if _spec_policy(e) else "PublicationLayout::" + _PUBLICATIONS[e.publication], ("model::FindArchitectureSpec(" + json.encode(e.family) + ")->context_limit") if _spec_policy(e) else str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}", json.encode(_execution_backbone(e)), "{" + ", ".join(buckets) + "}"]) + "},\n"
     source += "  };\n  for (const auto &entry : entries)\n    if (family == entry.family) return &entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 
@@ -281,7 +273,7 @@ def _shape_preparation(entry):
 def _shape_epoch(entry, rows):
     # Canonical entries receive this declaration from their shared parse context.
     capacity = "" if entry.runtime_pool_keys == ["loomify.attention.pool_capacity"] else "config.decl @loomify.serving.token_capacity : index\n"
-    return _BANNER + capacity + """command.decl @loomify.COMMAND_FAMILY.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
+    return _BANNER + capacity + """command.decl @loomify.model.execute(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected_ids: buffer)
 kernel.decl @PUBLISHER() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)
 command.def public @ROOT() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %output_ids: buffer) {
   %capacity = config.get @loomify.serving.token_capacity : index
@@ -290,11 +282,11 @@ command.def public @ROOT() launch(%parameters: buffer, %residual: buffer, %epoch
   %rows = scf.select %bounded, %bucket, %capacity : index
   %selected_bytes = index.constant 16 : offset
   %selected_ids = buffer.alloca<global> align(256) %selected_bytes : buffer
-  command.launch @loomify.COMMAND_FAMILY.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.model.execute[%rows](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @PUBLISHER(%epoch, %selected_ids, %output_ids) : (buffer, buffer, buffer)
   command.return
 }
-""".replace("COMMAND_FAMILY", _model_command_family(entry)).replace("FAMILY", entry.family).replace("PUBLISHER", entry.publisher_symbol).replace("ROOT", _shape_root(entry.family, rows)).replace("ROWS", str(rows))
+""".replace("PUBLISHER", entry.publisher_symbol).replace("ROOT", _shape_root(entry.family, rows)).replace("ROWS", str(rows))
 
 def _shape_control(entry):
     source = "func.def @ordinary.shape_stage(%state: buffer, %workload: i32, %fallback: i32) -> (i32) {\n"
@@ -338,7 +330,7 @@ command.def public @ROOT() launch(%parameters: buffer, %residual: buffer, %epoch
     native.filegroup(name = "shape_epoch_sources", srcs = sources)
 
 def _epoch(entry, decode = False):
-    model = "@loomify." + _model_command_family(entry) + (".decode_model" if decode else ".model")
+    model = "@loomify.model.decode_model" if decode else "@loomify.model.model"
     root = entry.decode_root if decode else entry.roots[0]
     return _BANNER + """command.decl MODEL() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer)
 kernel.decl @PUBLISHER() launch(%epoch: buffer, %selected_ids: buffer, %output_ids: buffer)

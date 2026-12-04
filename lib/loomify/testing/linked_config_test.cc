@@ -1984,40 +1984,19 @@ TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
             name);
   }
 }
-TEST_P(LinkedConfigTest, EveryOrdinaryBucketResolvesItsExecutionOwner) {
-  struct Family {
-    const char *name, *owner;
-  };
-  for (const auto &family :
-       std::vector<Family>{{"inkling2_loop", "inkling2_loop"},
-                           {"smollm3", "smollm3"},
-                           {"gemma4", "gemma4"},
-                           {"gpt-oss", "gpt-oss"},
-                           {"minicpm3", "minicpm3"},
-                           {"qwen2vl", "qwen2"},
-                           {"qwen3vl", "qwen3"},
-                           {"muse-glimmer", "muse-glimmer"},
-                           {"flint", "flint"},
-                           {"mellum", "mellum"},
-                           {"laguna", "laguna"},
-                           {"phi3", "phi3"},
-                           {"lfm2", "lfm2"},
-                           {"lfm2moe", "lfm2"},
-                           {"spark2_5", "spark2_5"},
-                           {"lfm3", "lfm3"},
-                           {"qwen2", "qwen2"},
-                           {"mistral3", "mistral3"},
-                           {"qwen3", "qwen3"},
-                           {"qwen3moe", "qwen3"},
-                           {"llama", "llama"},
-                           {"gemma3", "gemma3"}}) {
-    SCOPED_TRACE(family.name);
-    const auto *assembly = SelectArchitecture(family.name);
+TEST_P(LinkedConfigTest, EveryOrdinaryBucketResolvesTheModelEntrypoint) {
+  for (const char *family :
+       {"inkling2_loop", "smollm3", "gemma4",       "gpt-oss", "minicpm3",
+        "qwen2vl",       "qwen3vl", "muse-glimmer", "flint",   "mellum",
+        "laguna",        "phi3",    "lfm2",         "lfm2moe", "spark2_5",
+        "lfm3",          "qwen2",   "mistral3",     "qwen3",   "qwen3moe",
+        "llama",         "gemma3"}) {
+    SCOPED_TRACE(family);
+    const auto *assembly = SelectArchitecture(family);
     ASSERT_NE(assembly, nullptr);
     ASSERT_EQ(assembly->roots.size(), 10u);
-    const auto path =
-        Fragment((std::string("lib/architectures/") + family.name).c_str(),
-                 "implementation");
+    const auto path = Fragment(
+        (std::string("lib/architectures/") + family).c_str(), "implementation");
     loomc_module_t *raw = nullptr;
     loomc_result_t *diagnostics = nullptr;
     ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(
@@ -2050,7 +2029,7 @@ TEST_P(LinkedConfigTest, EveryOrdinaryBucketResolvesItsExecutionOwner) {
     const std::set<std::string> shared_decoder_families = {
         "qwen2",   "qwen3",    "mistral3", "qwen2vl",
         "qwen3vl", "qwen3moe", "flint",    "gpt-oss"};
-    if (shared_decoder_families.count(family.name)) {
+    if (shared_decoder_families.count(family)) {
       for (const std::string role : {"layer", "attention", "ffn"}) {
         const auto shared = "loomify.decoder." + role;
         ASSERT_TRUE(definitions.count(shared)) << shared;
@@ -2062,12 +2041,12 @@ TEST_P(LinkedConfigTest, EveryOrdinaryBucketResolvesItsExecutionOwner) {
           EXPECT_EQ(definitions.count("loomify." + prefix + "." + role), 0u);
       }
     }
-    const auto owner = std::string("loomify.") + family.owner + ".execute";
+    const std::string owner = "loomify.model.execute";
     ASSERT_TRUE(definitions.count(owner)) << owner;
     ASSERT_TRUE(loom_command_def_isa(definitions.at(owner)));
     EXPECT_EQ(loom_command_def_specialization_count(definitions.at(owner)), 1);
     for (size_t i = 2, rows = 2; i < assembly->roots.size(); ++i, rows *= 2) {
-      const auto root_name = std::string("generated.") + family.name + "_t" +
+      const auto root_name = std::string("generated.") + family + "_t" +
                              std::to_string(rows) + "_epoch";
       EXPECT_EQ(assembly->roots[i], root_name);
       ASSERT_TRUE(definitions.count(root_name)) << root_name;

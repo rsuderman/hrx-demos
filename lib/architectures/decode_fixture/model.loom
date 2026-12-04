@@ -30,21 +30,21 @@ kernel.def @decode_fixture.write(%rows: index, %base: offset) {
   kernel.return
 }
 
-command.def @loomify.decode_fixture.execute(%T: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
+command.def @loomify.model.execute(%T: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
   %base = config.get @decode_fixture.cache_base : offset
   kernel.launch @decode_fixture.write[%T, %base](%T, %base, %state, %epoch, %selected_ids) : [index, offset](index, offset, buffer, buffer, buffer)
   command.return
 }
 
-command.def @loomify.decode_fixture.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
+command.def @loomify.model.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
   %T = config.get @decode_fixture.capacity : index
-  command.launch @loomify.decode_fixture.execute[%T](%parameters, %residual, %epoch, %rows, %state, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.model.execute[%T](%parameters, %residual, %epoch, %rows, %state, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
-command.def @loomify.decode_fixture.decode_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
+command.def @loomify.model.decode_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %selected_ids: buffer) {
   %T = index.constant 1 : index
-  command.launch @loomify.decode_fixture.execute[%T](%parameters, %residual, %epoch, %rows, %state, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.model.execute[%T](%parameters, %residual, %epoch, %rows, %state, %input_ids, %selected_ids) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

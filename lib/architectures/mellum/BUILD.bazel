@@ -9,8 +9,6 @@ package(default_visibility = ["//visibility:public"])
 
 ordinary_products(assembly("mellum"))
 
-exports_files(["model.loom"])
-
 loom_merge(
     name = "layer_fixture",
     testonly = True,

@@ -553,7 +553,7 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const bool temperature = spec.rotary == model::DecoderRotary::kTemperature;
   const std::string_view backbone = spec.backbone;
   if (backbone == "qwen2" || backbone == "qwen3" || backbone == "mistral3" ||
-      backbone == "smollm3") {
+      backbone == "smollm3" || m.family == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
     const uint64_t mode = temperature                ? 3
                           : spec.attention.head_norm ? 2

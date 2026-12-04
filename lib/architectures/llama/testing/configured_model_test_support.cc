@@ -204,7 +204,7 @@ void ConfiguredLlamaModelTest::InspectPrepared(
                  view.module->symbols
                      .entries[loom_command_launch_callee(boundary[1]).symbol_id]
                      .name_id),
-            "loomify.llama.model");
+            "loomify.model.model");
   const auto model_args = loom_command_launch_bindings(boundary[1]);
   ASSERT_EQ(model_args.count, 7u);
   for (size_t j = 0; j < 6; ++j)
@@ -221,7 +221,7 @@ void ConfiguredLlamaModelTest::InspectPrepared(
   EXPECT_EQ(publication_args.values[0], epoch_body->arg_ids[2]);
   EXPECT_EQ(publication_args.values[1], selected_ids);
   EXPECT_EQ(publication_args.values[2], epoch_body->arg_ids[6]);
-  const auto *model = Definition(view.module, "loomify.llama.model");
+  const auto *model = Definition(view.module, "loomify.model.model");
   ASSERT_TRUE(model && loom_command_def_isa(model));
   const auto *wrapper =
       loom_region_const_entry_block(loom_command_def_body(model));
@@ -236,7 +236,7 @@ void ConfiguredLlamaModelTest::InspectPrepared(
       Text(view.module, view.module->symbols
                             .entries[loom_command_launch_callee(call).symbol_id]
                             .name_id),
-      "loomify.llama.execute");
+      "loomify.model.execute");
   const auto execution_rows = loom_command_launch_specializations(call);
   ASSERT_EQ(execution_rows.count, 1u);
   const auto rows = Constant(view.module, execution_rows.values[0]);
@@ -246,7 +246,7 @@ void ConfiguredLlamaModelTest::InspectPrepared(
   ASSERT_EQ(execution_args.count, 7u);
   for (size_t j = 0; j < 7; ++j)
     EXPECT_EQ(execution_args.values[j], wrapper->arg_ids[j]);
-  const auto *execute = Definition(view.module, "loomify.llama.execute");
+  const auto *execute = Definition(view.module, "loomify.model.execute");
   ASSERT_TRUE(execute && loom_command_def_isa(execute));
   const auto *body =
       loom_region_const_entry_block(loom_command_def_body(execute));

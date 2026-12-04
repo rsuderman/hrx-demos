@@ -6,5 +6,3 @@ load("//lib/architectures:assemblies.bzl", "assembly")
 package(default_visibility = ["//visibility:public"])
 
 ordinary_products(assembly("flint"))
-
-exports_files(["model.loom"])

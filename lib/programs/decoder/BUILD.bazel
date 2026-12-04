@@ -5,6 +5,7 @@ load("//build_tools:loom_merge.bzl", "loom_merge")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "model.loom",
     "layer.loom",
     "ffn.loom",
     "routed_ffn.loom",
