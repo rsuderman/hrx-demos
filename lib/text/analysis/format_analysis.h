@@ -338,6 +338,9 @@ bool AnalyzeTextFormat(std::string_view source, std::string_view source_name,
                        TextFormatAnalysis *out, jinja::Diagnostic *diagnostic);
 
 namespace internal {
+// Test seam for the ordered path factorer. Production owns simplification and
+// stability admission before calling the same implementation.
+jinja::Expr FactorBooleanPathsForTesting(jinja::Expr expression);
 // Each analysis has fresh mode-specific state and borrows only original syntax
 // and immutable lexical indexes from the source owner.
 bool AnalyzeTextFormat(const jinja::SourceTemplate &source,

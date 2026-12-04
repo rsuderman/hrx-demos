@@ -38,6 +38,64 @@ void RemoveBindingRoot(const std::string &root, std::set<std::string> *names) {
     it = names->erase(it);
 }
 
+Expr FactorBooleanTerms(std::vector<std::vector<Expr>> terms) {
+  if (terms.empty())
+    return MakeBoolean(false);
+  if (std::any_of(terms.begin(), terms.end(),
+                  [](const auto &term) { return term.empty(); }))
+    return MakeBoolean(true);
+  std::vector<Expr> groups;
+  for (size_t begin = 0; begin < terms.size();) {
+    // Only consecutive paths are combined. Their common leading guard stays
+    // in its original position, so no later guard is reordered across a
+    // source path or evaluated before its short-circuit predecessors.
+    size_t end = begin + 1;
+    while (end < terms.size() &&
+           SameExpressionIgnoringLocations(terms[begin][0], terms[end][0]))
+      ++end;
+    std::vector<std::vector<Expr>> tails;
+    tails.reserve(end - begin);
+    for (size_t i = begin; i < end; ++i)
+      tails.emplace_back(terms[i].begin() + 1, terms[i].end());
+    Expr head = std::move(terms[begin][0]);
+    Expr tail = FactorBooleanTerms(std::move(tails));
+    if (!(tail.kind == Expr::Kind::Boolean &&
+          (tail.text == "true" || tail.text == "True")))
+      head = MakeBinary("and", std::move(head), std::move(tail));
+    groups.push_back(std::move(head));
+    begin = end;
+  }
+  Expr result = std::move(groups.front());
+  for (size_t i = 1; i < groups.size(); ++i)
+    result = MakeBinary("or", std::move(result), std::move(groups[i]));
+  return result;
+}
+
+Expr FactorBooleanPathsImpl(const Expr &expression) {
+  std::vector<std::vector<Expr>> terms;
+  const auto flatten_or = [&](auto &&self, const Expr &item) -> void {
+    if (item.kind == Expr::Kind::Binary && item.text == "or" &&
+        item.args.size() == 2) {
+      self(self, item.args[0]);
+      self(self, item.args[1]);
+      return;
+    }
+    terms.emplace_back();
+    const auto flatten_and = [&](auto &&and_self, const Expr &part) -> void {
+      if (part.kind == Expr::Kind::Binary && part.text == "and" &&
+          part.args.size() == 2) {
+        and_self(and_self, part.args[0]);
+        and_self(and_self, part.args[1]);
+      } else {
+        terms.back().push_back(part);
+      }
+    };
+    flatten_and(flatten_and, item);
+  };
+  flatten_or(flatten_or, expression);
+  return FactorBooleanTerms(std::move(terms));
+}
+
 enum class Origin {
   Unknown,
   Request,
@@ -1658,10 +1716,17 @@ public:
     projection_predicates[1] = SimplifyBoolean(MakeBinary(
         "and", projection_predicates[1],
         MakeUnary("not", MakeBinary("or", raw_mapping, rejected_string))));
-    if (CompactDecisionsEligible(projection_predicates, ast.body)) {
+    auto compact_predicates = projection_predicates;
+    for (auto &predicate : compact_predicates)
+      predicate = FactorBooleanPathsImpl(SimplifyBoolean(std::move(predicate)));
+    // Factoring is a compact-program optimization only. Prove both the
+    // original expression and its ordered-prefix form so factoring cannot
+    // hide an effect which would have kept the conservative tree.
+    if (CompactDecisionsEligible(projection_predicates, ast.body) &&
+        CompactDecisionsEligible(compact_predicates, ast.body)) {
       TextDecisionProgram compact;
       compact.prelude = result.adaptation_selector_template;
-      std::copy(projection_predicates.begin(), projection_predicates.end(),
+      std::copy(compact_predicates.begin(), compact_predicates.end(),
                 compact.predicates.begin());
       // Explicit STRING observation suppresses mapping-only adaptation.
       compact.selections = {0, 1, 2, 2, 4, 5, 6, 6};
@@ -2890,6 +2955,10 @@ private:
     }
   }
   void CloseNamespaceAliasDependencies(const std::vector<Node> &nodes) {
+    // Preserve the source-owned edges before adding field-to-constructor and
+    // alias closure edges used by slicing. Compact admission uses this copy to
+    // distinguish a real whole-namespace observation from synthetic ownership.
+    source_definitions_ = definitions_;
     std::map<std::string, std::set<std::string>> aliases;
     auto gather = [&](auto &&self, const std::vector<Node> &body) -> void {
       for (const auto &node : body) {
@@ -3127,10 +3196,17 @@ private:
   bool CompactExpression(const Expr &e) const {
     switch (e.kind) {
     case Expr::Kind::Call:
-      return false;
+      // JSON get is deterministic and has no source callbacks. The path proof
+      // below separately guarantees flattening cannot expose its type error.
+      if (e.args.empty() || !((e.args[0].kind == Expr::Kind::GetAttr &&
+                               e.args[0].text == "get") ||
+                              (e.args[0].kind == Expr::Kind::Name &&
+                               e.args[0].text == "namespace")))
+        return false;
+      break;
     case Expr::Kind::Filter:
       if (e.text != "default" && e.text != "d" && e.text != "trim" &&
-          e.text != "length")
+          e.text != "length" && e.text != "list")
         return false;
       break;
     case Expr::Kind::Test:
@@ -3151,8 +3227,7 @@ private:
                                 const std::vector<Node> &source_nodes) const {
     // The old tree can simplify its second decision to a new path-specific
     // root, which then becomes a fact for the third decision. A flat program
-    // must not invent a global fact for that conditional root. Keep that
-    // uncommon three-dynamic-feature case on the existing tree.
+    // must not invent a global fact for that conditional root.
     if (std::all_of(predicates.begin(), predicates.end(), [](const Expr &e) {
           return e.kind != Expr::Kind::Boolean;
         })) {
@@ -3163,19 +3238,84 @@ private:
       if (rewrites_second)
         return false;
     }
+    // JSON get is the one admitted predicate operation which can raise on its
+    // receiver. When calls are present, prove the old tree evaluates every
+    // dynamic root unchanged under all preceding paths; otherwise flattening
+    // could expose a guarded error. Existing call-free roots retain their
+    // established compact-table proof below.
+    bool has_call = false;
+    for (const auto &predicate : predicates)
+      jinja::VisitSyntax(predicate, [&](const Expr &item) {
+        has_call |= item.kind == Expr::Kind::Call;
+      });
+    if (has_call) {
+      std::vector<std::vector<Expr>> paths(1);
+      for (const auto &predicate : predicates) {
+        std::vector<std::vector<Expr>> next;
+        for (const auto &path : paths) {
+          if (!SameExpressionIgnoringLocations(GuardedBoolean(predicate, path),
+                                               predicate))
+            return false;
+          if (predicate.kind == Expr::Kind::Boolean) {
+            next.push_back(path);
+          } else {
+            auto yes = path, no = path;
+            yes.push_back(predicate);
+            no.push_back(MakeUnary("not", predicate));
+            next.push_back(std::move(yes));
+            next.push_back(std::move(no));
+          }
+        }
+        paths = std::move(next);
+      }
+    }
     std::set<std::string> needed;
     for (const auto &predicate : predicates) {
       if (!CompactExpression(predicate))
         return false;
       References(predicate, &needed);
     }
+    // definitions_ also contains a synthetic root edge for each namespace
+    // field so slicing retains its constructor. Distinguish that ownership
+    // edge from a real whole-object observation: the latter can see every
+    // field write and is not eligible for field-sensitive stability.
+    std::set<std::string> whole_namespaces;
+    std::set<std::string> pending = needed, visited;
+    for (const auto &name : needed)
+      if (namespace_roots_.count(name))
+        whole_namespaces.insert(name);
+    while (!pending.empty()) {
+      const auto name = *pending.begin();
+      pending.erase(pending.begin());
+      if (!visited.insert(name).second)
+        continue;
+      const auto follow = [&](const std::set<std::string> &references) {
+        for (const auto &reference : references) {
+          const auto dot = reference.find('.');
+          const auto root = reference.substr(0, dot);
+          if (dot == std::string::npos && namespace_roots_.count(root) &&
+              reference == root)
+            whole_namespaces.insert(root);
+          pending.insert(reference);
+        }
+      };
+      if (const auto definition = source_definitions_.find(name);
+          definition != source_definitions_.end())
+        follow(definition->second);
+      if (const auto snapshot = selector_binding_expressions_.find(name);
+          snapshot != selector_binding_expressions_.end()) {
+        std::set<std::string> references;
+        References(snapshot->second, &references);
+        follow(references);
+      }
+    }
+    if (!whole_namespaces.empty())
+      return false;
     needed = NeededClosure(std::move(needed));
-    std::set<std::string> roots;
     for (const auto &name : needed) {
       const auto root = name.substr(0, name.find('.'));
-      if (namespace_roots_.count(root) || macros_.count(root))
+      if (macros_.count(root))
         return false;
-      roots.insert(root);
       if (const auto snapshot = selector_binding_expressions_.find(name);
           snapshot != selector_binding_expressions_.end() &&
           !CompactExpression(snapshot->second))
@@ -3188,7 +3328,7 @@ private:
         // A captured rendered value can conceal invocation/default effects.
         if ((node.kind == Node::Kind::Set ||
              node.kind == Node::Kind::Capture) &&
-            roots.count(node.text.substr(0, node.text.find('.'))) &&
+            Relevant(node.text, needed) &&
             (!stable_control || node.kind == Node::Kind::Capture ||
              !CompactExpression(node.expression)))
           return false;
@@ -9691,6 +9831,7 @@ private:
   std::string worker_call_;
   std::string worker_call_index_;
   std::map<std::string, std::set<std::string>> definitions_;
+  std::map<std::string, std::set<std::string>> source_definitions_;
   std::map<std::string, std::set<std::string>> literal_definitions_;
   std::set<std::string> analysis_roots_;
   std::set<std::string> analysis_needed_;
@@ -10173,6 +10314,10 @@ private:
   std::string *error_ = nullptr;
 };
 } // namespace
+
+jinja::Expr internal::FactorBooleanPathsForTesting(jinja::Expr expression) {
+  return FactorBooleanPathsImpl(expression);
+}
 
 bool ClassifyTextValueCodec(const TextFormatPart &part,
                             const TextFormatAnalysis &analysis,

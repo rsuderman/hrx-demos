@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/jinja/parser.h"
+#include "lib/jinja/ast_tools.h"
 #include "lib/jinja/loom_builder.h"
 #include "lib/text/analysis/selector.h"
 #include "lib/text/analysis/format_analysis.h"
@@ -2927,6 +2928,7 @@ TEST(TextFormatAnalysisTest,
 TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
   for (const auto &[path, eligible] : std::vector<std::pair<std::string, bool>>{
            {"lib/text/qwen3/templates/5da44855.jinja", true},
+           {"lib/text/compact_chatml/templates/f45005c5.jinja", true},
            {"lib/text/qwen35/templates/c3cf9e34.jinja", false}}) {
     std::ifstream file(SourceRoot() / path);
     ASSERT_TRUE(file);
@@ -2939,26 +2941,55 @@ TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
     if (eligible) {
       EXPECT_EQ(analysis.compact_adaptation->selections,
                 (std::array<int64_t, 8>{0, 1, 2, 2, 4, 5, 6, 6}));
-      EXPECT_TRUE(analysis.compact_adaptation->prelude.body.empty());
+      if (path.find("compact_chatml") == std::string::npos) {
+        EXPECT_TRUE(analysis.compact_adaptation->prelude.body.empty());
+      } else {
+        EXPECT_FALSE(analysis.compact_adaptation->prelude.body.empty());
+        const auto count = [&](auto &&self, const Expr &expr) -> size_t {
+          size_t result = 1;
+          for (const auto &arg : expr.args)
+            result += self(self, arg);
+          return result;
+        };
+        EXPECT_LT(count(count, analysis.compact_adaptation->predicates[2]),
+                  256u);
+      }
     }
   }
   const auto body =
       Frame("{{ m.content }}" + ConditionalArgumentCalls("choose_mapping"));
-  for (const auto &[prefix, eligible] :
-       std::vector<std::pair<std::string, bool>>{
-           {"{% set choose_mapping=flag | default(false) %}", true},
-           {"{% set state=namespace(mapping=false) %}"
-            "{% if flag %}{% set state.mapping=true %}{% endif %}"
-            "{% set choose_mapping=state.mapping %}",
-            false},
-           {"{% macro decision() %}{{ flag }}{% endmacro %}"
-            "{% set choose_mapping=decision() %}",
-            false},
-           {"{% set state=namespace(n=0) %}"
-            "{% macro side() %}{% set state.n=state.n+1 %}x{% endmacro %}"
-            "{% macro transitive() %}{{ side() }}{% endmacro %}"
-            "{% set choose_mapping=flag|default(transitive()) %}",
-            false}}) {
+  for (
+      const auto &[prefix, eligible] :
+      std::vector<std::pair<std::string, bool>>{
+          {"{% set choose_mapping=flag | default(false) %}", true},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% if flag %}{% set state.mapping=true %}{% endif %}"
+           "{% set choose_mapping=state.mapping %}",
+           true},
+          {"{% set state=namespace(noise=0) %}"
+           "{% macro side() %}{% set state.noise=state.noise+1 %}x{% endmacro %}"
+           "{% set ignored=side() %}"
+           "{% set choose_mapping=flag | default(false) %}",
+           true},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% set choose_mapping=state %}",
+           false},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% set alias=state %}"
+           "{% set choose_mapping=alias %}",
+           false},
+          {"{% set state=namespace(mapping=false) %}"
+           "{% set state.mapping=state %}"
+           "{% set choose_mapping=state.mapping %}",
+           false},
+          {"{% macro decision() %}{{ flag }}{% endmacro %}"
+           "{% set choose_mapping=decision() %}",
+           false},
+          {"{% set state=namespace(n=0) %}"
+           "{% macro side() %}{% set state.n=state.n+1 %}x{% endmacro %}"
+           "{% macro transitive() %}{{ side() }}{% endmacro %}"
+           "{% set choose_mapping=flag|default(transitive()) %}",
+           false}}) {
     SCOPED_TRACE(prefix);
     TextFormatAnalysis analysis;
     Diagnostic diagnostic;
@@ -2987,6 +3018,86 @@ TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
                                         &fallback, &diagnostic))
       << diagnostic.message;
   EXPECT_EQ(fallback.source.find("view<8xi64>"), std::string::npos);
+}
+
+TEST(TextFormatAnalysisTest,
+     OrderedBooleanFactoringPreservesSelectionAndErrors) {
+  Diagnostic diagnostic;
+  const auto parse = [&](std::string_view expression) {
+    Template ast;
+    EXPECT_TRUE(ParseTemplate("{{ " + std::string(expression) + " }}", &ast,
+                              &diagnostic))
+        << diagnostic.message;
+    return ast.body.empty() ? Expr{} : std::move(ast.body.front().expression);
+  };
+  const auto prepare = [&](const Expr &predicate, std::string_view suffix,
+                           bool bytecode) {
+    DecisionProgram program{{}, {predicate}, {0, 1}};
+    GeneratedTemplate generated;
+    const auto entrypoint = "test.factor_" + std::string(suffix);
+    const auto prefix = entrypoint + ".";
+    if (!hrx::jinja::internal::CompileTemplateDecisionTable(
+            "{{ predicate }}", "factor.jinja", program, entrypoint, prefix, {},
+            &generated, &diagnostic)) {
+      ADD_FAILURE() << diagnostic.message;
+      return std::unique_ptr<PreparedTemplate>{};
+    }
+    return PrepareProduct(generated, bytecode);
+  };
+  const auto compare = [&](PreparedTemplate &old, PreparedTemplate &factored,
+                           std::string_view environment) {
+    int64_t old_id = -1, old_mode = -1, factored_id = -1, factored_mode = -1;
+    std::string old_error, factored_error;
+    const bool old_ok =
+        old.SelectFormat(environment, &old_id, &old_mode, &old_error);
+    const bool factored_ok = factored.SelectFormat(
+        environment, &factored_id, &factored_mode, &factored_error);
+    EXPECT_EQ(factored_ok, old_ok);
+    if (old_ok) {
+      EXPECT_EQ(factored_id, old_id);
+      EXPECT_EQ(factored_mode, old_mode);
+    } else {
+      EXPECT_EQ(factored_error, old_error);
+    }
+  };
+
+  const auto consecutive =
+      parse("(guard and broken.get('x')) or (guard and fallback)");
+  const auto factored_consecutive =
+      internal::FactorBooleanPathsForTesting(consecutive);
+  const auto expected = parse("guard and (broken.get('x') or fallback)");
+  EXPECT_TRUE(SameExpressionIgnoringLocations(factored_consecutive, expected));
+  const auto nonconsecutive =
+      parse("(guard and first) or middle or (guard and broken.get('x'))");
+  const auto factored_nonconsecutive =
+      internal::FactorBooleanPathsForTesting(nonconsecutive);
+  EXPECT_TRUE(
+      SameExpressionIgnoringLocations(factored_nonconsecutive, nonconsecutive));
+  for (bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode ? "bytecode" : "source");
+    auto old_consecutive = prepare(consecutive, "old_consecutive", bytecode);
+    auto new_consecutive =
+        prepare(factored_consecutive, "new_consecutive", bytecode);
+    ASSERT_NE(old_consecutive, nullptr);
+    ASSERT_NE(new_consecutive, nullptr);
+    compare(*old_consecutive, *new_consecutive,
+            R"({"guard":false,"broken":0,"fallback":true})");
+    compare(*old_consecutive, *new_consecutive,
+            R"({"guard":true,"broken":0,"fallback":true})");
+    compare(*old_consecutive, *new_consecutive,
+            R"({"guard":true,"broken":{"x":false},"fallback":true})");
+
+    auto old_nonconsecutive =
+        prepare(nonconsecutive, "old_nonconsecutive", bytecode);
+    auto new_nonconsecutive =
+        prepare(factored_nonconsecutive, "new_nonconsecutive", bytecode);
+    ASSERT_NE(old_nonconsecutive, nullptr);
+    ASSERT_NE(new_nonconsecutive, nullptr);
+    compare(*old_nonconsecutive, *new_nonconsecutive,
+            R"({"guard":true,"first":false,"middle":true,"broken":0})");
+    compare(*old_nonconsecutive, *new_nonconsecutive,
+            R"({"guard":true,"first":false,"middle":false,"broken":0})");
+  }
 }
 
 TEST(TextFormatAnalysisTest, MixedFutureFallbackDoesNotBecomeReasoningCapture) {
