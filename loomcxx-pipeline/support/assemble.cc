@@ -64,14 +64,14 @@ void Bridge(loom_module_t *module, const char *family_name,
     loom_op_t *declaration = nullptr;
     Require(loom_template_decl_build(
         &top, 0, 0, 0, 0, 0, 0, loom_symbol_ref_null(), {}, family,
-        types.data(), types.size(), nullptr, 0, nullptr, 0, nullptr, 0,
+        types.data(), types.size(), {}, nullptr, 0, nullptr, 0, nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &declaration));
   }
   loom_op_t *implementation = nullptr;
   Require(loom_template_def_build(
       &top, LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_CC, family, 0, 0,
       LOOM_TEMPLATE_CC_DEVICE, 0, 0, loom_symbol_ref_null(), {}, 0, provider,
-      types.data(), types.size(), nullptr, 0, nullptr, 0, nullptr, 0,
+      types.data(), types.size(), {}, nullptr, 0, nullptr, 0, nullptr, 0,
       LOOM_LOCATION_UNKNOWN, &implementation));
   loom_builder_t body = top;
   auto *region = loom_template_def_body(implementation);
@@ -79,7 +79,7 @@ void Bridge(loom_module_t *module, const char *family_name,
   auto *block = loom_region_entry_block(region);
   loom_op_t *zero = nullptr;
   Require(loom_index_constant_build(&body, loom_attr_i64(0),
-                                    loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),
+                                    loom_type_scalar(LOOM_SCALAR_TYPE_INDEX),
                                     LOOM_LOCATION_UNKNOWN, &zero));
   std::vector<loom_value_id_t> args;
   for (size_t i = 0; i < types.size(); ++i) {
@@ -135,7 +135,7 @@ bool Validate(loom_module_t *module, const loomcxx_pipeline::Mapping &m) {
     public_types.push_back(Type(name));
     imported_types.push_back(Type(name));
     if (m.pointer_origins && name == "buffer")
-      imported_types.push_back(Type("offset"));
+      imported_types.push_back(Type("index"));
   }
   auto *imported = Find(module, m.imported_family);
   auto *family = Find(module, m.family);

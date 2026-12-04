@@ -33,11 +33,10 @@ LOOM_DEVICE LOOM_TEMPLATE_DECL("cxx.llm.rmsnorm.row") void rmsnorm_row(
 
 LOOM_TEMPLATE_DEF(rmsnorm_row)
 [[loom::symbol("cxx.llm_rmsnorm_row")]]
-LOOM_FORCE_INLINE void
-rmsnorm_row_provider(Index width, float divisor, Index rows, Index row,
-                     Offset output_origin, bool half_output, float epsilon,
-                     const float *input, const float *weight,
-                     unsigned char *output) {
+void rmsnorm_row_provider(Index width, float divisor, Index rows, Index row,
+                          Offset output_origin, bool half_output, float epsilon,
+                          const float *input, const float *weight,
+                          unsigned char *output) {
   loom::assume(loom::predicate::range(width, 1, 32768));
   Index lane = static_cast<Index>(loom::kernel::workitem::id.x);
   loom::assume(loom::predicate::range(lane, 0, 255));
@@ -125,8 +124,8 @@ static loom::kernel::configuration prefill_configuration(Index tokens) {
 }
 
 template <bool Half>
-LOOM_FORCE_INLINE void prefill_body(Index tokens, float epsilon, Input input,
-                                    Input weight, Output output) {
+LOOM_INLINE void prefill_body(Index tokens, float epsilon, Input input,
+                              Input weight, Output output) {
   loom::assume(loom::predicate::range(tokens, 1, 512));
   Index row = static_cast<Index>(loom::kernel::workgroup::id.y);
   loom::assume(loom::predicate::lt(row, tokens));

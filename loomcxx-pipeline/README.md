@@ -30,7 +30,7 @@ Import, linking and compilation use the current HRX pin.
    ```
 
    `raw` forwards arguments unchanged; `zero-origins` appends a zero byte
-   offset after every raw buffer, matching the importer's pointer ABI. New
+   byte offset of type `index` after every raw buffer, matching the importer's pointer ABI. New
    families without an existing public ABI need no bridges. The assembler's
    mapping file is generated internally, never maintained beside each family.
 3. Add focused numerical/contract cases beside the source. `loom_test_matrix`
@@ -73,8 +73,10 @@ rather than linking duplicate implementations. Loomify consumers select imported
 authoring switch is introduced.
 
 The normalization build declaration demonstrates both adaptations through the same assembler.
+Its original-definition product selects the four normalization subjects explicitly;
+unrelated fixed-shape layer self-checks stay in their original modules.
 The shared RMSNorm numerical helper takes C++ pointers, lowered to three
-`(buffer, offset)` pairs; its public raw buffers need zero origins. The Qwen
+`(buffer, index)` byte-offset pairs; its public raw buffers need zero origins. The Qwen
 adapter takes typed raw buffers and forwards them unchanged. Decode calls public
 Qwen; its adapter and both prefill kernels call public shared RMSNorm. Selected
 public providers therefore affect every intended call site. Private `cxx.*`

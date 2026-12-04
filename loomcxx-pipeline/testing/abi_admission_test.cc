@@ -62,6 +62,11 @@ TEST_F(AbiAdmissionTest, RejectsMissingImportedFamily) {
 TEST_F(AbiAdmissionTest, RejectsIncorrectPointerAdaptation) {
   EXPECT_EQ(Assemble(Replace("zero-origins", "raw")), 1);
 }
+TEST_F(AbiAdmissionTest, RejectsPublicOffsetAsIndex) {
+  EXPECT_EQ(Assemble(Replace("index,f32,index,index,offset",
+                             "index,f32,index,index,index")),
+            1);
+}
 TEST_F(AbiAdmissionTest, RejectsSameArityScalarMismatch) {
   EXPECT_EQ(Assemble(Replace("index,f32,index", "f32,f32,index")), 1);
 }

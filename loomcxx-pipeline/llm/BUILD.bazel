@@ -54,13 +54,28 @@ genrule(
     tools = ["@hrx_system//loom/src/loom/tools/loom-link"],
 )
 
-loom_library(
-    name = "original_definitions",
+# Keep the four normalization subjects, not the legacy layer checks with
+# checkpoint-specific dimensions and unrelated FFN configuration.
+genrule(
+    name = "original_normalization_roots",
     srcs = [
         "//loom-pipeline:llm/qwen/kernels/qwen38/layer_decode.loom",
         "//loom-pipeline:llm/qwen/kernels/qwen38/layer_prefill.loom",
         ":existing_caller",
     ],
+    outs = ["original_normalization_roots.loombc"],
+    cmd = "$(location @hrx_system//loom/src/loom/tools/loom-link) " +
+          "--mode=link --strip-check --allow-unresolved " +
+          "--root=qwen38_rmsnorm_f32_decode " +
+          "--root=qwen38_rmsnorm_f32_prefill " +
+          "--root=qwen38_rmsnorm_f16_prefill " +
+          "--root=llama32_output_norm --to=bc --output=$@ $(SRCS)",
+    tools = ["@hrx_system//loom/src/loom/tools/loom-link"],
+)
+
+loom_library(
+    name = "original_definitions",
+    srcs = [":original_normalization_roots"],
 )
 
 loom_library(
