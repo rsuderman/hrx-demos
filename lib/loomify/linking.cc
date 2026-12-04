@@ -262,15 +262,23 @@ bool LinkNumericalProducts(
         : prefill_capacity == 8
             ? "llm.platform.projection.split_q8_t8"
             : "llm.platform.projection.q4_0_attention_residual";
-    const loomc_config_binding_t bindings[] = {
+    const auto family = std::string_view(architecture.family);
+    std::vector<loomc_config_binding_t> bindings = {
         {loomc_make_cstring_view(
              "llm.platform.normalization.flat_scaled_f16_prefill"),
-         loomc_make_cstring_view("1")},
-        {loomc_make_cstring_view(projection_binding),
          loomc_make_cstring_view("1")}};
+    if (qwen3_projection_schedule)
+      bindings.push_back({loomc_make_cstring_view(projection_binding),
+                          loomc_make_cstring_view("1")});
+    if (prefill_capacity == 512 && (family == "llama" || family == "qwen2"))
+      bindings.push_back(
+          {loomc_make_cstring_view(
+               family == "llama" ? "llm.platform.attention.llama_full_flash2"
+                                 : "llm.platform.attention.qwen2_full_flash2"),
+           loomc_make_cstring_view("1")});
     loomc_module_config_options_t options{};
-    options.config.bindings = bindings;
-    options.config.binding_count = qwen3_projection_schedule ? 2 : 1;
+    options.config.bindings = bindings.data();
+    options.config.binding_count = bindings.size();
     loomc_result_t *raw_result = nullptr;
     const auto status =
         loomc_module_apply_config(provider.get(), workspace, &options,

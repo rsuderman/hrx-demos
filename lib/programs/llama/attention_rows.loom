@@ -98,7 +98,24 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
     %scale = config.get @loomify.model.attention_scale : f32
     // Active>=17 implies native's original query_count>16. Short/invalid
     // packets keep native; workload-derived permission affects only grids.
-    %scalar_rows, %bulk_heads = func.call readonly @llm.attention.flash_prefill_counts(%rows, %kh, %capacity, %minimum, %zero, %control_origin, %control) : (index, index, index, index, index, offset, buffer) -> (index, index)
+    %donor_rows = index.constant 512 : index
+    %donor_heads = index.constant 8 : index
+    %donor_layout = index.constant 4096 : index
+    %setting = config.get @llm.platform.attention.llama_full_flash2 : index
+    %enabled = index.cmp ne, %setting, %zero : index
+    %rows_fit = index.cmp eq, %rows, %donor_rows : index
+    %heads_fit = index.cmp eq, %kh, %donor_heads : index
+    %capacity_fit = index.cmp eq, %capacity, %donor_layout : index
+    %pool_fit = index.cmp eq, %pool, %donor_layout : index
+    %donor_scale = scalar.constant 0.088388347648318447 : f32
+    %scale_fit = scalar.cmpf oeq, %scale, %donor_scale : f32
+    %rows_heads_fit = scalar.andi %rows_fit, %heads_fit : i1
+    %layout_fit = scalar.andi %capacity_fit, %pool_fit : i1
+    %packet_fit = scalar.andi %layout_fit, %rows_heads_fit : i1
+    %math_fit = scalar.andi %scale_fit, %four_ok : i1
+    %contract_fit = scalar.andi %packet_fit, %math_fit : i1
+    %donor_shape = scalar.andi %contract_fit, %enabled : i1
+    %scalar_rows, %bulk_heads, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum, %zero, %control_origin, %control, %donor_shape) : (index, index, index, index, index, offset, buffer, i1) -> (index, index, index)
     %pooled = index.cmp ne, %pool, %zero : index
     %physical_rows = scf.select %pooled, %pool, %capacity : index
     %plane_stride = index.scale %physical_rows, %row_stride : index, offset -> offset
@@ -119,6 +136,9 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
         kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
       } else {
         kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        scf.if %donor_shape {
+          kernel.launch @llm.platform.attention.loomfun_flash2_h128_gqa4[%rows, %donor_grid](%rows, %capacity, %pool, %row_stride, %ko, %vo, %map_origin, %control_origin, %control, %map, %query, %cache, %attended) : [index, index](index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        }
       }
     }
   } else {
@@ -126,3 +146,9 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
   }
   template.return
 }
+
+config.def @llm.platform.attention.llama_full_flash2 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)
+
+func.decl readonly @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1) -> (index, index, index)
